@@ -91,6 +91,17 @@ pip install -q -r requirements-dev.txt
 # tests/ansible_engine/ and run in their own environment; see docs/development/testing.md.
 python -c 'import importlib.util, sys; sys.exit("ansible is importable, but root test jobs must run without it (#371)" if importlib.util.find_spec("ansible") else 0)'
 
+# Keep pytest's numbered sessions and retention local to this project.
+pytest_temp_parent=${PYTEST_DEBUG_TEMPROOT:-${TMPDIR:-${TEMP:-${TMP:-/tmp}}}}
+pytest_temp_root="$pytest_temp_parent/acm-pytest-$UID"
+(umask 077; mkdir -p -- "$pytest_temp_root")
+if [[ -L "$pytest_temp_root" || ! -d "$pytest_temp_root" || ! -O "$pytest_temp_root" ]]; then
+    printf 'Unsafe pytest temporary root: %s\n' "$pytest_temp_root" >&2
+    exit 1
+fi
+chmod -- 700 "$pytest_temp_root"
+export PYTEST_DEBUG_TEMPROOT="$pytest_temp_root"
+
 echo ""
 echo "======================================"
 echo "Running Unit Tests"

@@ -272,6 +272,12 @@ is not a complete verification surface for any change that touches `ansible_coll
 
 CI-equivalent quality gates (`black`, `isort`, `mypy`, and `bandit`) fail by default.
 For a local advisory-only quality pass, run `STRICT_QUALITY=0 ./run_tests.sh`.
+
+The runner limits temporary artifact retention to one recent pytest session
+in an ACM-only directory under the temporary root. Pytest's `failed` policy
+keeps artifacts from failed test calls. Setup and teardown errors can lose
+their artifacts. To inspect one of those errors, rerun the affected test
+directly with `python -m pytest -o tmp_path_retention_policy=all <test-id>`.
 To include E2E tests on demand:
 
 ```bash
