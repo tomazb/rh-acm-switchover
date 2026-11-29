@@ -99,7 +99,9 @@ echo "======================================"
 # E2E tests are on-demand. Release-framework helper tests run as their own
 # explicit lane so local verification matches CI structure. Only this lane runs
 # under pytest-xdist; the release and E2E lanes below stay serial.
+pytest_retention_args=(-o tmp_path_retention_policy=failed -o tmp_path_retention_count=1)
 pytest_args=(tests/ --ignore=tests/release --ignore=tests/ansible_engine -v -n auto --dist worksteal --cov=. --cov-report=term-missing --cov-report=html --cov-report=xml -m "not e2e")
+pytest_args+=("${pytest_retention_args[@]}")
 python -m pytest "${pytest_args[@]}"
 
 echo ""
@@ -109,14 +111,14 @@ echo "======================================"
 # Keep the default runner non-live even if the caller's shell exports a live
 # profile directly or injects pytest options through the environment.
 # Live certification is invoked explicitly outside this convenience runner.
-ACM_RELEASE_PROFILE='' PYTEST_ADDOPTS='' python -m pytest tests/release -q
+ACM_RELEASE_PROFILE='' PYTEST_ADDOPTS='' python -m pytest tests/release -q "${pytest_retention_args[@]}"
 
 if [ "${RUN_E2E:-0}" = "1" ]; then
     echo ""
     echo "======================================"
     echo "Running E2E Tests (On Demand)"
     echo "======================================"
-    python -m pytest tests/e2e/ -v -m e2e --cov=. --cov-append --cov-report=term-missing
+    python -m pytest tests/e2e/ -v -m e2e --cov=. --cov-append --cov-report=term-missing "${pytest_retention_args[@]}"
 fi
 
 echo ""

@@ -146,6 +146,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The local test runner keeps pytest temporary directories for failed tests from one recent session.
+
 - **Root tests no longer need Ansible; engine-parity tests have their own CI lane (#371).** The two
   tests that hard-require the Ansible engine moved to `tests/ansible_engine/`, which errors (never
   skips) when Ansible is absent and runs in the new `ansible-engine-parity` CI job on ansible-core
