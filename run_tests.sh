@@ -129,7 +129,10 @@ if [ "${RUN_E2E:-0}" = "1" ]; then
     echo "======================================"
     echo "Running E2E Tests (On Demand)"
     echo "======================================"
-    python -m pytest tests/e2e/ -v -m e2e --cov=. --cov-append --cov-report=term-missing "${pytest_retention_args[@]}"
+    # Preserve successful run evidence separately from ordinary test retention.
+    pytest_e2e_root="$pytest_temp_root/e2e"
+    (umask 077; mkdir -p -- "$pytest_e2e_root")
+    PYTEST_DEBUG_TEMPROOT="$pytest_e2e_root" python -m pytest tests/e2e/ -v -m e2e --cov=. --cov-append --cov-report=term-missing
 fi
 
 echo ""

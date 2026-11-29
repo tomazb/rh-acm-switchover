@@ -146,7 +146,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The local test runner keeps pytest temporary directories for failed tests from one recent session.
+- The local test runner retains temporary directories for failed root and release-helper tests from one recent
+  session. The opt-in E2E lane keeps its results in a separate temporary root with pytest's default retention.
 
 - **Root tests no longer need Ansible; engine-parity tests have their own CI lane (#371).** The two
   tests that hard-require the Ansible engine moved to `tests/ansible_engine/`, which errors (never
