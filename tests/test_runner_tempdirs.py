@@ -1,6 +1,5 @@
 """Exercise run_tests.sh in a disposable project with no operational tests."""
 
-import getpass
 import os
 import shutil
 import stat
@@ -27,14 +26,18 @@ python() {
     if [[ "$1 $2" = "-m pytest" ]]; then
         echo "$3" >> calls
         if [[ "$RECORD_ONLY" = 0 ]]; then "$PROBE_PYTHON" "$@"; fi
+    elif [[ "$1" != "-m" || "$2" != "py_compile" ]]; then
+        "$PROBE_PYTHON" "$@"
     fi
 }
 """)
 
-    def run(*, e2e=True, record_only=False, output=None):
+    def run(*, e2e=True, record_only=False, output=None, login="probe-user"):
         calls = tmp_path / "calls"
         calls.write_text("")
         env = {
+            "LOGNAME": login,
+            "USER": "different-user",
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(tmp_path),
             "VIRTUAL_ENV": sys.prefix,
@@ -58,22 +61,34 @@ python() {
     return run
 
 
-@pytest.mark.parametrize("lane", ["outer", "e2e"])
+@pytest.mark.parametrize("lane", ["outer", "ordinary-user", "e2e", "e2e-user"])
 @pytest.mark.parametrize("kind", ["symlink", "dangling", "file", "foreign-owner"])
 def test_unsafe_root_rejected_before_pytest(tmp_path, run_probe, lane, kind):
     outer = tmp_path / f"acm-pytest-{os.getuid()}"
     path = outer
-    if lane == "e2e":
-        outer.mkdir()
+    if lane.startswith("e2e"):
         path = outer / "e2e"
+    if lane.endswith("-user"):
+        path = path / "pytest-of-probe-user"
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     external = tmp_path / "other-project"
-    session = external / f"pytest-of-{getpass.getuser()}" / "pytest-0"
-    session.mkdir(parents=True)
-    artifact = session / "retained"
-    artifact.write_bytes(b"other project")
+    external.mkdir(mode=0o750)
     external.chmod(0o750)
-    original_entries = set(external.rglob("*"))
+    sessions = external if lane.endswith("-user") else external / "pytest-of-probe-user"
+    sessions.mkdir(exist_ok=True)
+    for number in range(4):
+        session = sessions / f"pytest-{number}"
+        session.mkdir()
+        (session / "retained").write_bytes(bytes([number]))
+
+    def snapshot():
+        return {
+            entry: (stat.S_IMODE(entry.stat().st_mode), entry.read_bytes() if entry.is_file() else None)
+            for entry in (external, *external.rglob("*"))
+        }
+
+    before = snapshot()
     missing = tmp_path / "missing"
     if kind == "symlink":
         path.symlink_to(external)
@@ -90,18 +105,23 @@ def test_unsafe_root_rejected_before_pytest(tmp_path, run_probe, lane, kind):
 
     result, calls = run_probe(record_only=True)
     assert "tests/e2e/" not in calls, calls
-    if lane == "outer":
+    if lane in ("outer", "ordinary-user"):
         assert not calls
     assert result.returncode != 0
     assert str(path) in result.stderr
-    assert set(external.rglob("*")) == original_entries
-    assert artifact.read_bytes() == b"other project"
-    assert stat.S_IMODE(external.stat().st_mode) == 0o750
+    assert snapshot() == before
     assert not missing.exists()
     if kind == "file":
         assert path.read_bytes() == b"regular file"
     if kind == "foreign-owner":
         assert stat.S_IMODE(path.stat().st_mode) == 0o755
+
+
+def test_per_user_name_must_be_a_single_component(run_probe):
+    result, calls = run_probe(record_only=True, login="nested/name")
+    assert result.returncode != 0
+    assert not calls
+    assert "single path component" in result.stderr
 
 
 def test_passing_e2e_manifest_survives_ordinary_runner(tmp_path, run_probe):
@@ -131,11 +151,16 @@ def test_passing_e2e_manifest_survives_ordinary_runner(tmp_path, run_probe):
     contents = manifest.read_bytes()
     assert stat.S_IMODE(outer.stat().st_mode) == stat.S_IMODE(e2e.stat().st_mode) == 0o700
 
+    per_user_dirs = [root / "pytest-of-probe-user" for root in (outer, e2e)]
+    assert manifest.is_relative_to(per_user_dirs[1])
+    for directory in per_user_dirs:
+        directory.chmod(0o755)
     e2e.chmod(0o755)
     explicit = tmp_path / "explicit-output"
     result, _ = run_probe(output=explicit)
     assert result.returncode == 0, result.stdout + result.stderr
     assert stat.S_IMODE(e2e.stat().st_mode) == 0o700
+    assert all(stat.S_IMODE(directory.stat().st_mode) == 0o700 for directory in per_user_dirs)
     assert len(list(explicit.rglob("manifest.json"))) == 1
 
     result, calls = run_probe(e2e=False)

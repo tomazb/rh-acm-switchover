@@ -93,15 +93,31 @@ python -c 'import importlib.util, sys; sys.exit("ansible is importable, but root
 
 # Keep pytest's numbered sessions and retention local to this project.
 prepare_pytest_root() {
-    local root="$1"
-    if [[ ! -e "$root" && ! -L "$root" ]]; then
-        (umask 077; mkdir -p -- "$root")
-    fi
-    if [[ -L "$root" || ! -d "$root" || ! -O "$root" ]]; then
-        printf 'Unsafe pytest temporary root: %s\n' "$root" >&2
-        return 1
-    fi
-    chmod -- 700 "$root"
+    python - "$1" <<'PY'
+import os
+import stat
+import sys
+from pathlib import Path
+
+from _pytest.tmpdir import get_user
+
+root = Path(sys.argv[1])
+# Match the installed pytest's login lookup, including its unnamed-user default.
+user = get_user() or "unknown"
+if "/" in user:
+    sys.exit("Unsafe pytest login name: expected a single path component")
+
+os.umask(0o077)
+for directory in (root, root / f"pytest-of-{user}"):
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            sys.exit(f"Unsafe pytest temporary directory: {directory}")
+        directory.chmod(0o700)
+    except OSError as error:
+        sys.exit(f"Cannot prepare pytest temporary directory {directory}: {error}")
+PY
 }
 
 pytest_temp_parent=${PYTEST_DEBUG_TEMPROOT:-${TMPDIR:-${TEMP:-${TMP:-/tmp}}}}

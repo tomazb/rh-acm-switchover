@@ -282,12 +282,16 @@ uses a separate temporary directory and pytest's default retention so successful
 run results survive subsequent root and release-helper runs. An explicit
 `E2E_OUTPUT_DIR` still selects the output location for E2E artifacts.
 
-The runner checks the ACM temporary root and, for opt-in runs, its E2E child
-before handing each directory to pytest. Each must be a directory owned by
-the invoking user. The runner rejects symlinks, including dangling links, and
-sets accepted directories to mode `0700`. These checks assume a trusted
-temporary parent and stable paths during the run. Pytest manages the session
-directories below each checked root.
+Before each retention root is used, the runner checks both the root and
+pytest's per-user directory beneath it. This applies to the shared root for
+unit and release-helper tests and to the separate E2E root. The per-user name
+comes from the installed pytest's login lookup (`pytest-of-unknown` when it
+returns no name). The runner stops if the name contains a path separator or
+the selected directory cannot be prepared. Each checked entry must be a real
+directory owned by the invoking user. The runner rejects symlinks, including
+dangling links, and sets accepted directories to mode `0700` before handing
+them to pytest. These checks assume a trusted temporary parent and stable
+paths during the run. Pytest manages numbered sessions within that boundary.
 
 To include E2E tests on demand:
 
