@@ -21,6 +21,9 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api
     FakeArgoCDHub,
     write_kubeconfig,
 )
+from ansible_collections.tomazb.acm_switchover.tests.integration.preflight_fake_api import (
+    take_preflight_inventory,
+)
 from ansible_collections.tomazb.acm_switchover.tests.integration.uid_guarded_delete_fake_api import (
     FakeGuardedDeleteAPI,
     mco_object,
@@ -159,6 +162,8 @@ def run_preflight_fixture(tmp_path):
         *,
         playbook: str = "preflight",
         discover_backups_on: str | None = None,
+        native_check: bool = False,
+        omit_execution_mode: bool = False,
     ) -> tuple[subprocess.CompletedProcess[str], dict]:
         repo_root = _find_repo_root()
         fixture_path = (
@@ -168,6 +173,8 @@ def run_preflight_fixture(tmp_path):
         if overrides:
             _merge_test_vars(vars_payload, overrides)
         _seed_fixture_defaults(vars_payload)
+        if omit_execution_mode:
+            vars_payload["acm_switchover_execution"].pop("mode", None)
         if discover_backups_on:
             # A registered Backup inventory must be writable by Ansible during the test.
             vars_payload.pop(f"acm_{discover_backups_on}_backups_info", None)
@@ -189,6 +196,7 @@ def run_preflight_fixture(tmp_path):
                 "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
                 "-e",
                 f"@{vars_file}",
+                *(["--check"] if native_check else []),
             ],
             cwd=repo_root,
             capture_output=True,
@@ -337,6 +345,10 @@ def run_distinct_hub_playbook(tmp_path):
                     encoding="utf-8",
                 )
             checkpoint_before = checkpoint_path.read_bytes() if checkpoint_path.exists() else None
+            retained = json.loads(checkpoint_before) if checkpoint_before else {}
+            if (omit_execution_mode or mode == "execute") and "preflight" not in retained.get("completed_phases", []):
+                primary.preflight_inventory = take_preflight_inventory(vars_payload, "primary")
+                secondary.preflight_inventory = take_preflight_inventory(vars_payload, "secondary")
 
             vars_file = tmp_path / "identity-barrier-vars.yml"
             vars_file.write_text(

@@ -21,7 +21,7 @@ def test_restore_only_discovers_secondary_backups():
     """Restore-only preflight must gather backup artifacts from the target hub."""
     text = (PREFLIGHT_TASKS / "discover_resources.yml").read_text()
 
-    assert "register: acm_secondary_backups_info" in text, (
+    assert "register: _acm_preflight_read_secondary_backups" in text, (
         "discover_resources.yml must query secondary Backup resources so "
         "restore-only preflight can validate backup presence"
     )
@@ -32,7 +32,7 @@ def test_restore_only_validates_secondary_backup_artifacts():
     text = validate_backups_text()
 
     assert (
-        "acm_secondary_backups_info.resources" in text
+        "_acm_preflight_discovery.secondary_backups.resources" in text
     ), "validate_backups.yml must inspect secondary backup artifacts in restore-only mode"
     assert (
         "restore-only" in text.lower()

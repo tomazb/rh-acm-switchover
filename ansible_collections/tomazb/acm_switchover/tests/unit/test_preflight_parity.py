@@ -376,23 +376,23 @@ def test_preflight_discovers_dpa_velero_and_managed_clusters():
     assert "kind: ManagedCluster" in text, "discover_resources.yml must query ManagedClusters"
 
 
-def test_preflight_mch_discovery_is_live_not_preseeded():
-    """Production preflight must not let stale MCH variables satisfy version validation."""
-    primary_task = next(
-        task for task in _load_yaml("discover_resources.yml") if "primary MultiClusterHub" in task["name"]
-    )
-    secondary_task = next(
-        task for task in _load_yaml("discover_resources.yml") if "secondary MultiClusterHub" in task["name"]
-    )
-    primary_when = " ".join(primary_task.get("when", []))
-    secondary_when = str(secondary_task.get("when", ""))
+def test_preflight_discovery_uses_private_registers_and_one_preview_guard():
+    tasks = _load_yaml("discover_resources.yml")
+    ordinary_reads = [task for task in tasks if "kubernetes.core.k8s_info" in task]
+    assert len(ordinary_reads) == 16
+    for task in ordinary_reads:
+        assert task["register"].startswith("_acm_preflight_read_"), task["name"]
+        assert "_acm_preflight_preview" in str(task["when"]), task["name"]
 
-    assert primary_task["register"] == "acm_primary_mch_info"
-    assert secondary_task["register"] == "acm_secondary_mch_info"
-    assert "mode | default('dry_run') == 'execute'" in primary_when
-    assert "mode | default('dry_run') == 'execute'" in secondary_when
-    assert "or (acm_primary_mch_info is not defined)" in primary_when
-    assert "or (acm_secondary_mch_info is not defined)" in secondary_when
+    strict_read = next(task for task in tasks if "Read primary ManagedClusters strictly" == task["name"])
+    assert "_acm_preflight_preview" in str(strict_read["vars"])
+    assert tasks.index(strict_read) < tasks.index(ordinary_reads[-1])
+
+    for filename in ("validate_versions.yml", "validate_namespaces.yml", "validate_rbac.yml"):
+        assert "_acm_preflight_discovery" in (PREFLIGHT_TASKS / filename).read_text()
+    backup_checks = (PREFLIGHT_TASKS / "validate_backups" / "managed_cluster_backups.yml").read_text()
+    assert "acm_primary_managed_clusters_info" not in backup_checks
+    assert backup_checks.count("_acm_preflight_discovery.primary_managed_clusters.resources") == 2
 
 
 def test_preflight_persists_observability_detection_for_later_phases():

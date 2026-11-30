@@ -8,15 +8,15 @@
           {
             "id": "preflight-oadp-primary",
             "severity": "critical",
-            "status": "pass" if (acm_primary_velero_pods_info.resources | default([]) | length) > 0 else "fail",
+            "status": "pass" if (_acm_preflight_discovery.primary_velero_pods.resources | default([]) | length) > 0 else "fail",
             "message": "primary hub OADP/Velero pods are present"
-              if (acm_primary_velero_pods_info.resources | default([]) | length) > 0
+              if (_acm_preflight_discovery.primary_velero_pods.resources | default([]) | length) > 0
               else "primary hub backup namespace exists but no Velero pods were found",
             "details": {
-              "velero_pod_count": acm_primary_velero_pods_info.resources | default([]) | length
+              "velero_pod_count": _acm_preflight_discovery.primary_velero_pods.resources | default([]) | length
             },
             "recommended_action": "Ensure OADP/Velero is installed and healthy on the primary hub"
-              if (acm_primary_velero_pods_info.resources | default([]) | length) == 0
+              if (_acm_preflight_discovery.primary_velero_pods.resources | default([]) | length) == 0
               else None
           }
         ]
@@ -32,15 +32,15 @@
           {
             "id": "preflight-oadp-secondary",
             "severity": "critical",
-            "status": "pass" if (acm_secondary_velero_pods_info.resources | default([]) | length) > 0 else "fail",
+            "status": "pass" if (_acm_preflight_discovery.secondary_velero_pods.resources | default([]) | length) > 0 else "fail",
             "message": "secondary hub OADP/Velero pods are present"
-              if (acm_secondary_velero_pods_info.resources | default([]) | length) > 0
+              if (_acm_preflight_discovery.secondary_velero_pods.resources | default([]) | length) > 0
               else "secondary hub backup namespace exists but no Velero pods were found",
             "details": {
-              "velero_pod_count": acm_secondary_velero_pods_info.resources | default([]) | length
+              "velero_pod_count": _acm_preflight_discovery.secondary_velero_pods.resources | default([]) | length
             },
             "recommended_action": "Ensure OADP/Velero is installed and healthy on the secondary hub"
-              if (acm_secondary_velero_pods_info.resources | default([]) | length) == 0
+              if (_acm_preflight_discovery.secondary_velero_pods.resources | default([]) | length) == 0
               else None
           }
         ]
@@ -57,10 +57,10 @@
             "severity": "critical",
             "status": "pass"
               if (
-                (acm_primary_dpa_info.resources | default([]) | length) > 0
+                (_acm_preflight_discovery.primary_dpa.resources | default([]) | length) > 0
                 and (
                   (
-                    ((acm_primary_dpa_info.resources | first | default({}))
+                    ((_acm_preflight_discovery.primary_dpa.resources | first | default({}))
                     .get('status', {})
                     .get('conditions', []))
                     | selectattr('type', 'equalto', 'Reconciled')
@@ -73,10 +73,10 @@
               else "fail",
             "message": "primary hub DataProtectionApplication is reconciled"
               if (
-                (acm_primary_dpa_info.resources | default([]) | length) > 0
+                (_acm_preflight_discovery.primary_dpa.resources | default([]) | length) > 0
                 and (
                   (
-                    ((acm_primary_dpa_info.resources | first | default({}))
+                    ((_acm_preflight_discovery.primary_dpa.resources | first | default({}))
                     .get('status', {})
                     .get('conditions', []))
                     | selectattr('type', 'equalto', 'Reconciled')
@@ -88,14 +88,14 @@
               )
               else "primary hub DataProtectionApplication is missing or not reconciled",
             "details": {
-              "dpa_count": acm_primary_dpa_info.resources | default([]) | length
+              "dpa_count": _acm_preflight_discovery.primary_dpa.resources | default([]) | length
             },
             "recommended_action": "Install OADP and ensure the primary DataProtectionApplication reports Reconciled=True"
               if (
-                (acm_primary_dpa_info.resources | default([]) | length) == 0
+                (_acm_preflight_discovery.primary_dpa.resources | default([]) | length) == 0
                 or (
                   (
-                    ((acm_primary_dpa_info.resources | first | default({}))
+                    ((_acm_preflight_discovery.primary_dpa.resources | first | default({}))
                     .get('status', {})
                     .get('conditions', []))
                     | selectattr('type', 'equalto', 'Reconciled')
@@ -122,10 +122,10 @@
             "severity": "critical",
             "status": "pass"
               if (
-                (acm_secondary_dpa_info.resources | default([]) | length) > 0
+                (_acm_preflight_discovery.secondary_dpa.resources | default([]) | length) > 0
                 and (
                   (
-                    ((acm_secondary_dpa_info.resources | first | default({}))
+                    ((_acm_preflight_discovery.secondary_dpa.resources | first | default({}))
                     .get('status', {})
                     .get('conditions', []))
                     | selectattr('type', 'equalto', 'Reconciled')
@@ -138,10 +138,10 @@
               else "fail",
             "message": "secondary hub DataProtectionApplication is reconciled"
               if (
-                (acm_secondary_dpa_info.resources | default([]) | length) > 0
+                (_acm_preflight_discovery.secondary_dpa.resources | default([]) | length) > 0
                 and (
                   (
-                    ((acm_secondary_dpa_info.resources | first | default({}))
+                    ((_acm_preflight_discovery.secondary_dpa.resources | first | default({}))
                     .get('status', {})
                     .get('conditions', []))
                     | selectattr('type', 'equalto', 'Reconciled')
@@ -153,14 +153,14 @@
               )
               else "secondary hub DataProtectionApplication is missing or not reconciled",
             "details": {
-              "dpa_count": acm_secondary_dpa_info.resources | default([]) | length
+              "dpa_count": _acm_preflight_discovery.secondary_dpa.resources | default([]) | length
             },
             "recommended_action": "Install OADP and ensure the secondary DataProtectionApplication reports Reconciled=True"
               if (
-                (acm_secondary_dpa_info.resources | default([]) | length) == 0
+                (_acm_preflight_discovery.secondary_dpa.resources | default([]) | length) == 0
                 or (
                   (
-                    ((acm_secondary_dpa_info.resources | first | default({}))
+                    ((_acm_preflight_discovery.secondary_dpa.resources | first | default({}))
                     .get('status', {})
                     .get('conditions', []))
                     | selectattr('type', 'equalto', 'Reconciled')

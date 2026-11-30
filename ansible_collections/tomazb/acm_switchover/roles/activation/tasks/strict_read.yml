@@ -7,12 +7,15 @@
 # primary) and _acm_read_fact. A non-live test may pre-seed the result in
 # acm_switchover_test_overrides.migration_reads[key]; that seam is honoured only in the
 # dry_run and validate modes, so an executing run always reads the live hub.
+# Preflight supplies _acm_read_allow_fixtures from its own effective execution mode.
 
 - name: Resolve whether {{ _acm_read.key }} is pre-seeded for a non-live run
   ansible.builtin.set_fact:
     _acm_read_overridden: >-
       {{
-        (acm_switchover_execution.mode | default('dry_run')) in ['dry_run', 'validate']
+        (_acm_read_allow_fixtures | default(
+          (acm_switchover_execution.mode | default('dry_run')) in ['dry_run', 'validate']
+        ) | bool)
         and _acm_read.key in ((acm_switchover_test_overrides | default({})).get('migration_reads') or {})
       }}
 

@@ -324,6 +324,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Collection preflight now uses fresh resource discovery in execute mode, including
+  native check mode. Seeded discovery fixtures apply only in explicit preview modes (#346).
+
 - A direct Collection `argocd_manage` resume now requires an explicit primary or secondary
   hub. Argo CD cluster requests require the selected hub's kubeconfig and context (#397).
 

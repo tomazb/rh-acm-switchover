@@ -3,7 +3,7 @@
   ansible.builtin.set_fact:
     _acm_primary_missing_preserve_on_delete: >-
       {%- set missing = [] -%}
-      {%- for cd in (acm_primary_cluster_deployments_info.resources | default([])) -%}
+      {%- for cd in (_acm_preflight_discovery.primary_cluster_deployments.resources | default([])) -%}
       {%- set metadata = cd.get('metadata', {}) -%}
       {%- if not (cd.get('spec', {}).get('preserveOnDelete', false) | bool) -%}
       {%- set _ = missing.append(metadata.get('namespace', 'unknown') ~ '/' ~ metadata.get('name', 'unknown')) -%}
@@ -26,7 +26,7 @@
               if (_acm_primary_missing_preserve_on_delete | default([]) | length) == 0
               else "ClusterDeployments missing preserveOnDelete=true: " + (_acm_primary_missing_preserve_on_delete | default([]) | join(', ')),
             "details": {
-              "clusterdeployment_count": acm_primary_cluster_deployments_info.resources | default([]) | length,
+              "clusterdeployment_count": _acm_preflight_discovery.primary_cluster_deployments.resources | default([]) | length,
               "missing": _acm_primary_missing_preserve_on_delete | default([])
             },
             "recommended_action": "Set spec.preserveOnDelete=true before switchover to avoid infrastructure deletion"
@@ -41,7 +41,7 @@
   ansible.builtin.set_fact:
     _acm_primary_joined_managed_clusters: >-
       {%- set joined_clusters = [] -%}
-      {%- for cluster in (acm_primary_managed_clusters_info.resources | default([])) -%}
+      {%- for cluster in (_acm_preflight_discovery.primary_managed_clusters.resources | default([])) -%}
       {%- set metadata = cluster.get('metadata', {}) -%}
       {%- set name = metadata.get('name', '') -%}
       {%- set conditions = cluster.get('status', {}).get('conditions', []) or [] -%}
@@ -62,7 +62,7 @@
   ansible.builtin.set_fact:
     _acm_primary_latest_managed_clusters_backup: >-
       {%- set backups = [] -%}
-      {%- for backup in (acm_primary_backups_info.resources | default([])) -%}
+      {%- for backup in (_acm_preflight_discovery.primary_backups.resources | default([])) -%}
       {%- set labels = backup.get('metadata', {}).get('labels', {}) or {} -%}
       {%- if labels.get('cluster.open-cluster-management.io/backup-schedule-type') == 'managedClusters' -%}
       {%- set _ = backups.append(backup) -%}
@@ -134,7 +134,7 @@
   ansible.builtin.set_fact:
     _acm_primary_latest_managed_clusters_backup_ts: >-
       {%- set ns = namespace(candidates=[]) -%}
-      {%- for backup in (acm_primary_backups_info.resources | default([])) -%}
+      {%- for backup in (_acm_preflight_discovery.primary_backups.resources | default([])) -%}
       {%- set labels = backup.get('metadata', {}).get('labels', {}) or {} -%}
       {%- if
         labels.get('cluster.open-cluster-management.io/backup-schedule-type') == 'managedClusters'
@@ -154,7 +154,7 @@
     _acm_primary_clusters_after_latest_backup: >-
       {%- set after = [] -%}
       {%- set latest = _acm_primary_latest_managed_clusters_backup_ts | default('') -%}
-      {%- for cluster in (acm_primary_managed_clusters_info.resources | default([])) -%}
+      {%- for cluster in (_acm_preflight_discovery.primary_managed_clusters.resources | default([])) -%}
       {%- set metadata = cluster.get('metadata', {}) -%}
       {%- set name = metadata.get('name', '') -%}
       {%- set conditions = cluster.get('status', {}).get('conditions', []) or [] -%}
@@ -209,26 +209,26 @@
             "id": "preflight-clusterdeployments",
             "severity": "warning",
             "status": "pass",
-            "message": (acm_primary_cluster_deployments_info.resources | default([]) | length | string)
+            "message": (_acm_preflight_discovery.primary_cluster_deployments.resources | default([]) | length | string)
               + " Hive ClusterDeployment(s) found on primary hub",
             "details": {
-              "clusterdeployment_count": acm_primary_cluster_deployments_info.resources | default([]) | length
+              "clusterdeployment_count": _acm_preflight_discovery.primary_cluster_deployments.resources | default([]) | length
             },
             "recommended_action": "Verify preserveOnDelete=true on each ClusterDeployment before switchover"
-              if (acm_primary_cluster_deployments_info.resources | default([]) | length) > 0
+              if (_acm_preflight_discovery.primary_cluster_deployments.resources | default([]) | length) > 0
               else None
           },
           {
             "id": "preflight-managed-cluster-backups",
             "severity": "warning",
             "status": "pass",
-            "message": (acm_primary_managed_cluster_backups_info.resources | default([]) | length | string)
+            "message": (_acm_preflight_discovery.primary_managed_cluster_backups.resources | default([]) | length | string)
               + " ManagedClusterBackup resource(s) found on primary hub",
             "details": {
-              "managed_cluster_backup_count": acm_primary_managed_cluster_backups_info.resources | default([]) | length
+              "managed_cluster_backup_count": _acm_preflight_discovery.primary_managed_cluster_backups.resources | default([]) | length
             },
             "recommended_action": "ManagedClusterBackup CRD may not be installed; verify cluster backup coverage manually"
-              if (acm_primary_managed_cluster_backups_info.resources | default([]) | length) == 0
+              if (_acm_preflight_discovery.primary_managed_cluster_backups.resources | default([]) | length) == 0
               else None
           }
         ]

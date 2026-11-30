@@ -780,6 +780,10 @@ do not set them in an operator run.
 | `_acm_cleanup_poll_delays` | `roles/finalization/tasks/cleanup_journaled_restore.yml` (absence poll waits) | the shared `cleanup_schedule` poll delays |
 | `_acm_cleanup_poll_timeout` | `roles/finalization/tasks/cleanup_journaled_restore.yml` (elapsed absence-poll deadline) | the shared `cleanup_schedule` poll timeout (300 seconds) |
 | `acm_switchover_test_overrides.migration_reads` | `roles/activation/tasks/strict_read.yml` and `read_frozen_backups.yml` (pre-seeded strict-read results keyed by read; preflight's primary ManagedCluster read uses key `primary_managedclusters`) | none; honoured only in `dry_run` and `validate`, so an executing run always reads the live hub |
+| Legacy `acm_primary_*_info` and `acm_secondary_*_info` preflight inventories | `roles/preflight/tasks/discover_resources.yml` | API read. Fixtures apply only to explicit `dry_run` or `validate`. |
+
+Preflight execution fixtures serve the required Kubernetes API discovery and resource
+LISTs on loopback. Native check mode with execution mode `execute` uses the same reads.
 
 ## Manual Integration Testing
 

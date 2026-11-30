@@ -8,15 +8,15 @@
           {
             "id": "preflight-backup-schedule",
             "severity": "critical",
-            "status": "pass" if (acm_primary_backup_schedules_info.resources | default([]) | length) > 0 else "fail",
+            "status": "pass" if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 0 else "fail",
             "message": "primary hub BackupSchedule exists"
-              if (acm_primary_backup_schedules_info.resources | default([]) | length) > 0
+              if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 0
               else "primary hub BackupSchedule is missing",
             "details": {
-              "schedule_count": acm_primary_backup_schedules_info.resources | default([]) | length
+              "schedule_count": _acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length
             },
             "recommended_action": "Recreate the ACM BackupSchedule before switchover"
-              if (acm_primary_backup_schedules_info.resources | default([]) | length) == 0
+              if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) == 0
               else None
           }
         ]
@@ -34,24 +34,24 @@
             "severity": "critical",
             "status": "pass"
               if (
-                (acm_primary_backup_schedules_info.resources | default([]) | length) > 0
-                and ((acm_primary_backup_schedules_info.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
+                (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 0
+                and ((_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
               )
               else "fail",
             "message": "BackupSchedule useManagedServiceAccount=true"
               if (
-                (acm_primary_backup_schedules_info.resources | default([]) | length) > 0
-                and ((acm_primary_backup_schedules_info.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
+                (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 0
+                and ((_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
               )
               else "BackupSchedule useManagedServiceAccount is not enabled",
             "details": {
               "method": acm_switchover_operation.method,
-              "useManagedServiceAccount": ((acm_primary_backup_schedules_info.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
+              "useManagedServiceAccount": ((_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
             },
             "recommended_action": "Set spec.useManagedServiceAccount=true in the primary BackupSchedule before switchover"
               if (
-                (acm_primary_backup_schedules_info.resources | default([]) | length) == 0
-                or not ((acm_primary_backup_schedules_info.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
+                (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) == 0
+                or not ((_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
               )
               else None
           }
@@ -70,23 +70,23 @@
             "severity": "critical",
             "status": "pass"
               if (
-                (acm_primary_bsl_info.resources | default([]) | length) > 0
-                and ((acm_primary_bsl_info.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) == 0
+                (_acm_preflight_discovery.primary_bsl.resources | default([]) | length) > 0
+                and ((_acm_preflight_discovery.primary_bsl.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) == 0
               )
               else "fail",
             "message": "primary hub BackupStorageLocations are available"
               if (
-                (acm_primary_bsl_info.resources | default([]) | length) > 0
-                and ((acm_primary_bsl_info.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) == 0
+                (_acm_preflight_discovery.primary_bsl.resources | default([]) | length) > 0
+                and ((_acm_preflight_discovery.primary_bsl.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) == 0
               )
               else "primary hub BackupStorageLocation is missing or unavailable",
             "details": {
-              "phases": acm_primary_bsl_info.resources | default([]) | map(attribute='status.phase', default='Unknown') | list
+              "phases": _acm_preflight_discovery.primary_bsl.resources | default([]) | map(attribute='status.phase', default='Unknown') | list
             },
             "recommended_action": "Repair object storage access before switchover"
               if (
-                (acm_primary_bsl_info.resources | default([]) | length) == 0
-                or ((acm_primary_bsl_info.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) > 0
+                (_acm_preflight_discovery.primary_bsl.resources | default([]) | length) == 0
+                or ((_acm_preflight_discovery.primary_bsl.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) > 0
               )
               else None
           }
@@ -105,23 +105,23 @@
             "severity": "critical",
             "status": "pass"
               if (
-                (acm_secondary_bsl_info.resources | default([]) | length) > 0
-                and ((acm_secondary_bsl_info.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) == 0
+                (_acm_preflight_discovery.secondary_bsl.resources | default([]) | length) > 0
+                and ((_acm_preflight_discovery.secondary_bsl.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) == 0
               )
               else "fail",
             "message": "secondary hub BackupStorageLocations are available"
               if (
-                (acm_secondary_bsl_info.resources | default([]) | length) > 0
-                and ((acm_secondary_bsl_info.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) == 0
+                (_acm_preflight_discovery.secondary_bsl.resources | default([]) | length) > 0
+                and ((_acm_preflight_discovery.secondary_bsl.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) == 0
               )
               else "secondary hub BackupStorageLocation is missing or unavailable",
             "details": {
-              "phases": acm_secondary_bsl_info.resources | default([]) | map(attribute='status.phase', default='Unknown') | list
+              "phases": _acm_preflight_discovery.secondary_bsl.resources | default([]) | map(attribute='status.phase', default='Unknown') | list
             },
             "recommended_action": "Repair object storage access on the secondary hub before switchover"
               if (
-                (acm_secondary_bsl_info.resources | default([]) | length) == 0
-                or ((acm_secondary_bsl_info.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) > 0
+                (_acm_preflight_discovery.secondary_bsl.resources | default([]) | length) == 0
+                or ((_acm_preflight_discovery.secondary_bsl.resources | map(attribute='status.phase', default='Unknown') | list) | difference(['Available']) | length) > 0
               )
               else None
           }
@@ -132,7 +132,7 @@
 # preflight requires, so the conventional-name fallback is not offered here either.
 - name: Analyze passive sync restores on secondary hub
   tomazb.acm_switchover.acm_restore_info:
-    restores: "{{ acm_secondary_restore_info.resources | default([]) }}"
+    restores: "{{ _acm_preflight_discovery.secondary_restore.resources | default([]) }}"
   register: acm_preflight_passive_restore_analysis
   when: acm_switchover_operation.method != 'full'
 
@@ -169,7 +169,7 @@
               ),
             "details": {
               "method": acm_switchover_operation.method,
-              "restore_count": acm_secondary_restore_info.resources | default([]) | length,
+              "restore_count": _acm_preflight_discovery.secondary_restore.resources | default([]) | length,
               "sync_enabled_count": acm_preflight_passive_restore_analysis.sync_enabled_count | default(0),
               "selected_restore": ((acm_preflight_passive_restore_analysis | default({})).get('restore', {}) or {}).get('metadata', {}).get('name'),
               "restore_phase": acm_preflight_passive_restore_analysis.restore_phase | default(none),
