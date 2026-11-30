@@ -324,6 +324,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Collection's `decommission` and `argocd_manage` roles reject unknown execution modes before
+  any API request. Decommission resource deletes require `execute`, and the validate-mode guardrail
+  checks that each teardown refuses validation before any write (#398).
+
 - Historical Python and Ansible restore-only finalization retries now refuse to complete if no
   BackupSchedule exists after enablement. The fresh restore-only exception remains
   available. Refs [#374 item 1](https://github.com/tomazb/rh-acm-switchover/issues/374).

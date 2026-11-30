@@ -527,6 +527,25 @@ def test_rbac_bootstrap_execute_applies_manifests_and_keeps_its_result_keys(tmp_
 # --- decision 5: native --check on the execute branch ------------------------------------------
 
 
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_direct_argocd_refuses_unknown_execution_mode_before_any_request(tmp_path, check_mode):
+    primary = FakeArgoCDHub(
+        cluster_uid="primary-uid",
+        applications=[application("argocd", "acm-one", automated=True)],
+    )
+    try:
+        result_path = tmp_path / "result.json"
+        variables = _argocd_variables({"primary": _hub(tmp_path, "primary", primary)}, "Execute", result_path)
+        variables["harness_argocd_steps"] = [{"mode": "pause", "hub": "primary"}]
+        completed = _run(tmp_path, f"{HARNESS}/run_argocd_manage_modes.yml", variables, check=check_mode)
+        assert completed.returncode != 0, _output(completed)
+        assert "argocd_manage refuses execution mode 'Execute'" in _output(completed)
+        assert primary.requests == []
+        assert not result_path.exists()
+    finally:
+        primary.close()
+
+
 def test_argocd_pause_under_native_check_mode_sends_a_server_dry_run_and_does_not_fail(tmp_path):
     primary = FakeArgoCDHub(
         cluster_uid="primary-uid",

@@ -244,6 +244,9 @@ def test_every_mutating_task_declares_check_mode_handling():
         if actions & set(CHECK_MODE_NATIVE_MODULES):
             assert "check_mode" in task, task.get("name")
             if _GUARDED_DELETE in actions:
+                assert " ".join(task["check_mode"].split()) == (
+                    "{{ ansible_check_mode or (acm_switchover_execution.mode | default('dry_run')) != 'execute' }}"
+                ), task.get("name")
                 native_deletes.append(task)
         else:
             assert "not ansible_check_mode" in _when_text(task), task.get("name")

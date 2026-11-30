@@ -1193,6 +1193,11 @@ In the Ansible collection, decommission additionally requires an **explicit**
 primary hub input (`acm_switchover_hubs.primary`) — it will not infer the
 old-hub target from defaults or secondary-only configuration.
 
+The Collection's `decommission` and `argocd_manage` roles reject unknown
+`acm_switchover_execution.mode` values at direct entry, before any API request,
+including under native Ansible check mode. Decommission deletes require
+`execute`. Use `dry_run` to preview the teardown.
+
 ### Standalone collection decommission: durable state and physical identity
 
 Running `playbooks/decommission.yml` on its own — outside a full switchover — is a

@@ -141,7 +141,7 @@
         wait_sleep: 10
       register: acm_switchover_mc_delete
       check_mode: >-
-        {{ ansible_check_mode or (acm_switchover_execution.mode | default('dry_run')) == 'dry_run' }}
+        {{ ansible_check_mode or (acm_switchover_execution.mode | default('dry_run')) != 'execute' }}
       no_log: true
       when:
         - not (_acm_mc_target_clean_skip | bool)

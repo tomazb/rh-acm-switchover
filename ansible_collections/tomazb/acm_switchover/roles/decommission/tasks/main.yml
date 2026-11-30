@@ -1,4 +1,13 @@
 ---
+- name: Refuse an unknown execution mode before any API request
+  ansible.builtin.assert:
+    that:
+      - (acm_switchover_execution.mode | default('dry_run')) in ['execute', 'dry_run', 'validate']
+    fail_msg: >-
+      decommission refuses execution mode '{{ acm_switchover_execution.mode | default('dry_run') }}':
+      acm_switchover_execution.mode must be execute, dry_run or validate.
+    quiet: true
+
 - name: Require confirmation gate unless dry_run
   ansible.builtin.fail:
     msg: >-
@@ -19,6 +28,46 @@
       Decommission requires non-empty acm_switchover_hubs.primary.kubeconfig and
       acm_switchover_hubs.primary.context. Refusing to use an implicit/default kube context.
 
+# Fail closed: an execute-mode run that cannot persist its identity map issues no
+# DELETE at all, and a validate-mode run never reaches the teardown here. A dry run
+# and a native check-mode run require no durable state and write none, so neither is
+# gated.
+- name: Require durable checkpoint state before the first decommission delete
+  ansible.builtin.assert:
+    that:
+      # This gate is CONFIG-ONLY, and deliberately so. The standalone phase lifecycle
+      # belongs to playbooks/decommission.yml, not to this role: finalization's
+      # handle_old_hub.yml includes this same role from inside an established two-hub
+      # `finalization` checkpoint, so a role-owned standalone lifecycle would either
+      # apply one-hub semantics to an integrated switchover or force this role to
+      # infer its caller. The role MUST NOT infer standalone mode -- not from a
+      # missing secondary, not from the caller, and not by reading checkpoint shape.
+      # That the standalone `enter` actually ran before the first delete is guaranteed
+      # by the playbook's task order and pinned by
+      # test_playbook_enters_the_decommission_phase_before_including_the_role.
+      - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
+      - acm_switchover_execution.checkpoint.enabled | default(false) | bool
+    fail_msg: >-
+      {{
+        _acm_decommission_validate_refusal
+        if (acm_switchover_execution.mode | default('dry_run')) == 'validate'
+        else _acm_decommission_checkpoint_refusal
+      }}
+  vars:
+    _acm_decommission_validate_refusal: >-
+      Refusing decommission in validate mode. Preview with
+      acm_switchover_execution.mode set to dry_run, or decommission for real with
+      acm_switchover_execution.mode set to execute and
+      acm_switchover_execution.checkpoint.enabled set to true.
+    _acm_decommission_checkpoint_refusal: >-
+      Refusing decommission in execute mode without durable checkpoint state: the
+      identity map must be persisted BEFORE the first delete. Set
+      acm_switchover_execution.checkpoint.enabled to true (with backend file and a
+      writable path), or preview with acm_switchover_execution.mode set to dry_run.
+  when:
+    - not ansible_check_mode
+    - (acm_switchover_execution.mode | default('dry_run')) != 'dry_run'
+
 # A dry run and an Ansible check-mode run record NO substep outcome at all, so a
 # later live run trusts nothing a preview observed (amendment sections 7 and 14).
 - name: Initialize decommission substep outcome recording
@@ -31,7 +80,7 @@
     _acm_decommission_records_outcomes: >-
       {{
         (not ansible_check_mode)
-        and (acm_switchover_execution.mode | default('dry_run') != 'dry_run')
+        and (acm_switchover_execution.mode | default('dry_run') == 'execute')
       }}
 
 - name: Detect observability namespace when configured for auto
@@ -56,59 +105,6 @@
 - name: Validate RBAC before decommission
   ansible.builtin.include_tasks: validate_rbac.yml
   when: not (acm_switchover_features.skip_rbac_validation | default(false))
-
-# Fail closed: an execute-mode run that cannot persist its identity map issues no
-# DELETE at all, and a validate-mode run never reaches the teardown here. A dry run
-# and a native check-mode run require no durable state and write none, so neither is
-# gated.
-- name: Require durable checkpoint state before the first decommission delete
-  ansible.builtin.assert:
-    that:
-      # Validate is REFUSED, not merely required to checkpoint. Every delete guard in
-      # this role fires on `mode != dry_run` (delete_observability.yml,
-      # delete_managed_clusters.yml, delete_multiclusterhub.yml), while
-      # checkpoint_phase treats validate as non-mutating and records no phase. So a
-      # validate run would delete MultiClusterObservability, every non-local
-      # ManagedCluster and MultiClusterHub while leaving no durable identity map, and
-      # publish that as a passed validation. Requiring checkpointing here instead of
-      # refusing would be worse: the phase would still never be recorded.
-      #
-      # This gate is CONFIG-ONLY, and deliberately so. The standalone phase lifecycle
-      # belongs to playbooks/decommission.yml, not to this role: finalization's
-      # handle_old_hub.yml includes this same role from inside an established two-hub
-      # `finalization` checkpoint, so a role-owned standalone lifecycle would either
-      # apply one-hub semantics to an integrated switchover or force this role to
-      # infer its caller. The role MUST NOT infer standalone mode -- not from a
-      # missing secondary, not from the caller, and not by reading checkpoint shape.
-      # That the standalone `enter` actually ran before the first delete is guaranteed
-      # by the playbook's task order and pinned by
-      # test_playbook_enters_the_decommission_phase_before_including_the_role.
-      - (acm_switchover_execution.mode | default('dry_run')) != 'validate'
-      - acm_switchover_execution.checkpoint.enabled | default(false) | bool
-    fail_msg: >-
-      {{
-        _acm_decommission_validate_refusal
-        if (acm_switchover_execution.mode | default('dry_run')) == 'validate'
-        else _acm_decommission_checkpoint_refusal
-      }}
-  vars:
-    _acm_decommission_validate_refusal: >-
-      Refusing decommission in validate mode: this role has no non-mutating validate
-      path. Its delete guards fire in any mode other than dry_run, so a validate run
-      would really delete MultiClusterObservability, every non-local ManagedCluster
-      and MultiClusterHub, while the checkpoint action treats validate as
-      non-mutating and records no phase at all. Preview with
-      acm_switchover_execution.mode set to dry_run, or decommission for real with
-      acm_switchover_execution.mode set to execute and
-      acm_switchover_execution.checkpoint.enabled set to true.
-    _acm_decommission_checkpoint_refusal: >-
-      Refusing decommission in execute mode without durable checkpoint state: the
-      identity map must be persisted BEFORE the first delete. Set
-      acm_switchover_execution.checkpoint.enabled to true (with backend file and a
-      writable path), or preview with acm_switchover_execution.mode set to dry_run.
-  when:
-    - not ansible_check_mode
-    - (acm_switchover_execution.mode | default('dry_run')) in ['execute', 'validate']
 
 - name: Execute decommission substeps
   block:

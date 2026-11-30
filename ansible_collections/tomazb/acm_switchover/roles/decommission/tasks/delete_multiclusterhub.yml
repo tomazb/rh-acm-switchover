@@ -774,9 +774,7 @@
       }}
   # `completed` is claimed only by a run that actually proved the teardown, and
   # `precondition_noop` only by the clean-skip classification. main.yml records outcomes
-  # for every mode that is not `dry_run`, while every writer and the delete here are
-  # gated on `execute`, so an out-of-contract mode string is a preview that would
-  # otherwise report a completion it never performed.
+  # only in execute outside native check mode, as do the writers in this file.
   when:
     - _acm_decommission_records_outcomes | bool
     - (_acm_mch_clean_skip | bool) or (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)

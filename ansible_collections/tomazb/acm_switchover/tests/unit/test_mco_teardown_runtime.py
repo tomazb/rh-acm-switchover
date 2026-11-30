@@ -797,13 +797,7 @@ def test_the_adapter_runs_the_destination_gate_and_refuses_a_blocked_teardown():
 
 
 def test_the_adapter_refuses_validate_mode_before_any_read_or_delete():
-    """R2: the adapter mirrors decommission/tasks/main.yml's validate refusal.
-
-    Every delete guard in the shared teardown fires on any mode other than dry_run,
-    while the checkpoint action treats validate as non-mutating and records no phase.
-    Both shipped playbooks stop after preflight in validate mode, so this is defence
-    in depth on a path that must never delete without a durable identity map.
-    """
+    """The adapter refuses validate even though shared deletes require execute mode."""
     result = _adapter(execution_mode="validate")
     failed = {task["name"] for task in result["tasks"] if task["failed"]}
 
