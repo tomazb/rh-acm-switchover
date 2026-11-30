@@ -138,6 +138,11 @@ decommission, RBAC/bootstrap, checkpoint, and report artifacts.
 
 Resume treats already-resumed apps (pause marker missing) as idempotent no-op, and fails if an app is still paused by a different run or cannot be restored for other actionable reasons.
 
+In a direct Collection `argocd_manage` resume, set `_argocd_discover_hub` to
+`primary` or `secondary`. Direct pause and discovery default to `primary`.
+For every cluster request, supply both `kubeconfig` and `context` under the
+selected entry in `acm_switchover_hubs`.
+
 For the Ansible collection, `playbooks/argocd_resume.yml` can reload the pause
 `run_id` from the configured checkpoint. When it does, the playbook validates
 the checkpoint's stored hub contexts and live cluster UIDs against freshly read

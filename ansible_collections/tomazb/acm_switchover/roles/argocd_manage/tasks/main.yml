@@ -8,6 +8,13 @@
       acm_switchover_execution.mode must be execute, dry_run or validate.
     quiet: true
 
+- name: Require an explicit hub for Argo CD resume
+  ansible.builtin.assert:
+    that: (_argocd_discover_hub | default('')) in ['primary', 'secondary']
+    fail_msg: "Set _argocd_discover_hub to primary or secondary before resuming Argo CD."
+    quiet: true
+  when: (acm_switchover_argocd_mode_override | default(acm_switchover_argocd.mode | default('pause'))) == 'resume'
+
 - name: Discover Argo CD Applications
   ansible.builtin.import_tasks: discover.yml
 

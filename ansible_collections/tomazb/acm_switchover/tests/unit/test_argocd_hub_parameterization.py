@@ -338,17 +338,13 @@ def test_standalone_argocd_resume_covers_both_hubs():
     """argocd_resume.yml must resume on both secondary and primary hubs.
 
     primary_prep pauses both hubs, so the standalone resume recovery playbook
-    must mirror that by resuming both. Primary resume should be guarded by
-    acm_switchover_hubs.primary is defined.
+    must mirror that by resuming both.
     """
     text = (PLAYBOOKS_DIR / "argocd_resume.yml").read_text()
     resume_count = text.count("acm_switchover_argocd_mode_override: resume")
     assert resume_count >= 2, f"argocd_resume.yml should resume on both hubs, found {resume_count} resume block(s)"
     assert "_argocd_discover_hub: secondary" in text, "Should resume secondary hub"
     assert "_argocd_discover_hub: primary" in text, "Should resume primary hub"
-    assert (
-        "acm_switchover_hubs.primary is defined" in text
-    ), "Primary hub resume should be guarded by acm_switchover_hubs.primary is defined"
 
 
 def test_standalone_argocd_resume_publishes_exact_two_hub_summary_contract():
@@ -586,12 +582,10 @@ def test_standalone_argocd_resume_validates_live_identity_before_resume():
     secondary_read = pre_tasks[secondary_identity_indices[0]]
     secondary_args = secondary_read["kubernetes.core.k8s_info"]
     secondary_when = " ".join(str(item) for item in secondary_read.get("when", []))
-    assert "(acm_switchover_hubs.secondary | default({})).kubeconfig | default(omit)" in secondary_args.get(
-        "kubeconfig", ""
-    )
-    assert "(acm_switchover_hubs.secondary | default({})).context | default(omit)" in secondary_args.get("context", "")
-    assert "acm_switchover_hubs.secondary is defined" in secondary_when
-    assert "acm_switchover_hubs.secondary.context | default('')" in secondary_when
+    assert secondary_args["kubeconfig"] == "{{ acm_switchover_hubs.secondary.kubeconfig }}"
+    assert secondary_args["context"] == "{{ acm_switchover_hubs.secondary.context }}"
+    assert "(acm_switchover_hubs.secondary.kubeconfig | default(none)) is string" in secondary_when
+    assert "(acm_switchover_hubs.secondary.context | default(none)) is string" in secondary_when
 
     publish_task = next(task for task in pre_tasks if task.get("name") == "Publish Argo CD resume live hub identities")
     secondary_context = publish_task["ansible.builtin.set_fact"]["_argocd_resume_hub_identities"]["secondary"][

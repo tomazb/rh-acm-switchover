@@ -166,22 +166,35 @@
       register: _argocd_resume_primary_identity_namespace
       when:
         - _argocd_resume_checkpoint is defined
-        - acm_switchover_hubs.primary is defined
-        - (acm_switchover_hubs.primary.kubeconfig | default('')) | length > 0
-        - (acm_switchover_hubs.primary.context | default('')) | length > 0
+        - (acm_switchover_hubs.primary | default(none)) is mapping
+        - >-
+          (acm_switchover_hubs.primary.kubeconfig | default(none)) is string
+          or (acm_switchover_hubs.primary.kubeconfig | default(none)) is ansible.builtin.vault_encrypted
+        - acm_switchover_hubs.primary.kubeconfig | trim | length > 0
+        - >-
+          (acm_switchover_hubs.primary.context | default(none)) is string
+          or (acm_switchover_hubs.primary.context | default(none)) is ansible.builtin.vault_encrypted
+        - acm_switchover_hubs.primary.context | trim | length > 0
 
     - name: Read secondary kube-system namespace identity
       kubernetes.core.k8s_info:
         api_version: v1
         kind: Namespace
         name: kube-system
-        kubeconfig: "{{ (acm_switchover_hubs.secondary | default({})).kubeconfig | default(omit) }}"
-        context: "{{ (acm_switchover_hubs.secondary | default({})).context | default(omit) }}"
+        kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
+        context: "{{ acm_switchover_hubs.secondary.context }}"
       register: _argocd_resume_secondary_identity_namespace
       when:
         - _argocd_resume_checkpoint is defined
-        - acm_switchover_hubs.secondary is defined
-        - (acm_switchover_hubs.secondary.context | default('')) | length > 0
+        - (acm_switchover_hubs.secondary | default(none)) is mapping
+        - >-
+          (acm_switchover_hubs.secondary.kubeconfig | default(none)) is string
+          or (acm_switchover_hubs.secondary.kubeconfig | default(none)) is ansible.builtin.vault_encrypted
+        - acm_switchover_hubs.secondary.kubeconfig | trim | length > 0
+        - >-
+          (acm_switchover_hubs.secondary.context | default(none)) is string
+          or (acm_switchover_hubs.secondary.context | default(none)) is ansible.builtin.vault_encrypted
+        - acm_switchover_hubs.secondary.context | trim | length > 0
 
     - name: Publish Argo CD resume live hub identities
       ansible.builtin.set_fact:
