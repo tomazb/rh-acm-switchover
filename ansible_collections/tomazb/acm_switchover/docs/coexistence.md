@@ -91,7 +91,8 @@ entered directly in `validate`, as it does `activation`, `post_activation` and
 before any read, matching Python, where `--validate-only` cannot be combined with
 `--setup` or `--argocd-resume-only`. A direct `primary_prep` entry refuses an unknown mode
 before its first checkpoint action, so a misspelled mode can no longer record the phase
-as passed with nothing paused.
+as passed with nothing paused. Direct `decommission` and `argocd_manage` entries
+reject unknown modes before any API request, including under native check mode.
 
 Live execute-mode runs bind resumable state to the current hub identities. The
 Python CLI persists each hub context with the Kubernetes `kube-system` namespace
