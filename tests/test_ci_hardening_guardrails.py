@@ -37,9 +37,10 @@ def test_run_tests_release_lane_ignores_inherited_release_profile():
     ]
 
     assert len(invocations) == 1, f"expected one release-framework invocation, found {invocations!r}"
+    release_command = 'python -m pytest tests/release -q "${pytest_retention_args[@]}"'
     assert invocations[0] in {
-        "ACM_RELEASE_PROFILE='' PYTEST_ADDOPTS='' python -m pytest tests/release -q",
-        "env -u ACM_RELEASE_PROFILE -u PYTEST_ADDOPTS python -m pytest tests/release -q",
+        f"ACM_RELEASE_PROFILE='' PYTEST_ADDOPTS='' {release_command}",
+        f"env -u ACM_RELEASE_PROFILE -u PYTEST_ADDOPTS {release_command}",
     }
 
 

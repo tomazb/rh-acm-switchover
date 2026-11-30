@@ -91,6 +91,40 @@ pip install -q -r requirements-dev.txt
 # tests/ansible_engine/ and run in their own environment; see docs/development/testing.md.
 python -c 'import importlib.util, sys; sys.exit("ansible is importable, but root test jobs must run without it (#371)" if importlib.util.find_spec("ansible") else 0)'
 
+# Keep pytest's numbered sessions and retention local to this project.
+prepare_pytest_root() {
+    python - "$1" <<'PY'
+import os
+import stat
+import sys
+from pathlib import Path
+
+from _pytest.tmpdir import get_user
+
+root = Path(sys.argv[1])
+# Match the installed pytest's login lookup, including its unnamed-user default.
+user = get_user() or "unknown"
+if "/" in user:
+    sys.exit("Unsafe pytest login name: expected a single path component")
+
+os.umask(0o077)
+for directory in (root, root / f"pytest-of-{user}"):
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            sys.exit(f"Unsafe pytest temporary directory: {directory}")
+        directory.chmod(0o700)
+    except OSError as error:
+        sys.exit(f"Cannot prepare pytest temporary directory {directory}: {error}")
+PY
+}
+
+pytest_temp_parent=${PYTEST_DEBUG_TEMPROOT:-${TMPDIR:-${TEMP:-${TMP:-/tmp}}}}
+pytest_temp_root="$pytest_temp_parent/acm-pytest-$UID"
+prepare_pytest_root "$pytest_temp_root"
+export PYTEST_DEBUG_TEMPROOT="$pytest_temp_root"
+
 echo ""
 echo "======================================"
 echo "Running Unit Tests"
@@ -99,7 +133,9 @@ echo "======================================"
 # E2E tests are on-demand. Release-framework helper tests run as their own
 # explicit lane so local verification matches CI structure. Only this lane runs
 # under pytest-xdist; the release and E2E lanes below stay serial.
+pytest_retention_args=(-o tmp_path_retention_policy=failed -o tmp_path_retention_count=1)
 pytest_args=(tests/ --ignore=tests/release --ignore=tests/ansible_engine -v -n auto --dist worksteal --cov=. --cov-report=term-missing --cov-report=html --cov-report=xml -m "not e2e")
+pytest_args+=("${pytest_retention_args[@]}")
 python -m pytest "${pytest_args[@]}"
 
 echo ""
@@ -109,14 +145,17 @@ echo "======================================"
 # Keep the default runner non-live even if the caller's shell exports a live
 # profile directly or injects pytest options through the environment.
 # Live certification is invoked explicitly outside this convenience runner.
-ACM_RELEASE_PROFILE='' PYTEST_ADDOPTS='' python -m pytest tests/release -q
+ACM_RELEASE_PROFILE='' PYTEST_ADDOPTS='' python -m pytest tests/release -q "${pytest_retention_args[@]}"
 
 if [ "${RUN_E2E:-0}" = "1" ]; then
     echo ""
     echo "======================================"
     echo "Running E2E Tests (On Demand)"
     echo "======================================"
-    python -m pytest tests/e2e/ -v -m e2e --cov=. --cov-append --cov-report=term-missing
+    # Preserve successful run evidence separately from ordinary test retention.
+    pytest_e2e_root="$pytest_temp_root/e2e"
+    prepare_pytest_root "$pytest_e2e_root"
+    PYTEST_DEBUG_TEMPROOT="$pytest_e2e_root" python -m pytest tests/e2e/ -v -m e2e --cov=. --cov-append --cov-report=term-missing
 fi
 
 echo ""

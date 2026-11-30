@@ -272,6 +272,27 @@ is not a complete verification surface for any change that touches `ansible_coll
 
 CI-equivalent quality gates (`black`, `isort`, `mypy`, and `bandit`) fail by default.
 For a local advisory-only quality pass, run `STRICT_QUALITY=0 ./run_tests.sh`.
+
+The root and release-helper lanes limit temporary artifact retention to one
+recent pytest session in an ACM-only directory. Pytest's `failed` policy keeps
+artifacts from failed test calls. Setup and teardown errors can lose their
+artifacts. To inspect one of those errors, rerun the affected test directly
+with `python -m pytest -o tmp_path_retention_policy=all <test-id>`. The E2E lane
+uses a separate temporary directory and pytest's default retention so successful
+run results survive subsequent root and release-helper runs. An explicit
+`E2E_OUTPUT_DIR` still selects the output location for E2E artifacts.
+
+Before each retention root is used, the runner checks both the root and
+pytest's per-user directory beneath it. This applies to the shared root for
+unit and release-helper tests and to the separate E2E root. The per-user name
+comes from the installed pytest's login lookup (`pytest-of-unknown` when it
+returns no name). The runner stops if the name contains a path separator or
+the selected directory cannot be prepared. Each checked entry must be a real
+directory owned by the invoking user. The runner rejects symlinks, including
+dangling links, and sets accepted directories to mode `0700` before handing
+them to pytest. These checks assume a trusted temporary parent and stable
+paths during the run. Pytest manages numbered sessions within that boundary.
+
 To include E2E tests on demand:
 
 ```bash
