@@ -1193,6 +1193,11 @@ In the Ansible collection, decommission additionally requires an **explicit**
 primary hub input (`acm_switchover_hubs.primary`) — it will not infer the
 old-hub target from defaults or secondary-only configuration.
 
+The Collection's `decommission` and `argocd_manage` roles reject unknown
+`acm_switchover_execution.mode` values at direct entry, before any API request,
+including under native Ansible check mode. Decommission deletes require
+`execute`. Use `dry_run` to preview the teardown.
+
 ### Standalone collection decommission: durable state and physical identity
 
 Running `playbooks/decommission.yml` on its own — outside a full switchover — is a
@@ -1249,14 +1254,12 @@ A collection standalone run records whichever cluster the configured context
 points at on first execution. Selecting the intended old hub remains the
 operator's responsibility, including standalone and non-interactive runs.
 
-**Modes.** `validate` is **refused** for decommission — it is not a preview: the
-role's delete guards fire in any mode other than `dry_run`, so a validate run would
-really delete while recording no durable identity. Preview with `mode: dry_run`, or
-use native check mode (`--check`). Neither establishes authoritative teardown
-identity, neither writes checkpoint state, and neither publishes destructive
-completion authority. Elsewhere in the collection `validate` is a non-mutating preview,
-except for RBAC bootstrap and the standalone Argo CD resume playbook, which refuse it
-(#284; see the collection variable reference).
+**Modes.** Standalone decommission refuses `validate`. Decommission deletes
+require `execute` outside native check mode. Preview with `mode: dry_run` or
+native check mode (`--check`). Both preview modes leave checkpoint state intact
+and provide no durable proof of teardown identity or completion. See the
+[Collection variable reference](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#acm_switchover_execution)
+for other roles' mode requirements.
 
 **Reset flags are refused on the standalone path.** `checkpoint.reset: true` and a
 non-empty `checkpoint.reset_from` are rejected on every standalone decommission

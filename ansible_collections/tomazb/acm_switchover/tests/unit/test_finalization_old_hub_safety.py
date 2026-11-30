@@ -97,7 +97,10 @@ def test_the_old_hub_observability_adapter_requires_durable_state_before_deletin
 
     assert "checkpoint.enabled" in str(assertion["ansible.builtin.assert"]["that"])
     assert "not ansible_check_mode" in when
-    assert "execute" in when
+    assert (
+        "(acm_switchover_execution.mode | default('dry_run')) == 'execute'"
+        in assertion["ansible.builtin.assert"]["that"]
+    )
 
 
 def test_the_old_hub_observability_adapter_keeps_its_published_result_shape():

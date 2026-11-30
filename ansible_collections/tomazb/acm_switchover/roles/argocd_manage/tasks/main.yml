@@ -1,4 +1,13 @@
 ---
+- name: Refuse an unknown execution mode before any API request
+  ansible.builtin.assert:
+    that:
+      - (acm_switchover_execution.mode | default('dry_run')) in ['execute', 'dry_run', 'validate']
+    fail_msg: >-
+      argocd_manage refuses execution mode '{{ acm_switchover_execution.mode | default('dry_run') }}':
+      acm_switchover_execution.mode must be execute, dry_run or validate.
+    quiet: true
+
 - name: Discover Argo CD Applications
   ansible.builtin.import_tasks: discover.yml
 

@@ -81,12 +81,18 @@ _ACCESS_REVIEW_KINDS = frozenset({"SubjectAccessReview", "SelfSubjectAccessRevie
 # Read-only controller tooling probes, exempt by their exact parsed command.
 _READ_ONLY_COMMANDS = frozenset({"sh -c 'command -v oc || command -v kubectl'", "sh -c 'command -v jq'"})
 
-# Entries that refuse validate before any write, so their writes are not walked. Each is
-# tied to a refusal pin below (test_every_refusing_entry_carries_its_validate_refusal).
-REFUSES_VALIDATE = {
-    "finalization/tasks/disable_old_hub_observability.yml": "(acm_switchover_execution.mode | default('dry_run')) != 'validate'",
-    "decommission/tasks/main.yml": "(acm_switchover_execution.mode | default('dry_run')) != 'validate'",
-}
+# The two teardown entries refuse validate before reaching their write paths.
+REFUSES_VALIDATE = frozenset(
+    {
+        "finalization/tasks/disable_old_hub_observability.yml",
+        "decommission/tasks/main.yml",
+    }
+)
+_REFUSAL_ASSERTION = "(acm_switchover_execution.mode | default('dry_run')) == 'execute'"
+_REFUSAL_WHEN = [
+    "not ansible_check_mode",
+    "(acm_switchover_execution.mode | default('dry_run')) != 'dry_run'",
+]
 
 # A condition proves the gate only as a whole `when` item (items are ANDed), never as a
 # fragment of a larger expression such as `... == 'execute' or true` or `not (...)`.
@@ -140,6 +146,20 @@ def _is_read_only(action: str, args: dict) -> bool:
     return False
 
 
+def _validate_refusal_error(tasks: list[dict]) -> str | None:
+    for task in tasks:
+        action, args, _ = _resolve(task)
+        if action == "ansible.builtin.assert" and _REFUSAL_ASSERTION in _as_list(args.get("that")):
+            if task.get("when") != _REFUSAL_WHEN:
+                return "validate refusal must run outside native check mode and dry_run"
+            if any(key in task for key in ("ignore_errors", "failed_when", "loop", "with_items")):
+                return "validate refusal must stop the task list"
+            return None
+        if action is None or not _is_read_only(action, args):
+            return f"{task.get('name')} may write before validate is refused"
+    return "missing validate refusal"
+
+
 class _Scan:
     """Walk the task graph from every supported entry and judge every reachable task."""
 
@@ -153,11 +173,17 @@ class _Scan:
     def file(self, role: str, path: Path, conditions: list) -> None:
         where = path.relative_to(ROLES_DIR).as_posix() if path.is_relative_to(ROLES_DIR) else path.name
         context = (where, _gated(conditions, None))
-        if where in REFUSES_VALIDATE or context in self.seen:
+        if context in self.seen:
             return
         self.seen.add(context)
         self.visited.add(where)
-        self.tasks(role, path, where, yaml.safe_load(path.read_text(encoding="utf-8")), conditions)
+        tasks = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if where in REFUSES_VALIDATE:
+            error = _validate_refusal_error(tasks)
+            if error:
+                self.offenders.append(f"{where}: {error}")
+            return
+        self.tasks(role, path, where, tasks, conditions)
 
     def role(self, name: str, tasks_from: str, conditions: list, where: str, task_name) -> None:
         short = name[len(COLLECTION_ROLE_PREFIX) :] if name.startswith(COLLECTION_ROLE_PREFIX) else ""
@@ -238,7 +264,7 @@ def test_every_write_reachable_from_a_supported_entry_is_execute_gated():
 def test_every_role_entry_and_shipped_playbook_is_a_scan_root():
     scan = _scan_everything()
     for role in _entry_roles():
-        assert f"{role}/tasks/main.yml" in scan.visited or f"{role}/tasks/main.yml" in REFUSES_VALIDATE
+        assert f"{role}/tasks/main.yml" in scan.visited
     for playbook in PLAYBOOKS_DIR.glob("*.yml"):
         assert f"playbooks/{playbook.name}" in scan.visited
     # The three roles #284 fixes, and the entry playbooks it puts in scope, are walked.
@@ -289,16 +315,28 @@ def test_the_walk_sees_the_writes_it_guards():
 
 
 @pytest.mark.parametrize("where", sorted(REFUSES_VALIDATE))
-def test_every_refusing_entry_carries_its_validate_refusal(where):
-    """An exemption is only as good as the refusal it stands for."""
+@pytest.mark.parametrize("mutation", ["write-before", "never-runs", "only-known-modes"])
+def test_scanner_detects_weakened_validate_refusal(tmp_path, monkeypatch, where, mutation):
     tasks = yaml.safe_load((ROLES_DIR / where).read_text(encoding="utf-8"))
-    refusals = [
-        task
-        for task in tasks
-        if isinstance(task.get("ansible.builtin.assert"), dict)
-        and REFUSES_VALIDATE[where] in _as_list(task["ansible.builtin.assert"].get("that"))
-    ]
-    assert refusals, where
+    refusal_index = next(
+        i
+        for i, task in enumerate(tasks)
+        if _REFUSAL_ASSERTION in _as_list(task.get("ansible.builtin.assert", {}).get("that"))
+    )
+    if mutation == "write-before":
+        tasks.insert(refusal_index, {"name": "Unexpected write", "ansible.builtin.copy": {"dest": "/unused"}})
+        error = "Unexpected write may write before validate is refused"
+    else:
+        tasks[refusal_index]["when"] = (
+            False
+            if mutation == "never-runs"
+            else [
+                "not ansible_check_mode",
+                "(acm_switchover_execution.mode | default('dry_run')) in ['execute', 'validate']",
+            ]
+        )
+        error = "validate refusal must run outside native check mode and dry_run"
+    assert _tree(tmp_path, monkeypatch, {where: yaml.safe_dump(tasks)}, entry=where) == [f"{where}: {error}"]
 
 
 def test_a_not_dry_run_gate_does_not_count_as_execute():
@@ -345,14 +383,14 @@ _GATE = "acm_switchover_execution.mode | default('dry_run') == 'execute'"
 _WRITE = "- name: Write\n  kubernetes.core.k8s:\n    state: present\n"
 
 
-def _tree(tmp_path, monkeypatch, files: dict) -> list[str]:
+def _tree(tmp_path, monkeypatch, files: dict, *, entry="probe/tasks/main.yml") -> list[str]:
     for relative, text in files.items():
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
     monkeypatch.setitem(globals(), "ROLES_DIR", tmp_path)
     scan = _Scan()
-    scan.file("probe", tmp_path / "probe" / "tasks" / "main.yml", [])
+    scan.file(entry.split("/")[0], tmp_path / entry, [])
     return scan.offenders
 
 

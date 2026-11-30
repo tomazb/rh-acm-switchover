@@ -33,24 +33,15 @@ class TestArgoCDManageMain:
     def test_file_exists(self):
         assert ARGOCD_MAIN.exists(), "argocd_manage/tasks/main.yml must exist"
 
-    def test_discover_is_first_task_and_uses_import(self):
-        """discover.yml must be the first task and use import_tasks (not include_tasks).
-
-        import_tasks runs unconditionally and at parse time — this ensures discovery
-        always sets up the ArgoCD state variables that pause/resume tasks depend on.
-        Using include_tasks here would make the task's when condition able to skip discovery,
-        leaving pause/resume tasks with undefined variables.
-        """
-        assert self.tasks, "main.yml must have tasks"
-        first_task = self.tasks[0]
-        assert "ansible.builtin.import_tasks" in first_task, (
-            "First task in argocd_manage/main.yml must use ansible.builtin.import_tasks "
-            "(not include_tasks) to ensure discovery always runs"
-        )
-        imported_file = first_task["ansible.builtin.import_tasks"]
-        assert (
-            imported_file == "discover.yml"
-        ), f"First import_tasks must reference discover.yml, got: {imported_file!r}"
+    def test_discovery_is_the_first_import_and_follows_execution_mode_validation(self):
+        entry = self.tasks[0]
+        assert entry["ansible.builtin.assert"]["that"] == [
+            "(acm_switchover_execution.mode | default('dry_run')) in ['execute', 'dry_run', 'validate']"
+        ]
+        assert "when" not in entry
+        first_import = next(task for task in self.tasks if "ansible.builtin.import_tasks" in task)
+        assert first_import["ansible.builtin.import_tasks"] == "discover.yml"
+        assert "when" not in first_import
 
     def test_pause_is_conditional_on_pause_mode(self):
         """Pause task must only run when mode is 'pause'."""

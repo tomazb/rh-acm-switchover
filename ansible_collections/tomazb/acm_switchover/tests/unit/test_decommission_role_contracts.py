@@ -3204,7 +3204,7 @@ def test_the_checkpoint_availability_gate_precedes_the_first_teardown_include():
     assert tasks.index(gate) < index_of_first_include(tasks, "delete_")
     when = _when_text(gate)
     assert "not ansible_check_mode" in when
-    assert "execute" in when
+    assert "== 'execute'" in " ".join(gate["ansible.builtin.assert"]["that"])
 
 
 def test_every_checkpoint_writer_task_is_guarded_by_check_mode():
@@ -3254,20 +3254,22 @@ def test_execute_mode_fails_closed_when_checkpointing_is_unavailable():
     assert "sets it to false" not in message
 
 
+@pytest.mark.parametrize("check_mode", [False, True])
+def test_unknown_execution_mode_is_refused_before_any_request(check_mode):
+    result = run_decommission_role(execution_mode="Execute", allow_unknown_execution_mode=True, check_mode=check_mode)
+
+    assert result["returncode"] != 0
+    assert result["requests"] == result["destination_requests"] == []
+    assert result["checkpoint"]["operational_data"] == result["checkpoint"]["before_operational_data"]
+    assert result["checkpoint"]["phases"] == []
+    assert result["acm_switchover_decommission_result"] == {}
+    failed = [task["result"]["msg"] for task in result["tasks"] if task["failed"]]
+    assert len(failed) == 1
+    assert "decommission refuses execution mode 'Execute'" in failed[0]
+
+
 def test_validate_mode_is_refused_and_issues_no_delete():
-    """Validate mode has no non-mutating path in this role, so it is refused outright.
-
-    Probed before this fix: ``execution_mode="validate"`` with no checkpointing issued
-    THREE real DELETEs (MultiClusterObservability, ManagedCluster, MultiClusterHub),
-    exited 0, recorded no checkpoint phase, and published ``status: pass`` with
-    ``changed: true`` -- a full teardown reported as a passed validation with no
-    durable identity map. The cause is a mode-vocabulary mismatch: the gate keyed on
-    ``mode == 'execute'`` while every delete guard in the role keys on
-    ``mode != 'dry_run'``.
-
-    Kill condition: dropping the ``!= 'validate'`` conjunct from the gate, or
-    narrowing the gate's ``when`` back to ``mode == 'execute'``.
-    """
+    """Validate is refused even though the delete modules also have execute-only guards."""
     result = run_decommission_role(execution_mode="validate", checkpoint_available=False)
 
     assert result["returncode"] != 0
@@ -3279,17 +3281,7 @@ def test_validate_mode_is_refused_and_issues_no_delete():
 
 
 def test_validate_mode_is_refused_even_when_checkpointing_is_available():
-    """The refusal is about the MODE, not about the checkpoint configuration.
-
-    This is the configuration that rules out the tempting alternative fix. Widening
-    the gate to ``mode != 'dry_run'`` rather than refusing validate would let this run
-    straight through -- both transitions execute, but ``checkpoint_phase`` classifies
-    validate as non-mutating, so ``completed_phases`` never gains the phase while the
-    deletes go ahead. That is strictly worse than the bug it would replace.
-
-    Kill condition: replacing the ``!= 'validate'`` conjunct with a checkpoint
-    availability requirement.
-    """
+    """An available checkpoint does not make validate an allowed mode for teardown."""
     result = run_decommission_role(execution_mode="validate")
 
     assert result["returncode"] != 0
@@ -4808,27 +4800,6 @@ class TestDeleteMultiClusterHubDurable:
 
         measured = {_request_shape(request) for request in result["requests"] if _is_mch_measured(request)}
         assert measured == _SCENARIO_ONE_SURFACE
-
-    def test_an_unknown_execution_mode_is_a_preview_not_an_unrecorded_delete(self):
-        """§10: every durable writer is gated on `execute`, so the delete must be too.
-
-        A `!= 'dry_run'` check-mode gate on the guarded delete treats an unknown mode
-        string as a live run while every `== 'execute'` writer stays skipped -- a DELETE
-        with no `delete_started` record, which is the one ordering section 10 forbids.
-
-        The substep outcome is the same trap seen from the other end: main.yml records
-        outcomes for every mode that is not `dry_run`, so an out-of-contract mode string
-        would report `completed` for a preview that deleted nothing and proved nothing.
-        """
-        result = run_mch_role(execution_mode="bogus", allow_unknown_execution_mode=True)
-
-        assert _strict_mch_reads(result), "an unknown mode must still perform strict discovery"
-        assert _mch_deletes(result) == [], "only execute mode may delete"
-        assert _mch_record_of(result) is None
-        assert result["checkpoint"]["operational_data"] == result["checkpoint"]["before_operational_data"]
-        assert (
-            result["acm_switchover_decommission_result"]["substeps"].get("multiclusterhub") is None
-        ), "a preview that proved nothing must record no MultiClusterHub outcome"
 
     def test_a_preview_of_a_completed_record_classifies_nothing(self):
         """§8 and §16: a preview reads the target strictly and stops.

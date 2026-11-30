@@ -35,12 +35,7 @@
 - name: Require durable checkpoint state before the old hub observability teardown
   ansible.builtin.assert:
     that:
-      # Validate is REFUSED here for the same reason decommission/tasks/main.yml
-      # refuses it: the shared teardown's delete guards fire in any mode other than
-      # dry_run, while checkpoint_phase treats validate as non-mutating and records no
-      # phase, so a validate run would really delete the old hub's
-      # MultiClusterObservability and leave no durable identity map behind.
-      - (acm_switchover_execution.mode | default('dry_run')) != 'validate'
+      - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
       - acm_switchover_execution.checkpoint.enabled | default(false) | bool
     fail_msg: >-
       {{
@@ -50,10 +45,7 @@
       }}
   vars:
     _acm_adapter_validate_refusal: >-
-      Refusing to tear down old hub Observability in validate mode: this teardown has
-      no non-mutating validate path. Its delete guards fire in any mode other than
-      dry_run, so a validate run would really delete MultiClusterObservability while
-      the checkpoint action records no phase at all. Preview with
+      Refusing to tear down old hub Observability in validate mode. Preview with
       acm_switchover_execution.mode set to dry_run, or run for real with
       acm_switchover_execution.mode set to execute and
       acm_switchover_execution.checkpoint.enabled set to true.
@@ -65,7 +57,7 @@
       acm_switchover_execution.mode set to dry_run.
   when:
     - not ansible_check_mode
-    - (acm_switchover_execution.mode | default('dry_run')) in ['execute', 'validate']
+    - (acm_switchover_execution.mode | default('dry_run')) != 'dry_run'
 
 # R4-04 (July design section 4): the observability teardown is the first old-hub action, so
 # the complete migration evidence and a fresh absent journaled locator are required here,
@@ -85,7 +77,7 @@
     _acm_decommission_records_outcomes: >-
       {{
         (not ansible_check_mode)
-        and (acm_switchover_execution.mode | default('dry_run') != 'dry_run')
+        and (acm_switchover_execution.mode | default('dry_run') == 'execute')
       }}
 
 - name: Delete the old hub MultiClusterObservability through the shared teardown
