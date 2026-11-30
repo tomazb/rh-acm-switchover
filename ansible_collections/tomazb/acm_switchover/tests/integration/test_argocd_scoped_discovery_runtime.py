@@ -578,7 +578,13 @@ def _write_hub_inputs(tmp_path: Path, primary: FakeArgoCDHub, secondary: FakeArg
     }
 
 
-def _run_playbook(tmp_path: Path, playbook: str, variables: dict) -> subprocess.CompletedProcess[str]:
+def _run_playbook(
+    tmp_path: Path,
+    playbook: str,
+    variables: dict,
+    *,
+    inventory: str = "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
+) -> subprocess.CompletedProcess[str]:
     vars_file = tmp_path / f"{Path(playbook).stem}-vars.yml"
     playbook_variables = {
         **variables,
@@ -590,7 +596,7 @@ def _run_playbook(tmp_path: Path, playbook: str, variables: dict) -> subprocess.
             "ansible-playbook",
             playbook,
             "-i",
-            "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
+            inventory,
             "-e",
             f"@{vars_file}",
         ],
@@ -601,6 +607,137 @@ def _run_playbook(tmp_path: Path, playbook: str, variables: dict) -> subprocess.
         env=_ansible_environment(tmp_path),
         timeout=300,
     )
+
+
+@pytest.fixture
+def direct_argocd_hubs(tmp_path, monkeypatch):
+    run_id = "direct-resume-run"
+    primary = FakeArgoCDHub(
+        cluster_uid="primary-uid",
+        applications=[application("argocd", "primary-app", automated=False, run_id=run_id)],
+    )
+    secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid",
+        applications=[application("argocd", "secondary-app", automated=False, run_id=run_id)],
+    )
+    ambient = FakeArgoCDHub(
+        cluster_uid="ambient-uid",
+        applications=[application("argocd", "ambient-app", automated=False, run_id=run_id)],
+    )
+    try:
+        hubs = _write_hub_inputs(tmp_path, primary, secondary)
+        ambient_kubeconfig = tmp_path / "ambient.kubeconfig"
+        write_kubeconfig(ambient_kubeconfig, context="secondary-hub", server=ambient.url)
+        monkeypatch.setenv("KUBECONFIG", str(ambient_kubeconfig))
+        monkeypatch.setenv("K8S_AUTH_KUBECONFIG", str(ambient_kubeconfig))
+        # Selecting only the right file would still take its default context to the wrong hub.
+        default_kubeconfig = tmp_path / "default.kubeconfig"
+        write_kubeconfig(default_kubeconfig, context="wrong-default", server=ambient.url)
+        wrong_default = yaml.safe_load(default_kubeconfig.read_text(encoding="utf-8"))
+        for hub in hubs.values():
+            kubeconfig = Path(hub["kubeconfig"])
+            config = yaml.safe_load(kubeconfig.read_text(encoding="utf-8"))
+            for section in ("clusters", "contexts", "users"):
+                config[section].extend(wrong_default[section])
+            config["current-context"] = wrong_default["current-context"]
+            kubeconfig.write_text(yaml.safe_dump(config), encoding="utf-8")
+        playbook = tmp_path / "direct-argocd-manage.yml"
+        playbook.write_text(
+            "- hosts: localhost\n"
+            "  connection: local\n"
+            "  gather_facts: false\n"
+            "  roles:\n"
+            "    - tomazb.acm_switchover.argocd_manage\n",
+            encoding="utf-8",
+        )
+        yield playbook, run_id, hubs, {"primary": primary, "secondary": secondary, "ambient": ambient}
+    finally:
+        primary.close()
+        secondary.close()
+        ambient.close()
+
+
+@pytest.mark.parametrize(
+    ("action", "hub", "connection", "diagnostic"),
+    [
+        ("resume", None, "valid", "Set _argocd_discover_hub to primary or secondary"),
+        ("resume", "other", "valid", "Set _argocd_discover_hub to primary or secondary"),
+        ("resume", "secondary", "kubeconfig", "requires a non-empty kubeconfig and context"),
+        ("resume", "primary", "context", "requires a non-empty kubeconfig and context"),
+        ("pause", None, "absent", "requires a non-empty kubeconfig and context"),
+        ("pause", None, "blank", "requires a non-empty kubeconfig and context"),
+        ("resume", "primary", "valid", None),
+        ("resume", "secondary", "valid", None),
+    ],
+    ids=[
+        "unnamed-resume",
+        "invalid-hub",
+        "missing-kubeconfig",
+        "missing-context",
+        "absent-hubs",
+        "blank-context",
+        "primary-resume",
+        "secondary-resume",
+    ],
+)
+def test_direct_argocd_manage_requires_named_connection(
+    tmp_path, direct_argocd_hubs, action, hub, connection, diagnostic
+):
+    playbook, run_id, hubs, servers = direct_argocd_hubs
+    variables = {
+        "acm_switchover_execution": {"mode": "execute"},
+        "acm_switchover_argocd": {"mode": action, "run_id": run_id},
+    }
+    if hub is not None:
+        variables["_argocd_discover_hub"] = hub
+    if connection in {"kubeconfig", "context"}:
+        del hubs[hub][connection]
+    if connection == "blank":
+        hubs["primary"]["context"] = "  "
+    if connection != "absent":
+        variables["acm_switchover_hubs"] = hubs
+
+    completed = _run_playbook(tmp_path, str(playbook), variables, inventory="localhost,")
+    output = completed.stdout + completed.stderr
+    if diagnostic is not None:
+        assert completed.returncode != 0, output
+        assert diagnostic in output, output
+        assert all(server.requests == [] for server in servers.values())
+        return
+
+    assert completed.returncode == 0, output
+    chosen = servers[hub]
+    assert _APPLICATION_LIST in chosen.requests
+    assert [(patch["namespace"], patch["name"]) for patch in chosen.patches] == [("argocd", f"{hub}-app")]
+    assert "automated" in chosen.get_application("argocd", f"{hub}-app")["spec"]["syncPolicy"]
+    assert all(server.requests == [] for name, server in servers.items() if name != hub)
+
+
+def test_standalone_resume_does_not_read_ambient_checkpoint_identity(tmp_path, direct_argocd_hubs):
+    _, run_id, hubs, servers = direct_argocd_hubs
+    checkpoint_path = tmp_path / "standalone-identity-checkpoint.json"
+    checkpoint_path.write_text(json.dumps(_checkpoint(run_id, hubs)), encoding="utf-8")
+    del hubs["secondary"]["kubeconfig"]
+    completed = _run_playbook(
+        tmp_path,
+        "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
+        {
+            "ansible_connection": "local",
+            "acm_switchover_hubs": hubs,
+            "acm_switchover_execution": {
+                "mode": "execute",
+                "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
+            },
+        },
+        inventory="localhost,",
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "Unable to determine secondary hub cluster identity" in output, output
+    assert {"method": "GET", "path": "/api/v1/namespaces/kube-system"} in servers["primary"].requests
+    assert servers["primary"].writes == []
+    assert servers["secondary"].requests == []
+    assert servers["ambient"].requests == []
 
 
 def _primary_prep_variables(hubs: dict, checkpoint_path: Path, *, acm_version: str) -> dict:

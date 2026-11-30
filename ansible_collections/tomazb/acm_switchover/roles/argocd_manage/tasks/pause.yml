@@ -74,8 +74,8 @@
 
     - name: Remove automated sync policy and annotate with run-id
       kubernetes.core.k8s:
-        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig | default(omit) }}"
-        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context | default(omit) }}"
+        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig }}"
+        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context }}"
         state: patched
         api_version: argoproj.io/v1alpha1
         kind: Application
@@ -115,8 +115,8 @@
     # pause that really landed.
     - name: Re-read Applications after Argo CD pause
       kubernetes.core.k8s_info:
-        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig | default(omit) }}"
-        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context | default(omit) }}"
+        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig }}"
+        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context }}"
         api_version: argoproj.io/v1alpha1
         kind: Application
         namespace: "{{ item.metadata.namespace }}"

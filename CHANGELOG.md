@@ -324,6 +324,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A direct Collection `argocd_manage` resume now requires an explicit primary or secondary
+  hub. Argo CD cluster requests require the selected hub's kubeconfig and context (#397).
+
 - The Collection's `decommission` and `argocd_manage` roles reject unknown execution modes before
   any API request. Decommission resource deletes require `execute`, and the validate-mode guardrail
   checks that each teardown refuses validation before any write (#398).

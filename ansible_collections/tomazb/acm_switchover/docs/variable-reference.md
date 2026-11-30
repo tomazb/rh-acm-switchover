@@ -26,10 +26,10 @@
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `primary.context` | str | required for switchover and decommission | Primary hub kubeconfig context |
-| `primary.kubeconfig` | str | required for decommission; caller environment for other flows | Primary hub kubeconfig path |
-| `secondary.context` | str | required for switchover and restore-only | Secondary or restore target hub kubeconfig context |
-| `secondary.kubeconfig` | str | caller environment | Secondary or restore target hub kubeconfig path |
+| `primary.context` | str | required for switchover, decommission, and Argo CD requests targeting primary | Primary hub kubeconfig context |
+| `primary.kubeconfig` | str | required for decommission and Argo CD requests targeting primary | Primary hub kubeconfig path |
+| `secondary.context` | str | required for switchover, restore-only, and Argo CD requests targeting secondary | Secondary or restore target hub kubeconfig context |
+| `secondary.kubeconfig` | str | required for Argo CD requests targeting secondary | Secondary or restore target hub kubeconfig path |
 
 ### `acm_switchover_operation`
 
@@ -144,6 +144,13 @@ requires only the secondary UID. `checkpoint.reset` and `checkpoint.reset_from`
 retain their existing checkpoint semantics; neither changes this identity rule.
 
 ### Argo CD management safety
+
+A direct `argocd_manage` resume must set `_argocd_discover_hub` to `primary`
+or `secondary`. Direct pause and discovery default to `primary`. Before any
+cluster request, the selected hub must have a non-empty `kubeconfig` and
+`context` in `acm_switchover_hubs`, including when preview still reads from
+the cluster. The standalone resume playbook supplies the hub selector for
+each role invocation.
 
 When `acm_switchover_features.argocd.manage` is `true`, the collection refuses to patch unsafe Applications. Auto-sync Applications owned by an ApplicationSet block the run when they touch ACM resources because the parent controller can revert child changes. Remediate by pausing or updating the parent ApplicationSet, generator, or template before retrying.
 

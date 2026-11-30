@@ -29,7 +29,7 @@
     # An empty/missing map (no checkpoint) keeps the conservative fail.
     - >-
       (acm_switchover_argocd_discovery_namespaces | default({}) | length) == 0
-      or (_argocd_discover_hub | default('secondary')) in (acm_switchover_argocd_discovery_namespaces | default({}))
+      or _argocd_discover_hub in (acm_switchover_argocd_discovery_namespaces | default({}))
 
 - name: Resume auto-sync on previously paused applications
   when: acm_switchover_argocd_installed | default(false)
@@ -68,7 +68,7 @@
               })
           }}
         acm_switchover_argocd_summary_by_hub: >-
-          {%- set hub = _argocd_discover_hub | default('secondary') -%}
+          {%- set hub = _argocd_discover_hub -%}
           {%- set existing = (acm_switchover_argocd_summary_by_hub | default({})).get(hub, {}) -%}
           {{
             (acm_switchover_argocd_summary_by_hub | default({}))
@@ -88,8 +88,8 @@
     # selectattr because Jinja2 interprets dots as nested attribute access.
     - name: Restore original sync policy and remove pause annotations
       kubernetes.core.k8s:
-        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('secondary')].kubeconfig | default(omit) }}"
-        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('secondary')].context | default(omit) }}"
+        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub].kubeconfig }}"
+        context: "{{ acm_switchover_hubs[_argocd_discover_hub].context }}"
         state: patched
         api_version: argoproj.io/v1alpha1
         kind: Application
@@ -156,7 +156,7 @@
               })
           }}
         acm_switchover_argocd_summary_by_hub: >-
-          {%- set hub = _argocd_discover_hub | default('secondary') -%}
+          {%- set hub = _argocd_discover_hub -%}
           {%- set existing = (acm_switchover_argocd_summary_by_hub | default({})).get(hub, {}) -%}
           {{
             (acm_switchover_argocd_summary_by_hub | default({}))
@@ -217,7 +217,7 @@
               })
           }}
         acm_switchover_argocd_summary_by_hub: >-
-          {%- set hub = _argocd_discover_hub | default('secondary') -%}
+          {%- set hub = _argocd_discover_hub -%}
           {%- set existing = (acm_switchover_argocd_summary_by_hub | default({})).get(hub, {}) -%}
           {{
             (acm_switchover_argocd_summary_by_hub | default({}))

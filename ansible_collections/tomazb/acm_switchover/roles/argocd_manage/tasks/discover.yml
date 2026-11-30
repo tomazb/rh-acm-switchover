@@ -48,6 +48,26 @@
       no_log: true
       when: not (_argocd_mock_filter_failed | bool)
 
+- name: Require a kubeconfig and context for the selected Argo CD hub
+  ansible.builtin.assert:
+    that:
+      - (_argocd_discover_hub | default('primary')) in ['primary', 'secondary']
+      - (acm_switchover_hubs | default({})) is mapping
+      - _argocd_discovery_target is mapping
+      - >-
+        (_argocd_discovery_target.kubeconfig | default(none)) is string
+        or (_argocd_discovery_target.kubeconfig | default(none)) is ansible.builtin.vault_encrypted
+      - _argocd_discovery_target.kubeconfig | trim | length > 0
+      - >-
+        (_argocd_discovery_target.context | default(none)) is string
+        or (_argocd_discovery_target.context | default(none)) is ansible.builtin.vault_encrypted
+      - _argocd_discovery_target.context | trim | length > 0
+    fail_msg: "Argo CD requires a non-empty kubeconfig and context in acm_switchover_hubs for the selected hub."
+    quiet: true
+  vars:
+    _argocd_discovery_target: "{{ (acm_switchover_hubs | default({}))[_argocd_discover_hub | default('primary')] | default({}) }}"
+  when: acm_switchover_argocd_mock_apps is not defined
+
 - name: Discover Argo CD Applications from cluster
   when: acm_switchover_argocd_mock_apps is not defined
   block:
@@ -192,8 +212,8 @@
         api_version: argoproj.io/v1alpha1
         kind: Application
         namespace: "{{ item }}"
-        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig | default(omit) }}"
-        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context | default(omit) }}"
+        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig }}"
+        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context }}"
       loop: "{{ _argocd_trusted_discovery_namespaces | default([]) }}"
       loop_control:
         label: "trusted namespace"
@@ -221,8 +241,8 @@
         resource_name: applications
         allow_absent_api_version: true
         namespace: "{{ (acm_switchover_argocd | default({})).get('namespace', omit) }}"
-        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig | default(omit) }}"
-        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context | default(omit) }}"
+        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig }}"
+        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context }}"
       register: _argocd_cluster_live_query
       no_log: true
       failed_when: false
