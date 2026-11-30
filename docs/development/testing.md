@@ -279,7 +279,15 @@ artifacts from failed test calls. Setup and teardown errors can lose their
 artifacts. To inspect one of those errors, rerun the affected test directly
 with `python -m pytest -o tmp_path_retention_policy=all <test-id>`. The E2E lane
 uses a separate temporary directory and pytest's default retention so successful
-run results survive subsequent root and release-helper runs.
+run results survive subsequent root and release-helper runs. An explicit
+`E2E_OUTPUT_DIR` still selects the output location for E2E artifacts.
+
+The runner checks the ACM temporary root and, for opt-in runs, its E2E child
+before handing each directory to pytest. Each must be a directory owned by
+the invoking user. The runner rejects symlinks, including dangling links, and
+sets accepted directories to mode `0700`. These checks assume a trusted
+temporary parent and stable paths during the run. Pytest manages the session
+directories below each checked root.
 
 To include E2E tests on demand:
 

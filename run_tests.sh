@@ -92,14 +92,21 @@ pip install -q -r requirements-dev.txt
 python -c 'import importlib.util, sys; sys.exit("ansible is importable, but root test jobs must run without it (#371)" if importlib.util.find_spec("ansible") else 0)'
 
 # Keep pytest's numbered sessions and retention local to this project.
+prepare_pytest_root() {
+    local root="$1"
+    if [[ ! -e "$root" && ! -L "$root" ]]; then
+        (umask 077; mkdir -p -- "$root")
+    fi
+    if [[ -L "$root" || ! -d "$root" || ! -O "$root" ]]; then
+        printf 'Unsafe pytest temporary root: %s\n' "$root" >&2
+        return 1
+    fi
+    chmod -- 700 "$root"
+}
+
 pytest_temp_parent=${PYTEST_DEBUG_TEMPROOT:-${TMPDIR:-${TEMP:-${TMP:-/tmp}}}}
 pytest_temp_root="$pytest_temp_parent/acm-pytest-$UID"
-(umask 077; mkdir -p -- "$pytest_temp_root")
-if [[ -L "$pytest_temp_root" || ! -d "$pytest_temp_root" || ! -O "$pytest_temp_root" ]]; then
-    printf 'Unsafe pytest temporary root: %s\n' "$pytest_temp_root" >&2
-    exit 1
-fi
-chmod -- 700 "$pytest_temp_root"
+prepare_pytest_root "$pytest_temp_root"
 export PYTEST_DEBUG_TEMPROOT="$pytest_temp_root"
 
 echo ""
@@ -131,7 +138,7 @@ if [ "${RUN_E2E:-0}" = "1" ]; then
     echo "======================================"
     # Preserve successful run evidence separately from ordinary test retention.
     pytest_e2e_root="$pytest_temp_root/e2e"
-    (umask 077; mkdir -p -- "$pytest_e2e_root")
+    prepare_pytest_root "$pytest_e2e_root"
     PYTEST_DEBUG_TEMPROOT="$pytest_e2e_root" python -m pytest tests/e2e/ -v -m e2e --cov=. --cov-append --cov-report=term-missing
 fi
 
