@@ -31,7 +31,11 @@ Recorded on #419 and #422:
 
 1. ACM switchover 2.0 accepts **ACM 2.14, 2.15, 2.16, 2.17 and 5.0**.
 2. **ACM 2.11, 2.12 and 2.13 are dropped.**
-3. **Both hubs run the same ACM version.** This is the existing preflight rule; it is unchanged.
+3. **Both hubs run the identical ACM version, z-stream included**, within the accepted minor set. This is
+   the existing preflight rule, unchanged: Python compares the two complete `currentVersion` strings
+   (`modules/preflight/version_validators.py:343-374`, critical) and the collection does the same
+   (`roles/preflight/tasks/validate_versions.yml:33-38`, severity `critical`) [V]. Two hubs on the same
+   minor but different z-streams (2.17.3 and 2.17.4) are refused.
 
 Further decisions on this amendment's questions, recorded 2026-12-01:
 
@@ -199,25 +203,40 @@ earlier build with `controller_contract: legacy_2_12_2_16` invalid under the §4
   (`lib/migration_journal.py:199`), and `restore.controller_contract` must equal
   `ACM_MINOR_CONTRACTS[restore.acm_minor]` (`:550-553`); the collection mirror has the same lines [V].
   Removing a key from the table therefore removes it from the journal enum.
-- Each phase that consumes the journal reads it strictly and refuses an invalid one before its own
-  writes [V]:
-  - Python activation reads it in `_load_or_freeze_migration_journal` and on reconciliation
-    (`modules/activation.py:817-821`), after the live-minor read (`:343-344`; the live gate is
-    `_live_acm_minor`, `:777-791`);
-  - Python post-activation reads it first in `verify()` (`modules/post_activation.py:193-195`,
-    refusal at `:374-377`);
-  - Python finalization reads it first, in `_run_restore_cleanup_transaction`
-    (`modules/finalization.py:167-170`, `:269`, refusal at `:301-306`);
-  - the collection classifies it when it publishes checkpoint facts
-    (`plugins/module_utils/checkpoint.py:337-338`, `:1009-1022`), and an explicit `fail` task refuses
-    an outcome other than `absent` or `valid` in `roles/activation/tasks/discover_resources.yml`,
-    `roles/post_activation/tasks/main.yml` (both on a skipped completed phase and on a run) and
-    `roles/finalization/tasks/main.yml`, before the journaled Restore cleanup.
-- One write can precede those refusals: the Argo CD re-pause that PR C decisions amendment §2.2 runs on
-  a retry "with a journal present (valid or invalid)", for example the collection's "Re-pause Argo CD
-  recorded by a failure rescue" task ahead of the finalization refusal
-  (`roles/finalization/tasks/main.yml:46`) [V]. #418 leaves that recovery ungated by design. It
-  re-applies a pause an earlier run made.
+- Each consumer reads the journal strictly, but **not always before its first write**. The ordering
+  at the base `6750b137` [V]:
+  - **Python activation.** `SecondaryActivation.activate()` runs `_verify_passive_sync` (no cluster write),
+    then `_maybe_set_auto_import_strategy()` (`modules/activation.py:233`, `:238`), and only then
+    `_apply_migration_mutation()` (`:310-313`), which reads the live minor and loads the journal
+    (`:343-346`; invalid-journal refusal `:817-821`; `controller_lane_changed` `:794-805`). With
+    `--manage-auto-import-strategy`, a recorded secondary version of 2.14 or later and existing non-local
+    ManagedClusters, `_maybe_set_auto_import_strategy` creates or patches
+    `multicluster-engine/import-controller-config` (`:873-915`, write at `:910`) **before** any journal
+    check. A journal that records `acm_minor` `"2.12"` is therefore refused only after that write.
+  - **Collection activation.** `roles/activation/tasks/main.yml` runs `discover_resources.yml` (`:46`),
+    which reads the live minor and refuses an invalid journal (`discover_resources.yml:17-22`, `:43-51`),
+    before `manage_auto_import.yml` (`main.yml:60`; ConfigMap write at `manage_auto_import.yml:79`). An
+    **invalid** journal is refused before the auto-import write. The journal-versus-live-minor check
+    (`journal_matches`, `controller_lane_changed`) runs only in `activate_restore.yml:109-115`, after it,
+    so a **valid** journal frozen on another accepted minor is refused only after the auto-import write.
+  - **Python post-activation** loads the journal first in `verify()` (`modules/post_activation.py:193-195`,
+    refusal `:374-377`), before its own writes.
+  - **Python finalization** loads the journal first (`modules/finalization.py:167-170`, `:269`,
+    refusal `:301-306`). The live-minor check runs only for the `revalidate` and `delete` cleanup steps
+    (`:275-277`); the `repair` step writes the journal without it. The collection mirrors this:
+    the invalid-journal refusal precedes the journaled cleanup (`roles/finalization/tasks/main.yml:85-93`),
+    and `journal_matches` runs only for `revalidate` and `delete`
+    (`roles/finalization/tasks/cleanup_journaled_restore.yml:45-75`).
+  - **Collection post-activation** refuses an invalid journal before its work, on a skipped completed
+    phase and on a run (`roles/post_activation/tasks/main.yml:23-32`, `:56-64`).
+- **With #418 (PR #435, merge-ready, not on this base)** activation's first step becomes a fresh
+  live-minor contract check (§6). It reads the live MultiClusterHub, not the journal. A journal frozen
+  on 2.12 for a hub since upgraded to 2.14 passes that check, the auto-import write still happens, and
+  only the later journal load refuses [V, PR #435 description and diff at `eab6dce7`: the activation gate reads the MultiClusterHub].
+- The PR C §2.2 Argo CD re-pause runs on a retry "with a journal present (valid or invalid)" before
+  the phase's other work, for example the collection's "Re-pause Argo CD recorded by a failure rescue"
+  (`roles/finalization/tasks/main.yml:46`, `roles/activation/tasks/main.yml:30`) [V]. #418 leaves that
+  recovery ungated by design. It re-applies a pause an earlier run made.
 - The controller SHA is not journaled (§3 rule 5) [V].
 - **No released build wrote a journal.** The newest release is 1.7.10, dated 2026-05-12
   (`lib/__init__.py`); the journal validator was first committed on 2026-09-30 (`b956601e`); the R4-04
@@ -225,37 +244,55 @@ earlier build with `controller_contract: legacy_2_12_2_16` invalid under the §4
   come from development builds of `ansible` [I: no released artefact contains the validator; tags were
   not available in the review checkout].
 
-### 4.2 Rule: fail closed, no migration code
+### 4.2 Rule: fail closed through an early journal-compatibility check
 
-1. **A journal that records `acm_minor` `"2.12"` or `"2.13"` is invalid under a 2.0 build.** It is
-   refused before any ACM Restore, Velero Restore, Restore-cleanup, BackupSchedule or old-hub write,
-   as August §2 already requires for any invalid journal. The only write that may precede the refusal
-   is the PR C §2.2 Argo CD re-pause (§4.1). The refusal reaches the operator in one of two forms,
-   depending on the entry point:
-   - `unknown_acm_minor`, when the run first reads the live hub, which still runs the dropped minor
-     (preflight, primary-preparation and activation entry gates of §6; activation's own live read);
-   - `malformed_restore` ("restore.acm_minor is invalid") when the run first reads the journal: the
-     invalid-journal refusal of each consumer, for example Python "The recorded migration journal is
-     invalid and blocks post-activation", the collection's "The recorded migration journal is invalid
-     and blocks finalization. Repair the checkpoint, or start a new migration with the full checkpoint
-     reset (checkpoint.reset).", and `MigrationRewindRefused` for any collection rewind.
+1. **A journal that records `acm_minor` `"2.12"` or `"2.13"` is invalid under a 2.0 build.** The enum
+   derivation makes it invalid without further code, but §4.1 shows that the existing readers do not
+   refuse it before every write. The implementation PR therefore adds code (rule 2).
+2. **Early strict journal-compatibility check (new, both form factors).** Before the first write of
+   each journal-consuming phase, and before anything else in that phase except the Argo CD re-pause,
+   the run must:
+   1. load the recorded journal strictly; an invalid journal refuses (`malformed_restore` and the other
+      validator codes, including a journal whose `acm_minor` left the table or whose
+      `controller_contract` no longer equals the table's contract for its minor);
+   2. when a journal exists, read the live destination minor and require it to equal
+      `restore.acm_minor` (`controller_lane_changed`), and, at activation, require the requested
+      mutation kind to equal `restore.mutation_kind`.
 
-   Resume at post-activation or finalization meets no §6 gate, so there the journal refusal is the one
-   that fires [V, §4.1].
+   Placement:
+   - **Activation:** before `_maybe_set_auto_import_strategy` and the Restore mutation in Python, and
+     before `manage_auto_import.yml` in the collection, so no `import-controller-config` ConfigMap,
+     ACM Restore or journal write precedes it. It can share the #435 entry gate's MultiClusterHub read.
+   - **Finalization:** before the journaled Restore-cleanup step decision, for every step (`repair`
+     included) and therefore before any cleanup, BackupSchedule or old-hub write.
+   - **Post-activation:** the existing early refusal stays; the live-minor match is added there too.
 
-   Either is acceptable. The implementation adds no code for this case: the enum derivation produces
-   it. It adds tests that pin it (§7.2).
-2. **A journal frozen on an accepted minor under a previous pin stays valid.** The pin is not
+   The existing late checks stay as defence in depth. Refusal codes are the existing ones; no new
+   code is introduced. A journal-free run is unaffected. "Stale pin" is not a separate case: the pin is
+   not journaled (§3 rule 5), so the only stale binding a journal can carry is an `acm_minor` or
+   `controller_contract` that no longer matches the table, which item 1 refuses.
+
+   The only write that may precede the check is the PR C §2.2 Argo CD re-pause (§4.1).
+
+   The refusal reaches the operator in one of two forms:
+   - `unknown_acm_minor`, when the live hub still runs the dropped minor and a live gate reads it
+     first (preflight, primary-preparation and activation entry gates of §6);
+   - `malformed_restore` ("restore.acm_minor is invalid") from the journal check, with the
+     form factor's existing invalid-journal message, for example Python "The recorded migration journal
+     is invalid and blocks activation" or the collection's "… Repair the checkpoint, or start a new
+     migration with the full checkpoint reset (checkpoint.reset)."; and `MigrationRewindRefused` for
+     any collection rewind.
+3. **A journal frozen on an accepted minor under a previous pin stays valid.** The pin is not
    journaled, and the re-pinned controllers are identical on every contract declaration (§2.2). A 2.17
    journal frozen while the table pinned `c8578f94` resumes under the `0538731` pin unchanged.
-3. **The immutable-minor rule is unchanged.** A hub upgraded mid-transaction, including 2.17 → 5.0,
+4. **The immutable-minor rule is unchanged.** A hub upgraded mid-transaction, including 2.17 → 5.0,
    which share `active_2_17`, is refused with `controller_lane_changed`
    (`modules/activation.py:801-805`; collection `migration_activation.py:303-306`) [V]. Sharing a
-   contract does not relax the recorded minor.
-4. **Downgrade is not supported.** A journal written by a 2.0 build with `acm_minor: "5.0"` is invalid
+   contract does not relax the recorded minor. Rule 2 moves the check earlier; it does not change it.
+5. **Downgrade is not supported.** A journal written by a 2.0 build with `acm_minor: "5.0"` is invalid
    to an earlier build, which refuses it the same way. No cross-version resume is promised in either
    direction.
-5. **Operator recovery.**
+6. **Operator recovery.**
    1. Preferred: complete or recover the in-flight migration with the build that froze the journal,
       whose table still holds 2.12 or 2.13, then upgrade both hubs to an accepted minor.
    2. Otherwise: review the destination hub's ACM Restore, its Velero Restores and the BackupSchedules
@@ -267,7 +304,7 @@ earlier build with `controller_contract: legacy_2_12_2_16` invalid under the §4
       refuses every rewind (`checkpoint.py:901-916`) [V].
    3. Never edit `acm_minor` or `controller_contract` in a journal by hand. That would bind frozen
       evidence to a controller it was not frozen for.
-6. `docs/operations/usage.md` (Migration Evidence) documents the refusal and this recovery.
+7. `docs/operations/usage.md` (Migration Evidence) documents the refusal and this recovery.
 
 ### 4.3 Schema version: stays 2
 
@@ -347,6 +384,10 @@ table and change with it:
 #435 itself stays table-driven and is not changed for this amendment. Both literal updates are work for
 the #422 implementation PR, once #435 and the approved amendment are both merged (§7).
 
+#435's gates read the **live** MultiClusterHub only. They do not read the migration journal, so they
+do not replace the early journal-compatibility check of §4.2 rule 2, which is new code in the #422
+implementation PR.
+
 ## 7. Implementation-plan outline (follow-up PR)
 
 One PR, both form factors, built from the approved amendment after #435 has merged. It is
@@ -361,6 +402,7 @@ does not edit the protected runbook or the skills (§7.3).
 | Journal enum (derived; docstrings only) | `lib/migration_journal.py` | `plugins/module_utils/migration_journal.py` | — |
 | Child-evidence comments that list 2.12/2.13 citations | `lib/migration_child_evidence.py` | `plugins/module_utils/migration_child_evidence.py` | — |
 | 2.11 delete path removal (§5.2) | `modules/primary_prep.py`, `modules/backup_schedule.py` | `plugins/modules/acm_backup_schedule.py`, `roles/primary_prep/tasks/pause_backups.yml` | — |
+| Early journal-compatibility check (§4.2 rule 2): strict load, contract/table consistency, live-minor match, before the phase's first write | `modules/activation.py` (`activate()`, ahead of `_maybe_set_auto_import_strategy`), `modules/post_activation.py` (`verify()`), `modules/finalization.py` (ahead of the cleanup-step decision, all steps) | `roles/activation/tasks/main.yml` or `discover_resources.yml` (`journal_matches` ahead of `manage_auto_import.yml`), `roles/post_activation/tasks/main.yml`, `roles/finalization/tasks/main.yml` / `cleanup_journaled_restore.yml` (all steps); reuses `acm_migration_evidence` `journal_matches` | — |
 
 ### 7.2 Tests
 
@@ -375,9 +417,23 @@ does not edit the protected runbook or the skills (§7.3).
 - **#435 tests that use `5.0.1` as the refused example** (Python, collection unit and integration, and
   the parity vectors) switch to a still-unpinned minor such as `2.13.x` or `5.1.0`; `5.0.1` moves to the
   accepted cases (§6).
+- **Early journal-compatibility check (§4.2 rule 2), both form factors, as regression tests with
+  write-recording fakes.** Each asserts **zero** `import-controller-config` ConfigMap writes, zero ACM
+  Restore writes, zero journal writes and zero Restore-cleanup writes before the refusal:
+  - activation resumed with a journal recording `acm_minor` `"2.12"` (and `"2.13"`) against a live
+    2.14 hub, with `--manage-auto-import-strategy` (collection: `manage_auto_import` enabled), a recorded
+    secondary version of 2.14 or later and non-local ManagedClusters: refused with `malformed_restore`;
+  - the same with a journal whose `controller_contract` no longer matches the table for its minor
+    (the only stale binding a journal can carry, since pins are not journaled): refused;
+  - activation with a valid journal frozen on 2.14 against a live 2.15 hub, same auto-import setup:
+    refused with `controller_lane_changed`;
+  - finalization with each of those journals, including the `repair` cleanup step: refused before any
+    cleanup, journal, BackupSchedule or old-hub write;
+  - post-activation with each of those journals: refused before its first write;
+  - a failure-rescue retry still performs the Argo CD re-pause first, then refuses.
 - **Journal fixtures and negative cases, both form factors.** A journal with `acm_minor` `"2.12"` or
   `"2.13"` is refused with `malformed_restore`; live 2.11.x, 2.12.x and 2.13.x hubs are refused with
-  `unknown_acm_minor` before any write; a 5.0.x hub freezes `acm_minor: "5.0"` with
+  `unknown_acm_minor` at preflight and at the #435 entry gates, before that phase's first write; a 5.0.x hub freezes `acm_minor: "5.0"` with
   `controller_contract: active_2_17`; a 2.17 → 5.0 mid-transaction change is refused with
   `controller_lane_changed`; `5.0.1` is accepted at preflight. Existing fixtures that freeze 2.12 or
   2.13 move to an accepted legacy minor.
@@ -394,7 +450,8 @@ does not edit the protected runbook or the skills (§7.3).
   uses the document's existing three tiers and adds no fourth one. Every accepted ACM minor is
   **Upstream-compatible, not repository-tested**, with an evidence column: "controller contract
   fixture-tested against pinned source (shared vectors, both form factors); not lab-validated (#424)".
-  The section states the same-version rule and dates the pins, says that 2.14 means **2.14.2 or
+  The section states the identical-version rule (both hubs on the same complete ACM version, z-stream
+  included) and dates the pins, says that 2.14 means **2.14.2 or
   later** because 2.14.0 and 2.14.1 predate upstream fix #1449 (`61f359c`) and would leave a
   `full_restore` credentials restore limited to activation-labelled credentials, and states the §3
   rule 7 residual risk. The implementation checks that `tests/unit/test_compatibility_contract.py`
@@ -420,13 +477,16 @@ does not edit the protected runbook or the skills (§7.3).
 
 A `CHANGELOG.md` `[Unreleased]` entry marked breaking: ACM 2.11, 2.12 and 2.13 are no longer accepted
 and are refused at preflight with `unknown_acm_minor`; ACM 5.0 is accepted on the `active_2_17`
-contract; the five pins; migration journals frozen on 2.12 or 2.13 by a development build are refused,
-with the §4 recovery; the `acm_backup_schedule` module no longer plans `delete`.
+contract; the five pins; migration journals frozen on 2.12 or 2.13 by a development build are refused
+by an early journal check before any activation, post-activation or finalization write (the auto-import
+ConfigMap included), with the §4 recovery; the `acm_backup_schedule` module no longer plans `delete`.
 
 ## 8. Supported-version statement for the 2.0 release notes
 
-> ACM switchover 2.0 supports hub pairs that run the **same** Red Hat Advanced Cluster Management
-> minor: **2.14 (2.14.2 or later), 2.15, 2.16, 2.17 or 5.0**. ACM 2.11, 2.12 and 2.13 are no longer
+> ACM switchover 2.0 supports hub pairs that run the **identical** Red Hat Advanced Cluster Management
+> version, z-stream included (for example 2.17.4 on both hubs), from these minors: **2.14 (2.14.2 or
+> later), 2.15, 2.16, 2.17 or 5.0**. Hubs on different versions, even within one minor, are refused at
+> preflight. ACM 2.11, 2.12 and 2.13 are no longer
 > supported; both the Python CLI and the Ansible collection refuse them at preflight, before any change.
 >
 > ACM 2.14.0 and 2.14.1 are not supported: their cluster-backup controller predates upstream fix #1449,
@@ -481,12 +541,16 @@ Criteria 1–42 of the amended documents stand, as read in §9. New:
     `active_2_17`, and `PINNED_CONTROLLER_SHAS` holds exactly the five commits of §3, in both form
     factors and in the shared vectors; the Bash accepted-minor list equals them.
 44. A hub on any minor outside the table (including 2.11, 2.12, 2.13 and a future 5.1) is refused with
-    `unknown_acm_minor` before any mutation, in both form factors, with tests.
-45. A migration journal recording `acm_minor` `"2.12"` or `"2.13"` is refused before any ACM
-    Restore, Velero Restore, Restore-cleanup, BackupSchedule or old-hub write, at activation,
-    post-activation and finalization entry, in both form factors; only the PR C §2.2 Argo CD re-pause
-    may precede the refusal; the full reset remains the only path that discards the journal;
-    `schema_version` stays `2`.
+    `unknown_acm_minor` at preflight and at the #435 primary-preparation and activation entry gates,
+    before that phase's first write, in both form factors, with tests. Hubs on different complete ACM
+    versions stay refused at preflight.
+45. An early journal-compatibility check (§4.2 rule 2) runs at activation, post-activation and
+    finalization entry in both form factors, before the phase's first write (the `import-controller-config`
+    ConfigMap and every cleanup step included). A journal recording `acm_minor` `"2.12"` or `"2.13"`, a
+    `controller_contract` that no longer matches the table, or an `acm_minor` that differs from the
+    live destination minor is refused there; regression tests prove zero ConfigMap, Restore, journal
+    and cleanup writes before the refusal; only the PR C §2.2 Argo CD re-pause may precede it; the
+    full reset remains the only path that discards the journal; `schema_version` stays `2`.
 46. 5.0 runs every `active_2_17` vector; 2.14–2.16 run every legacy vector; source ranges cite the
     §3 pins.
 47. No form factor plans or performs a BackupSchedule delete to pause; a version below 2.12 refuses
