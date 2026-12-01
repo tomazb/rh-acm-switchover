@@ -18,6 +18,8 @@ from packaging.version import Version
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-cd.yml"
 COLLECTION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ansible-collection-foundation.yml"
+CONTAINER_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "container-build.yml"
+SECURITY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "security.yml"
 RUN_TESTS = REPO_ROOT / "run_tests.sh"
 AGENT_INSTRUCTIONS = REPO_ROOT / "AGENTS.md"
 SETUP_CFG = REPO_ROOT / "setup.cfg"
@@ -937,3 +939,34 @@ def test_engine_lane_refuses_to_run_without_ansible():
     assert result.returncode not in (0, pytest.ExitCode.NO_TESTS_COLLECTED), output
     assert "tests/ansible_engine requires the Ansible engine" in output, output
     assert "passed" not in output and "skipped" not in output, output
+
+
+def _branch_filter(path: Path, event: str) -> list:
+    workflow = yaml.safe_load(path.read_text())
+    # PyYAML parses the bare `on` key as boolean True.
+    triggers = workflow.get("on", workflow.get(True)) or {}
+    return list((triggers.get(event) or {}).get("branches") or [])
+
+
+def test_release_branch_is_a_ci_target_for_validation_workflows():
+    """`release-2.0` needs exact-head CI wherever `ansible` has it."""
+    for path in (CI_WORKFLOW, COLLECTION_WORKFLOW, SECURITY_WORKFLOW):
+        assert "release-2.0" in _branch_filter(path, "push"), f"{path.name} must run on pushes to release-2.0"
+    assert "release-2.0" in _branch_filter(CI_WORKFLOW, "pull_request"), "ci-cd.yml must gate PRs to release-2.0"
+    # The collection workflow's pull_request trigger has no branch filter, so it covers every base.
+    assert not _branch_filter(COLLECTION_WORKFLOW, "pull_request")
+
+
+def test_container_build_publishes_only_from_main_and_version_tags():
+    workflow = yaml.safe_load(CONTAINER_WORKFLOW.read_text())
+    push = (workflow.get("on", workflow.get(True)))["push"]
+
+    assert push["branches"] == ["main"], "container-build.yml must publish only from main pushes"
+    assert push["tags"] == ["v*.*.*"]
+
+
+def test_agents_documents_the_release_branch_exception():
+    text = AGENT_INSTRUCTIONS.read_text()
+
+    assert "`release-2.0` is the 2.0 stabilization branch" in text
+    assert "Every post-freeze change must also land on `ansible`" in text

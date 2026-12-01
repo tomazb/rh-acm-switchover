@@ -6,7 +6,7 @@ on:
     - cron: '0 2 * * *'
   workflow_dispatch:
   push:
-    branches: [ main, ansible ]
+    branches: [ main, ansible, release-2.0 ]
     paths:
       - 'requirements*.txt'
       - '**.py'

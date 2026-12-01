@@ -146,6 +146,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,
+  `ansible-collection-foundation.yml`, `security.yml`) and on pull requests that target it
+  (`ci-cd.yml`; the collection workflow already runs on every pull request).
+  `container-build.yml` is unchanged. `AGENTS.md` records the `release-2.0` branch policy as
+  an exception to the `ansible` base rule. Refs
+  [#421](https://github.com/tomazb/rh-acm-switchover/issues/421).
+
 - The local test runner retains temporary directories for failed root and release-helper tests from one recent
   session. The opt-in E2E lane keeps its results in a separate temporary root with pytest's default retention.
 
