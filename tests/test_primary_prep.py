@@ -49,6 +49,15 @@ def create_mock_step_context(is_step_completed_func, mark_step_completed_func):
     return mock_step
 
 
+@pytest.fixture(autouse=True)
+def _pinned_controller_contract():
+    """These tests exercise the preparation steps. The #418 entry gate that runs ahead of them
+    (PrimaryPreparation._require_pinned_controller_contract) has its own tests, with real
+    strict MultiClusterHub reads of both hubs, in tests/test_preflight_acm_minor_contract.py."""
+    with patch.object(primary_prep_module.PrimaryPreparation, "_require_pinned_controller_contract"):
+        yield
+
+
 @pytest.fixture
 def mock_primary_client():
     """Create a mock KubeClient for primary hub."""

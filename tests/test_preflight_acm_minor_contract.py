@@ -30,11 +30,20 @@ from modules.preflight_coordinator import PreflightValidator
 CHECK = "ACM controller contract"
 
 
-def _hub(version):
-    """A hub client whose MultiClusterHub reports ``version`` (``None``: no currentVersion)."""
-    client = Mock()
+def _mch(version, name="multiclusterhub"):
     status = {} if version is None else {"currentVersion": version}
-    client.get_custom_resource.return_value = {"metadata": {"name": "multiclusterhub"}, "status": status}
+    return {"metadata": {"name": name}, "status": status}
+
+
+def _hub(version, *extra_mchs):
+    """A hub client whose MultiClusterHub reports ``version`` (``None``: no currentVersion).
+
+    The strict LIST serves every MultiClusterHub; the named GET serves the first one.
+    """
+    client = Mock()
+    items = [_mch(version)] + list(extra_mchs)
+    client.get_custom_resource.return_value = items[0]
+    client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(items)
     return client
 
 
@@ -253,3 +262,166 @@ def test_an_accepted_minor_reaches_primary_prep(tmp_path):
 
     primary_prep.assert_called_once()
     activation.assert_called_once()
+
+
+# -- Review round 1: the MultiClusterHub inventory must be one complete, unique LIST ----------
+
+
+def test_a_second_multiclusterhub_fails_preflight_even_when_the_named_one_is_accepted():
+    reporter = ValidationReporter()
+    VersionValidator(reporter).run(_hub("2.14.2"), _hub("2.14.2", _mch("5.0.1", name="other-hub")))
+
+    results = _contract_results(reporter)
+    secondary = results[f"{CHECK} (secondary)"]
+    assert secondary["passed"] is False
+    assert secondary["message"].startswith("multiclusterhub_not_unique: ")
+    assert "found 2" in secondary["message"]
+    assert results[f"{CHECK} (primary)"]["passed"] is True
+    assert f"{CHECK} (secondary)" in {f["check"] for f in reporter.critical_failures()}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "code"),
+    [
+        pytest.param(StrictReadOutcome.from_items([]), "multiclusterhub_not_unique", id="none"),
+        pytest.param(StrictReadOutcome.error("read_failed"), "multiclusterhub_unreadable", id="read-failed"),
+        pytest.param(StrictReadOutcome.crd_absent("kind_not_served"), "multiclusterhub_unreadable", id="not-served"),
+        pytest.param(Mock(), "multiclusterhub_unreadable", id="not-a-strict-outcome"),
+    ],
+)
+def test_an_unproven_inventory_fails_preflight_closed(outcome, code):
+    client = Mock()
+    client.list_custom_resources_strict.return_value = outcome
+    reporter = ValidationReporter()
+    VersionValidator(reporter).run(None, client)
+
+    (result,) = _contract_results(reporter).values()
+    assert result["passed"] is False and result["message"].startswith(f"{code}: ")
+    versions = [r for r in reporter.results if r["check"] == "ACM version (secondary)"]
+    assert [r["passed"] for r in versions] == [False]
+
+
+def test_a_raising_read_fails_preflight_closed():
+    client = Mock()
+    client.list_custom_resources_strict.side_effect = RuntimeError("boom")
+    reporter = ValidationReporter()
+    VersionValidator(reporter).run(None, client)
+
+    (result,) = _contract_results(reporter).values()
+    assert result["message"].startswith("multiclusterhub_unreadable: ")
+
+
+# -- Review round 1: primary preparation decides again at every entry ------------------------
+
+
+def _prep_hub(version, *extra_mchs):
+    """A hub where every primary-preparation write would succeed, so only the gate can stop it."""
+    client = _hub(version, *extra_mchs)
+
+    def list_resources(*_args, **kwargs):
+        if kwargs.get("plural") == "backupschedules":
+            return [{"metadata": {"name": "schedule-rhacm"}, "spec": {"paused": False}}]
+        return []
+
+    client.list_custom_resources.side_effect = list_resources
+    client.list_managed_clusters.return_value = [{"metadata": {"name": "cluster1"}}]
+    client.patch_custom_resource.return_value = True
+    return client
+
+
+_WRITES = ("patch_custom_resource", "delete_custom_resource", "patch_managed_cluster", "scale_statefulset")
+
+
+def _writes(client):
+    return [name for name in _WRITES if getattr(client, name).called]
+
+
+def _prepare(tmp_path, primary, secondary, *, argocd_manage=False):
+    from modules.primary_prep import PrimaryPreparation
+
+    state = StateManager(str(tmp_path / "state.json"))
+    prep = PrimaryPreparation(
+        primary_client=primary,
+        state_manager=state,
+        acm_version="2.14.2",
+        has_observability=False,
+        argocd_manage=argocd_manage,
+        secondary_client=secondary,
+    )
+    with patch("modules.primary_prep.ArgocdPauseRegister") as register:
+        register.return_value.pause_hubs.return_value = Mock(blocked=0, failed=0, run_id=None)
+        result = prep.prepare()
+    return result, state, register
+
+
+@pytest.mark.parametrize(
+    ("primary_version", "secondary_version"),
+    [("2.14.2", "5.0.1"), ("5.0.1", "2.14.2"), ("2.11.3", "2.11.3")],
+    ids=["secondary-5.0", "primary-5.0", "both-2.11"],
+)
+def test_primary_preparation_refuses_an_unmapped_live_minor_before_any_write(
+    tmp_path, primary_version, secondary_version
+):
+    primary, secondary = _prep_hub(primary_version), _prep_hub(secondary_version)
+
+    result, state, register = _prepare(tmp_path, primary, secondary, argocd_manage=True)
+
+    assert result is False
+    assert _writes(primary) == [] and _writes(secondary) == []
+    register.return_value.pause_hubs.assert_not_called()
+    assert not state.is_step_completed("pause_backup_schedule")
+    (error,) = state.get_errors()
+    assert "unknown_acm_minor" in error["error"] and "before any further change" in error["error"]
+
+
+def test_primary_preparation_refuses_a_second_multiclusterhub(tmp_path):
+    primary = _prep_hub("2.14.2")
+    secondary = _prep_hub("2.14.2", _mch("5.0.1", name="other-hub"))
+
+    result, state, _register = _prepare(tmp_path, primary, secondary)
+
+    assert result is False and _writes(primary) == []
+    assert "multiclusterhub_not_unique" in state.get_errors()[0]["error"]
+
+
+def test_primary_preparation_refuses_without_a_secondary_client(tmp_path):
+    primary = _prep_hub("2.14.2")
+
+    result, state, _register = _prepare(tmp_path, primary, None)
+
+    assert result is False and _writes(primary) == []
+    assert "multiclusterhub_unreadable" in state.get_errors()[0]["error"]
+
+
+def test_primary_preparation_proceeds_on_a_pinned_minor(tmp_path):
+    primary, secondary = _prep_hub("2.14.2"), _prep_hub("2.14.2")
+
+    result, _state, _register = _prepare(tmp_path, primary, secondary)
+
+    assert result is True
+    assert "patch_custom_resource" in _writes(primary)
+
+
+def test_a_resumed_primary_preparation_refuses_a_hub_upgraded_after_preflight(tmp_path):
+    """Preflight passed earlier and is not rerun from PRIMARY_PREP; the live hub is now on 5.0."""
+    from lib.run_record import HubFacts, RunRecord
+
+    args = _args(tmp_path, validate_only=False)
+    args.dry_run = False
+    state = StateManager(args.state_file)
+    RunRecord(state).record_hub_facts(HubFacts(primary_version="2.14.2", secondary_version="2.14.2"))
+    state.set_phase(Phase.PRIMARY_PREP)
+    state.mark_step_completed("pause_backup_schedule")  # an interrupted earlier attempt
+    primary, secondary = _prep_hub("5.0.1"), _prep_hub("5.0.1")
+
+    with patch("acm_switchover._run_phase_preflight") as preflight, patch(
+        "acm_switchover._run_phase_activation", return_value=True
+    ) as activation:
+        result = run_switchover(args, state, primary, secondary, logging.getLogger("acm_switchover"))
+
+    assert result is False
+    preflight.assert_not_called()
+    activation.assert_not_called()
+    assert _writes(primary) == [] and _writes(secondary) == []
+    assert not state.is_step_completed("disable_auto_import")
+    assert "unknown_acm_minor" in state.get_errors()[-1]["error"]

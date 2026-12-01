@@ -6,6 +6,12 @@ import logging
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
+from lib.acm_minor_contract import (
+    MULTICLUSTERHUB_NOT_UNIQUE,
+    MULTICLUSTERHUB_UNREADABLE,
+    acm_minor_contract,
+    read_multiclusterhubs,
+)
 from lib.constants import (
     ACM_NAMESPACE,
     AUTO_IMPORT_STRATEGY_DEFAULT,
@@ -21,8 +27,8 @@ from lib.constants import (
 )
 from lib.gitops_detector import safe_record_gitops_markers
 from lib.kube_client import KubeClient
-from lib.migration_evidence import ACM_MINOR_CONTRACTS, MigrationEvidenceError, controller_contract_for_acm_minor
-from lib.utils import is_acm_version_ge, parse_acm_version
+from lib.migration_evidence import ACM_MINOR_CONTRACTS
+from lib.utils import is_acm_version_ge
 from lib.validation import InputValidator, ValidationError
 
 from .base_validator import BaseValidator
@@ -270,78 +276,40 @@ class VersionValidator(BaseValidator):
         secondary_version = self._detect_version(secondary, "secondary")
         if primary is not None:
             self._validate_match(primary_version, secondary_version)
-            self._validate_controller_contract(primary_version, "primary")
-        self._validate_controller_contract(secondary_version, "secondary")
         return primary_version, secondary_version
 
     def _detect_version(self, kube_client: KubeClient, hub_name: str) -> str:
-        """Detect ACM version on a hub.
+        """Detect a hub's ACM version and decide its controller contract from one strict read.
 
-        Args:
-            kube_client: KubeClient instance
-            hub_name: Name of the hub for logging
+        The MultiClusterHub inventory must be one positively complete strict LIST with exactly
+        one item, as activation requires (#418 review round 1): an unreadable inventory, none
+        or several MultiClusterHubs fail closed instead of picking one. The same decision
+        records the hub's controller-contract result.
 
         Returns:
-            Detected version string or "unknown"
+            The detected currentVersion, or "unknown"
         """
-        try:
-            mch = kube_client.get_custom_resource(
-                group="operator.open-cluster-management.io",
-                version="v1",
-                plural="multiclusterhubs",
-                name="multiclusterhub",
+        outcome = read_multiclusterhubs(kube_client)
+        if outcome.is_success and len(outcome.items) == 1 and isinstance(outcome.items[0], dict):
+            metadata = outcome.items[0].get("metadata") or {}
+            # Record GitOps markers if present (non-critical; failures must not abort version detection)
+            safe_record_gitops_markers(
+                logger=logger,
+                context=hub_name,
                 namespace=ACM_NAMESPACE,
+                kind="MultiClusterHub",
+                name=metadata.get("name", "multiclusterhub"),
+                metadata=metadata,
             )
 
-            if not mch:
-                mchs = kube_client.list_custom_resources(
-                    group="operator.open-cluster-management.io",
-                    version="v1",
-                    plural="multiclusterhubs",
-                    namespace=ACM_NAMESPACE,
-                    max_items=1,
-                )
-                if mchs:
-                    mch = mchs[0]
-
-            if mch:
-                metadata = mch.get("metadata", {})
-                mch_name = metadata.get("name", "multiclusterhub")
-
-                # Record GitOps markers if present (non-critical; failures must not abort version detection)
-                safe_record_gitops_markers(
-                    logger=logger,
-                    context=hub_name,
-                    namespace=ACM_NAMESPACE,
-                    kind="MultiClusterHub",
-                    name=mch_name,
-                    metadata=metadata,
-                )
-
-                version = mch.get("status", {}).get("currentVersion", "unknown")
-                self.add_result(
-                    f"ACM version ({hub_name})",
-                    True,
-                    f"detected: {version}",
-                    critical=True,
-                )
-                return version
-
-            self.add_result(
-                f"ACM version ({hub_name})",
-                False,
-                "MultiClusterHub not found",
-                critical=True,
-            )
-            return "unknown"
-        except Exception as exc:  # pragma: no cover - kube errors
-            self.add_result(
-                f"ACM version ({hub_name})",
-                False,
-                f"error detecting version: {exc}",
-                critical=True,
-            )
-            return "unknown"
+        decision = acm_minor_contract(outcome)
+        version = decision["version"] if isinstance(decision["version"], str) else "unknown"
+        if decision["code"] in (MULTICLUSTERHUB_UNREADABLE, MULTICLUSTERHUB_NOT_UNIQUE):
+            self.add_result(f"ACM version ({hub_name})", False, decision["message"], critical=True)
+        else:
+            self.add_result(f"ACM version ({hub_name})", True, f"detected: {version}", critical=True)
+        self._record_controller_contract(decision, hub_name)
+        return version
 
     def _validate_match(self, primary_version: str, secondary_version: str) -> None:
         """Validate that versions match between hubs.
@@ -374,40 +342,24 @@ class VersionValidator(BaseValidator):
                 critical=True,
             )
 
-    def _validate_controller_contract(self, version: str, hub_name: str) -> None:
-        """Refuse an ACM minor with no pinned controller contract before any change (#418).
+    def _record_controller_contract(self, decision: Dict, hub_name: str) -> None:
+        """Record the hub's controller-contract decision as a critical result (#418).
 
-        Activation (Activation._live_acm_minor) refuses the same minor with the same
-        lookup, but only after PRIMARY_PREP has changed the primary hub. The accepted set
-        is ACM_MINOR_CONTRACTS itself; an unparseable version has no minor and fails closed.
+        Activation (Activation._live_acm_minor) refuses the same minor with the same lookup,
+        but only after PRIMARY_PREP has changed the primary hub; primary preparation also
+        decides again at its own entry. The accepted set is ACM_MINOR_CONTRACTS itself.
         """
-        parsed = parse_acm_version(version)
-        minor = f"{parsed[0]}.{parsed[1]}" if parsed else None
-        check = f"ACM controller contract ({hub_name})"
-        try:
-            contract = controller_contract_for_acm_minor(minor)
-        except MigrationEvidenceError as exc:
-            accepted = ", ".join(ACM_MINOR_CONTRACTS)
-            detail = (
-                f"ACM version {version!r} is not parseable"
-                if minor is None
-                else f"ACM {version} (minor {minor}) has no pinned controller contract"
-            )
-            self.add_result(check, False, f"{exc.code}: {detail}; accepted minors: {accepted}", critical=True)
-            logger.error(
-                "%s: the %s hub's ACM minor has no pinned controller contract, so preflight refuses the run "
-                "before any change; accepted minors: %s",
-                exc.code,
-                hub_name,
-                accepted,
-            )
-            return
         self.add_result(
-            check,
-            True,
-            f"ACM {version} (minor {minor}) maps to the pinned controller contract {contract}",
-            critical=True,
+            f"ACM controller contract ({hub_name})", decision["supported"], decision["message"], critical=True
         )
+        if not decision["supported"]:
+            logger.error(
+                "%s: the %s hub has no proven pinned controller contract, so preflight refuses the run; "
+                "accepted minors: %s",
+                decision["code"],
+                hub_name,
+                ", ".join(ACM_MINOR_CONTRACTS),
+            )
 
 
 class HubComponentValidator(BaseValidator):
