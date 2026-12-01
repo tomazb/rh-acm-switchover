@@ -12,6 +12,7 @@ import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from lib.constants import (
@@ -320,15 +321,16 @@ def _run_static_gates(
     gate_runner: GateRunner,
 ) -> tuple[str, list[dict]]:
     gate_artifact_dir = artifacts.run_dir / "static-gates"
-    commands = build_default_gate_commands(
-        enabled_streams=selected_streams, repo_root=repo_root, artifact_dir=gate_artifact_dir
-    )
     optional = set(release_profile.profile.baseline.static_gates.optional_gate_ids)
     results = []
-    for command in commands:
-        gate = replace(command, required=command.gate_id not in optional)
-        result = gate_runner(gate, gate_artifact_dir)
-        results.append(asdict(result))
+    with TemporaryDirectory(prefix="acm-release-build-") as build_dir:
+        commands = build_default_gate_commands(
+            enabled_streams=selected_streams, repo_root=repo_root, build_output_dir=Path(build_dir)
+        )
+        for command in commands:
+            gate = replace(command, required=command.gate_id not in optional)
+            result = gate_runner(gate, gate_artifact_dir)
+            results.append(asdict(result))
     status = "passed" if all(item["status"] == "passed" or not item["required"] for item in results) else "failed"
     artifacts.write_json("static-gates.json", {"schema_version": 1, "status": status, "results": results})
     return status, results

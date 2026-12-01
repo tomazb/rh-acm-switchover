@@ -99,7 +99,7 @@ def run_gate_command(command: GateCommand, artifact_dir: Path) -> GateResult:
 
 
 def build_default_gate_commands(
-    *, enabled_streams: tuple[str, ...], repo_root: Path, artifact_dir: Path
+    *, enabled_streams: tuple[str, ...], repo_root: Path, build_output_dir: Path
 ) -> list[GateCommand]:
     gates = [
         GateCommand(
@@ -230,7 +230,14 @@ def build_default_gate_commands(
                 GateCommand(
                     "collection-build-install",
                     "ansible-galaxy-build",
-                    ["ansible-galaxy", "collection", "build", "--force", "--output-path", str(artifact_dir.resolve())],
+                    [
+                        "ansible-galaxy",
+                        "collection",
+                        "build",
+                        "--force",
+                        "--output-path",
+                        str(build_output_dir.resolve()),
+                    ],
                     collection_root,
                 ),
                 GateCommand(

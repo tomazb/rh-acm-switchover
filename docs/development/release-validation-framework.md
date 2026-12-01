@@ -48,7 +48,8 @@ The root and collection unit and integration test gates use the pytest-xdist set
 in [Testing](testing.md). The collection scenario gate runs serially. Each of these four suites
 has a one-hour timeout. The remaining static gates have a five-minute timeout. Collection
 integration, scenario, and syntax gates search the checkout and the user's default collection
-directory. The collection build writes its archive to the run's `static-gates/` artifact directory.
+directory. The collection build uses a private temporary directory and discards the archive.
+The run's `static-gates/` artifact directory retains the sanitized gate logs.
 
 To mark individual static gates optional, list their IDs in
 `baseline.static_gates.optional_gate_ids`. Required gate failures block the scenario.
