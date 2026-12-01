@@ -4,8 +4,10 @@
 Activation resolves the destination hub's minor with the acm_migration_evidence
 `acm_minor` operation and refuses an unmapped one, but only after primary_prep has
 changed the primary hub. Preflight (roles/preflight/tasks/validate_versions.yml) now
-runs the same table lookup on every hub it reads through the `preflight_acm_minor`
-decision, records it as a critical result, and stops before any mutating role. The
+runs the same table lookup on every hub it reads through the `acm_minor_contract`
+decision and records it as a critical result; primary_prep and the restore-only Argo CD
+pause decide again at their own entry (roles/common/tasks/require_controller_contract.yml),
+so a resumed run or a direct role entry is refused before any further change. The
 Python half is tests/test_preflight_acm_minor_contract.py; the cross-form-factor
 parity is tests/test_preflight_acm_minor_parity.py at the repository root.
 """
@@ -43,7 +45,12 @@ class _Exit(SystemExit):
         self.results = results
 
 
-def _decide(monkeypatch, version, *, check_mode=False):
+def _read(*versions, status="ok"):
+    resources = [{"metadata": {"name": f"hub-{i}"}, "status": {"currentVersion": v}} for i, v in enumerate(versions)]
+    return {"read_status": status, "resources": resources}
+
+
+def _decide(monkeypatch, version, *, check_mode=False, mch_read=None):
     class Capturing(RealAnsibleModule):
         def exit_json(self, **kwargs):
             raise _Exit(kwargs)
@@ -51,7 +58,8 @@ def _decide(monkeypatch, version, *, check_mode=False):
         def fail_json(self, **kwargs):
             raise _Exit({**kwargs, "failed": True})
 
-    args: dict[str, object] = {"operation": "preflight_acm_minor", "inputs": {"version": version}}
+    read = mch_read if mch_read is not None else _read(version)
+    args: dict[str, object] = {"operation": "acm_minor_contract", "inputs": {"mch_read": read}}
     if check_mode:
         args["_ansible_check_mode"] = True
     monkeypatch.setattr(module, "AnsibleModule", Capturing)
@@ -101,6 +109,27 @@ class TestDecision:
         accepted = ", ".join(migration_evidence.ACM_MINOR_CONTRACTS)
         assert result["message"].endswith(f"accepted minors: {accepted}")
 
+    @pytest.mark.parametrize(
+        ("mch_read", "code"),
+        [
+            pytest.param(_read(), "multiclusterhub_not_unique", id="none"),
+            pytest.param(_read("2.14.2", "5.0.1"), "multiclusterhub_not_unique", id="two"),
+            pytest.param(_read("2.14.2", status="error"), "multiclusterhub_unreadable", id="read-error"),
+            pytest.param(_read("2.14.2", status="kind_not_served"), "multiclusterhub_unreadable", id="not-served"),
+            pytest.param(
+                {"resources": [{"status": {"currentVersion": "2.14.2"}}]},
+                "multiclusterhub_unreadable",
+                id="no-read-status",
+            ),
+        ],
+    )
+    def test_an_unproven_inventory_is_refused(self, monkeypatch, mch_read, code):
+        result = _decide(monkeypatch, None, mch_read=mch_read)
+
+        assert result.get("failed") is not True
+        assert result["supported"] is False and result["code"] == code
+        assert result["message"].startswith(f"{code}: ")
+
     def test_the_decision_is_driven_by_the_contract_table(self, monkeypatch):
         table = migration_evidence.ACM_MINOR_CONTRACTS
         saved = dict(table)
@@ -119,7 +148,7 @@ class TestRoleWiring:
 
     def setup_method(self):
         self.tasks = yaml.safe_load((ROLE_TASKS / "validate_versions.yml").read_text()) or []
-        (self.decide,) = [t for t in self.tasks if (t.get(MODULE_TASK) or {}).get("operation") == "preflight_acm_minor"]
+        (self.decide,) = [t for t in self.tasks if (t.get(MODULE_TASK) or {}).get("operation") == "acm_minor_contract"]
         (self.record,) = [
             t
             for t in self.tasks
@@ -130,24 +159,43 @@ class TestRoleWiring:
     def _render(self, template, variables):
         return Templar(loader=DataLoader(), variables=variables).template(trust_as_template(template))
 
-    @pytest.mark.parametrize(
-        ("restore_only", "hubs"),
-        [(False, [("primary", "2.14.2"), ("secondary", "5.0.1")]), (True, [("secondary", "5.0.1")])],
-    )
+    @pytest.mark.parametrize(("restore_only", "hubs"), [(False, ["primary", "secondary"]), (True, ["secondary"])])
     def test_every_hub_preflight_reads_is_decided(self, restore_only, hubs):
         """Both hubs in a switchover; restore-only has no primary, so the secondary alone."""
-        assert self.decide[MODULE_TASK]["inputs"] == {"version": "{{ item.version }}"}
         assert self.decide["register"] == "_acm_preflight_acm_minor"
         assert "when" not in self.decide
-        loop = self._render(
-            self.decide["loop"],
-            {
-                "acm_switchover_operation": {"restore_only": restore_only},
-                "acm_primary_version": "2.14.2",
-                "acm_secondary_version": "5.0.1",
-            },
-        )
-        assert [(item["hub"], item["version"]) for item in loop] == hubs
+        loop = self._render(self.decide["loop"], {"acm_switchover_operation": {"restore_only": restore_only}})
+        assert [item["hub"] for item in loop] == hubs
+
+    @pytest.mark.parametrize(
+        ("discovered", "read"),
+        [
+            ({"resources": [{"status": {"currentVersion": "2.14.2"}}]}, "ok"),
+            ({"resources": []}, "ok"),
+            ({}, "error"),
+        ],
+    )
+    def test_the_whole_discovered_inventory_is_decided(self, discovered, read):
+        """The decision sees every MultiClusterHub the k8s_info LIST returned, never the first one."""
+        inputs = self.decide[MODULE_TASK]["inputs"]["mch_read"]
+        variables = {"_acm_hub_mch": discovered}
+        assert self._render(inputs["read_status"], variables) == read
+        assert self._render(inputs["resources"], variables) == discovered.get("resources", [])
+        assert self.decide["vars"]["_acm_hub_mch"] == "{{ _acm_preflight_discovery[item.hub ~ '_mch'] | default({}) }}"
+
+    @pytest.mark.parametrize(
+        ("resources", "version"),
+        [
+            ([{"status": {"currentVersion": "2.14.2"}}], "2.14.2"),
+            ([{"status": {"currentVersion": "2.14.2"}}, {"status": {"currentVersion": "5.0.1"}}], ""),
+            ([], ""),
+        ],
+    )
+    def test_a_version_is_extracted_only_from_exactly_one_multiclusterhub(self, resources, version):
+        (extract,) = [t for t in self.tasks if "acm_primary_version" in (t.get("ansible.builtin.set_fact") or {})]
+        variables = {"_acm_preflight_discovery": {"primary_mch": {"resources": resources}}}
+        rendered = self._render(extract["ansible.builtin.set_fact"]["acm_primary_version"], variables)
+        assert str(rendered).strip() == version
 
     def test_the_decision_runs_after_both_versions_are_extracted(self):
         positions = {
@@ -186,7 +234,7 @@ class TestRoleWiring:
     )
     def test_each_decision_is_a_critical_result_carrying_its_code(self, decision, status):
         assert self.record["loop"] == "{{ _acm_preflight_acm_minor.results }}"
-        item = {**decision, "item": {"hub": "secondary", "version": "5.0.1"}}
+        item = {**decision, "version": "5.0.1", "item": {"hub": "secondary"}}
         rendered = self._render(
             self.record["ansible.builtin.set_fact"]["acm_switchover_validation_results"],
             {"acm_switchover_validation_results": [{"id": "earlier"}], "item": item},
@@ -203,8 +251,69 @@ class TestRoleWiring:
         assert (result["recommended_action"] is None) is decision["supported"]
 
 
+class TestEntryGateWiring:
+    """Review round 1: the writers before activation decide again at their own entry."""
+
+    COMMON = pathlib.Path(__file__).resolve().parents[2] / "roles" / "common" / "tasks"
+
+    def test_primary_prep_decides_both_hubs_before_any_other_phase_task(self):
+        tasks = yaml.safe_load(
+            (pathlib.Path(__file__).resolve().parents[2] / "roles" / "primary_prep" / "tasks" / "main.yml").read_text()
+        )
+        (phase,) = [t for t in tasks if t.get("name") == "Run primary_prep phase"]
+        gate = phase["block"][0]
+        assert gate["ansible.builtin.include_tasks"].endswith("/common/tasks/require_controller_contract.yml")
+        assert gate["vars"] == {"_acm_contract_phase": "primary_prep", "_acm_contract_hubs": ["primary", "secondary"]}
+        assert "when" not in gate
+
+    def test_restore_only_decides_the_secondary_before_its_argocd_pause(self):
+        plays = yaml.safe_load((TestRefusalStopsBeforeMutation.PLAYBOOKS / "restore_only.yml").read_text())
+        (outer,) = plays[0]["tasks"]
+        (phases,) = [t for t in outer["block"] if t.get("name", "").startswith("Run post-barrier")]
+        names = [t.get("name") for t in phases["block"]]
+        gate = names.index("Require a pinned controller contract on the secondary hub")
+        assert gate < names.index("Pause Argo CD auto-sync on secondary hub before restore")
+        task = phases["block"][gate]
+        assert task["ansible.builtin.include_role"] == {
+            "name": "tomazb.acm_switchover.common",
+            "tasks_from": "require_controller_contract",
+        }
+        assert task["vars"]["_acm_contract_hubs"] == ["secondary"]
+        templar = Templar(loader=DataLoader())
+        for completed, runs in ((None, True), (["preflight"], True), (["preflight", "activation"], False)):
+            enter = {} if completed is None else {"checkpoint": {"completed_phases": completed}}
+            templar.available_variables = {"_checkpoint_enter": enter}
+            assert templar.template(trust_as_template("{{ (%s) | bool }}" % task["when"])) is runs
+
+    def test_each_hub_is_one_fresh_strict_read_and_a_refusing_decision(self):
+        tasks = yaml.safe_load((self.COMMON / "require_controller_contract_hub.yml").read_text())
+        read, decide, refuse = tasks
+        assert read["ansible.builtin.include_tasks"].endswith("/activation/tasks/strict_read.yml")
+        assert read["vars"]["_acm_read"]["kind"] == "MultiClusterHub"
+        assert read["vars"]["_acm_read"]["read_mode"] == "list"
+        assert decide[MODULE_TASK] == {
+            "operation": "acm_minor_contract",
+            "inputs": {"mch_read": "{{ _acm_contract_mch_read }}"},
+        }
+        assert "ansible.builtin.fail" in refuse
+        assert "before any further change" in refuse["ansible.builtin.fail"]["msg"]
+        templar = Templar(loader=DataLoader(), variables={"_acm_contract_decision": {"supported": False}})
+        assert templar.template(trust_as_template("{{ (%s) | bool }}" % refuse["when"])) is True
+
+    @pytest.mark.parametrize(
+        ("hub", "key"), [("secondary", "multiclusterhubs"), ("primary", "primary_multiclusterhubs")]
+    )
+    def test_the_secondary_shares_activations_read_key_and_the_primary_has_its_own(self, hub, key):
+        read, *_rest = yaml.safe_load((self.COMMON / "require_controller_contract_hub.yml").read_text())
+        templar = Templar(loader=DataLoader(), variables={"_acm_contract_hub": hub})
+        assert templar.template(trust_as_template(read["vars"]["_acm_read"]["key"])) == key
+
+
 class TestRefusalStopsBeforeMutation:
-    """The execute-mode stop is structural: these pins carry it, the validate-mode fixture cannot."""
+    """Ordering pins for a fresh run: preflight precedes every phase role and stops on a critical
+    result in every mode. They do not cover a resumed run (preflight skipped by its checkpoint) or a
+    direct role entry; the entry gates above and tests/integration/test_acm_minor_contract_gate_runtime.py
+    carry those."""
 
     PLAYBOOKS = pathlib.Path(__file__).resolve().parents[2] / "playbooks"
     INCLUDE_ROLE = "ansible.builtin.include_role"

@@ -1,8 +1,10 @@
 """Parity contract (#418): every surface refuses the same ACM minors at preflight.
 
-The Python CLI (modules/preflight VersionValidator._validate_controller_contract) and
-the collection (module_utils/migration_activation.preflight_acm_minor, run by
-roles/preflight/tasks/validate_versions.yml) share no code. Both look the minor up in
+The Python CLI (lib/acm_minor_contract.acm_minor_contract, used by preflight's
+VersionValidator and by PrimaryPreparation's entry gate) and the collection
+(module_utils/migration_activation.acm_minor_contract, used by
+roles/preflight/tasks/validate_versions.yml and roles/common/tasks/require_controller_contract.yml)
+share no code. Both look the minor up in
 their own copy of ACM_MINOR_CONTRACTS, already held equal by
 tests/test_migration_evidence_parity.py. Here the two must accept and refuse the same
 versions with the same message, and the advisory Bash check in scripts/preflight-check.sh
@@ -18,7 +20,8 @@ import pytest
 import lib.migration_evidence as py_evidence
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils import migration_activation as col_activation
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils import migration_evidence as col_evidence
-from modules.preflight import ValidationReporter, VersionValidator
+from lib.acm_minor_contract import acm_minor_contract as py_decide
+from lib.strict_read import StrictReadOutcome
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -61,15 +64,17 @@ def _bash(command, *args):
     return proc.stdout
 
 
+def _mchs(*versions):
+    return [{"metadata": {"name": f"hub-{i}"}, "status": {"currentVersion": v}} for i, v in enumerate(versions)]
+
+
 def _python(version):
-    reporter = ValidationReporter()
-    VersionValidator(reporter)._validate_controller_contract(version, "secondary")
-    (result,) = reporter.results
-    return result["passed"], result["message"]
+    decision = py_decide(StrictReadOutcome.from_items(_mchs(version)))
+    return decision["supported"], decision["message"]
 
 
 def _collection(version):
-    decision = col_activation.preflight_acm_minor(version)
+    decision = col_activation.acm_minor_contract({"read_status": "ok", "resources": _mchs(version)})
     return decision["supported"], decision["message"]
 
 
@@ -86,6 +91,28 @@ def test_every_surface_accepts_the_same_minors():
 @pytest.mark.parametrize("version", VERSIONS)
 def test_python_and_collection_decide_identically(version):
     assert _python(version) == _collection(version)
+
+
+@pytest.mark.parametrize("versions", [(), ("2.14.2", "2.14.2"), ("2.14.2", "5.0.1")], ids=["none", "two", "mixed"])
+def test_python_and_collection_refuse_a_non_unique_inventory_identically(versions):
+    python = py_decide(StrictReadOutcome.from_items(_mchs(*versions)))
+    collection = col_activation.acm_minor_contract({"read_status": "ok", "resources": _mchs(*versions)})
+    assert python == collection
+    assert python["code"] == "multiclusterhub_not_unique" and python["supported"] is False
+
+
+def test_python_and_collection_refuse_an_unreadable_inventory_with_the_same_code():
+    python = py_decide(StrictReadOutcome.error("read_failed"))
+    collection = col_activation.acm_minor_contract({"read_status": "error", "resources": []})
+    assert python["code"] == collection["code"] == "multiclusterhub_unreadable"
+    assert python["supported"] is collection["supported"] is False
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_python_and_collection_return_the_same_decision(version):
+    python = py_decide(StrictReadOutcome.from_items(_mchs(version)))
+    collection = col_activation.acm_minor_contract({"read_status": "ok", "resources": _mchs(version)})
+    assert python == collection
 
 
 def test_the_bash_advisory_agrees_with_python():
