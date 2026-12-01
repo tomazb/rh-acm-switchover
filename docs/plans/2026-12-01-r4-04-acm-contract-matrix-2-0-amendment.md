@@ -176,13 +176,25 @@ recovery; `schema_version` stays `2` for the reasons in §4.3.
   (`lib/migration_journal.py:199`), and `restore.controller_contract` must equal
   `ACM_MINOR_CONTRACTS[restore.acm_minor]` (`:550-553`); the collection mirror has the same lines [V].
   Removing a key from the table therefore removes it from the journal enum.
-- A journal is read strictly at every consumer: Python activation (`modules/activation.py:817-821`),
-  post-activation (`modules/post_activation.py:375`), finalization (`modules/finalization.py:304`) and
-  the workflow's finalization and retry checks (`lib/workflow.py:168`, `:344`); in the collection,
-  the checkpoint facade classifies it whenever it publishes checkpoint facts
-  (`plugins/module_utils/checkpoint.py:337-338`) [V].
-- Activation reads the live minor before the journal (`modules/activation.py:343-344`; the live gate
-  is `_live_acm_minor`, `:777-791`) [V].
+- Each phase that consumes the journal reads it strictly and refuses an invalid one before its own
+  writes [V]:
+  - Python activation reads it in `_load_or_freeze_migration_journal` and on reconciliation
+    (`modules/activation.py:817-821`), after the live-minor read (`:343-344`; the live gate is
+    `_live_acm_minor`, `:777-791`);
+  - Python post-activation reads it first in `verify()` (`modules/post_activation.py:193-195`,
+    refusal at `:374-377`);
+  - Python finalization reads it first, in `_run_restore_cleanup_transaction`
+    (`modules/finalization.py:167-170`, `:269`, refusal at `:301-306`);
+  - the collection classifies it when it publishes checkpoint facts
+    (`plugins/module_utils/checkpoint.py:337-338`, `:1009-1022`), and an explicit `fail` task refuses
+    an outcome other than `absent` or `valid` in `roles/activation/tasks/discover_resources.yml`,
+    `roles/post_activation/tasks/main.yml` (both on a skipped completed phase and on a run) and
+    `roles/finalization/tasks/main.yml`, before the journaled Restore cleanup.
+- One write can precede those refusals: the Argo CD re-pause that PR C decisions amendment §2.2 runs on
+  a retry "with a journal present (valid or invalid)", for example the collection's "Re-pause Argo CD
+  recorded by a failure rescue" task ahead of the finalization refusal
+  (`roles/finalization/tasks/main.yml:46`) [V]. #418 leaves that recovery ungated by design. It
+  re-applies a pause an earlier run made.
 - The controller SHA is not journaled (§3 rule 5) [V].
 - **No released build wrote a journal.** The newest release is 1.7.10, dated 2026-05-12
   (`lib/__init__.py`); the journal validator was first committed on 2026-09-30 (`b956601e`); the R4-04
@@ -193,15 +205,20 @@ recovery; `schema_version` stays `2` for the reasons in §4.3.
 ### 4.2 Rule: fail closed, no migration code
 
 1. **A journal that records `acm_minor` `"2.12"` or `"2.13"` is invalid under a 2.0 build.** It is
-   refused before any cluster mutation, Restore cleanup, BackupSchedule change or old-hub action, as
-   August §2 already requires for any invalid journal. The refusal reaches the operator in one of two
-   forms, depending on the entry point:
+   refused before any ACM Restore, Velero Restore, Restore-cleanup, BackupSchedule or old-hub write,
+   as August §2 already requires for any invalid journal. The only write that may precede the refusal
+   is the PR C §2.2 Argo CD re-pause (§4.1). The refusal reaches the operator in one of two forms,
+   depending on the entry point:
    - `unknown_acm_minor`, when the run first reads the live hub, which still runs the dropped minor
      (preflight, primary-preparation and activation entry gates of §6; activation's own live read);
    - `malformed_restore` ("restore.acm_minor is invalid") when the run first reads the journal: the
      invalid-journal refusal of each consumer, for example Python "The recorded migration journal is
-     invalid and blocks activation", or the collection's `MIGRATION_JOURNAL_INVALID` outcome and
-     `MigrationRewindRefused` for any rewind.
+     invalid and blocks post-activation", the collection's "The recorded migration journal is invalid
+     and blocks finalization. Repair the checkpoint, or start a new migration with the full checkpoint
+     reset (checkpoint.reset).", and `MigrationRewindRefused` for any collection rewind.
+
+   Resume at post-activation or finalization meets no §6 gate, so there the journal refusal is the one
+   that fires [V, §4.1].
 
    Either is acceptable. The implementation adds no code for this case: the enum derivation produces
    it. It adds tests that pin it (§7.2).
@@ -428,9 +445,11 @@ Criteria 1–42 of the amended documents stand, as read in §9. New:
     factors and in the shared vectors; the Bash accepted-minor list equals them.
 44. A hub on any minor outside the table (including 2.11, 2.12, 2.13 and a future 5.1) is refused with
     `unknown_acm_minor` before any mutation, in both form factors, with tests.
-45. A migration journal recording `acm_minor` `"2.12"` or `"2.13"` is refused before any mutation in
-    both form factors; the full reset remains the only path that discards it; `schema_version` stays
-    `2`.
+45. A migration journal recording `acm_minor` `"2.12"` or `"2.13"` is refused before any ACM
+    Restore, Velero Restore, Restore-cleanup, BackupSchedule or old-hub write, at activation,
+    post-activation and finalization entry, in both form factors; only the PR C §2.2 Argo CD re-pause
+    may precede the refusal; the full reset remains the only path that discards the journal;
+    `schema_version` stays `2`.
 46. 5.0 runs every `active_2_17` vector; 2.14–2.16 run every legacy vector; source ranges cite the
     §3 pins.
 47. No form factor plans or performs a BackupSchedule delete to pause; a version below 2.12 refuses
