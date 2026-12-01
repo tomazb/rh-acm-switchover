@@ -413,7 +413,8 @@ does not edit the protected runbook or the skills (§7.3).
   `.claude/skills/**`, which still describe the 2.11 path, stay untouched. A separate, dedicated PR
   under the protected-file policy removes that text later; until it merges, #422's acceptance line
   "nothing advertises 2.11 to 2.13" excludes them. `docs/ACM_SWITCHOVER_RUNBOOK_TLDR.md` mirrors the
-  runbook's 2.11 step (§11). Historical plan and project documents are not rewritten.
+  runbook's 2.11 step and travels with that dedicated runbook PR, so the runbook and its derived
+  summary change together (§11). Historical plan and project documents are not rewritten.
 
 ### 7.4 Changelog
 
@@ -497,10 +498,10 @@ Criteria 1–42 of the amended documents stand, as read in §9. New:
 ## 11. Remaining open question
 
 Operator decisions 4–7 (§1) settled the earlier questions on the 2.14 floor, z-stream review, contract
-names and the protected runbook and skills, and the legacy-lane review is now on #422. One point
-remains: `docs/ACM_SWITCHOVER_RUNBOOK_TLDR.md` is not a protected file but mirrors the runbook's 2.11
-step. The owner decides whether the #422 implementation PR updates it or it travels with the dedicated
-runbook PR.
+names and the protected runbook and skills, and the legacy-lane review is now on #422.
+`docs/ACM_SWITCHOVER_RUNBOOK_TLDR.md` is not a protected file but mirrors the runbook's 2.11 step; the
+controller placed it with the dedicated runbook PR (2026-12-01) so that the runbook and its derived
+summary stay in step. No open questions remain.
 
 ## 12. Out of scope
 
