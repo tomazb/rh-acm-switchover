@@ -51,7 +51,7 @@ def _decide(monkeypatch, version, *, check_mode=False):
         def fail_json(self, **kwargs):
             raise _Exit({**kwargs, "failed": True})
 
-    args = {"operation": "preflight_acm_minor", "inputs": {"version": version}}
+    args: dict[str, object] = {"operation": "preflight_acm_minor", "inputs": {"version": version}}
     if check_mode:
         args["_ansible_check_mode"] = True
     monkeypatch.setattr(module, "AnsibleModule", Capturing)
