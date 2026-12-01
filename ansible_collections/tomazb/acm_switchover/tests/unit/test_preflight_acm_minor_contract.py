@@ -300,6 +300,22 @@ class TestEntryGateWiring:
         templar = Templar(loader=DataLoader(), variables={"_acm_contract_decision": {"supported": False}})
         assert templar.template(trust_as_template("{{ (%s) | bool }}" % refuse["when"])) is True
 
+    def test_activation_resolves_the_live_minor_before_its_first_write(self):
+        """Review round 2: the collection activation refuses an unpinned destination in
+        discover_resources.yml (acm_minor fails the task) before the auto-import and Restore writes,
+        on every entry the block runs for: a fresh run, a resume and a direct role entry."""
+        tasks_dir = pathlib.Path(__file__).resolve().parents[2] / "roles" / "activation" / "tasks"
+        main = yaml.safe_load((tasks_dir / "main.yml").read_text())
+        (phase,) = [t for t in main if t.get("name") == "Run activation phase"]
+        includes = [t.get("ansible.builtin.include_tasks", "") for t in phase["block"]]
+        discover = includes.index("discover_resources.yml")
+        assert "when" not in phase["block"][discover]
+        assert discover < includes.index("manage_auto_import.yml") < includes.index("activate_restore.yml")
+        discovery = yaml.safe_load((tasks_dir / "discover_resources.yml").read_text())
+        (minor,) = [t for t in discovery if (t.get(MODULE_TASK) or {}).get("operation") == "acm_minor"]
+        assert not {"when", "failed_when", "ignore_errors", "rescue"} & set(minor)
+        assert discovery.index(minor) < 3, "the live minor is resolved right after the strict MultiClusterHub read"
+
     @pytest.mark.parametrize(
         ("hub", "key"), [("secondary", "multiclusterhubs"), ("primary", "primary_multiclusterhubs")]
     )
