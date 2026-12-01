@@ -175,8 +175,9 @@ def _preflight_with_real_version_validator(version):
     """PreflightValidator with every other validator stubbed and the real VersionValidator."""
 
     def build(primary, secondary, *args, **kwargs):
-        validator = PreflightValidator(_hub(version), _hub(version), *args, **kwargs)
-        validator.primary.list_managed_clusters_strict.return_value = StrictReadOutcome.from_items([])
+        validator = PreflightValidator(_hub(version) if primary is not None else None, _hub(version), *args, **kwargs)
+        if validator.primary is not None:
+            validator.primary.list_managed_clusters_strict.return_value = StrictReadOutcome.from_items([])
         validator.kubeconfig_validator.run = Mock()
         validator.tooling_validator.run = Mock()
         validator.namespace_validator.run = Mock()
@@ -425,3 +426,61 @@ def test_a_resumed_primary_preparation_refuses_a_hub_upgraded_after_preflight(tm
     assert _writes(primary) == [] and _writes(secondary) == []
     assert not state.is_step_completed("disable_auto_import")
     assert "unknown_acm_minor" in state.get_errors()[-1]["error"]
+
+
+# -- Review round 1: Python restore-only reruns preflight before its Argo CD pause -----------
+
+
+def _restore_only_args(tmp_path):
+    return SimpleNamespace(
+        force=False,
+        validate_only=False,
+        dry_run=False,
+        restore_only=True,
+        state_file=str(tmp_path / "state.json"),
+        method="full",
+        skip_rbac_validation=True,
+        skip_observability_checks=False,
+        old_hub_action="none",
+        argocd_manage=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("resume", "version", "pauses"),
+    [
+        ("preflight-completed", "5.0.1", False),
+        ("failed-in-preflight", "5.0.1", False),
+        ("preflight-completed", "2.14.2", True),  # control: the pause is reachable on a pinned minor
+    ],
+)
+def test_a_resumed_restore_only_reruns_preflight_before_its_argocd_pause(tmp_path, resume, version, pauses):
+    """A pin, not a red-green test: the Python runner already allows the restore-only pause only at
+    PREFLIGHT, after the preflight handler in the same pass, so no new gate is needed there. The
+    collection playbook, which skips a completed preflight, got its own gate in restore_only.yml."""
+    from acm_switchover import run_restore_only
+
+    args = _restore_only_args(tmp_path)
+    state = StateManager(args.state_file)
+    state.set_phase(Phase.PREFLIGHT)
+    if resume == "failed-in-preflight":
+        state.add_error("earlier preflight failure", Phase.PREFLIGHT.value)
+        state.set_phase(Phase.FAILED)
+
+    with patch(
+        "acm_switchover.PreflightValidator", side_effect=_preflight_with_real_version_validator(version)
+    ) as validator_class, patch("modules.preflight_coordinator.AutoImportStrategyValidator"), patch(
+        "acm_switchover.ArgocdPauseRegister"
+    ) as register, patch(
+        "acm_switchover._run_phase_activation", return_value=False
+    ) as activation:
+        register.return_value.pause_hubs.return_value = Mock(blocked=0, failed=0, run_id=None)
+        result = run_restore_only(args, state, Mock(), logging.getLogger("acm_switchover"))
+
+    assert result is False
+    validator_class.assert_called_once()
+    assert register.return_value.pause_hubs.called is pauses
+    if not pauses:
+        activation.assert_not_called()
+        assert state.get_errors()[-1]["error"] == "Pre-flight validation failed! Cannot proceed."
+        assert state.get_last_error_phase() == Phase.PREFLIGHT

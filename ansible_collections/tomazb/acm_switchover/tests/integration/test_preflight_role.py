@@ -667,8 +667,9 @@ def test_preflight_refuses_an_acm_minor_without_a_pinned_controller_contract(
 ):
     """#418: fixture-backed, validate mode: the refusal fails preflight and the report carries its code.
 
-    That no mutating role runs after it in execute mode is structural, pinned by
-    tests/unit/test_preflight_acm_minor_contract.py TestRefusalStopsBeforeMutation.
+    A fresh run stops at this result (static pins in tests/unit/test_preflight_acm_minor_contract.py);
+    a resumed run or a direct primary_prep entry is refused by primary_prep's own entry gate, run in
+    execute mode against fake hubs in test_acm_minor_contract_gate_runtime.py.
     """
     completed, report = run_preflight_fixture(
         "passive_success.yml",
@@ -688,6 +689,35 @@ def test_preflight_refuses_an_acm_minor_without_a_pinned_controller_contract(
         assert item["message"].startswith("unknown_acm_minor: ")
     failed = {item["id"] for item in report["results"] if item["status"] in ("fail", "error")}
     assert failed == set(contract)
+
+
+def test_preflight_refuses_a_second_multiclusterhub_instead_of_reading_the_first(
+    run_preflight_fixture,
+    fixture_kubernetes_api_server,
+):
+    """#418 review round 1: the first MultiClusterHub is accepted, the second is on 5.0.1."""
+    secondary = {
+        "resources": [
+            {"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.2"}},
+            {"metadata": {"name": "other-hub"}, "status": {"currentVersion": "5.0.1"}},
+        ]
+    }
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_test_overrides": {"fixture_kubeconfig_server": fixture_kubernetes_api_server},
+            "acm_secondary_mch_info": secondary,
+        },
+    )
+
+    assert completed.returncode != 0
+    assert report["status"] == "fail"
+    contract = _contract_results(report)
+    secondary_result = contract["preflight-acm-controller-contract-secondary"]
+    assert secondary_result["severity"] == "critical" and secondary_result["status"] == "fail"
+    assert secondary_result["details"]["code"] == "multiclusterhub_not_unique"
+    assert "found 2" in secondary_result["message"]
+    assert contract["preflight-acm-controller-contract-primary"]["status"] == "pass"
 
 
 def test_preflight_accepts_an_acm_minor_with_a_pinned_controller_contract(
