@@ -30,7 +30,7 @@ collection migration must account for.
 | `--validate-only` | `acm_switchover_execution.mode=validate` | yes | Implemented; non-mutating, and refused by `rbac_bootstrap.yml` and `argocd_resume.yml` as Python refuses it with `--setup` and `--argocd-resume-only` |
 | `--dry-run` | `acm_switchover_execution.mode=dry_run` | yes | Implemented; results report planned changes, never applied ones |
 | `--verbose` | `acm_switchover_execution.verbose` | yes | Not implemented: declared in role defaults, read by no role task, playbook or plugin |
-| `--force` | `acm_switchover_execution.force` | yes | Not implemented: declared in role defaults, read by no role task, playbook or plugin; the Python `--force` overrides have no Collection counterpart |
+| `--force` | `acm_switchover_execution.force` | yes | Not implemented: declared in role defaults, read by no role task, playbook or plugin, so there is no Collection `--force` input |
 | `--state-file` | `acm_switchover_execution.checkpoint.path` | yes | Implemented by `plugins/action/checkpoint_phase.py` when `checkpoint.enabled: true` |
 | `--reset-state` | `acm_switchover_execution.checkpoint.reset` | yes | Implemented by `plugins/action/checkpoint_phase.py` |
 
