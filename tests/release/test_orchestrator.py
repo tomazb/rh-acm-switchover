@@ -22,6 +22,7 @@ from tests.release.orchestrator import (
     _execute_stream_scenarios,
     _finalize_run,
     _normalized_runtime_sources,
+    _run_static_gates,
     _runtime_parity,
     run_release_certification,
 )
@@ -246,6 +247,36 @@ def _passing_gate(command: GateCommand, artifact_dir: Path) -> GateResult:
         str(stderr),
         True,
     )
+
+
+def test_static_gates_pass_run_timeout_and_archive_destination_to_gate_runner(tmp_path: Path) -> None:
+    profile = load_profile("tests/release/profiles/dev-minimal.example.yaml")
+    artifacts = ReleaseArtifacts.create(root=tmp_path / "runs", run_id="run-1")
+    gate_calls = {}
+
+    def capture_gate(command: GateCommand, artifact_dir: Path) -> GateResult:
+        gate_calls[(command.gate_id, command.label)] = command
+        return _passing_gate(command, artifact_dir)
+
+    status, _ = _run_static_gates(
+        release_profile=profile,
+        repo_root=tmp_path / "source",
+        artifacts=artifacts,
+        selected_streams=("python", "ansible"),
+        gate_runner=capture_gate,
+    )
+
+    assert status == "passed"
+    build = gate_calls[("collection-build-install", "ansible-galaxy-build")]
+    assert build.command[-2:] == ["--output-path", str(artifacts.run_dir / "static-gates")]
+    for gate_id, label in (
+        ("root-non-e2e-tests", "pytest-root"),
+        ("collection-unit-tests", "pytest-collection-unit"),
+        ("collection-integration-tests", "pytest-collection-integration"),
+        ("collection-scenario-tests", "pytest-collection-scenario"),
+    ):
+        assert gate_calls[(gate_id, label)].timeout_seconds > 300
+    assert gate_calls[("python-cli-smoke", "help")].timeout_seconds == 300
 
 
 def test_finalize_run_fails_closed_for_empty_matrix_validation_payload(tmp_path: Path) -> None:

@@ -44,6 +44,15 @@ The live certification entrypoint calls `tests.release.orchestrator.run_release_
 
 Injected fake discovery clients or fake stream adapters are accepted for unit tests only. A run using participants marked `test_only` is not certification eligible.
 
+The root and collection unit and integration test gates use the pytest-xdist settings documented
+in [Testing](testing.md). The collection scenario gate runs serially. Each of these four suites
+has a one-hour timeout. The remaining static gates have a five-minute timeout. Collection
+integration, scenario, and syntax gates search the checkout and the user's default collection
+directory. The collection build writes its archive to the run's `static-gates/` artifact directory.
+
+To mark individual static gates optional, list their IDs in
+`baseline.static_gates.optional_gate_ids`. Required gate failures block the scenario.
+
 ## Profiles
 
 Profiles describe the lab, enabled streams, required scenarios, release metadata, recovery expectations, and artifact policy. Checked-in examples live under:
