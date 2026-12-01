@@ -101,6 +101,17 @@ def mock_secondary_client():
     return mock
 
 
+def _raise_after_contract(error):
+    """A list that serves one pinned MultiClusterHub and raises ``error`` for every other kind."""
+
+    def listing(**kwargs):
+        if kwargs.get("plural") == "multiclusterhubs":
+            return [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.2"}}]
+        raise error
+
+    return listing
+
+
 def _created(item):
     """A listed object with the creationTimestamp every live object carries."""
     item = copy.deepcopy(item)
@@ -712,7 +723,8 @@ class TestActivateResumeAndEdgeCases:
             method="passive",
         )
 
-        mock_secondary_client.list_custom_resources.side_effect = RuntimeError("unexpected")
+        # The #418 entry gate reads the MultiClusterHub first; the failure is in the work after it.
+        mock_secondary_client.list_custom_resources.side_effect = _raise_after_contract(RuntimeError("unexpected"))
 
         result = activation.activate()
 
@@ -728,7 +740,8 @@ class TestActivateResumeAndEdgeCases:
             method="passive",
         )
 
-        mock_secondary_client.list_custom_resources.side_effect = TypeError("bad type")
+        # The #418 entry gate reads the MultiClusterHub first; the failure is in the work after it.
+        mock_secondary_client.list_custom_resources.side_effect = _raise_after_contract(TypeError("bad type"))
 
         with pytest.raises(TypeError, match="bad type"):
             activation.activate()

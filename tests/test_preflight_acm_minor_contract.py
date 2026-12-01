@@ -484,3 +484,103 @@ def test_a_resumed_restore_only_reruns_preflight_before_its_argocd_pause(tmp_pat
         activation.assert_not_called()
         assert state.get_errors()[-1]["error"] == "Pre-flight validation failed! Cannot proceed."
         assert state.get_last_error_phase() == Phase.PREFLIGHT
+
+
+# -- Review round 2: activation decides the live contract before its first write ------------
+
+_ACTIVATION_WRITES = (
+    "create_or_patch_configmap",
+    "json_patch_custom_resource_guarded",
+    "create_restore_guarded",
+    "delete_restore_guarded",
+    "patch_custom_resource",
+    "create_custom_resource",
+    "delete_custom_resource",
+    "patch_managed_cluster",
+)
+
+
+def _destination(version):
+    """A destination hub with a non-local ManagedCluster and no import-controller-config, so a
+    requested --manage-auto-import-strategy would write ImportAndSync."""
+    client = _hub(version)
+    client.list_custom_resources.return_value = [
+        {"metadata": {"name": "local-cluster"}},
+        {"metadata": {"name": "cluster-a"}},
+    ]
+    client.get_configmap.return_value = None
+    return client
+
+
+def _activation_resume_args(tmp_path, method):
+    return SimpleNamespace(
+        force=False,
+        validate_only=False,
+        dry_run=False,
+        state_file=str(tmp_path / "state.json"),
+        method=method,
+        activation_method="patch",
+        manage_auto_import_strategy=True,
+        old_hub_action="secondary",
+        skip_rbac_validation=True,
+        skip_observability_checks=False,
+        argocd_manage=False,
+        min_managed_clusters=None,
+    )
+
+
+@pytest.mark.parametrize("method", ["passive", "full"])
+@pytest.mark.parametrize("resume", ["secondary_verify", "activation", "failed-in-activation"])
+def test_a_resumed_activation_refuses_an_upgraded_destination_before_any_write(tmp_path, method, resume):
+    """Preflight and primary preparation are behind the run; the saved secondary version is 2.14.2,
+    the live destination now reports 5.0.1. Activation must refuse before its auto-import write."""
+    from lib.constants import MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT
+    from lib.run_record import HubFacts, RunRecord
+
+    args = _activation_resume_args(tmp_path, method)
+    state = StateManager(args.state_file)
+    record = RunRecord(state)
+    record.record_hub_facts(HubFacts(primary_version="2.14.2", secondary_version="2.14.2"))
+    record.record_managed_cluster_expectation(["cluster-a"], 1, MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT)
+    state.mark_step_completed("verify_passive_sync")  # an earlier attempt verified the passive Restore
+    phase = Phase.SECONDARY_VERIFY if resume == "secondary_verify" else Phase.ACTIVATION
+    state.set_phase(phase)
+    if resume == "failed-in-activation":
+        state.add_error("earlier activation failure", Phase.ACTIVATION.value)
+        state.set_phase(Phase.FAILED)
+    primary, secondary = _prep_hub("2.14.2"), _destination("5.0.1")
+
+    with patch("acm_switchover._run_phase_preflight") as preflight, patch(
+        "acm_switchover._run_phase_primary_prep"
+    ) as primary_prep, patch("acm_switchover._run_phase_post_activation") as post_activation:
+        result = run_switchover(args, state, primary, secondary, logging.getLogger("acm_switchover"))
+
+    assert result is False
+    preflight.assert_not_called()
+    primary_prep.assert_not_called()
+    post_activation.assert_not_called()
+    assert [name for name in _ACTIVATION_WRITES if getattr(secondary, name).called] == []
+    assert _writes(primary) == []
+    error = state.get_errors()[-1]["error"]
+    assert "unknown_acm_minor" in error and "before any further change" in error
+
+
+@pytest.mark.parametrize("method", ["passive", "full"])
+def test_a_pinned_destination_still_reaches_the_auto_import_write(tmp_path, method):
+    """Control: on 2.14.2 the same resume reaches create_or_patch_configmap, the write the gate guards."""
+    from lib.constants import MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT
+    from lib.run_record import HubFacts, RunRecord
+
+    args = _activation_resume_args(tmp_path, method)
+    state = StateManager(args.state_file)
+    record = RunRecord(state)
+    record.record_hub_facts(HubFacts(primary_version="2.14.2", secondary_version="2.14.2"))
+    record.record_managed_cluster_expectation(["cluster-a"], 1, MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT)
+    state.mark_step_completed("verify_passive_sync")
+    state.set_phase(Phase.ACTIVATION)
+    secondary = _destination("2.14.2")
+
+    with patch("acm_switchover._run_phase_post_activation"):
+        run_switchover(args, state, _prep_hub("2.14.2"), secondary, logging.getLogger("acm_switchover"))
+
+    secondary.create_or_patch_configmap.assert_called_once()
