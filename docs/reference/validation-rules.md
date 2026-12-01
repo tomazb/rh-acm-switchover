@@ -277,7 +277,11 @@ accepted only when it is a key of that table. At this release the keys are `2.12
   CD pause and BackupSchedule change, because a resumed run does not repeat a completed preflight,
   a hub can be upgraded after preflight, and the collection role can be entered directly. The
   collection's restore-only playbook decides the secondary again before its Argo CD pause; the
-  Python CLI reruns preflight at every restore-only resume before that pause. A refusal there stops
+  Python CLI reruns preflight at every restore-only resume before that pause. **ACTIVATION** then
+  decides the destination again before its first write (the temporary `autoImportStrategy` change
+  and the Restore mutation), because a run resumed at `SECONDARY_VERIFY` or `ACTIVATION`, including
+  a failure recovery, skips both earlier phases; the collection's activation resolves the live minor
+  in its discovery before the same writes. A refusal at any of these entries stops
   the run before any further change, but does not undo steps an earlier attempt already completed;
   use the rollback procedure for those.
 - `scripts/preflight-check.sh` reports the same condition as a warning only. It reads the accepted

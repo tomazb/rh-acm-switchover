@@ -22,7 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `acm_minor_contract` decision; `--validate-only` and validate mode report it. PRIMARY_PREP decides
   again for both hubs at every entry (a resumed run, a hub upgraded after preflight, a direct
   collection role entry), as does the collection restore-only playbook before its Argo CD pause, and
-  refuses before any further change. The accepted set is the table itself and is unchanged here. `scripts/preflight-check.sh` warns on the same condition
+  refuses before any further change. Python activation decides the destination the same way before
+  its first write, the temporary `autoImportStrategy` change, so a run resumed at
+  `SECONDARY_VERIFY` or `ACTIVATION` cannot change the destination before the refusal. The accepted set is the table itself and is unchanged here. `scripts/preflight-check.sh` warns on the same condition
   from `ACM_CONTRACT_MINORS` in `scripts/constants.sh`, held equal to the table by a parity test. See
   `docs/reference/validation-rules.md` (ACM Minor Controller Contract). Refs
   [#418](https://github.com/tomazb/rh-acm-switchover/issues/418).
