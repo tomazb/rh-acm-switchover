@@ -382,6 +382,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     death between the DELETE and the re-create during a real collision still loses the body; #437
     tracks that. See `docs/operations/usage.md` (BackupSchedule collision repair).
 
+- Parity and migration documentation no longer claims parity that the code does not have (#219).
+  The CLI migration map and feature inventory say that `--force` and `--verbose` have no
+  Collection equivalent: `acm_switchover_execution.force` and `.verbose` are declared in role
+  defaults and read by nothing. They also record that the RBAC bootstrap kubeconfig-generation and
+  validation defaults are inverted relative to Python `--setup`. The behavior map no longer equates
+  the diagnostic `check_rbac.py` with the provisioning `rbac_bootstrap` content. The parity matrix
+  corrects the constants-parity size and scope, replaces the removed `build_pause_patch` claim,
+  lists the `tests/properties/` suites as parity enforcement, records the intentional
+  `ARGOCD_RESUME_ON_FAILURE_REQUIRES_MANAGE_MESSAGE` difference, and adds restore-only, the
+  Python-only Thanos object-storage secret check, the Collection-only spoke RBAC preflight check
+  and `lib/run_record.py`. The feature inventory drops stale contract-only claims and lists the
+  missing flags and playbooks.
+
 - Collection preflight now uses fresh resource discovery in execute mode, including
   native check mode. Seeded discovery fixtures apply only in explicit preview modes (#346).
 
