@@ -613,13 +613,17 @@ class ManagedClusterBackupValidator(BaseValidator):
                     raise MigrationEvidenceError(
                         "malformed_inventory", f"ManagedCluster {mc_name} has a malformed creation timestamp"
                     )
-                if not isinstance(conditions, list) or not all(isinstance(item, dict) for item in conditions):
+                if not isinstance(conditions, list) or not all(
+                    isinstance(condition, dict)
+                    and isinstance(condition.get("type"), str)
+                    and condition["type"].strip()
+                    and condition.get("status") in ("True", "False", "Unknown")
+                    for condition in conditions
+                ):
                     raise MigrationEvidenceError(
                         "malformed_inventory", f"ManagedCluster {mc_name} has malformed status or conditions"
                     )
-                is_joined = any(
-                    c.get("type") == "ManagedClusterJoined" and c.get("status") == "True" for c in conditions
-                )
+                is_joined = any(c["type"] == "ManagedClusterJoined" and c["status"] == "True" for c in conditions)
                 if is_joined:
                     joined_clusters.append(mc_name)
 

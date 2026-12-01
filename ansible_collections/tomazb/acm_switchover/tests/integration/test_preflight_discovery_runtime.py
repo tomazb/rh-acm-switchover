@@ -112,13 +112,28 @@ def test_execute_read_failure_stops_before_the_next_discovery_request(run_prefli
     assert _inventory_requests(preflight_hubs["secondary"], _SECONDARY) == []
 
 
-@pytest.mark.parametrize("case", ["unreadable", "malformed-conditions", "joined-after-backup"])
-def test_execute_preflight_reports_backup_checks_from_the_strict_inventory(run_preflight_fixture, preflight_hubs, case):
+@pytest.mark.parametrize(
+    ("conditions", "timing_status", "code"),
+    [
+        pytest.param(None, "error", "inventory_unreadable", id="unreadable"),
+        pytest.param({}, "error", "malformed_inventory", id="malformed-conditions"),
+        pytest.param([{"type": "ManagedClusterJoined", "status": True}], "error", "malformed_inventory", id="boolean"),
+        pytest.param([{"status": "True"}], "error", "malformed_inventory", id="missing-type"),
+        pytest.param(
+            [{"type": "ManagedClusterJoined", "status": "true"}], "error", "malformed_inventory", id="invalid"
+        ),
+        pytest.param([{"type": "ManagedClusterJoined", "status": "False"}], "pass", None, id="not-joined"),
+        pytest.param([{"type": "ManagedClusterJoined", "status": "Unknown"}], "pass", None, id="unknown"),
+        pytest.param([{"type": "ManagedClusterJoined", "status": "True"}], "fail", None, id="joined-after-backup"),
+    ],
+)
+def test_execute_preflight_reports_backup_checks_from_the_strict_inventory(
+    run_preflight_fixture, preflight_hubs, conditions, timing_status, code
+):
     primary = preflight_hubs["primary"]
-    if case == "unreadable":
+    if conditions is None:
         primary.preflight_failures.add(_PATHS["managed_clusters"])
     else:
-        conditions = [{"type": "ManagedClusterJoined", "status": "True"}] if case == "joined-after-backup" else {}
         primary.preflight_inventory["managed_clusters"] = [
             {
                 "metadata": {"name": "cluster-a", "creationTimestamp": "2025-12-15T10:00:00Z"},
@@ -138,25 +153,26 @@ def test_execute_preflight_reports_backup_checks_from_the_strict_inventory(run_p
 
     completed, report = run_preflight_fixture("passive_success.yml", overrides=_overrides(preflight_hubs, "execute"))
 
-    assert completed.returncode != 0
-    assert report["status"] == "fail", completed.stdout + completed.stderr
+    passed = timing_status == "pass"
+    assert (completed.returncode == 0) is passed, completed.stdout + completed.stderr
+    assert report["status"] == ("pass" if passed else "fail")
     assert _inventory_requests(primary, ("managed_clusters",)) == [_PATHS["managed_clusters"]]
     assert not primary.writes
     assert not preflight_hubs["secondary"].writes
     results = {item["id"]: item for item in report["results"]}
     completion = results["preflight-managed-clusters-backup-completed"]
     timing = results["preflight-managed-clusters-after-latest-backup"]
-    if case == "joined-after-backup":
-        assert completion["status"] == "pass"
-        assert completion["details"]["joined_clusters"] == ["cluster-a"]
-        assert timing["status"] == "fail"
-        assert timing["details"]["clusters_after_latest_backup"] == ["cluster-a"]
-    else:
-        code = "inventory_unreadable" if case == "unreadable" else "malformed_inventory"
+    assert timing["status"] == timing_status
+    if code:
         for check in (completion, timing):
             assert check["status"] == "error" and check["severity"] == "critical"
             assert check["details"]["code"] == code
             assert "re-run preflight" in check["recommended_action"]
+    else:
+        joined = [] if passed else ["cluster-a"]
+        assert completion["status"] == "pass"
+        assert completion["details"]["joined_clusters"] == joined
+        assert timing["details"]["clusters_after_latest_backup"] == joined
 
 
 def test_restore_only_execute_reads_secondary_and_reports_empty_backup_list(

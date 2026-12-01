@@ -48,13 +48,22 @@
       {%- set conditions = status.get('conditions', []) if status is mapping else none -%}
       {%- set created = cluster.metadata.get('creationTimestamp') -%}
       {%- if conditions is not sequence or conditions is mapping or conditions is string
-          or conditions | reject('mapping') | list | length > 0
           or (created is not none and created is not string) -%}
       {%- set selected.error_code = 'malformed_inventory' -%}
-      {%- elif conditions | selectattr('type', 'defined')
-          | selectattr('type', 'equalto', 'ManagedClusterJoined') | selectattr('status', 'defined')
-          | selectattr('status', 'equalto', 'True') | list | length > 0 -%}
+      {%- else -%}
+      {%- set membership = namespace(joined=false) -%}
+      {%- for condition in conditions -%}
+      {%- if condition is not mapping or condition.get('type') is not string
+          or condition.type | trim | length == 0
+          or condition.get('status') not in ['True', 'False', 'Unknown'] -%}
+      {%- set selected.error_code = 'malformed_inventory' -%}
+      {%- elif condition.type == 'ManagedClusterJoined' and condition.status == 'True' -%}
+      {%- set membership.joined = true -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if membership.joined -%}
       {%- set _ = selected.joined.append({'name': cluster.metadata.name, 'created': created or ''}) -%}
+      {%- endif -%}
       {%- endif -%}
       {%- endif -%}
       {%- endfor -%}

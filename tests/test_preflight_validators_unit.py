@@ -1186,6 +1186,36 @@ class TestPassiveSyncValidator:
 class TestManagedClusterBackupValidator:
     """Tests for ManagedClusterBackupValidator."""
 
+    @pytest.mark.parametrize(
+        ("condition", "valid"),
+        [
+            pytest.param({"type": "ManagedClusterJoined", "status": True}, False, id="boolean-status"),
+            pytest.param({"status": "True"}, False, id="missing-type"),
+            pytest.param({"type": "ManagedClusterJoined", "status": "true"}, False, id="invalid-status"),
+            pytest.param({"type": "ManagedClusterJoined", "status": "False"}, True, id="not-joined"),
+            pytest.param({"type": "ManagedClusterJoined", "status": "Unknown"}, True, id="unknown"),
+        ],
+    )
+    def test_backup_checks_validate_condition_fields(self, reporter, mock_kube_client, condition, valid):
+        validator = ManagedClusterBackupValidator(reporter)
+        managed_clusters = [{"metadata": {"name": "cluster-a"}, "status": {"conditions": [condition]}}]
+
+        validator.run(mock_kube_client, managed_clusters)
+
+        mock_kube_client.list_custom_resources.assert_not_called()
+        if valid:
+            (result,) = reporter.results
+            assert result["check"] == "ManagedClusters in backup"
+            assert result["passed"] is True
+        else:
+            assert {result["check"] for result in reporter.results} == {
+                "ManagedClusters in backup",
+                "Clusters imported after backup",
+            }
+            for result in reporter.results:
+                assert result["passed"] is False and result["critical"] is True
+                assert "malformed_inventory" in result["message"]
+
     def test_no_joined_clusters(self, reporter, mock_kube_client):
         """Test that no joined clusters is handled with info message."""
         validator = ManagedClusterBackupValidator(reporter)
