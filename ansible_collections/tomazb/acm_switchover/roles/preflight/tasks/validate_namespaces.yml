@@ -1,8 +1,8 @@
 ---
 - name: Collect discovered namespace names
   ansible.builtin.set_fact:
-    acm_primary_namespace_names: "{{ (acm_primary_namespace_info.resources | default([])) | map(attribute='metadata.name') | list }}"
-    acm_secondary_namespace_names: "{{ (acm_secondary_namespace_info.resources | default([])) | map(attribute='metadata.name') | list }}"
+    acm_primary_namespace_names: "{{ (_acm_preflight_discovery.primary_namespace.resources | default([])) | map(attribute='metadata.name') | list }}"
+    acm_secondary_namespace_names: "{{ (_acm_preflight_discovery.secondary_namespace.resources | default([])) | map(attribute='metadata.name') | list }}"
 
 - name: Record primary hub namespace presence
   ansible.builtin.set_fact:

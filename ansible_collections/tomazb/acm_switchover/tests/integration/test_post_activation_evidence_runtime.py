@@ -201,6 +201,28 @@ def test_names_evidence_then_completion_are_journaled(run_post_activation, hub):
     assert hub.writes == []
 
 
+@pytest.mark.parametrize("check", [False, True])
+def test_execute_reads_managed_clusters_with_preview_fixture_configured(run_post_activation, hub, check):
+    run = run_post_activation(
+        hub,
+        check=check,
+        extra={
+            "_acm_read_allow_fixtures": True,
+            "acm_switchover_test_overrides": {
+                "migration_reads": {
+                    "managedclusters": {"read_status": "error", "resources": [], "resource_version": None},
+                },
+            },
+        },
+    )
+    assert run.completed.returncode == 0, run.output
+    assert run.mc_reads >= 1
+    assert "MC_INFO=cluster-a,local-cluster" in run.output
+    assert not hub.writes
+    if check:
+        assert run.unwritten
+
+
 def test_a_failed_strict_inventory_fails_the_phase_and_records_nothing(run_post_activation, hub):
     hub.failures[("GET", _MC_LIST)] = 403
     run = run_post_activation(hub)

@@ -4,7 +4,7 @@
     acm_primary_version: >-
       {{
         (
-          (acm_primary_mch_info.resources | default([]) | first | default({}))
+          (_acm_preflight_discovery.primary_mch.resources | default([]) | first | default({}))
           .get('status', {})
           .get('currentVersion', '')
         )
@@ -12,7 +12,7 @@
     acm_secondary_version: >-
       {{
         (
-          (acm_secondary_mch_info.resources | default([]) | first | default({}))
+          (_acm_preflight_discovery.secondary_mch.resources | default([]) | first | default({}))
           .get('status', {})
           .get('currentVersion', '')
         )
@@ -40,8 +40,8 @@
             "details": {
               "primary_version": acm_primary_version,
               "secondary_version": acm_secondary_version,
-              "primary_found": (acm_primary_mch_info.resources | default([]) | length > 0),
-              "secondary_found": (acm_secondary_mch_info.resources | default([]) | length > 0)
+              "primary_found": (_acm_preflight_discovery.primary_mch.resources | default([]) | length > 0),
+              "secondary_found": (_acm_preflight_discovery.secondary_mch.resources | default([]) | length > 0)
             },
             "recommended_action": "Verify MulticlusterHub discovery returned currentVersion for both hubs before running switchover"
               if not acm_primary_version or not acm_secondary_version
@@ -68,7 +68,7 @@
               else "secondary hub ACM version is unavailable",
             "details": {
               "secondary_version": acm_secondary_version,
-              "secondary_found": (acm_secondary_mch_info.resources | default([]) | length > 0)
+              "secondary_found": (_acm_preflight_discovery.secondary_mch.resources | default([]) | length > 0)
             },
             "recommended_action": "Verify MultiClusterHub is installed and healthy on the secondary hub"
               if not acm_secondary_version

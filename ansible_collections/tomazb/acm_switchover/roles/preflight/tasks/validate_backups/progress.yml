@@ -3,7 +3,7 @@
   ansible.builtin.set_fact:
     _acm_primary_in_progress_backups: >-
       {%- set names = [] -%}
-      {%- for backup in (acm_primary_backups_info.resources | default([])) -%}
+      {%- for backup in (_acm_preflight_discovery.primary_backups.resources | default([])) -%}
       {%- if backup.get('status', {}).get('phase') == 'InProgress' -%}
       {%- set _ = names.append(backup.get('metadata', {}).get('name', 'unknown')) -%}
       {%- endif -%}
@@ -50,14 +50,15 @@
 
 - name: Use refreshed primary backup inventory
   ansible.builtin.set_fact:
-    acm_primary_backups_info: "{{ _acm_switchover_primary_refreshed_backups }}"
+    _acm_preflight_discovery: >-
+      {{ _acm_preflight_discovery | combine({'primary_backups': _acm_switchover_primary_refreshed_backups}) }}
   when: _acm_switchover_primary_refreshed_backups is not skipped
 
 - name: Identify primary backups still in progress after wait
   ansible.builtin.set_fact:
     _acm_primary_remaining_in_progress_backups: >-
       {%- set names = [] -%}
-      {%- for backup in (acm_primary_backups_info.resources | default([])) -%}
+      {%- for backup in (_acm_preflight_discovery.primary_backups.resources | default([])) -%}
       {%- if backup.get('status', {}).get('phase') == 'InProgress' -%}
       {%- set _ = names.append(backup.get('metadata', {}).get('name', 'unknown')) -%}
       {%- endif -%}
@@ -94,7 +95,7 @@
   ansible.builtin.set_fact:
     _acm_secondary_in_progress_backups: >-
       {%- set names = [] -%}
-      {%- for backup in (acm_secondary_backups_info.resources | default([])) -%}
+      {%- for backup in (_acm_preflight_discovery.secondary_backups.resources | default([])) -%}
       {%- if backup.get('status', {}).get('phase') == 'InProgress' -%}
       {%- set _ = names.append(backup.get('metadata', {}).get('name', 'unknown')) -%}
       {%- endif -%}
@@ -141,14 +142,15 @@
 
 - name: Use refreshed restore-only target backup inventory
   ansible.builtin.set_fact:
-    acm_secondary_backups_info: "{{ _acm_switchover_secondary_refreshed_backups }}"
+    _acm_preflight_discovery: >-
+      {{ _acm_preflight_discovery | combine({'secondary_backups': _acm_switchover_secondary_refreshed_backups}) }}
   when: _acm_switchover_secondary_refreshed_backups is not skipped
 
 - name: Identify restore-only target backups still in progress after wait
   ansible.builtin.set_fact:
     _acm_secondary_remaining_in_progress_backups: >-
       {%- set names = [] -%}
-      {%- for backup in (acm_secondary_backups_info.resources | default([])) -%}
+      {%- for backup in (_acm_preflight_discovery.secondary_backups.resources | default([])) -%}
       {%- if backup.get('status', {}).get('phase') == 'InProgress' -%}
       {%- set _ = names.append(backup.get('metadata', {}).get('name', 'unknown')) -%}
       {%- endif -%}

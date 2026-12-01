@@ -1,73 +1,77 @@
 ---
-- name: Read primary hub namespaces when not pre-seeded by tests
+- name: Initialize preflight discovery for this invocation
+  ansible.builtin.set_fact:
+    _acm_preflight_discovery: {}
+    _acm_preflight_preview: "{{ (acm_switchover_execution.mode | default('execute')) in ['dry_run', 'validate'] }}"
+
+- name: Read primary hub namespaces
   kubernetes.core.k8s_info:
     api_version: v1
     kind: Namespace
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_primary_namespace_info
+  register: _acm_preflight_read_primary_namespace
   when:
-    - acm_primary_namespace_info is not defined
     - not (acm_switchover_operation.restore_only | default(false))
+    - not (_acm_preflight_preview | bool) or acm_primary_namespace_info is not defined
 
-- name: Read secondary hub namespaces when not pre-seeded by tests
+- name: Read secondary hub namespaces
   kubernetes.core.k8s_info:
     api_version: v1
     kind: Namespace
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: acm_secondary_namespace_info
-  when: acm_secondary_namespace_info is not defined
+  register: _acm_preflight_read_secondary_namespace
+  when:
+    - not (_acm_preflight_preview | bool) or acm_secondary_namespace_info is not defined
 
-- name: Read primary MultiClusterHub when not pre-seeded by tests
+- name: Read primary MultiClusterHub
   kubernetes.core.k8s_info:
     api_version: operator.open-cluster-management.io/v1
     kind: MultiClusterHub
     namespace: open-cluster-management
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_primary_mch_info
+  register: _acm_preflight_read_primary_mch
   when:
     - not (acm_switchover_operation.restore_only | default(false))
-    - >-
-      (acm_switchover_execution.mode | default('dry_run') == 'execute')
-      or (acm_primary_mch_info is not defined)
+    - not (_acm_preflight_preview | bool) or acm_primary_mch_info is not defined
 
-- name: Read secondary MultiClusterHub when not pre-seeded by tests
+- name: Read secondary MultiClusterHub
   kubernetes.core.k8s_info:
     api_version: operator.open-cluster-management.io/v1
     kind: MultiClusterHub
     namespace: open-cluster-management
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: acm_secondary_mch_info
-  when: >-
-    (acm_switchover_execution.mode | default('dry_run') == 'execute')
-    or (acm_secondary_mch_info is not defined)
+  register: _acm_preflight_read_secondary_mch
+  when:
+    - not (_acm_preflight_preview | bool) or acm_secondary_mch_info is not defined
 
-- name: Read primary hub backups when not pre-seeded by tests
+- name: Read primary hub backups
   kubernetes.core.k8s_info:
     api_version: velero.io/v1
     kind: Backup
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_primary_backups_info
+  register: _acm_preflight_read_primary_backups
   when:
-    - acm_primary_backups_info is not defined
     - not (acm_switchover_operation.restore_only | default(false))
+    - not (_acm_preflight_preview | bool) or acm_primary_backups_info is not defined
 
-- name: Read secondary hub backups when not pre-seeded by tests
+- name: Read secondary hub backups
   kubernetes.core.k8s_info:
     api_version: velero.io/v1
     kind: Backup
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: acm_secondary_backups_info
-  when: acm_secondary_backups_info is not defined
+  register: _acm_preflight_read_secondary_backups
+  when:
+    - not (_acm_preflight_preview | bool) or acm_secondary_backups_info is not defined
 
-- name: Read primary hub Velero pods when not pre-seeded by tests
+- name: Read primary hub Velero pods
   kubernetes.core.k8s_info:
     api_version: v1
     kind: Pod
@@ -76,12 +80,12 @@
       - "app.kubernetes.io/name=velero"
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_primary_velero_pods_info
+  register: _acm_preflight_read_primary_velero_pods
   when:
-    - acm_primary_velero_pods_info is not defined
     - not (acm_switchover_operation.restore_only | default(false))
+    - not (_acm_preflight_preview | bool) or acm_primary_velero_pods_info is not defined
 
-- name: Read secondary hub Velero pods when not pre-seeded by tests
+- name: Read secondary hub Velero pods
   kubernetes.core.k8s_info:
     api_version: v1
     kind: Pod
@@ -90,85 +94,89 @@
       - "app.kubernetes.io/name=velero"
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: acm_secondary_velero_pods_info
-  when: acm_secondary_velero_pods_info is not defined
+  register: _acm_preflight_read_secondary_velero_pods
+  when:
+    - not (_acm_preflight_preview | bool) or acm_secondary_velero_pods_info is not defined
 
-- name: Read primary hub BackupSchedules when not pre-seeded by tests
+- name: Read primary hub BackupSchedules
   kubernetes.core.k8s_info:
     api_version: cluster.open-cluster-management.io/v1beta1
     kind: BackupSchedule
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_primary_backup_schedules_info
+  register: _acm_preflight_read_primary_backup_schedules
   when:
-    - acm_primary_backup_schedules_info is not defined
     - not (acm_switchover_operation.restore_only | default(false))
+    - not (_acm_preflight_preview | bool) or acm_primary_backup_schedules_info is not defined
 
-- name: Read primary hub BackupStorageLocations when not pre-seeded by tests
+- name: Read primary hub BackupStorageLocations
   kubernetes.core.k8s_info:
     api_version: velero.io/v1
     kind: BackupStorageLocation
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_primary_bsl_info
+  register: _acm_preflight_read_primary_bsl
   when:
-    - acm_primary_bsl_info is not defined
     - not (acm_switchover_operation.restore_only | default(false))
+    - not (_acm_preflight_preview | bool) or acm_primary_bsl_info is not defined
 
-- name: Read primary hub DataProtectionApplications when not pre-seeded by tests
+- name: Read primary hub DataProtectionApplications
   kubernetes.core.k8s_info:
     api_version: oadp.openshift.io/v1alpha1
     kind: DataProtectionApplication
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_primary_dpa_info
+  register: _acm_preflight_read_primary_dpa
   when:
-    - acm_primary_dpa_info is not defined
     - not (acm_switchover_operation.restore_only | default(false))
+    - not (_acm_preflight_preview | bool) or acm_primary_dpa_info is not defined
 
-- name: Read secondary hub DataProtectionApplications when not pre-seeded by tests
+- name: Read secondary hub DataProtectionApplications
   kubernetes.core.k8s_info:
     api_version: oadp.openshift.io/v1alpha1
     kind: DataProtectionApplication
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: acm_secondary_dpa_info
-  when: acm_secondary_dpa_info is not defined
+  register: _acm_preflight_read_secondary_dpa
+  when:
+    - not (_acm_preflight_preview | bool) or acm_secondary_dpa_info is not defined
 
-- name: Read secondary hub BackupStorageLocations when not pre-seeded by tests
+- name: Read secondary hub BackupStorageLocations
   kubernetes.core.k8s_info:
     api_version: velero.io/v1
     kind: BackupStorageLocation
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: acm_secondary_bsl_info
-  when: acm_secondary_bsl_info is not defined
+  register: _acm_preflight_read_secondary_bsl
+  when:
+    - not (_acm_preflight_preview | bool) or acm_secondary_bsl_info is not defined
 
-- name: Read secondary passive restore resource when not pre-seeded by tests
+- name: Read secondary passive restore resource
   kubernetes.core.k8s_info:
     api_version: cluster.open-cluster-management.io/v1beta1
     kind: Restore
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: acm_secondary_restore_info
-  when: acm_secondary_restore_info is not defined
+  register: _acm_preflight_read_secondary_restore
+  when:
+    - not (_acm_preflight_preview | bool) or acm_secondary_restore_info is not defined
 
-- name: Read primary hub ClusterDeployments when not pre-seeded by tests
+- name: Read primary hub ClusterDeployments
   kubernetes.core.k8s_info:
     api_version: hive.openshift.io/v1
     kind: ClusterDeployment
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_primary_cluster_deployments_info
+  register: _acm_preflight_read_primary_cluster_deployments
   when:
-    - acm_primary_cluster_deployments_info is not defined
     - not (acm_switchover_operation.restore_only | default(false))
+    - not (_acm_preflight_preview | bool) or acm_primary_cluster_deployments_info is not defined
 
 # #340 E1: the expected ManagedCluster set is derived from this read, so it is one strict LIST
 # through the shared strict-read seam: an executing run always reads the live primary, and only
@@ -183,40 +191,58 @@
       api_version: cluster.open-cluster-management.io/v1
       kind: ManagedCluster
       resource_name: managedclusters
-    # A private fact: the public acm_primary_*_info names are the documented pre-seed pattern, so a
-    # vars file carrying one by accident must not become the derivation input in execute mode.
+    _acm_read_allow_fixtures: "{{ _acm_preflight_preview }}"
     _acm_read_fact: _acm_primary_managed_clusters_read
   when: not (acm_switchover_operation.restore_only | default(false))
 
-- name: Publish the primary ManagedCluster inventory for the other preflight checks
-  ansible.builtin.set_fact:
-    acm_primary_managed_clusters_info: "{{ _acm_primary_managed_clusters_read }}"
-  when: not (acm_switchover_operation.restore_only | default(false))
-
-- name: Read primary hub ManagedCluster backups when not pre-seeded by tests
+- name: Read primary hub ManagedCluster backups
   kubernetes.core.k8s_info:
     api_version: cluster.open-cluster-management.io/v1beta1
     kind: ManagedClusterBackup
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_primary_managed_cluster_backups_info
+  register: _acm_preflight_read_primary_managed_cluster_backups
   when:
-    - acm_primary_managed_cluster_backups_info is not defined
     - not (acm_switchover_operation.restore_only | default(false))
+    - not (_acm_preflight_preview | bool) or acm_primary_managed_cluster_backups_info is not defined
 
-- name: Seed empty primary facts for restore-only mode
+- name: Select discovery results for preflight validation
   ansible.builtin.set_fact:
-    acm_primary_namespace_info: { resources: [] }
-    acm_primary_mch_info: { resources: [] }
-    acm_primary_backups_info: { resources: [] }
-    acm_primary_velero_pods_info: { resources: [] }
-    acm_primary_backup_schedules_info: { resources: [] }
-    acm_primary_bsl_info: { resources: [] }
-    acm_primary_dpa_info: { resources: [] }
-    acm_primary_cluster_deployments_info: { resources: [] }
-    acm_primary_managed_clusters_info: { resources: [] }
-    acm_primary_managed_cluster_backups_info: { resources: [] }
-  when:
-    - acm_switchover_operation.restore_only | default(false)
-    - acm_primary_mch_info is not defined
+    _acm_preflight_discovery: >-
+      {%- set selected = {} -%}
+      {%- set restore_only = acm_switchover_operation.restore_only | default(false) | bool -%}
+      {%- set fixtures = query('ansible.builtin.varnames', '^acm_(primary|secondary)_')
+          if (_acm_preflight_preview | bool) else [] -%}
+      {%- for key in _acm_preflight_read_keys -%}
+      {%- set fixture = 'acm_' ~ key ~ '_info' -%}
+      {%- if restore_only and key.startswith('primary_') -%}
+      {%- set _ = selected.update({key: {'resources': []}}) -%}
+      {%- elif fixture in fixtures -%}
+      {%- set _ = selected.update({key: lookup('ansible.builtin.vars', fixture)}) -%}
+      {%- else -%}
+      {%- set _ = selected.update({key: lookup('ansible.builtin.vars', '_acm_preflight_read_' ~ key)}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if not restore_only -%}
+      {%- set _ = selected.update({'primary_managed_clusters': _acm_primary_managed_clusters_read}) -%}
+      {%- endif -%}
+      {{ selected }}
+  vars:
+    _acm_preflight_read_keys:
+      - primary_namespace
+      - secondary_namespace
+      - primary_mch
+      - secondary_mch
+      - primary_backups
+      - secondary_backups
+      - primary_velero_pods
+      - secondary_velero_pods
+      - primary_backup_schedules
+      - primary_bsl
+      - primary_dpa
+      - secondary_dpa
+      - secondary_bsl
+      - secondary_restore
+      - primary_cluster_deployments
+      - primary_managed_cluster_backups

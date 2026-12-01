@@ -180,6 +180,29 @@ class TestPrimaryManagedClusterDiscovery:
         templar = Templar(loader=DataLoader(), variables=variables)
         assert (str(templar.template(trust_as_template(resolve))).strip() == "True") is overridden
 
+    @pytest.mark.parametrize(
+        ("execution", "allow_fixtures", "overridden"),
+        [
+            ({"mode": "execute"}, True, False),
+            ({"mode": "validate"}, False, False),
+            ({"mode": "dry_run"}, True, True),
+            ({}, False, False),
+            ({}, True, True),
+        ],
+    )
+    def test_caller_can_only_restrict_fixture_eligibility(self, execution, allow_fixtures, overridden):
+        resolve = self.seam[0]["ansible.builtin.set_fact"]["_acm_read_overridden"]
+        variables = {
+            "_acm_read": {"key": "primary_managedclusters"},
+            "_acm_read_allow_fixtures": allow_fixtures,
+            "acm_switchover_execution": execution,
+            "acm_switchover_test_overrides": {
+                "migration_reads": {"primary_managedclusters": {"read_status": "ok"}},
+            },
+        }
+        templar = Templar(loader=DataLoader(), variables=variables)
+        assert (str(templar.template(trust_as_template(resolve))).strip() == "True") is overridden
+
     @pytest.mark.parametrize("overridden", [False, True])
     def test_the_published_read_never_carries_the_module_arguments(self, overridden):
         """The fact preflight derives from holds only the outcome, never the echoed kubeconfig/context."""

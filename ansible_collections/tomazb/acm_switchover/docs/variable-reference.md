@@ -18,6 +18,10 @@
   gives extra vars precedence over every play variable, so setting one of them can override a
   validation; doing so is unsupported. The strict-read test seam
   (`acm_switchover_test_overrides.migration_reads`) is honoured only in `dry_run`/`validate`.
+  The legacy `acm_primary_*_info` and `acm_secondary_*_info` preflight fixtures
+  are also test-only and apply in explicit `dry_run` or `validate`. Preflight
+  uses fresh resource reads in `execute`, including native check mode and
+  invocations that omit the mode.
 - Checkpoint files are collection-owned JSON state and are not interchangeable with Python CLI state files.
 
 ## Core Input Variables

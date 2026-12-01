@@ -12,6 +12,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import yaml
 
+from ansible_collections.tomazb.acm_switchover.tests.integration.preflight_fake_api import (
+    add_preflight_responses,
+)
+
 
 def application(
     namespace: str,
@@ -86,6 +90,8 @@ class FakeArgoCDHub:
         self._application_crd_present = application_crd_present
         self._application_discovery_response = copy.deepcopy(application_discovery_response)
         self._cluster_application_list_response = copy.deepcopy(cluster_application_list_response)
+        self.preflight_inventory: dict[str, list[dict]] | None = None
+        self.preflight_failures: set[str] = set()
         self._kube_system_status = kube_system_status
         self._kube_system_body = copy.deepcopy(kube_system_body)
         self._requests: list[dict[str, str]] = []
@@ -166,6 +172,9 @@ class FakeArgoCDHub:
             def do_GET(self):
                 path = unquote(urlsplit(self.path).path)
                 hub._record_request("GET", path, urlsplit(self.path).query)
+                if path in hub.preflight_failures:
+                    self._status(500, message="fixture LIST failed", reason="InternalError")
+                    return
                 kube_system_response = hub._configured_kube_system_response(path)
                 if kube_system_response is not None:
                     status, payload = kube_system_response
@@ -385,6 +394,8 @@ class FakeArgoCDHub:
                     static.pop("/apis/argoproj.io/v1alpha1")
                     if path.startswith("/apis/argoproj.io/"):
                         return None
+                if hub.preflight_inventory is not None:
+                    add_preflight_responses(static, hub.preflight_inventory)
                 if path in static:
                     return static[path]
 

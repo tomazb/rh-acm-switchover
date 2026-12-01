@@ -107,9 +107,11 @@ cluster UID do not match.
 The finalization entry independently repeats the read-only live identity comparison
 before checkpoint entry, Argo CD recovery or cleanup, including direct role invocation.
 Reset directives cannot excuse a mismatch during that comparison.
-Execute-mode collection preflight also refreshes
-MultiClusterHub discovery even if discovery variables were pre-seeded, so stale
-cached MCH status cannot authorize a later live mutation.
+Execute-mode Collection preflight reads the applicable resource inventories
+from the configured hubs and uses those results for validation. Native check
+mode with execution mode `execute` follows the same read path. Restore-only
+reads only the secondary hub. Preflight accepts seeded test inventories only
+in explicit `dry_run` or `validate` mode.
 
 The standalone `argocd_resume.yml` playbook applies the same identity boundary
 when it loads a checkpoint to recover the Argo CD pause `run_id`: it reads live

@@ -1,0 +1,192 @@
+"""Preflight request and result selection contracts against two loopback hubs."""
+
+import subprocess
+from pathlib import Path
+from urllib.parse import parse_qs
+
+import pytest
+import yaml
+
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, _seed_fixture_defaults
+from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub, write_kubeconfig
+from ansible_collections.tomazb.acm_switchover.tests.integration.preflight_fake_api import (
+    PREFLIGHT_RESOURCES,
+    resource_path,
+    take_preflight_inventory,
+)
+
+_ROOT = Path(__file__).resolve().parents[5]
+_PATHS = {key: resource_path(api, plural, namespace) for key, api, _, plural, namespace in PREFLIGHT_RESOURCES}
+_PRIMARY = (
+    "namespace",
+    "mch",
+    "backups",
+    "velero_pods",
+    "backup_schedules",
+    "bsl",
+    "dpa",
+    "cluster_deployments",
+    "managed_clusters",
+    "managed_cluster_backups",
+)
+_SECONDARY = ("namespace", "mch", "backups", "velero_pods", "dpa", "bsl", "restore")
+
+
+@pytest.fixture
+def preflight_hubs():
+    fixture = Path(__file__).parent / "fixtures/preflight/passive_success.yml"
+    variables = yaml.safe_load(fixture.read_text())
+    _seed_fixture_defaults(variables)
+    hubs = {
+        name: FakeArgoCDHub(cluster_uid=f"fixture-{name}-uid", applications=[]) for name in ("primary", "secondary")
+    }
+    try:
+        for name, hub in hubs.items():
+            hub.preflight_inventory = take_preflight_inventory(variables, name)
+        yield hubs
+    finally:
+        for hub in hubs.values():
+            hub.close()
+
+
+def _overrides(hubs, mode):
+    return {
+        "acm_switchover_execution": {"mode": mode},
+        "acm_switchover_test_overrides": {"fixture_kubeconfig_servers": {name: hub.url for name, hub in hubs.items()}},
+    }
+
+
+def _inventory_requests(hub, keys=_PRIMARY + _SECONDARY):
+    paths = {_PATHS[key] for key in keys}
+    return [request["path"] for request in hub.requests if request["path"] in paths]
+
+
+@pytest.mark.parametrize(("native_check", "omit_mode"), [(False, False), (True, False), (False, True)])
+def test_execute_preflight_uses_current_discovery(run_preflight_fixture, preflight_hubs, native_check, omit_mode):
+    primary = preflight_hubs["primary"]
+    secondary = preflight_hubs["secondary"]
+    primary.preflight_inventory["backups"].append({"metadata": {"name": "from-api"}, "status": {"phase": "Completed"}})
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides=_overrides(preflight_hubs, "execute"),
+        native_check=native_check,
+        omit_execution_mode=omit_mode,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert _inventory_requests(primary) == [_PATHS[key] for key in _PRIMARY]
+    assert _inventory_requests(secondary, _SECONDARY) == [_PATHS[key] for key in _SECONDARY]
+    for hub in (primary, secondary):
+        (pod_list,) = [request for request in hub.queries if request["path"] == _PATHS["velero_pods"]]
+        assert parse_qs(pod_list["query"])["labelSelector"] == ["app.kubernetes.io/name=velero"]
+        assert not hub.writes
+    if not native_check:
+        (check,) = [item for item in report["results"] if item["id"] == "preflight-backup-latest"]
+        assert check["details"]["backup_count"] == 2
+
+
+def test_preview_reads_only_the_unspecified_discovery_input(run_preflight_fixture, preflight_hubs):
+    primary = preflight_hubs["primary"]
+    primary.preflight_inventory["backups"].append({"metadata": {"name": "from-api"}, "status": {"phase": "Completed"}})
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides=_overrides(preflight_hubs, "validate"),
+        discover_backups_on="primary",
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert _inventory_requests(primary) == [_PATHS["backups"]]
+    assert _inventory_requests(preflight_hubs["secondary"], _SECONDARY) == []
+    (check,) = [item for item in report["results"] if item["id"] == "preflight-backup-latest"]
+    assert check["details"]["backup_count"] == 2
+
+
+def test_execute_read_failure_stops_before_the_next_discovery_request(run_preflight_fixture, preflight_hubs):
+    primary = preflight_hubs["primary"]
+    primary.preflight_failures.add(_PATHS["namespace"])
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=_overrides(preflight_hubs, "execute"))
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0
+    assert "fixture LIST failed" in output
+    assert "Phase preflight failed" in output
+    assert not report
+    assert set(_inventory_requests(primary)) == {_PATHS["namespace"]}
+    assert _inventory_requests(preflight_hubs["secondary"], _SECONDARY) == []
+
+
+def test_restore_only_execute_reads_secondary_and_reports_empty_backup_list(
+    run_preflight_fixture, preflight_hubs, tmp_path
+):
+    overrides = _overrides(preflight_hubs, "execute")
+    overrides["acm_switchover_hubs"] = {"primary": {"context": "", "kubeconfig": ""}}
+    overrides["acm_switchover_execution"]["checkpoint"] = {
+        "enabled": True,
+        "backend": "file",
+        "path": str(tmp_path / "restore-checkpoint.json"),
+    }
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, playbook="restore_only")
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert report["status"] == "fail"
+    assert _inventory_requests(preflight_hubs["secondary"], _SECONDARY) == [_PATHS[key] for key in _SECONDARY], report
+    assert preflight_hubs["primary"].requests == []
+    (check,) = [item for item in report["results"] if item["id"] == "preflight-backup-latest-restore-only"]
+    assert check["status"] == "fail"
+    assert check["details"]["backup_count"] == 0
+    assert not preflight_hubs["secondary"].writes
+
+
+def test_following_restore_only_discovery_drops_previous_primary_results(preflight_hubs, tmp_path):
+    hubs = {}
+    for name, hub in preflight_hubs.items():
+        kubeconfig = tmp_path / f"{name}.kubeconfig"
+        write_kubeconfig(kubeconfig, context=name, server=hub.url)
+        hubs[name] = {"kubeconfig": str(kubeconfig), "context": name}
+
+    tasks = []
+    for restore_only in (False, True):
+        tasks.append(
+            {
+                "ansible.builtin.include_role": {
+                    "name": "tomazb.acm_switchover.preflight",
+                    "tasks_from": "discover_resources",
+                },
+                "vars": {"acm_switchover_operation": {"restore_only": restore_only}},
+            }
+        )
+        checks = (
+            [
+                "_acm_preflight_discovery.primary_namespace.resources == []",
+                "_acm_preflight_discovery.primary_managed_clusters is not defined",
+            ]
+            if restore_only
+            else [
+                "_acm_preflight_discovery.primary_namespace.resources | length > 0",
+                "_acm_preflight_discovery.primary_managed_clusters.read_status == 'ok'",
+            ]
+        )
+        tasks.append({"ansible.builtin.assert": {"that": checks}})
+    playbook = tmp_path / "repeat-discovery.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "vars": {"acm_switchover_hubs": hubs, "acm_switchover_execution": {"mode": "execute"}},
+                    "tasks": tasks,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        ["ansible-playbook", str(playbook), "-i", "localhost,"],
+        cwd=_ROOT,
+        env=_ansible_env(_ROOT, tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert _inventory_requests(preflight_hubs["primary"]) == [_PATHS[key] for key in _PRIMARY]
+    assert _inventory_requests(preflight_hubs["secondary"]) == [_PATHS[key] for key in _SECONDARY] * 2

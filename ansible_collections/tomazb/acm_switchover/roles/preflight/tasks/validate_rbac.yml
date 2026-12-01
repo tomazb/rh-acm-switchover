@@ -20,7 +20,7 @@
         and not (acm_switchover_features.skip_observability_checks | default(false) | bool)
         and 'open-cluster-management-observability' in (
           acm_primary_namespace_names
-          | default((acm_primary_namespace_info.resources | default([])) | map(attribute='metadata.name') | list)
+          | default((_acm_preflight_discovery.primary_namespace.resources | default([])) | map(attribute='metadata.name') | list)
         )
       }}
   when: not (acm_switchover_operation.restore_only | default(false))
