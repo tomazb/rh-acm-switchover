@@ -102,11 +102,16 @@ class TestDecision:
         assert result["message"].endswith(f"accepted minors: {accepted}")
 
     def test_the_decision_is_driven_by_the_contract_table(self, monkeypatch):
-        monkeypatch.setitem(migration_evidence.ACM_MINOR_CONTRACTS, "5.0", "active_2_17")
-        monkeypatch.delitem(migration_evidence.ACM_MINOR_CONTRACTS, "2.14")
-
-        assert _decide(monkeypatch, "5.0.1")["supported"] is True
-        assert _decide(monkeypatch, "2.14.2")["supported"] is False
+        table = migration_evidence.ACM_MINOR_CONTRACTS
+        saved = dict(table)
+        try:
+            table["5.0"] = "active_2_17"
+            del table["2.14"]
+            assert _decide(monkeypatch, "5.0.1")["supported"] is True
+            assert _decide(monkeypatch, "2.14.2")["supported"] is False
+        finally:  # restore in place and in order: the accepted list is printed in table order
+            table.clear()
+            table.update(saved)
 
 
 class TestRoleWiring:

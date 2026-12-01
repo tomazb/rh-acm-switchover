@@ -125,13 +125,17 @@ def test_the_refusal_lists_the_accepted_minors_from_the_table():
         assert result["message"].endswith(f"accepted minors: {', '.join(ACM_MINOR_CONTRACTS)}")
 
 
-def test_the_check_is_driven_by_the_contract_table(monkeypatch):
+def test_the_check_is_driven_by_the_contract_table():
     """A minor added to the table passes and a removed one is refused, with no second list to edit."""
-    monkeypatch.setitem(ACM_MINOR_CONTRACTS, "5.0", "active_2_17")
-    monkeypatch.delitem(ACM_MINOR_CONTRACTS, "2.14")
-
-    _reporter, accepted = _run("5.0.1", "5.0.1")
-    _reporter, refused = _run("2.14.2", "2.14.2")
+    saved = dict(ACM_MINOR_CONTRACTS)
+    try:
+        ACM_MINOR_CONTRACTS["5.0"] = "active_2_17"
+        del ACM_MINOR_CONTRACTS["2.14"]
+        _reporter, accepted = _run("5.0.1", "5.0.1")
+        _reporter, refused = _run("2.14.2", "2.14.2")
+    finally:  # restore in place and in order: the accepted list is printed in table order
+        ACM_MINOR_CONTRACTS.clear()
+        ACM_MINOR_CONTRACTS.update(saved)
 
     assert len(accepted) == len(refused) == 2
     assert all(r["passed"] for r in accepted.values())
