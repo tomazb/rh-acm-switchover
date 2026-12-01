@@ -365,7 +365,8 @@ This split keeps generic “warn about drift risk” logic separate from “muta
 Checks include:
 
 - required namespaces and ACM resources
-- ACM version detection and compatibility
+- ACM version detection and compatibility, including the refusal of an ACM minor with no pinned
+  controller contract (`unknown_acm_minor`, `VersionValidator._validate_controller_contract`)
 - OADP and DataProtectionApplication health
 - backup readiness and passive restore readiness
 - ClusterDeployment protection

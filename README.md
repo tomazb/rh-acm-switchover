@@ -314,7 +314,7 @@ python acm_switchover.py --restore-only \
    - Check passive sync status (Method 1 only)
 
 2. **Primary Hub Preparation**
-   - Pause BackupSchedule (`spec.paused`; the ACM 2.11 delete-and-recreate path is unreachable because preflight refuses 2.11)
+   - Pause BackupSchedule (version-aware: ACM 2.11 vs 2.12+; the 2.11 delete-and-recreate path cannot complete a switchover because preflight refuses 2.11)
    - Add disable-auto-import annotations to ManagedClusters
    - Scale down Thanos compactor (if Observability detected; failures block unless `--skip-observability-checks` is set)
 

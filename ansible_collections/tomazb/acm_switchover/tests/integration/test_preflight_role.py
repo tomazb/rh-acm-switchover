@@ -665,7 +665,11 @@ def test_preflight_refuses_an_acm_minor_without_a_pinned_controller_contract(
     fixture_kubernetes_api_server,
     version,
 ):
-    """#418: the validate-mode report carries the refusal; no mutating role runs after a failed preflight."""
+    """#418: fixture-backed, validate mode: the refusal fails preflight and the report carries its code.
+
+    That no mutating role runs after it in execute mode is structural, pinned by
+    tests/unit/test_preflight_acm_minor_contract.py TestRefusalStopsBeforeMutation.
+    """
     completed, report = run_preflight_fixture(
         "passive_success.yml",
         overrides={

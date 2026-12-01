@@ -201,3 +201,50 @@ class TestRoleWiring:
         assert result["details"]["version"] == "5.0.1"
         assert result["details"]["controller_contract"] == decision["controller_contract"]
         assert (result["recommended_action"] is None) is decision["supported"]
+
+
+class TestRefusalStopsBeforeMutation:
+    """The execute-mode stop is structural: these pins carry it, the validate-mode fixture cannot."""
+
+    PLAYBOOKS = pathlib.Path(__file__).resolve().parents[2] / "playbooks"
+    INCLUDE_ROLE = "ansible.builtin.include_role"
+
+    def _post_barrier_block(self, playbook):
+        plays = yaml.safe_load((self.PLAYBOOKS / playbook).read_text())
+        (outer,) = plays[0]["tasks"]
+        (phases,) = [t for t in outer["block"] if t.get("name", "").startswith("Run post-barrier")]
+        return phases["block"]
+
+    def _position(self, tasks, predicate):
+        (index,) = [i for i, task in enumerate(tasks) if predicate(task.get(self.INCLUDE_ROLE) or {})]
+        return index
+
+    @pytest.mark.parametrize(
+        ("playbook", "first_mutating_role"),
+        [("switchover.yml", "tomazb.acm_switchover.primary_prep"), ("restore_only.yml", None)],
+    )
+    def test_post_identity_preflight_runs_before_any_phase_role(self, playbook, first_mutating_role):
+        tasks = self._post_barrier_block(playbook)
+        preflight = self._position(tasks, lambda role: role.get("tasks_from") == "post_identity")
+        phase_roles = [
+            i
+            for i, task in enumerate(tasks)
+            if (task.get(self.INCLUDE_ROLE) or {}).get("name", "").startswith("tomazb.acm_switchover.")
+            and (task.get(self.INCLUDE_ROLE) or {}).get("name") != "tomazb.acm_switchover.preflight"
+        ]
+        assert phase_roles and preflight < min(phase_roles)
+        if first_mutating_role:
+            assert preflight < self._position(tasks, lambda role: role.get("name") == first_mutating_role)
+
+    @pytest.mark.parametrize("mode", ["execute", "dry_run", "validate"])
+    def test_a_critical_failure_stops_preflight_in_every_mode(self, mode):
+        tasks = yaml.safe_load((ROLE_TASKS / "post_identity.yml").read_text())
+        (stop,) = [t for t in tasks if t.get("name") == "Stop on critical preflight failures"]
+        assert "ansible.builtin.fail" in stop
+        variables = {
+            "acm_switchover_execution": {"mode": mode},
+            "acm_switchover_preflight_summary": {"passed": False},
+            "_checkpoint_enter": {},
+        }
+        templar = Templar(loader=DataLoader(), variables=variables)
+        assert all(templar.template(trust_as_template("{{ (%s) | bool }}" % c)) is True for c in stop["when"])
