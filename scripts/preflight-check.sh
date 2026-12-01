@@ -206,6 +206,17 @@ else
     check_fail "ACM version mismatch: Primary=$ACM_PRIMARY_VERSION, Secondary=$ACM_SECONDARY_VERSION"
 fi
 
+# #418: the Python CLI and the Ansible collection refuse, at preflight, an ACM minor with no
+# pinned controller contract (unknown_acm_minor). Advisory here: a warning, not a failure.
+for hub_role in Primary Secondary; do
+    if [[ "$hub_role" == "Primary" ]]; then hub_version="$ACM_PRIMARY_VERSION"; else hub_version="$ACM_SECONDARY_VERSION"; fi
+    if acm_version_has_contract "$hub_version"; then
+        check_pass "$hub_role hub ACM $hub_version has a pinned controller contract"
+    else
+        check_warn "$hub_role hub ACM $hub_version has no pinned controller contract (unknown_acm_minor); the Python CLI and the Ansible collection refuse it at preflight. Accepted minors: $ACM_CONTRACT_MINORS"
+    fi
+done
+
 # Gather managed cluster counts for both hubs (used in summary and later checks)
 PRIMARY_MC_TOTAL=$(get_total_mc_count "$PRIMARY_CONTEXT")
 PRIMARY_MC_AVAILABLE=$(get_available_mc_count "$PRIMARY_CONTEXT")

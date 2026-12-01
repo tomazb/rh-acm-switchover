@@ -218,6 +218,10 @@ Automates all prerequisite checks before starting an ACM switchover to catch con
 2. **Kubernetes Contexts** - Confirms contexts exist and are accessible
 3. **Namespace Access** - Validates required namespaces on both hubs
 4. **ACM Versions** - Ensures versions match between hubs
+   - **Warns** when a hub's ACM minor has no pinned controller contract (`unknown_acm_minor`).
+     The Python CLI and the Ansible collection refuse such a minor at preflight; this script only
+     warns. The accepted minors are `ACM_CONTRACT_MINORS` in `constants.sh`, held equal to the
+     Python table by a parity test
    - Also gathers managed cluster counts and displays a **Hub Summary**
 5. **OADP Operator** - Checks OADP is installed and Velero pods running
 6. **DataProtectionApplication** - Verifies DPA is configured and reconciled
@@ -271,6 +275,8 @@ Method:         passive
 ✓ Primary hub ACM version: 2.11.0
 ✓ Secondary hub ACM version: 2.11.0
 ✓ ACM versions match between hubs
+⚠ Primary hub ACM 2.11.0 has no pinned controller contract (unknown_acm_minor); the Python CLI and the Ansible collection refuse it at preflight. Accepted minors: 2.12 2.13 2.14 2.15 2.16 2.17
+⚠ Secondary hub ACM 2.11.0 has no pinned controller contract (unknown_acm_minor); the Python CLI and the Ansible collection refuse it at preflight. Accepted minors: 2.12 2.13 2.14 2.15 2.16 2.17
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Hub Summary
@@ -1076,6 +1082,8 @@ Provides shared helper functions and utilities used by both `preflight-check.sh`
 | **`detect_cluster_cli`** | Detect `oc`/`kubectl` and `jq`, set up aliases |
 | **`get_auto_import_strategy`** | Get autoImportStrategy value from a hub (returns "default" if not configured) |
 | **`is_acm_214_or_higher`** | Check if ACM version is 2.14+ (returns 0/1) |
+| **`acm_minor_of_version`** | Print the `major.minor` of an ACM version (returns 1 when it does not parse) |
+| **`acm_version_has_contract`** | Check if an ACM version's minor is in `ACM_CONTRACT_MINORS` (returns 0/1) |
 | **`get_total_mc_count`** | Get total managed cluster count (excluding local-cluster) |
 | **`get_available_mc_count`** | Get count of available/connected managed clusters |
 | **`get_backup_schedule_state`** | Get BackupSchedule state (running/paused/none) |

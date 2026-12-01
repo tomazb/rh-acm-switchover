@@ -1092,6 +1092,10 @@ def test_preflight_success_passive_method(mock_oc_success):
     assert "MultiClusterObservability CR found" in out
     assert "'thanos-object-storage' secret exists" in out
     assert "autoImportStrategy not applicable" in out
+    # #418: the mock hubs run ACM 2.11.0, which has no pinned controller contract. The
+    # Python CLI and the collection refuse it at preflight; this script only warns.
+    assert "Primary hub ACM 2.11.0 has no pinned controller contract (unknown_acm_minor)" in out
+    assert "Secondary hub ACM 2.11.0 has no pinned controller contract (unknown_acm_minor)" in out
 
 
 @pytest.mark.integration
