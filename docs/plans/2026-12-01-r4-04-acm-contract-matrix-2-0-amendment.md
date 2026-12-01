@@ -293,9 +293,11 @@ earlier build with `controller_contract: legacy_2_12_2_16` invalid under the §4
    to an earlier build, which refuses it the same way. No cross-version resume is promised in either
    direction.
 6. **Operator recovery.**
-   1. Preferred: complete or recover the in-flight migration with the build that froze the journal,
-      whose table still holds 2.12 or 2.13, then upgrade both hubs to an accepted minor.
-   2. Otherwise: review the destination hub's ACM Restore, its Velero Restores and the BackupSchedules
+   1. Preferred, only while the live destination hub still runs the minor the journal records:
+      complete or recover the in-flight migration with the build that froze the journal, whose table
+      still holds 2.12 or 2.13, then upgrade both hubs to an accepted minor. Once the hub has been
+      upgraded, that build refuses the lane change too (rule 4), so this option is gone.
+   2. Otherwise, including after a hub upgrade: review the destination hub's ACM Restore, its Velero Restores and the BackupSchedules
       on both hubs by hand, following the runbook's recovery steps, and discard the transaction with the
       explicit full reset: Python `--reset-state`, which replaces the state without reading it
       (`lib/utils.py:306-331`), or collection `acm_switchover_execution.checkpoint.reset: true`, which
@@ -479,7 +481,8 @@ A `CHANGELOG.md` `[Unreleased]` entry marked breaking: ACM 2.11, 2.12 and 2.13 a
 and are refused at preflight with `unknown_acm_minor`; ACM 5.0 is accepted on the `active_2_17`
 contract; the five pins; migration journals frozen on 2.12 or 2.13 by a development build are refused
 by an early journal check before any activation, post-activation or finalization write (the auto-import
-ConfigMap included), with the §4 recovery; the `acm_backup_schedule` module no longer plans `delete`.
+ConfigMap included), except that a failure-rescue retry may first re-apply a recorded Argo CD pause
+(PR C §2.2), with the §4 recovery; the `acm_backup_schedule` module no longer plans `delete`.
 
 ## 8. Supported-version statement for the 2.0 release notes
 
@@ -557,7 +560,7 @@ Criteria 1–42 of the amended documents stand, as read in §9. New:
     before any BackupSchedule write; the saved-schedule recreate path is unchanged.
 48. Shipped operator documentation states exactly the accepted set, the 2.14.2 floor with its reason,
     the evidence tier and the z-stream residual risk, and advertises no 2.11–2.13 path. The protected
-    runbook and the skills are excepted until their dedicated PR.
+    runbook, the skills and `docs/ACM_SWITCHOVER_RUNBOOK_TLDR.md` are excepted until their dedicated PR.
 
 ## 11. Remaining open question
 
