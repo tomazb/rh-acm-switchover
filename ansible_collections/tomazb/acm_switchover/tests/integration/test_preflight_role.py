@@ -687,7 +687,13 @@ def test_preflight_refuses_an_acm_minor_without_a_pinned_controller_contract(
         assert item["severity"] == "critical" and item["status"] == "fail"
         assert item["details"]["code"] == "unknown_acm_minor"
         assert item["message"].startswith("unknown_acm_minor: ")
-    failed = {item["id"] for item in report["results"] if item["status"] in ("fail", "error")}
+    # No other critical check fails. Warnings stay out: preflight-tooling-cluster-cli warns when no
+    # oc/kubectl is on PATH, which depends on the runner, not on the contract.
+    failed = {
+        item["id"]
+        for item in report["results"]
+        if item["severity"] == "critical" and item["status"] in ("fail", "error")
+    }
     assert failed == set(contract)
 
 
