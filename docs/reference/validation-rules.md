@@ -13,6 +13,7 @@ This document describes the comprehensive input validation implemented in the AC
 - [CLI Argument Validation](#cli-argument-validation)
 - [Filesystem Path Validation](#filesystem-path-validation)
 - [String Validation](#string-validation)
+- [ACM Minor Controller Contract](#8-acm-minor-controller-contract)
 - [Error Handling](#error-handling)
 - [Security Considerations](#security-considerations)
 - [Testing Strategy](#testing-strategy)
@@ -246,6 +247,32 @@ expansion is intentionally not performed; pass a shell-expanded absolute path in
 - Rejects empty strings
 - Rejects whitespace-only strings
 - Provides clear error messages indicating which field failed validation
+
+### 8. ACM Minor Controller Contract
+
+This is a live preflight check, not an input check. It is listed here because it decides
+which ACM releases the tool accepts at all.
+
+**Source of truth**: the `ACM_MINOR_CONTRACTS` table in
+[`lib/migration_evidence.py`](../../lib/migration_evidence.py) and its collection mirror in
+`ansible_collections/tomazb/acm_switchover/plugins/module_utils/migration_evidence.py`. A minor is
+accepted only when it is a key of that table. At this release the keys are `2.12`, `2.13`, `2.14`,
+`2.15`, `2.16` and `2.17`; the table, not this list, is authoritative.
+
+**Rules**:
+- Preflight reads `status.currentVersion` of the `MultiClusterHub` on every hub it validates (both
+  hubs for a switchover, the secondary only for restore-only) and maps its `major.minor` to the
+  pinned controller contract, exactly as ACTIVATION does later.
+- An unmapped minor (for example ACM `2.11.x`, `5.0.x` or any newer release) is a **critical**
+  preflight failure with the reason code `unknown_acm_minor`. A version that does not parse has no
+  minor and fails the same way.
+- The run stops at preflight, before PRIMARY_PREP pauses the BackupSchedule or changes anything
+  else. `--validate-only` and the collection's validate mode report the same failure.
+- Python reports it as `ACM controller contract (primary|secondary)`; the collection as
+  `preflight-acm-controller-contract-primary|secondary` with `details.code`.
+- `scripts/preflight-check.sh` reports the same condition as a warning only. It reads the accepted
+  minors from `ACM_CONTRACT_MINORS` in `scripts/constants.sh`, which a parity test holds equal to
+  the table.
 
 ## Error Handling
 

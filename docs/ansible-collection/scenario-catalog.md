@@ -137,6 +137,7 @@ resume compatibility remain in
 | `preflight-passive-success` | [Validator units][python-preflight] | [Preflight fixture][collection-preflight] | Validator success cases and fixture report status; no live preflight proof |
 | `preflight-input-failure` | [Input units][python-inputs] | [Preflight fixture][collection-preflight] | Input refusal; Collection fixture asserts a failed process and written report |
 | `preflight-version-mismatch` | [Version validator units][python-preflight] | [Preflight fixture][collection-preflight] | Version mismatch refusal |
+| `preflight-acm-minor-contract` | [ACM minor contract units][python-acm-minor], [form-factor parity][acm-minor-parity] | [Preflight fixture][collection-preflight] | ACM 5.0, 2.11 and unparseable versions refused with `unknown_acm_minor` before any mutating phase; an accepted minor passes; validate mode reports it |
 | `preflight-backup-failure` | [Backup validator units][python-preflight] | [Preflight fixture][collection-preflight] | Missing, incomplete, or unhealthy backup inputs; fixture failure reporting |
 
 ## Collection Coverage (Phase 3)
@@ -162,6 +163,8 @@ resume compatibility remain in
 
 [python-preflight]: ../../tests/test_preflight_validators_unit.py
 [python-inputs]: ../../tests/test_validation.py
+[python-acm-minor]: ../../tests/test_preflight_acm_minor_contract.py
+[acm-minor-parity]: ../../tests/test_preflight_acm_minor_parity.py
 [python-flow]: ../../tests/test_main_phase_flow.py
 [python-post-activation]: ../../tests/test_post_activation.py
 [python-finalization]: ../../tests/test_finalization.py

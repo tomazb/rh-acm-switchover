@@ -80,6 +80,16 @@ and on the target hub during restore-only. If any Backup is `InProgress`,
 preflight waits and uses a new inventory read for its checks. Otherwise, it
 uses the inventory it already discovered.
 
+## Preflight ACM minor contract
+
+Preflight maps each hub's MultiClusterHub `status.currentVersion` (both hubs for a
+switchover, the secondary for restore-only) to a pinned controller contract in
+`plugins/module_utils/migration_evidence.py` `ACM_MINOR_CONTRACTS`, the same table
+activation uses. A minor outside that table, or a version that does not parse, is a
+critical `preflight-acm-controller-contract-<hub>` result with `details.code`
+`unknown_acm_minor`, so the run stops before `primary_prep` and validate mode reports it.
+The accepted minors are listed in the repository's `docs/reference/validation-rules.md`.
+
 ## Explicit Non-Scope
 
 - additional functionality beyond the playbooks, roles, plugins, and modules currently shipped in this collection

@@ -126,6 +126,9 @@ recorded completion re-runs the proof and never rewrites it.
 - ACM 2.11 BackupSchedule delete semantics
 - ACM 2.12+ BackupSchedule pause semantics
 - ACM 2.14+ `autoImportStrategy`
+- Pinned controller contract: preflight refuses a minor outside `ACM_MINOR_CONTRACTS` with
+  `unknown_acm_minor` (Python `VersionValidator._validate_controller_contract` →
+  collection `validate_versions.yml` through `acm_migration_evidence` `preflight_acm_minor`)
 
 Roles must not hard-code scattered version comparisons. Current boundaries document normalized facts only:
 
