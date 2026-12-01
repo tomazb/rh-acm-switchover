@@ -323,6 +323,7 @@ TOKEN_DURATION_DEFAULT = "24h"  # nosec B105
 PREFLIGHT_PUBLIC_CHECK_FALLBACK = "Preflight validation"
 PREFLIGHT_PUBLIC_CHECK_MAX_INPUT_LENGTH = 160
 PREFLIGHT_PUBLIC_CHECK_CATEGORIES = (
+    ("ACM controller contract", "ACM controller contract"),
     ("ACM version matching", "ACM version matching"),
     ("ACM version", "ACM version"),
     ("API Connectivity", "API connectivity"),

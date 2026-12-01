@@ -21,7 +21,8 @@ from lib.constants import (
 )
 from lib.gitops_detector import safe_record_gitops_markers
 from lib.kube_client import KubeClient
-from lib.utils import is_acm_version_ge
+from lib.migration_evidence import ACM_MINOR_CONTRACTS, MigrationEvidenceError, controller_contract_for_acm_minor
+from lib.utils import is_acm_version_ge, parse_acm_version
 from lib.validation import InputValidator, ValidationError
 
 from .base_validator import BaseValidator
@@ -269,6 +270,8 @@ class VersionValidator(BaseValidator):
         secondary_version = self._detect_version(secondary, "secondary")
         if primary is not None:
             self._validate_match(primary_version, secondary_version)
+            self._validate_controller_contract(primary_version, "primary")
+        self._validate_controller_contract(secondary_version, "secondary")
         return primary_version, secondary_version
 
     def _detect_version(self, kube_client: KubeClient, hub_name: str) -> str:
@@ -370,6 +373,41 @@ class VersionValidator(BaseValidator):
                 f"version mismatch - primary: {primary_version}, secondary: {secondary_version}",
                 critical=True,
             )
+
+    def _validate_controller_contract(self, version: str, hub_name: str) -> None:
+        """Refuse an ACM minor with no pinned controller contract before any change (#418).
+
+        Activation (Activation._live_acm_minor) refuses the same minor with the same
+        lookup, but only after PRIMARY_PREP has changed the primary hub. The accepted set
+        is ACM_MINOR_CONTRACTS itself; an unparseable version has no minor and fails closed.
+        """
+        parsed = parse_acm_version(version)
+        minor = f"{parsed[0]}.{parsed[1]}" if parsed else None
+        check = f"ACM controller contract ({hub_name})"
+        try:
+            contract = controller_contract_for_acm_minor(minor)
+        except MigrationEvidenceError as exc:
+            accepted = ", ".join(ACM_MINOR_CONTRACTS)
+            detail = (
+                f"ACM version {version!r} is not parseable"
+                if minor is None
+                else f"ACM {version} (minor {minor}) has no pinned controller contract"
+            )
+            self.add_result(check, False, f"{exc.code}: {detail}; accepted minors: {accepted}", critical=True)
+            logger.error(
+                "%s: the %s hub's ACM minor has no pinned controller contract, so preflight refuses the run "
+                "before any change; accepted minors: %s",
+                exc.code,
+                hub_name,
+                accepted,
+            )
+            return
+        self.add_result(
+            check,
+            True,
+            f"ACM {version} (minor {minor}) maps to the pinned controller contract {contract}",
+            critical=True,
+        )
 
 
 class HubComponentValidator(BaseValidator):
