@@ -25,7 +25,9 @@ For `--setup`, `--include-decommission` is only valid with `--role operator` or 
 - ✓ Required namespaces exist on both hubs
 - ✓ ACM versions match between hubs
 - ✓ Each hub's ACM minor has a pinned controller contract; any other minor (for example 2.11 or
-  5.0) fails preflight with `unknown_acm_minor` before any change. See
+  5.0), or a hub without exactly one MultiClusterHub, fails preflight before any change; primary
+  preparation decides it again at every entry, so a resumed run is refused before any further
+  change. See
   [accepted ACM minors](../reference/validation-rules.md#8-acm-minor-controller-contract)
 - ✓ OADP operator installed on both hubs
 - ✓ DataProtectionApplication configured correctly
@@ -1093,7 +1095,8 @@ python acm_switchover.py \
 ### Scenario 4: Different ACM Versions (2.11 vs 2.12+)
 
 Preflight refuses an ACM minor that has no pinned controller contract, including 2.11, with
-`unknown_acm_minor` before PRIMARY_PREP runs (see
+`unknown_acm_minor` at preflight, and primary preparation refuses it again at its entry before
+pausing anything (see
 [accepted ACM minors](../reference/validation-rules.md#8-acm-minor-controller-contract)). The 2.11
 BackupSchedule path below therefore cannot complete a switchover any more; it remains in the code.
 

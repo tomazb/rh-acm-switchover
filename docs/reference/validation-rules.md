@@ -260,16 +260,26 @@ accepted only when it is a key of that table. At this release the keys are `2.12
 `2.15`, `2.16` and `2.17`; the table, not this list, is authoritative.
 
 **Rules**:
-- Preflight reads `status.currentVersion` of the `MultiClusterHub` on every hub it validates (both
-  hubs for a switchover, the secondary only for restore-only) and maps its `major.minor` to the
-  pinned controller contract, exactly as ACTIVATION does later.
-- An unmapped minor (for example ACM `2.11.x`, `5.0.x` or any newer release) is a **critical**
-  preflight failure with the reason code `unknown_acm_minor`. A version that does not parse has no
-  minor and fails the same way.
-- The run stops at preflight, before PRIMARY_PREP pauses the BackupSchedule or changes anything
-  else. `--validate-only` and the collection's validate mode report the same failure.
-- Python reports it as `ACM controller contract (primary|secondary)`; the collection as
+- The decision reads the hub's `MultiClusterHub` inventory in `open-cluster-management`. It must be
+  a complete LIST with exactly one `MultiClusterHub`, as ACTIVATION requires; the `major.minor` of
+  its `status.currentVersion` is then mapped to the pinned controller contract. Refusal codes:
+  - `multiclusterhub_unreadable`: the inventory could not be read completely;
+  - `multiclusterhub_not_unique`: none, or more than one, `MultiClusterHub`;
+  - `unknown_acm_minor`: the minor is not in the table (for example ACM `2.11.x`, `5.0.x` or any
+    newer release) or the version does not parse.
+- **Preflight** decides it on every hub it validates (both hubs for a switchover, the secondary only
+  for restore-only) as a **critical** check. On a fresh run the refusal stops the run at preflight,
+  before PRIMARY_PREP pauses the BackupSchedule or changes anything else. `--validate-only` and the
+  collection's validate mode report the same failure. Python reports it as
+  `ACM controller contract (primary|secondary)`; the collection as
   `preflight-acm-controller-contract-primary|secondary` with `details.code`.
+- **PRIMARY_PREP** decides it again for both hubs from fresh reads at every entry, before its Argo
+  CD pause and BackupSchedule change, because a resumed run does not repeat a completed preflight,
+  a hub can be upgraded after preflight, and the collection role can be entered directly. The
+  collection's restore-only playbook decides the secondary again before its Argo CD pause; the
+  Python CLI reruns preflight at every restore-only resume before that pause. A refusal there stops
+  the run before any further change, but does not undo steps an earlier attempt already completed;
+  use the rollback procedure for those.
 - `scripts/preflight-check.sh` reports the same condition as a warning only. It reads the accepted
   minors from `ACM_CONTRACT_MINORS` in `scripts/constants.sh`, which a parity test holds equal to
   the table.

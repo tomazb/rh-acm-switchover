@@ -365,8 +365,9 @@ This split keeps generic “warn about drift risk” logic separate from “muta
 Checks include:
 
 - required namespaces and ACM resources
-- ACM version detection and compatibility, including the refusal of an ACM minor with no pinned
-  controller contract (`unknown_acm_minor`, `VersionValidator._validate_controller_contract`)
+- ACM version detection and compatibility from one unique strict MultiClusterHub read, including
+  the refusal of an ACM minor with no pinned controller contract (`unknown_acm_minor`,
+  `lib/acm_minor_contract.py`; primary preparation decides it again at its entry)
 - OADP and DataProtectionApplication health
 - backup readiness and passive restore readiness
 - ClusterDeployment protection

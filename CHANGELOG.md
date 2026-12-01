@@ -15,10 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   primary hub. Preflight now maps each hub's MultiClusterHub `status.currentVersion` (both hubs for a
   switchover, the secondary for restore-only) through the same `ACM_MINOR_CONTRACTS` table and fails
   with `unknown_acm_minor` when the minor is unmapped (for example ACM 2.11 or 5.0) or the version
-  does not parse, before any change. Python reports `ACM controller contract (primary|secondary)`,
-  the collection `preflight-acm-controller-contract-<hub>` through the new `acm_migration_evidence`
-  `preflight_acm_minor` decision; `--validate-only` and validate mode report it. The accepted set is
-  the table itself and is unchanged here. `scripts/preflight-check.sh` warns on the same condition
+  does not parse. The inventory must be one complete LIST with exactly one MultiClusterHub
+  (`multiclusterhub_unreadable`, `multiclusterhub_not_unique`); Python preflight no longer falls back
+  to the first of several. Python reports `ACM controller contract (primary|secondary)`, the
+  collection `preflight-acm-controller-contract-<hub>` through the new `acm_migration_evidence`
+  `acm_minor_contract` decision; `--validate-only` and validate mode report it. PRIMARY_PREP decides
+  again for both hubs at every entry (a resumed run, a hub upgraded after preflight, a direct
+  collection role entry), as does the collection restore-only playbook before its Argo CD pause, and
+  refuses before any further change. The accepted set is the table itself and is unchanged here. `scripts/preflight-check.sh` warns on the same condition
   from `ACM_CONTRACT_MINORS` in `scripts/constants.sh`, held equal to the table by a parity test. See
   `docs/reference/validation-rules.md` (ACM Minor Controller Contract). Refs
   [#418](https://github.com/tomazb/rh-acm-switchover/issues/418).

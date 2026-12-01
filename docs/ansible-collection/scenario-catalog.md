@@ -137,7 +137,7 @@ resume compatibility remain in
 | `preflight-passive-success` | [Validator units][python-preflight] | [Preflight fixture][collection-preflight] | Validator success cases and fixture report status; no live preflight proof |
 | `preflight-input-failure` | [Input units][python-inputs] | [Preflight fixture][collection-preflight] | Input refusal; Collection fixture asserts a failed process and written report |
 | `preflight-version-mismatch` | [Version validator units][python-preflight] | [Preflight fixture][collection-preflight] | Version mismatch refusal |
-| `preflight-acm-minor-contract` | [ACM minor contract units][python-acm-minor], [form-factor parity][acm-minor-parity] | [Preflight fixture][collection-preflight] | ACM 5.0, 2.11 and unparseable versions refused with `unknown_acm_minor`; an accepted minor passes. Collection evidence is fixture-backed in validate mode; the execute-mode stop before `primary_prep` is structural (static unit pins); Python drives the workflow with stubbed phases. No live proof |
+| `preflight-acm-minor-contract` | [ACM minor contract units][python-acm-minor], [form-factor parity][acm-minor-parity] | [Preflight fixture][collection-preflight], [entry gate runtime][collection-acm-minor-gate] | ACM 5.0, 2.11, unparseable versions and a second MultiClusterHub refused; an accepted minor passes. Collection preflight evidence is fixture-backed validate mode; the primary_prep and restore-only entry gates run in execute mode against recording fake hubs (direct role entry, resumed playbooks past a completed preflight). Python drives `run_switchover` resumed at PRIMARY_PREP with the real primary preparation over mocked clients. No live proof |
 | `preflight-backup-failure` | [Backup validator units][python-preflight] | [Preflight fixture][collection-preflight] | Missing, incomplete, or unhealthy backup inputs; fixture failure reporting |
 
 ## Collection Coverage (Phase 3)
@@ -179,6 +179,7 @@ resume compatibility remain in
 [release-metadata]: ../../tests/release/checks/test_metadata.py
 [identity-parity]: ../../tests/test_validation_parity.py
 [collection-preflight]: ../../ansible_collections/tomazb/acm_switchover/tests/integration/test_preflight_role.py
+[collection-acm-minor-gate]: ../../ansible_collections/tomazb/acm_switchover/tests/integration/test_acm_minor_contract_gate_runtime.py
 [collection-switchover]: ../../ansible_collections/tomazb/acm_switchover/tests/integration/test_switchover_roles.py
 [collection-composition]: ../../ansible_collections/tomazb/acm_switchover/tests/scenario/test_core_switchover.py
 [collection-post-activation]: ../../ansible_collections/tomazb/acm_switchover/tests/integration/test_post_activation_evidence_runtime.py

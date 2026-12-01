@@ -85,10 +85,17 @@ uses the inventory it already discovered.
 Preflight maps each hub's MultiClusterHub `status.currentVersion` (both hubs for a
 switchover, the secondary for restore-only) to a pinned controller contract in
 `plugins/module_utils/migration_evidence.py` `ACM_MINOR_CONTRACTS`, the same table
-activation uses. A minor outside that table, or a version that does not parse, is a
-critical `preflight-acm-controller-contract-<hub>` result with `details.code`
-`unknown_acm_minor`, so the run stops before `primary_prep` and validate mode reports it.
-The accepted minors are listed in the repository's `docs/reference/validation-rules.md`.
+activation uses, through the `acm_migration_evidence` `acm_minor_contract` decision. A minor
+outside that table, a version that does not parse, or a hub without exactly one
+MultiClusterHub is a critical `preflight-acm-controller-contract-<hub>` result with
+`details.code` (`unknown_acm_minor`, `multiclusterhub_unreadable` or
+`multiclusterhub_not_unique`), so a fresh run stops before `primary_prep` and validate mode
+reports it. Because a completed preflight checkpoint is not revalidated on resume and the
+`primary_prep` role can be included directly, `primary_prep` decides both hubs again from
+fresh strict reads at its entry (`roles/common/tasks/require_controller_contract.yml`), and
+`playbooks/restore_only.yml` decides the secondary again before its Argo CD pause; either
+refuses before any further change. The accepted minors are listed in the repository's
+`docs/reference/validation-rules.md`.
 
 ## Explicit Non-Scope
 
