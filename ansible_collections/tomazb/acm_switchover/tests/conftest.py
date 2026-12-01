@@ -267,7 +267,7 @@ def _seed_fixture_defaults(vars_payload: dict) -> None:
             ("primary_multiclusterhubs", ("acm_primary_prep_mch_info", "acm_primary_mch_info")),
             ("multiclusterhubs", ("acm_activation_mch_info", "acm_secondary_mch_info")),
         ):
-            mch = next((vars_payload[fact] for fact in facts if isinstance(vars_payload.get(fact), dict)), {})
+            mch: dict = next((vars_payload[fact] for fact in facts if isinstance(vars_payload.get(fact), dict)), {})
             reads.setdefault(key, _ok(mch.get("resources", [])))
 
     for backup in vars_payload.get("acm_primary_backups_info", {}).get("resources", []):

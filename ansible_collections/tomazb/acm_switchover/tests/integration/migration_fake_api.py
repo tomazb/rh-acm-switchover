@@ -311,22 +311,24 @@ class FakeMigrationHub:
 
     def _list_payload(self, path: str):
         if path == "/apis/operator.open-cluster-management.io/v1/namespaces/open-cluster-management/multiclusterhubs":
-            hub = {
-                "apiVersion": "operator.open-cluster-management.io/v1",
-                "kind": "MultiClusterHub",
-                "metadata": {"name": "multiclusterhub", "namespace": "open-cluster-management", "resourceVersion": "5"},
-                "status": {"currentVersion": self.version},
-            }
-            extra = [
-                copy.deepcopy(hub)
-                | {"metadata": {**hub["metadata"], "name": f"multiclusterhub-{index}"}, "status": {"currentVersion": v}}
-                for index, v in enumerate(self.extra_multiclusterhub_versions, start=2)
+            versions = [("multiclusterhub", self.version)] + [
+                (f"multiclusterhub-{index}", version)
+                for index, version in enumerate(self.extra_multiclusterhub_versions, start=2)
+            ]
+            hubs = [
+                {
+                    "apiVersion": "operator.open-cluster-management.io/v1",
+                    "kind": "MultiClusterHub",
+                    "metadata": {"name": name, "namespace": "open-cluster-management", "resourceVersion": "5"},
+                    "status": {"currentVersion": version},
+                }
+                for name, version in versions
             ]
             return {
                 "kind": "MultiClusterHubList",
                 "apiVersion": "operator.open-cluster-management.io/v1",
                 "metadata": {"resourceVersion": "5"},
-                "items": [hub, *extra],
+                "items": hubs,
             }
         if path == "/apis/cluster.open-cluster-management.io/v1/managedclusters":
             names = self.managed_cluster_reads.pop(0) if self.managed_cluster_reads else self.managed_clusters
