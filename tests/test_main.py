@@ -2641,21 +2641,15 @@ class TestPreflightPhase:
         self,
     ):
         from lib.strict_read import StrictReadOutcome
-        from modules.preflight import ValidationReporter
         from modules.preflight_coordinator import PreflightValidator
 
-        validator = PreflightValidator.__new__(PreflightValidator)
-        validator.restore_only = False
-        validator.primary = Mock()
+        validator = PreflightValidator(Mock(), Mock())
         # A 403 on the strict LIST is a read failure, never an empty inventory (#340 E1).
         validator.primary.list_managed_clusters_strict.return_value = StrictReadOutcome.error("read_failed")
-        validator.reporter = ValidationReporter()
 
-        assert validator._derive_expected_managed_cluster_names() == []
-        failures = validator.reporter.critical_failures()
-        assert len(failures) == 1
-        assert failures[0]["check"] == "ManagedCluster inventory"
-        assert "inventory_unreadable" in failures[0]["message"]
+        assert validator._validate_primary_managed_cluster_inventory() == []
+        (failure,) = [r for r in validator.reporter.critical_failures() if r["check"] == "ManagedCluster inventory"]
+        assert "inventory_unreadable" in failure["message"]
         validator.primary.list_custom_resources.assert_not_called()
 
     def test_run_phase_preflight_persists_expected_managed_clusters_from_primary(self, tmp_path):

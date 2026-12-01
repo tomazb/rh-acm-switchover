@@ -357,6 +357,12 @@ python acm_switchover.py \
 > no expected name exists (for example in `--restore-only`). To lift the name check
 > itself, use the audited waiver described under [Migration evidence](#migration-evidence).
 
+Python and Collection preflight use that same strict primary inventory to check managed-clusters
+backup completion and whether a joined cluster was imported after the latest backup. If the
+inventory cannot support those checks, both report a critical validation error. Restore a complete,
+readable ManagedCluster inventory on the primary hub and re-run preflight. A confirmed inventory
+with no joined non-local clusters passes the backup checks. Restore-only skips the primary checks.
+
 ### Legacy Python klusterlet checkpoint hold
 
 The [approved bounded #352 change](https://github.com/tomazb/rh-acm-switchover/issues/352#issuecomment-6216683521)

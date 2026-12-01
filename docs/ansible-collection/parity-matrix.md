@@ -90,7 +90,7 @@ One constant name is defined in both `lib/constants.py` and `plugins/module_util
 | Namespace validation | implemented | dual-supported | 2 | Backup namespaces validated on both hubs |
 | Observability detection | implemented | dual-supported | 2 | Collection preflight records observability presence or skip state |
 | Backup validation | implemented | dual-supported | 2 | Backup, BackupSchedule, BSL, latest Completed backup, and in-progress wait checks are aligned |
-| ManagedCluster backup validation | implemented | dual-supported | 2 | Collection preflight requires a completed managed-clusters backup when joined clusters exist |
+| ManagedCluster backup validation | implemented | dual-supported | 2 | Both use the strict primary ManagedCluster inventory for backup coverage and import timing. Unreadable or malformed inventory fails the checks. Restore-only skips them |
 | ClusterDeployment validation | implemented | dual-supported | 2 | Collection preflight requires Hive ClusterDeployment resources |
 | Passive sync validation | implemented | dual-supported | 2 | Secondary passive restore required for passive method |
 | RBAC self-validation (SelfSubjectAccessReview) | implemented | dual-supported | 2 | Collection module mirrors Python RBAC gate |

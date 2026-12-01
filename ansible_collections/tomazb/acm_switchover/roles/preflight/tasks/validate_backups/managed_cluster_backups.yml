@@ -37,26 +37,51 @@
       }}
   when: not (acm_switchover_operation.restore_only | default(false))
 
-- name: Identify joined primary ManagedClusters
+- name: Select joined primary ManagedClusters from the proven inventory
   ansible.builtin.set_fact:
-    _acm_primary_joined_managed_clusters: >-
-      {%- set joined_clusters = [] -%}
-      {%- for cluster in (_acm_preflight_discovery.primary_managed_clusters.resources | default([])) -%}
-      {%- set metadata = cluster.get('metadata', {}) -%}
-      {%- set name = metadata.get('name', '') -%}
-      {%- set conditions = cluster.get('status', {}).get('conditions', []) or [] -%}
-      {%- set joined = namespace(value=false) -%}
-      {%- for condition in conditions -%}
-      {%- if condition.get('type') == 'ManagedClusterJoined' and condition.get('status') == 'True' -%}
-      {%- set joined.value = true -%}
+    _acm_primary_backup_cluster_inventory: >-
+      {%- set selected = namespace(joined=[], error_code=_acm_expected_managed_clusters.code) -%}
+      {%- if _acm_expected_managed_clusters.derivable -%}
+      {%- for cluster in _acm_preflight_discovery.primary_managed_clusters.resources -%}
+      {%- if cluster.metadata.name != 'local-cluster' -%}
+      {%- set status = cluster.get('status', {}) -%}
+      {%- set conditions = status.get('conditions', []) if status is mapping else none -%}
+      {%- set created = cluster.metadata.get('creationTimestamp') -%}
+      {%- if conditions is not sequence or conditions is mapping or conditions is string
+          or conditions | reject('mapping') | list | length > 0
+          or (created is not none and created is not string) -%}
+      {%- set selected.error_code = 'malformed_inventory' -%}
+      {%- elif conditions | selectattr('type', 'defined')
+          | selectattr('type', 'equalto', 'ManagedClusterJoined') | selectattr('status', 'defined')
+          | selectattr('status', 'equalto', 'True') | list | length > 0 -%}
+      {%- set _ = selected.joined.append({'name': cluster.metadata.name, 'created': created or ''}) -%}
+      {%- endif -%}
       {%- endif -%}
       {%- endfor -%}
-      {%- if name != 'local-cluster' and joined.value -%}
-      {%- set _ = joined_clusters.append(name) -%}
       {%- endif -%}
-      {%- endfor -%}
-      {{ joined_clusters }}
+      {{ {'joined': selected.joined, 'error_code': selected.error_code} }}
   when: not (acm_switchover_operation.restore_only | default(false))
+
+- name: Record backup checks as errors when the primary ManagedCluster inventory is unusable
+  ansible.builtin.set_fact:
+    acm_switchover_validation_results: >-
+      {{
+        acm_switchover_validation_results
+        + [{
+          "id": item,
+          "severity": "critical",
+          "status": "error",
+          "message": "Cannot validate managed-clusters backup coverage (" + _acm_primary_backup_cluster_inventory.error_code + ")",
+          "details": {"code": _acm_primary_backup_cluster_inventory.error_code},
+          "recommended_action": "Restore a complete, readable ManagedCluster inventory on the primary hub and re-run preflight"
+        }]
+      }}
+  loop:
+    - preflight-managed-clusters-backup-completed
+    - preflight-managed-clusters-after-latest-backup
+  when:
+    - not (acm_switchover_operation.restore_only | default(false))
+    - _acm_primary_backup_cluster_inventory.error_code is not none
 
 - name: Identify latest managed-clusters backup artifact
   ansible.builtin.set_fact:
@@ -74,9 +99,13 @@
         if (backups_with_timestamps | length) > 0
         else (backups | last | default({}))
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when:
+    - not (acm_switchover_operation.restore_only | default(false))
+    - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Record managed-clusters backup completion
+  vars:
+    _acm_primary_joined_managed_clusters: "{{ _acm_primary_backup_cluster_inventory.joined | map(attribute='name') | list }}"
   ansible.builtin.set_fact:
     acm_switchover_validation_results: >-
       {{
@@ -128,7 +157,9 @@
           }
         ]
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when:
+    - not (acm_switchover_operation.restore_only | default(false))
+    - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Identify latest completed managed-clusters backup timestamp
   ansible.builtin.set_fact:
@@ -147,30 +178,24 @@
       {%- endif -%}
       {%- endfor -%}
       {{ (ns.candidates | sort | last) if (ns.candidates | length) > 0 else '' }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when:
+    - not (acm_switchover_operation.restore_only | default(false))
+    - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Identify joined ManagedClusters created after the latest managed-clusters backup
   ansible.builtin.set_fact:
     _acm_primary_clusters_after_latest_backup: >-
       {%- set after = [] -%}
       {%- set latest = _acm_primary_latest_managed_clusters_backup_ts | default('') -%}
-      {%- for cluster in (_acm_preflight_discovery.primary_managed_clusters.resources | default([])) -%}
-      {%- set metadata = cluster.get('metadata', {}) -%}
-      {%- set name = metadata.get('name', '') -%}
-      {%- set conditions = cluster.get('status', {}).get('conditions', []) or [] -%}
-      {%- set joined = namespace(value=false) -%}
-      {%- for condition in conditions -%}
-      {%- if condition.get('type') == 'ManagedClusterJoined' and condition.get('status') == 'True' -%}
-      {%- set joined.value = true -%}
-      {%- endif -%}
-      {%- endfor -%}
-      {%- set created = metadata.get('creationTimestamp', '') -%}
-      {%- if latest | length > 0 and created | length > 0 and name != 'local-cluster' and joined.value and created > latest -%}
-      {%- set _ = after.append(name) -%}
+      {%- for cluster in _acm_primary_backup_cluster_inventory.joined -%}
+      {%- if latest | length > 0 and cluster.created | length > 0 and cluster.created > latest -%}
+      {%- set _ = after.append(cluster.name) -%}
       {%- endif -%}
       {%- endfor -%}
       {{ after }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when:
+    - not (acm_switchover_operation.restore_only | default(false))
+    - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Record imported-after-latest-backup risk
   ansible.builtin.set_fact:
@@ -197,7 +222,9 @@
           }
         ]
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when:
+    - not (acm_switchover_operation.restore_only | default(false))
+    - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Record primary hub ClusterDeployment and ManagedClusterBackup info
   ansible.builtin.set_fact:

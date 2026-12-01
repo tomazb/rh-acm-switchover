@@ -8,6 +8,7 @@ from kubernetes.client.rest import ApiException
 from lib import argocd as argocd_lib
 from lib.exceptions import ValidationError
 from lib.strict_read import StrictReadOutcome
+from modules.preflight import ManagedClusterBackupValidator
 from modules.preflight_coordinator import PreflightValidator
 
 
@@ -79,6 +80,49 @@ def test_validate_all_restore_only_checks_backup_presence_on_secondary():
     validator.backup_validator.run.assert_called_once_with(validator.secondary)
     validator.backup_schedule_validator.run.assert_not_called()
     validator.managed_cluster_backup_validator.run.assert_not_called()
+    validator.primary.list_managed_clusters_strict.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("inventory", "code", "expected_names"),
+    [
+        pytest.param(StrictReadOutcome.crd_absent("kind_not_served"), "inventory_unreadable", [], id="api-not-served"),
+        pytest.param(StrictReadOutcome.error("read_failed"), "inventory_unreadable", [], id="read-failed"),
+        pytest.param(StrictReadOutcome.error("inventory_incomplete"), "inventory_unreadable", [], id="incomplete"),
+        pytest.param(StrictReadOutcome.from_items([{"metadata": {}}]), "malformed_inventory", [], id="nameless"),
+        pytest.param(
+            StrictReadOutcome.from_items([{"metadata": {"name": "cluster-a"}, "status": {"conditions": {}}}]),
+            "malformed_inventory",
+            ["cluster-a"],
+            id="malformed-conditions",
+        ),
+        pytest.param(StrictReadOutcome.from_items([]), None, [], id="confirmed-empty"),
+    ],
+)
+def test_backup_checks_use_the_strict_primary_inventory(inventory, code, expected_names):
+    validator = _build_validator()
+    validator.skip_rbac_validation = True
+    validator.managed_cluster_backup_validator = ManagedClusterBackupValidator(validator.reporter)
+    validator.primary.list_managed_clusters_strict.return_value = inventory
+
+    with patch("modules.preflight_coordinator.AutoImportStrategyValidator"):
+        passed, config = validator.validate_all()
+
+    results = {result["check"]: result for result in validator.reporter.results}
+    assert passed is (code is None)
+    assert config["expected_managed_cluster_names"] == expected_names
+    if code is None:
+        assert results["ManagedCluster inventory"]["passed"]
+        assert results["ManagedClusters in backup"]["passed"]
+    else:
+        for check in ("ManagedClusters in backup", "Clusters imported after backup"):
+            assert results[check]["passed"] is False
+            assert results[check]["critical"] is True
+            assert code in results[check]["message"]
+            assert "re-run preflight" in results[check]["message"]
+    validator.primary.list_managed_clusters_strict.assert_called_once_with()
+    validator.primary.list_custom_resources.assert_not_called()
 
 
 @pytest.mark.unit

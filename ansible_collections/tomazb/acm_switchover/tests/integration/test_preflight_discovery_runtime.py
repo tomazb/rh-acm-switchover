@@ -112,6 +112,53 @@ def test_execute_read_failure_stops_before_the_next_discovery_request(run_prefli
     assert _inventory_requests(preflight_hubs["secondary"], _SECONDARY) == []
 
 
+@pytest.mark.parametrize("case", ["unreadable", "malformed-conditions", "joined-after-backup"])
+def test_execute_preflight_reports_backup_checks_from_the_strict_inventory(run_preflight_fixture, preflight_hubs, case):
+    primary = preflight_hubs["primary"]
+    if case == "unreadable":
+        primary.preflight_failures.add(_PATHS["managed_clusters"])
+    else:
+        conditions = [{"type": "ManagedClusterJoined", "status": "True"}] if case == "joined-after-backup" else {}
+        primary.preflight_inventory["managed_clusters"] = [
+            {
+                "metadata": {"name": "cluster-a", "creationTimestamp": "2025-12-15T10:00:00Z"},
+                "status": {"conditions": conditions},
+            }
+        ]
+        primary.preflight_inventory["backups"].append(
+            {
+                "metadata": {
+                    "name": "managed-clusters-backup",
+                    "creationTimestamp": "2025-12-10T10:00:00Z",
+                    "labels": {"cluster.open-cluster-management.io/backup-schedule-type": "managedClusters"},
+                },
+                "status": {"phase": "Completed", "completionTimestamp": "2025-12-10T10:05:00Z"},
+            }
+        )
+
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=_overrides(preflight_hubs, "execute"))
+
+    assert completed.returncode != 0
+    assert report["status"] == "fail", completed.stdout + completed.stderr
+    assert _inventory_requests(primary, ("managed_clusters",)) == [_PATHS["managed_clusters"]]
+    assert not primary.writes
+    assert not preflight_hubs["secondary"].writes
+    results = {item["id"]: item for item in report["results"]}
+    completion = results["preflight-managed-clusters-backup-completed"]
+    timing = results["preflight-managed-clusters-after-latest-backup"]
+    if case == "joined-after-backup":
+        assert completion["status"] == "pass"
+        assert completion["details"]["joined_clusters"] == ["cluster-a"]
+        assert timing["status"] == "fail"
+        assert timing["details"]["clusters_after_latest_backup"] == ["cluster-a"]
+    else:
+        code = "inventory_unreadable" if case == "unreadable" else "malformed_inventory"
+        for check in (completion, timing):
+            assert check["status"] == "error" and check["severity"] == "critical"
+            assert check["details"]["code"] == code
+            assert "re-run preflight" in check["recommended_action"]
+
+
 def test_restore_only_execute_reads_secondary_and_reports_empty_backup_list(
     run_preflight_fixture, preflight_hubs, tmp_path
 ):
@@ -130,6 +177,9 @@ def test_restore_only_execute_reads_secondary_and_reports_empty_backup_list(
     (check,) = [item for item in report["results"] if item["id"] == "preflight-backup-latest-restore-only"]
     assert check["status"] == "fail"
     assert check["details"]["backup_count"] == 0
+    check_ids = {item["id"] for item in report["results"]}
+    assert "preflight-managed-clusters-backup-completed" not in check_ids
+    assert "preflight-managed-clusters-after-latest-backup" not in check_ids
     assert not preflight_hubs["secondary"].writes
 
 

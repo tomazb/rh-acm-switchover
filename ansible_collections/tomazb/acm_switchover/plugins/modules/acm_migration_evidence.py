@@ -213,7 +213,7 @@ def _expected_managed_clusters(inputs: dict) -> dict:
     """The preflight derivation as a decision the role records as a critical result (#340 E1).
 
     A refusal is returned, not raised, so preflight reports it like every other validation
-    finding (PreflightValidator._derive_expected_managed_cluster_names); it is never zero names.
+    finding (PreflightValidator._validate_primary_managed_cluster_inventory); it is never zero names.
     """
     mc_read = inputs.get("mc_read")
     status = mc_read.get("read_status") if isinstance(mc_read, dict) else None

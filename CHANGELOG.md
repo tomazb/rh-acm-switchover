@@ -419,6 +419,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `lib/run_record.py`. The feature inventory drops stale contract-only claims and lists the
   missing flags and playbooks.
 
+- Python and Collection preflight use the strict primary ManagedCluster inventory for
+  backup coverage and import timing. An unreadable or malformed inventory is a critical
+  validation error. A confirmed empty inventory still passes these checks (#347).
+
 - Collection preflight now uses fresh resource discovery in execute mode, including
   native check mode. Seeded discovery fixtures apply only in explicit preview modes (#346).
 
