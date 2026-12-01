@@ -151,7 +151,11 @@
         error: "{{ ansible_failed_result.msg | default('unknown failure') }}"
         operational_data:
           argocd_run_id: "{{ acm_switchover_argocd.run_id | default('') }}"
-          argocd_discovery_namespaces: "{{ acm_switchover_argocd_discovery_namespaces | default({}) }}"
+          # An empty map means this run neither loaded nor discovered one (a refusal ahead of the
+          # rehydration, for example); '' is dropped by checkpoint_phase, so the recorded map stays.
+          argocd_discovery_namespaces: >-
+            {{ acm_switchover_argocd_discovery_namespaces
+               if (acm_switchover_argocd_discovery_namespaces | default({}) | length) > 0 else '' }}
           saved_backup_schedule: "{{ acm_switchover_saved_backup_schedule | default('') }}"
       when: acm_switchover_execution.checkpoint.enabled | default(false)
 
@@ -167,7 +171,10 @@
     status: pass
     operational_data:
       argocd_run_id: "{{ acm_switchover_argocd.run_id | default('') }}"
-      argocd_discovery_namespaces: "{{ acm_switchover_argocd_discovery_namespaces | default({}) }}"
+      # Same rule as the failure write: never replace a recorded map with an empty one.
+      argocd_discovery_namespaces: >-
+        {{ acm_switchover_argocd_discovery_namespaces
+           if (acm_switchover_argocd_discovery_namespaces | default({}) | length) > 0 else '' }}
       saved_backup_schedule: "{{ acm_switchover_saved_backup_schedule | default('') }}"
   when:
     - acm_switchover_execution.checkpoint.enabled | default(false)

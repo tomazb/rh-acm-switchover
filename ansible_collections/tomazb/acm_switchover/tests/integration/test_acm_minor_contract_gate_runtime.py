@@ -238,3 +238,24 @@ def test_a_resumed_restore_only_refuses_before_the_secondary_argocd_pause(run_di
     assert run.secondary_patches == [] and _writes(run.secondary_requests) == []
     assert run.completed.returncode != 0
     assert "restore_only refused before any further change" in output and "unknown_acm_minor" in output
+
+
+def test_a_refused_resume_keeps_the_recorded_argocd_discovery_namespaces(run_distinct_hub_playbook):
+    """CodeRabbit round: the gate refuses before primary_prep rehydrates the per-hub Argo CD
+    discovery map, so the failure write must not replace the recorded map with an empty one."""
+    checkpoint = _preflight_completed_checkpoint()
+    recorded = {"primary": ["argocd"], "secondary": ["team-gitops"]}
+    checkpoint["operational_data"]["argocd_discovery_namespaces"] = recorded
+    checkpoint["operational_data"]["argocd_run_id"] = "recorded-run"
+    run = run_distinct_hub_playbook(
+        checkpoint_record=checkpoint,
+        variables={"acm_primary_mch_info": _mch("5.0.1"), "acm_secondary_mch_info": _mch("5.0.1")},
+    )
+    output = run.completed.stdout + run.completed.stderr
+
+    assert run.completed.returncode != 0
+    assert "primary_prep refused before any further change" in output
+    stored = run.checkpoint["operational_data"]
+    assert stored["argocd_discovery_namespaces"] == recorded
+    assert stored["argocd_run_id"] == "recorded-run"
+    assert run.checkpoint["errors"], "the refusal is still recorded as the phase failure"
