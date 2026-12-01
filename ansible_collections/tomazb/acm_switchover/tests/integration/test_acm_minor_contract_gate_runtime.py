@@ -259,3 +259,35 @@ def test_a_refused_resume_keeps_the_recorded_argocd_discovery_namespaces(run_dis
     assert stored["argocd_discovery_namespaces"] == recorded
     assert stored["argocd_run_id"] == "recorded-run"
     assert run.checkpoint["errors"], "the refusal is still recorded as the phase failure"
+
+
+def test_a_refused_journal_free_retry_still_resumes_its_paused_applications(run_distinct_hub_playbook):
+    """CodeRabbit round 2: the first attempt paused Argo CD and recorded its run_id and per-hub scope;
+    the retry's gate refuses on 5.0.1. The rescue must still resume those Applications (it needs the
+    rehydrated run_id) and must leave the recorded scope in place."""
+    from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import application
+
+    run_id = "first-attempt-run"
+    recorded = {"primary": ["argocd"], "secondary": ["team-gitops"]}
+    checkpoint = _preflight_completed_checkpoint()
+    checkpoint.update(phase="primary_prep", phase_status="fail")
+    checkpoint["errors"] = [{"phase": "primary_prep", "error": "first attempt failed"}]
+    checkpoint["operational_data"].update(argocd_run_id=run_id, argocd_discovery_namespaces=recorded)
+    run = run_distinct_hub_playbook(
+        primary_applications=[application("argocd", "primary-owned", automated=False, run_id=run_id)],
+        secondary_applications=[application("team-gitops", "secondary-owned", automated=False, run_id=run_id)],
+        checkpoint_record=checkpoint,
+        variables={
+            "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": True}},
+            "acm_primary_mch_info": _mch("5.0.1"),
+            "acm_secondary_mch_info": _mch("5.0.1"),
+        },
+    )
+    output = run.completed.stdout + run.completed.stderr
+
+    assert run.completed.returncode != 0
+    assert "primary_prep refused before any further change" in output
+    assert [patch["name"] for patch in run.primary_patches] == ["primary-owned"], output
+    assert [patch["name"] for patch in run.secondary_patches] == ["secondary-owned"], output
+    assert run.checkpoint["operational_data"]["argocd_discovery_namespaces"] == recorded
+    assert run.checkpoint["operational_data"]["argocd_run_id"] == run_id

@@ -256,12 +256,34 @@ class TestEntryGateWiring:
 
     COMMON = pathlib.Path(__file__).resolve().parents[2] / "roles" / "common" / "tasks"
 
+    # The only tasks allowed ahead of an entry gate: read-only checkpoint rehydration, which the
+    # play rescue needs (the recorded Argo CD run_id and per-hub scope) after a refusal.
+    REHYDRATION = (
+        "Rehydrate Argo CD run_id from checkpoint before pause",
+        "Validate rehydrated Argo CD discovery namespaces from checkpoint",
+        "Rehydrate Argo CD discovery namespaces from checkpoint before pause",
+    )
+
+    def _assert_gate_follows_only_rehydration(self, block, gate):
+        before = block[:gate]
+        assert [t.get("name") for t in before][-len(self.REHYDRATION) :] == list(self.REHYDRATION)
+        for task in before[-len(self.REHYDRATION) :]:
+            assert set(task) & {"ansible.builtin.set_fact", "ansible.builtin.assert"}, task["name"]
+
     def test_primary_prep_decides_both_hubs_before_any_other_phase_task(self):
         tasks = yaml.safe_load(
             (pathlib.Path(__file__).resolve().parents[2] / "roles" / "primary_prep" / "tasks" / "main.yml").read_text()
         )
         (phase,) = [t for t in tasks if t.get("name") == "Run primary_prep phase"]
-        gate = phase["block"][0]
+        block = phase["block"]
+        names = [t.get("name") for t in block]
+        gate_index = names.index("Require a pinned controller contract on both hubs")
+        assert gate_index == len(self.REHYDRATION)
+        self._assert_gate_follows_only_rehydration(block, gate_index)
+        assert gate_index < names.index("Discover primary hub resources")
+        assert gate_index < names.index("Pause Argo CD auto-sync on primary hub when enabled")
+        assert gate_index < names.index("Pause BackupSchedule on primary hub")
+        gate = block[gate_index]
         assert gate["ansible.builtin.include_tasks"].endswith("/common/tasks/require_controller_contract.yml")
         assert gate["vars"] == {"_acm_contract_phase": "primary_prep", "_acm_contract_hubs": ["primary", "secondary"]}
         assert "when" not in gate
@@ -272,7 +294,8 @@ class TestEntryGateWiring:
         (phases,) = [t for t in outer["block"] if t.get("name", "").startswith("Run post-barrier")]
         names = [t.get("name") for t in phases["block"]]
         gate = names.index("Require a pinned controller contract on the secondary hub")
-        assert gate < names.index("Pause Argo CD auto-sync on secondary hub before restore")
+        assert gate == names.index("Pause Argo CD auto-sync on secondary hub before restore") - 1
+        self._assert_gate_follows_only_rehydration(phases["block"], gate)
         task = phases["block"][gate]
         assert task["ansible.builtin.include_role"] == {
             "name": "tomazb.acm_switchover.common",
