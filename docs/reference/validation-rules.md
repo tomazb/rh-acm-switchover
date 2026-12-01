@@ -281,12 +281,16 @@ accepted only when it is a key of that table. At this release the keys are `2.12
   decides the destination again before its first write (the temporary `autoImportStrategy` change
   and the Restore mutation), because a run resumed at `SECONDARY_VERIFY` or `ACTIVATION`, including
   a failure recovery, skips both earlier phases; the collection's activation resolves the live minor
-  in its discovery before the same writes. A refusal at any of these entries stops
-  the run before any further change, but does not undo steps an earlier attempt already completed;
-  use the rollback procedure for those.
-- `scripts/preflight-check.sh` reports the same condition as a warning only. It reads the accepted
-  minors from `ACM_CONTRACT_MINORS` in `scripts/constants.sh`, which a parity test holds equal to
-  the table.
+  in its discovery before the same writes. A refusal at any of these entries stops the run before
+  that phase's own writes, but does not undo steps an earlier attempt already completed; use the
+  rollback procedure for those.
+- Not gated: when a failure rescue resumed Argo CD Applications, a retry re-pauses them before any
+  phase work (Python `repause_argocd_after_rescue`, collection `argocd_manage` `repause_recovery`).
+  That re-pause restores a pause the earlier attempt had made, and it runs before these gates.
+- `scripts/preflight-check.sh` reports the same condition as a warning only, and only from the
+  first MultiClusterHub's `status.currentVersion`: unlike preflight, it does not refuse an
+  inventory with none or several MultiClusterHubs. It reads the accepted minors from
+  `ACM_CONTRACT_MINORS` in `scripts/constants.sh`, which a parity test holds equal to the table.
 
 ## Error Handling
 

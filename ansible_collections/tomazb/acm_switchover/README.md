@@ -94,7 +94,8 @@ reports it. Because a completed preflight checkpoint is not revalidated on resum
 `primary_prep` role can be included directly, `primary_prep` decides both hubs again from
 fresh strict reads at its entry (`roles/common/tasks/require_controller_contract.yml`), and
 `playbooks/restore_only.yml` decides the secondary again before its Argo CD pause; either
-refuses before any further change. The accepted minors are listed in the repository's
+refuses before its own writes. The `argocd_manage` `repause_recovery` a retry runs after a failure
+rescue is not gated and runs before them. The accepted minors are listed in the repository's
 `docs/reference/validation-rules.md`.
 
 ## Explicit Non-Scope

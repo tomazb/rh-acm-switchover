@@ -272,11 +272,11 @@ Method:         passive
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 4. Checking ACM Versions
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-✓ Primary hub ACM version: 2.11.0
-✓ Secondary hub ACM version: 2.11.0
+✓ Primary hub ACM version: 2.14.2
+✓ Secondary hub ACM version: 2.14.2
 ✓ ACM versions match between hubs
-⚠ Primary hub ACM 2.11.0 has no pinned controller contract (unknown_acm_minor); the Python CLI and the Ansible collection refuse it at preflight. Accepted minors: 2.12 2.13 2.14 2.15 2.16 2.17
-⚠ Secondary hub ACM 2.11.0 has no pinned controller contract (unknown_acm_minor); the Python CLI and the Ansible collection refuse it at preflight. Accepted minors: 2.12 2.13 2.14 2.15 2.16 2.17
+✓ Primary hub ACM 2.14.2 has a pinned controller contract
+✓ Secondary hub ACM 2.14.2 has a pinned controller contract
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Hub Summary
@@ -284,13 +284,13 @@ Hub Summary
 
   ● primary-hub
     Role:     primary
-    Version:  2.11.0
+    Version:  2.14.2
     Clusters: 5/5 (available/total)
     State:    Active primary hub (BackupSchedule running)
 
   ● secondary-hub
     Role:     secondary
-    Version:  2.11.0
+    Version:  2.14.2
     Clusters: 0/0 (available/total)
     State:    Secondary hub (clean, ready for restore)
 
@@ -300,8 +300,8 @@ Hub Summary
 ║   Validation Summary                                       ║
 ╚════════════════════════════════════════════════════════════╝
 
-Total Checks:    30
-Passed:          30
+Total Checks:    32
+Passed:          32
 Failed:          0
 Warnings:        0
 
@@ -311,6 +311,11 @@ Warnings:        0
 
 You are ready to proceed with the switchover.
 ```
+
+On a minor without a pinned controller contract (for example 2.11.0 or 5.0.1) the two contract
+lines are warnings instead, `Warnings:` counts them and lists them in the summary, and the exit
+code stays `0`. Do not proceed in that case: the Python CLI and the Ansible collection refuse that
+minor at preflight with `unknown_acm_minor`.
 
 ### Exit Codes
 

@@ -26,8 +26,9 @@ For `--setup`, `--include-decommission` is only valid with `--role operator` or 
 - ✓ ACM versions match between hubs
 - ✓ Each hub's ACM minor has a pinned controller contract; any other minor (for example 2.11 or
   5.0), or a hub without exactly one MultiClusterHub, fails preflight before any change; primary
-  preparation decides it again at every entry, so a resumed run is refused before any further
-  change. See
+  preparation and activation decide it again at every entry, so a resumed run is refused before
+  their own writes. A retry's Argo CD re-pause after a failure rescue is not gated and runs first.
+  See
   [accepted ACM minors](../reference/validation-rules.md#8-acm-minor-controller-contract)
 - ✓ OADP operator installed on both hubs
 - ✓ DataProtectionApplication configured correctly

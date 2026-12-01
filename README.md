@@ -307,7 +307,7 @@ python acm_switchover.py --restore-only \
 1. **Pre-flight Validation**
    - Verify backup completion and status
    - Check ACM version matching between hubs
-   - Refuse an ACM minor with no pinned controller contract (`unknown_acm_minor`), for example 2.11 or 5.0, or a hub without exactly one MultiClusterHub; primary preparation decides this again at every entry, so a resumed run is refused before any further change; see [accepted ACM minors](docs/reference/validation-rules.md#8-acm-minor-controller-contract)
+   - Refuse an ACM minor with no pinned controller contract (`unknown_acm_minor`), for example 2.11 or 5.0, or a hub without exactly one MultiClusterHub; primary preparation and activation decide this again at every entry, so a resumed run is refused before their own writes (a retry's Argo CD re-pause after a failure rescue is not gated); see [accepted ACM minors](docs/reference/validation-rules.md#8-acm-minor-controller-contract)
    - Validate OADP operator and DataProtectionApplication
    - **Verify all ClusterDeployments have `spec.preserveOnDelete=true`**
    - **Verify all ManagedClusters are included in latest backup**
