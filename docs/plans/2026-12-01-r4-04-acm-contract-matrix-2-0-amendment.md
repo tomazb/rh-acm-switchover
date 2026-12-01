@@ -33,6 +33,22 @@ Recorded on #419 and #422:
 2. **ACM 2.11, 2.12 and 2.13 are dropped.**
 3. **Both hubs run the same ACM version.** This is the existing preflight rule; it is unchanged.
 
+Further decisions on this amendment's questions, recorded 2026-12-01:
+
+4. **ACM 2.14 means 2.14.2 or later, stated in documentation only.** No code enforcement and no new
+   refusal surface. The support statement (§8) and the `compatibility.md` section (§7.3) give the reason,
+   upstream fix #1449 (`61f359c`), and the consequence for 2.14.0 and 2.14.1: the `full_restore`
+   credentials gap of §2.2.
+5. **Z-stream re-review only when a minor is added to the accepted set.** There is no per-release
+   re-check step. Residual risk, stated plainly: the tool keys on the minor only, so a later z-stream
+   of an accepted minor whose controller changed the contract would go unnoticed until the next minor
+   is added (§3 rule 7).
+6. **Contract names stay `legacy_2_12_2_16` and `active_2_17`.** They are historical identifiers of a
+   controller model, not version ranges (§3.1).
+7. **The protected runbook and the skills are not touched by the #422 implementation PR.**
+   `docs/ACM_SWITCHOVER_RUNBOOK.md` and the `.claude/skills/**` 2.11 text get a separate, dedicated PR
+   later (§7.3).
+
 ## 2. Evidence
 
 ### 2.1 Method
@@ -71,7 +87,8 @@ controller and API files at the pin and at every shipped z-stream commit of the 
   publication and the current-name filter, phase aggregation and sync-option normalization [V]. The
   previous pin never shipped in a 2.17.z image; every shipped 2.17.z commit (`4a75e58d`, `b8d39039`,
   `464fc2a4`, `0538731`) is identical to it on those declarations [V]. Recorded on #422 in the
-  source-review comment of 2026-12-01 11:32 UTC.
+  source-review comment of 2026-12-01 11:32 UTC
+  (<https://github.com/tomazb/rh-acm-switchover/issues/422#issuecomment-7309777408>).
 - **2.14, 2.15, 2.16.** Each previous pin is an ancestor of the shipped commit on `release-2.1x`.
   The pin-to-shipped history is the upstream hardening set also seen on 2.17: protected
   `namespaceMapping` targets refused, CRD/RBAC/admission objects excluded from every Velero Restore,
@@ -96,13 +113,14 @@ controller and API files at the pin and at every shipped z-stream commit of the 
   and carry no commit label [V]. Before that fix, a one-shot `full_restore` gives its Credentials
   Velero Restore the activation-only label selector and an `-active` name; the tool's legacy model
   is the post-fix behaviour [V for the source; that those images run it is I]. The equivalent fix
-  precedes every shipped 2.15.z and 2.16.z [V]. See owner question 2 (§11).
+  precedes every shipped 2.15.z and 2.16.z [V]. Operator decision 4 (§1) answers this with a
+  documented 2.14.2 floor.
 - **Not established** for any lane: that the shipped binaries carry no downstream patch beyond the
   labelled commit; and runtime behaviour, since nothing was executed.
 
 The legacy-lane review is dated 2026-12-01 and was produced with the same method as the 5.0 review.
-Its full report, raw catalog responses, diffs and declaration hashes must be attached to #422 before
-this amendment is approved (owner question 1).
+It is recorded on #422 (<https://github.com/tomazb/rh-acm-switchover/issues/422#issuecomment-7316424273>); the 5.0 and 2.17 review is the earlier
+comment (<https://github.com/tomazb/rh-acm-switchover/issues/422#issuecomment-7309777408>).
 
 ## 3. The amended contract matrix
 
@@ -110,11 +128,11 @@ This replaces the August amendment §5 table and its six-lane wording.
 
 | ACM minor | Pinned cluster-backup-operator commit | Controller contract | Evidence |
 |---|---|---|---|
-| 2.14 | `f424f4229a1ad8d53de07ca699d09cc6c1f339cc` | `legacy_2_12_2_16` | §2.2, legacy-lane review |
-| 2.15 | `7359da0b03282cd16da6a0ffb5a9d583a08e9e65` | `legacy_2_12_2_16` | §2.2, legacy-lane review |
-| 2.16 | `7605595e002b86d0fa50afe3390b302269205254` | `legacy_2_12_2_16` | §2.2, legacy-lane review |
-| 2.17 | `0538731187d36fd7d033515600a9674039a0c559` | `active_2_17` | §2.2, #422 comment 2026-12-01 |
-| 5.0 | `a92dcaa6803cf9a05f97390b371145c7dc19b1ab` | `active_2_17` | §2.2, #422 comment 2026-12-01 |
+| 2.14 | `f424f4229a1ad8d53de07ca699d09cc6c1f339cc` | `legacy_2_12_2_16` | §2.2, [#422 legacy-lane review](https://github.com/tomazb/rh-acm-switchover/issues/422#issuecomment-7316424273) |
+| 2.15 | `7359da0b03282cd16da6a0ffb5a9d583a08e9e65` | `legacy_2_12_2_16` | §2.2, [#422 legacy-lane review](https://github.com/tomazb/rh-acm-switchover/issues/422#issuecomment-7316424273) |
+| 2.16 | `7605595e002b86d0fa50afe3390b302269205254` | `legacy_2_12_2_16` | §2.2, [#422 legacy-lane review](https://github.com/tomazb/rh-acm-switchover/issues/422#issuecomment-7316424273) |
+| 2.17 | `0538731187d36fd7d033515600a9674039a0c559` | `active_2_17` | §2.2, [#422 5.0/2.17 review](https://github.com/tomazb/rh-acm-switchover/issues/422#issuecomment-7309777408) |
+| 5.0 | `a92dcaa6803cf9a05f97390b371145c7dc19b1ab` | `active_2_17` | §2.2, [#422 5.0/2.17 review](https://github.com/tomazb/rh-acm-switchover/issues/422#issuecomment-7309777408) |
 
 Rules:
 
@@ -130,8 +148,8 @@ Rules:
    because its shipped controller is identical to the 2.17 pin on every contract declaration. This is
    the August §5 rule ("not silently assigned") met with evidence, not an exception to it. A future
    minor (5.1, …) still has no contract until an amendment assigns one.
-4. **Contract identifiers are model names, not support claims.** `legacy_2_12_2_16` and `active_2_17`
-   keep their names (§3.1).
+4. **Contract identifiers are historical model names, not version ranges.** `legacy_2_12_2_16` and
+   `active_2_17` keep their names (operator decision 6, §3.1).
 5. **Pins are not journal evidence.** `PINNED_CONTROLLER_SHAS` is read only by the parity and
    evidence tests and the shared-vector generator; no journal field records it (`lib/migration_evidence.py:34-41`,
    `tests/test_migration_evidence.py:193-194`, `tests/test_migration_evidence_parity.py:74-82`,
@@ -145,10 +163,17 @@ Rules:
    cites only `U2.12–2.13/restore_controller.go:451-461`. Its 2.14–2.16 equivalent is
    `restore_controller.go:554-566` at the August pins and `571-583` (2.14.7, 2.15.9) or `573-585`
    (2.16.7) at the new pins, identical text [V].
+7. **A minor's z-streams are reviewed when the minor is added, not per release** (operator decision 5).
+   The pins of §3 record the newest shipped z-streams on 2026-12-01. A later z-stream of an accepted
+   minor is accepted at runtime without review; if its controller changed the contract model, the
+   change would go unnoticed until the next minor is added to the set. This residual risk is accepted.
 
 ### 3.1 Contract names: keep them
 
-**Recommendation: do not rename `legacy_2_12_2_16`.**
+**Decision (operator decision 6): `legacy_2_12_2_16` and `active_2_17` are not renamed.** They are
+historical identifiers of the controller model first pinned at those snapshots, not statements of the
+version ranges they serve: `legacy_2_12_2_16` now serves 2.14–2.16, and `active_2_17` serves 2.17 and
+5.0. Documentation that names them says so. Reasons:
 
 - The name is journaled. `restore.controller_contract` must equal `_LEGACY` or `_ACTIVE`, and
   `_LEGACY = "legacy_2_12_2_16"` in both form factors (`lib/migration_journal.py:78-79,200,550`; the
@@ -162,11 +187,9 @@ Rules:
   invalid (`malformed_restore`), and it touches both mirrors, the guard, the shared vectors and their
   parity tests.
 
-If the owner prefers a rename anyway (for example `legacy_2_14_2_16`), the consequences are:
-`_LEGACY` changes in both journal mirrors and both child-evidence mirrors; the generator and
-`tests/fixtures/r4_04_migration_evidence_vectors.json` are regenerated; every journal written by an
-earlier build with `controller_contract: legacy_2_12_2_16` is refused under the §4 rule, with the same
-recovery; `schema_version` stays `2` for the reasons in §4.3.
+For the record, a rename (for example `legacy_2_14_2_16`) would have changed `_LEGACY` in both journal
+and both child-evidence mirrors, regenerated the shared vectors, and made every journal written by an
+earlier build with `controller_contract: legacy_2_12_2_16` invalid under the §4 rule.
 
 ## 4. Journal compatibility
 
@@ -321,18 +344,20 @@ table and change with it:
   those cases need another unpinned example (for example `2.13.x` or `5.1.0`), and `5.0.1` moves to the
   accepted cases.
 
-If #435 merges after the implementation PR instead, the same two changes apply to #435.
+#435 itself stays table-driven and is not changed for this amendment. Both literal updates are work for
+the #422 implementation PR, once #435 and the approved amendment are both merged (§7).
 
 ## 7. Implementation-plan outline (follow-up PR)
 
-One PR, both form factors, built from the approved amendment. It is parity-sensitive and
-breaking-change work, so it runs the dual-supported gate set of `AGENTS.md`.
+One PR, both form factors, built from the approved amendment after #435 has merged. It is
+parity-sensitive and breaking-change work, so it runs the dual-supported gate set of `AGENTS.md`. It
+does not edit the protected runbook or the skills (§7.3).
 
 ### 7.1 Source
 
 | Change | Python | Collection | Bash |
 |---|---|---|---|
-| Matrix: drop 2.12/2.13, add 5.0 → `active_2_17`, re-pin all five lanes (§3) | `lib/migration_evidence.py` `PINNED_CONTROLLER_SHAS`, `ACM_MINOR_CONTRACTS`, comments | `plugins/module_utils/migration_evidence.py` | `scripts/constants.sh` `ACM_CONTRACT_MINORS` (after #435) |
+| Matrix: drop 2.12/2.13, add 5.0 → `active_2_17`, re-pin all five lanes (§3) | `lib/migration_evidence.py` `PINNED_CONTROLLER_SHAS`, `ACM_MINOR_CONTRACTS`, comments | `plugins/module_utils/migration_evidence.py` | `scripts/constants.sh` `ACM_CONTRACT_MINORS` (from #435) becomes `"2.14 2.15 2.16 2.17 5.0"` |
 | Journal enum (derived; docstrings only) | `lib/migration_journal.py` | `plugins/module_utils/migration_journal.py` | — |
 | Child-evidence comments that list 2.12/2.13 citations | `lib/migration_child_evidence.py` | `plugins/module_utils/migration_child_evidence.py` | — |
 | 2.11 delete path removal (§5.2) | `modules/primary_prep.py`, `modules/backup_schedule.py` | `plugins/modules/acm_backup_schedule.py`, `roles/primary_prep/tasks/pause_backups.yml` | — |
@@ -347,6 +372,9 @@ breaking-change work, so it runs the dual-supported gate set of `AGENTS.md`.
 - **Parity and evidence tests.** `tests/test_migration_evidence_parity.py` (lanes equal the table in
   both form factors), `tests/test_migration_evidence.py` (pin format, table shape), and #435's
   `tests/test_preflight_acm_minor_parity.py` (Bash list).
+- **#435 tests that use `5.0.1` as the refused example** (Python, collection unit and integration, and
+  the parity vectors) switch to a still-unpinned minor such as `2.13.x` or `5.1.0`; `5.0.1` moves to the
+  accepted cases (§6).
 - **Journal fixtures and negative cases, both form factors.** A journal with `acm_minor` `"2.12"` or
   `"2.13"` is refused with `malformed_restore`; live 2.11.x, 2.12.x and 2.13.x hubs are refused with
   `unknown_acm_minor` before any write; a 5.0.x hub freezes `acm_minor: "5.0"` with
@@ -366,8 +394,11 @@ breaking-change work, so it runs the dual-supported gate set of `AGENTS.md`.
   uses the document's existing three tiers and adds no fourth one. Every accepted ACM minor is
   **Upstream-compatible, not repository-tested**, with an evidence column: "controller contract
   fixture-tested against pinned source (shared vectors, both form factors); not lab-validated (#424)".
-  The section states the same-version rule and dates the pins. The implementation checks that
-  `tests/unit/test_compatibility_contract.py` still holds.
+  The section states the same-version rule and dates the pins, says that 2.14 means **2.14.2 or
+  later** because 2.14.0 and 2.14.1 predate upstream fix #1449 (`61f359c`) and would leave a
+  `full_restore` credentials restore limited to activation-labelled credentials, and states the §3
+  rule 7 residual risk. The implementation checks that `tests/unit/test_compatibility_contract.py`
+  still holds.
 - `README.md`: the supported set, and the primary-preparation bullet without "ACM 2.11 vs 2.12+"
   (`README.md:316`).
 - `docs/operations/usage.md`: the supported set; "Scenario 4: Different ACM Versions (2.11 vs 2.12+)"
@@ -378,10 +409,11 @@ breaking-change work, so it runs the dual-supported gate set of `AGENTS.md`.
   `:1141`).
 - `ansible_collections/tomazb/acm_switchover/docs/coexistence.md:153` and
   `docs/ansible-collection/behavior-map.md:126`.
-- Not in this PR: `docs/ACM_SWITCHOVER_RUNBOOK.md` and `.claude/skills/**`, which still describe the
-  2.11 path, are protected and need their own explicit owner approval. `docs/ACM_SWITCHOVER_RUNBOOK_TLDR.md`
-  mirrors the runbook's 2.11 step; the owner decides whether it goes with the runbook change
-  (owner question 5). Historical plan and project documents are not rewritten.
+- **Excluded from this PR (operator decision 7):** `docs/ACM_SWITCHOVER_RUNBOOK.md` and
+  `.claude/skills/**`, which still describe the 2.11 path, stay untouched. A separate, dedicated PR
+  under the protected-file policy removes that text later; until it merges, #422's acceptance line
+  "nothing advertises 2.11 to 2.13" excludes them. `docs/ACM_SWITCHOVER_RUNBOOK_TLDR.md` mirrors the
+  runbook's 2.11 step (§11). Historical plan and project documents are not rewritten.
 
 ### 7.4 Changelog
 
@@ -393,18 +425,22 @@ with the §4 recovery; the `acm_backup_schedule` module no longer plans `delete`
 ## 8. Supported-version statement for the 2.0 release notes
 
 > ACM switchover 2.0 supports hub pairs that run the **same** Red Hat Advanced Cluster Management
-> minor: **2.14, 2.15, 2.16, 2.17 or 5.0**. ACM 2.11, 2.12 and 2.13 are no longer supported; both the
-> Python CLI and the Ansible collection refuse them at preflight, before any change.
+> minor: **2.14 (2.14.2 or later), 2.15, 2.16, 2.17 or 5.0**. ACM 2.11, 2.12 and 2.13 are no longer
+> supported; both the Python CLI and the Ansible collection refuse them at preflight, before any change.
+>
+> ACM 2.14.0 and 2.14.1 are not supported: their cluster-backup controller predates upstream fix #1449,
+> so a full restore can restore only activation-labelled credentials. The tool does not detect this
+> z-stream; upgrade to 2.14.2 or later first.
 >
 > Evidence tier: for each supported minor, the tool's restore-controller contract is
 > **fixture-tested against the pinned upstream source** of the cluster-backup controller shipped in
 > that minor's latest z-stream as of 2026-12-01 (2.14.7, 2.15.9, 2.16.7, 2.17.4, 5.0.1). It is **not
-> lab-validated**: live validation is tracked in #424. A z-stream released after 2026-12-01 has not been
-> source-reviewed.
+> lab-validated**: live validation is tracked in #424. The tool checks the ACM minor, not the z-stream:
+> a z-stream released after 2026-12-01 has not been source-reviewed, and a controller change in one
+> would go unnoticed until the next minor is added.
 
-Two qualifiers depend on owner decisions: a 2.14.2 floor (owner question 2), and the Velero 1.18 Backup
-phases of #429, which affect OADP 1.6 hubs (OCP 4.22 and later, including every 5.0 hub) until #429 is
-fixed [I for the hub set, from the 5.0 review §4].
+One further qualifier depends on #429: the Velero 1.18 Backup phases affect OADP 1.6 hubs (OCP 4.22 and
+later, including every 5.0 hub) until #429 is fixed [I for the hub set, from the 5.0 review §4].
 
 ## 9. What this supersedes
 
@@ -433,7 +469,7 @@ Nothing in the amended documents is rewritten; these statements are superseded f
   declarations (`backup.go` `veleroScheduleNames`, `setCredsBackupInfo`) are now verified identical at
   the 2.14, 2.15 and 2.16 pins and shipped commits [V], and the 2.12 anchor is historical. Criterion
   42 "per legacy lane" means 2.14, 2.15 and 2.16.
-- **5.0 review (#422 comment), §3.2 design decision.** Option (a), one pin per minor, is adopted (§3
+- **5.0 review ([#422 comment](https://github.com/tomazb/rh-acm-switchover/issues/422#issuecomment-7309777408)), §3.2 design decision.** Option (a), one pin per minor, is adopted (§3
   rule 2).
 
 ## 10. Acceptance criteria
@@ -454,25 +490,17 @@ Criteria 1–42 of the amended documents stand, as read in §9. New:
     §3 pins.
 47. No form factor plans or performs a BackupSchedule delete to pause; a version below 2.12 refuses
     before any BackupSchedule write; the saved-schedule recreate path is unchanged.
-48. Shipped operator documentation states exactly the accepted set and its evidence tier and advertises
-    no 2.11–2.13 path, with the runbook and skills excepted until their separate approval.
+48. Shipped operator documentation states exactly the accepted set, the 2.14.2 floor with its reason,
+    the evidence tier and the z-stream residual risk, and advertises no 2.11–2.13 path. The protected
+    runbook and the skills are excepted until their dedicated PR.
 
-## 11. Open questions for the owner
+## 11. Remaining open question
 
-1. **Durable evidence reference.** The 2.17/5.0 review is on #422 as a comment; the legacy-lane review
-   is not yet. It should be posted to #422 (report plus checksummed evidence) before approval, so this
-   amendment cites a durable record.
-2. **2.14.0 and 2.14.1.** They predate upstream fix #1449 (§2.2). Recommendation: state "2.14.2 or
-   later" in the support statement and documentation only. A runtime z-stream floor would be a new
-   refusal surface and needs its own decision.
-3. **Future z-streams.** The runtime gates on the minor, so a later z-stream (2.17.5, 5.0.2, …) is
-   accepted without review. Proposed release rule: before each release, rerun the catalog chain; a new
-   shipped controller commit for an accepted minor needs a source pass, and a contract-relevant change
-   blocks the release until amended.
-4. **Contract names.** Keep `legacy_2_12_2_16` / `active_2_17` (recommended, §3.1) or rename.
-5. **Protected and derived runbook text.** The runbook, the skills and the runbook TL;DR still describe
-   the 2.11 delete path. They need a separate approved change; #422's acceptance line "nothing advertises
-   2.11 to 2.13" is met for them only then.
+Operator decisions 4–7 (§1) settled the earlier questions on the 2.14 floor, z-stream review, contract
+names and the protected runbook and skills, and the legacy-lane review is now on #422. One point
+remains: `docs/ACM_SWITCHOVER_RUNBOOK_TLDR.md` is not a protected file but mirrors the runbook's 2.11
+step. The owner decides whether the #422 implementation PR updates it or it travels with the dedicated
+runbook PR.
 
 ## 12. Out of scope
 
