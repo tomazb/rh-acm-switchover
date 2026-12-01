@@ -33,6 +33,10 @@ def status_payload(status: int, *, message: str = "fixture request failed") -> d
     }
 
 
+_MCH_GV = "operator.open-cluster-management.io/v1"
+_MCH_LIST = f"/apis/{_MCH_GV}/namespaces/open-cluster-management/multiclusterhubs"
+
+
 class FakeR302API:
     """Serve selectable discovery/read responses and record all requests."""
 
@@ -52,7 +56,11 @@ class FakeR302API:
         backup_schedules: list[dict[str, Any]] | None = None,
         pods_follow_replicas: bool = False,
         honor_dry_run: bool = False,
+        multiclusterhub_version: str | None = None,
     ):
+        # Served as the single MultiClusterHub when set (#418: primary_prep decides the
+        # controller contract from a strict LIST at its entry); None serves no such group.
+        self.multiclusterhub_version = multiclusterhub_version
         # Served BackupSchedules (cluster.open-cluster-management.io/v1beta1); None serves
         # no v1beta1 group at all, exactly as before.
         self.backup_schedules: list[dict[str, Any]] | None = copy.deepcopy(backup_schedules)
@@ -217,6 +225,55 @@ class FakeR302API:
                                         "version": "v1",
                                     },
                                 },
+                            ]
+                            + (
+                                [
+                                    {
+                                        "name": "operator.open-cluster-management.io",
+                                        "versions": [{"groupVersion": _MCH_GV, "version": "v1"}],
+                                        "preferredVersion": {"groupVersion": _MCH_GV, "version": "v1"},
+                                    }
+                                ]
+                                if api.multiclusterhub_version is not None
+                                else []
+                            ),
+                        }
+                    )
+                    return
+                if path == f"/apis/{_MCH_GV}" and api.multiclusterhub_version is not None:
+                    self._write_json(
+                        {
+                            "kind": "APIResourceList",
+                            "groupVersion": _MCH_GV,
+                            "resources": [
+                                {
+                                    "name": "multiclusterhubs",
+                                    "singularName": "multiclusterhub",
+                                    "namespaced": True,
+                                    "kind": "MultiClusterHub",
+                                    "verbs": ["get", "list"],
+                                }
+                            ],
+                        }
+                    )
+                    return
+                if path == _MCH_LIST and api.multiclusterhub_version is not None:
+                    self._write_json(
+                        {
+                            "kind": "MultiClusterHubList",
+                            "apiVersion": _MCH_GV,
+                            "metadata": {"resourceVersion": "5"},
+                            "items": [
+                                {
+                                    "apiVersion": _MCH_GV,
+                                    "kind": "MultiClusterHub",
+                                    "metadata": {
+                                        "name": "multiclusterhub",
+                                        "namespace": "open-cluster-management",
+                                        "resourceVersion": "5",
+                                    },
+                                    "status": {"currentVersion": api.multiclusterhub_version},
+                                }
                             ],
                         }
                     )

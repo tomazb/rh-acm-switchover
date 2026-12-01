@@ -91,6 +91,9 @@ class FakeArgoCDHub:
         self._application_discovery_response = copy.deepcopy(application_discovery_response)
         self._cluster_application_list_response = copy.deepcopy(cluster_application_list_response)
         self.preflight_inventory: dict[str, list[dict]] | None = None
+        # MultiClusterHubs served when preflight_inventory is not: a run past preflight still
+        # decides the controller contract at primary_prep and restore-only entry (#418).
+        self.multiclusterhubs: list[dict] | None = None
         self.preflight_failures: set[str] = set()
         self._kube_system_status = kube_system_status
         self._kube_system_body = copy.deepcopy(kube_system_body)
@@ -396,6 +399,8 @@ class FakeArgoCDHub:
                         return None
                 if hub.preflight_inventory is not None:
                     add_preflight_responses(static, hub.preflight_inventory)
+                elif hub.multiclusterhubs is not None:
+                    add_preflight_responses(static, {"mch": hub.multiclusterhubs}, keys=("mch",))
                 if path in static:
                     return static[path]
 

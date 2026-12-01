@@ -1,0 +1,16 @@
+---
+# #418 review round 1: activation refuses a destination hub unless its MultiClusterHub
+# inventory is exactly one MultiClusterHub on a minor with a pinned controller contract. A
+# writer that runs before activation decides the same here, at its own entry, from fresh
+# strict reads: preflight is not revalidated when its checkpoint is complete, a hub can be
+# upgraded after preflight, and a role can be entered directly. Mirror of the Python CLI's
+# PrimaryPreparation._require_pinned_controller_contract.
+#
+# Inputs: _acm_contract_phase (the entering phase, named in the refusal) and
+# _acm_contract_hubs (the hubs to decide: primary and/or secondary).
+
+- name: Decide each hub's controller contract before any {{ _acm_contract_phase }} change
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/require_controller_contract_hub.yml"
+  loop: "{{ _acm_contract_hubs }}"
+  loop_control:
+    loop_var: _acm_contract_hub

@@ -259,7 +259,16 @@ def _seed_fixture_defaults(vars_payload: dict) -> None:
     # The strict primary ManagedCluster read preflight derives the expectation from (#340), through
     # the shared strict-read seam that roles honour only in dry_run and validate.
     if execution_mode in {"validate", "dry_run"}:
-        test_overrides.setdefault("migration_reads", {}).setdefault("primary_managedclusters", _ok([]))
+        reads = test_overrides.setdefault("migration_reads", {})
+        reads.setdefault("primary_managedclusters", _ok([]))
+        # The strict MultiClusterHub reads primary_prep and the restore-only pause decide the
+        # controller contract from (#418); the secondary key is shared with activation.
+        for key, facts in (
+            ("primary_multiclusterhubs", ("acm_primary_prep_mch_info", "acm_primary_mch_info")),
+            ("multiclusterhubs", ("acm_activation_mch_info", "acm_secondary_mch_info")),
+        ):
+            mch = next((vars_payload[fact] for fact in facts if isinstance(vars_payload.get(fact), dict)), {})
+            reads.setdefault(key, _ok(mch.get("resources", [])))
 
     for backup in vars_payload.get("acm_primary_backups_info", {}).get("resources", []):
         status = backup.get("status")

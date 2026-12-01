@@ -23,6 +23,17 @@
 - name: Run primary_prep phase
   when: not ((_checkpoint_enter | default({})).skipped_phase | default(false))
   block:
+    # #418: decided at every primary_prep entry, before any Argo CD pause or BackupSchedule
+    # change, whatever preflight recorded: both hubs, the secondary because activation will
+    # require it, the primary because this phase changes it.
+    - name: Require a pinned controller contract on both hubs
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/require_controller_contract.yml"
+      vars:
+        _acm_contract_phase: primary_prep
+        _acm_contract_hubs:
+          - primary
+          - secondary
+
     - name: Discover primary hub resources
       ansible.builtin.include_tasks: discover_resources.yml
 

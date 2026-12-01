@@ -38,10 +38,14 @@ def take_preflight_inventory(variables: dict, hub: str) -> dict[str, list[dict]]
     return inventory
 
 
-def add_preflight_responses(responses: dict, inventory: dict[str, list[dict]]) -> None:
-    """Advertise every fixture kind and serve its normal resource LIST."""
+def add_preflight_responses(
+    responses: dict, inventory: dict[str, list[dict]], keys: tuple[str, ...] | None = None
+) -> None:
+    """Advertise every fixture kind (or only ``keys``) and serve its normal resource LIST."""
     groups = responses["/apis"]["groups"]
     for key, api_version, kind, plural, namespace in PREFLIGHT_RESOURCES:
+        if keys is not None and key not in keys:
+            continue
         discovery_path = "/api/v1" if api_version == "v1" else f"/apis/{api_version}"
         discovery = responses.setdefault(
             discovery_path, {"kind": "APIResourceList", "groupVersion": api_version, "resources": []}

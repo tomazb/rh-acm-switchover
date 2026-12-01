@@ -740,6 +740,9 @@ def test_standalone_resume_does_not_read_ambient_checkpoint_identity(tmp_path, d
     assert servers["ambient"].requests == []
 
 
+PINNED_MCH = {"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.3"}}
+
+
 def _primary_prep_variables(hubs: dict, checkpoint_path: Path, *, acm_version: str) -> dict:
     return {
         "acm_switchover_hubs": hubs,
@@ -781,6 +784,8 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
         ],
     )
     secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
+    # #418: primary_prep decides both hubs' controller contract from live strict reads first.
+    primary.multiclusterhubs = secondary.multiclusterhubs = [PINNED_MCH]
     try:
         hubs = _write_hub_inputs(tmp_path, primary, secondary)
         checkpoint_path = tmp_path / "primary-prep-checkpoint.json"
@@ -935,6 +940,8 @@ def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
         applications=[application("9-team", "acm-digit", automated=True)],
     )
     secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
+    # #418: primary_prep decides both hubs' controller contract from live strict reads first.
+    primary.multiclusterhubs = secondary.multiclusterhubs = [PINNED_MCH]
     try:
         hubs = _write_hub_inputs(tmp_path, primary, secondary)
         checkpoint_path = tmp_path / "digit-namespace-checkpoint.json"

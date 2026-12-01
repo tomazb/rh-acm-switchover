@@ -23,6 +23,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api
     application,
     write_kubeconfig,
 )
+from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
 from ansible_collections.tomazb.acm_switchover.tests.integration.r3_02_fake_api import FakeR302API
 from ansible_collections.tomazb.acm_switchover.tests.integration.rbac_fake_api import FakeRBACAPI
 
@@ -113,6 +114,13 @@ def _operation() -> dict:
 # --- primary_prep -----------------------------------------------------------------------------
 
 
+PINNED_MCH_READ = {
+    "read_status": "ok",
+    "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.3"}}],
+    "resource_version": "1",
+}
+
+
 def _primary_prep_variables(hubs: dict, mode: str, result_path: Path, **extra) -> dict:
     variables = {
         "acm_switchover_hubs": hubs,
@@ -129,6 +137,11 @@ def _primary_prep_variables(hubs: dict, mode: str, result_path: Path, **extra) -
         "acm_primary_compactor_info": {"resources": [COMPACTOR]},
         "acm_switchover_primary_has_observability": True,
         "harness_result_path": str(result_path),
+        # #418: primary_prep decides both hubs' controller contract from strict reads at its
+        # entry; a preview reads these pre-seeded results, an execute run always reads live.
+        "acm_switchover_test_overrides": {
+            "migration_reads": {key: PINNED_MCH_READ for key in ("primary_multiclusterhubs", "multiclusterhubs")}
+        },
     }
     variables.update(extra)
     return variables
@@ -208,9 +221,11 @@ def test_primary_prep_preview_writes_nothing_and_publishes_the_plan(tmp_path, mo
 
 
 def test_primary_prep_execute_writes_and_keeps_its_result_keys(tmp_path):
-    api = FakeR302API(backup_schedules=[SCHEDULE], pods_follow_replicas=True)
+    api = FakeR302API(backup_schedules=[SCHEDULE], pods_follow_replicas=True, multiclusterhub_version="2.14.3")
+    # #418: the entry gate reads the destination's MultiClusterHub too; it is never written.
+    destination = FakeMigrationHub(cluster_uid="secondary-uid", version="2.14.3")
     try:
-        hubs = {"primary": _hub(tmp_path, "primary", api), "secondary": {"kubeconfig": "", "context": ""}}
+        hubs = {"primary": _hub(tmp_path, "primary", api), "secondary": _hub(tmp_path, "secondary", destination)}
         result_path = tmp_path / "result.json"
         completed = _run(
             tmp_path,
@@ -219,11 +234,14 @@ def test_primary_prep_execute_writes_and_keeps_its_result_keys(tmp_path):
             fast_sleep=True,
         )
         writes = api.writes
+        destination_writes = destination.writes
         cluster = next(item for item in api.managed_clusters if item["metadata"]["name"] == "cluster-a")
     finally:
         api.close()
+        destination.close()
 
     assert completed.returncode == 0, _output(completed)
+    assert destination_writes == []
     assert sorted(request["path"] for request in writes) == sorted(
         [
             "/apis/cluster.open-cluster-management.io/v1beta1/namespaces/open-cluster-management-backup"

@@ -349,6 +349,11 @@ def run_distinct_hub_playbook(tmp_path):
             if (omit_execution_mode or mode == "execute") and "preflight" not in retained.get("completed_phases", []):
                 primary.preflight_inventory = take_preflight_inventory(vars_payload, "primary")
                 secondary.preflight_inventory = take_preflight_inventory(vars_payload, "secondary")
+            else:
+                # Past preflight, primary_prep and the restore-only pause still read each hub's
+                # MultiClusterHubs live to decide its controller contract (#418).
+                primary.multiclusterhubs = (vars_payload.get("acm_primary_mch_info") or {}).get("resources", [])
+                secondary.multiclusterhubs = (vars_payload.get("acm_secondary_mch_info") or {}).get("resources", [])
 
             vars_file = tmp_path / "identity-barrier-vars.yml"
             vars_file.write_text(

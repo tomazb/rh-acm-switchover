@@ -67,6 +67,22 @@
               ansible.builtin.meta: end_play
               when: acm_switchover_execution.mode | default('') == 'validate'
 
+            # #418: decided again before the secondary Argo CD pause, because a completed
+            # preflight checkpoint is not revalidated on resume. The Python CLI reruns
+            # preflight at every restore-only resume before its pause. Once activation has
+            # completed, activation itself has decided this hub, so a later resume skips it.
+            - name: Require a pinned controller contract on the secondary hub
+              ansible.builtin.include_role:
+                name: tomazb.acm_switchover.common
+                tasks_from: require_controller_contract
+              vars:
+                _acm_contract_phase: restore_only
+                _acm_contract_hubs:
+                  - secondary
+              when: >-
+                'activation' not in
+                ((((_checkpoint_enter | default({})).get('checkpoint')) or {}).get('completed_phases') or [])
+
             - name: Rehydrate Argo CD run_id from checkpoint before pause
               ansible.builtin.set_fact:
                 acm_switchover_argocd: >-
