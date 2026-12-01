@@ -646,6 +646,64 @@ def test_preflight_version_mismatch_fails(run_preflight_fixture):
     )
 
 
+def _mch_override(version: str) -> dict:
+    mch = {"resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": version}}]}
+    return {"acm_primary_mch_info": mch, "acm_secondary_mch_info": mch}
+
+
+def _contract_results(report: dict) -> dict[str, dict]:
+    return {
+        item["id"]: item for item in report["results"] if item["id"].startswith("preflight-acm-controller-contract-")
+    }
+
+
+# "2" has no minor, so it does not parse. A version with non-numeric parts is not used here:
+# validate_auto_import.yml's version test aborts on it before the report is written.
+@pytest.mark.parametrize("version", ["5.0.1", "2.11.3", "2"], ids=["acm-5.0", "acm-2.11", "unparseable"])
+def test_preflight_refuses_an_acm_minor_without_a_pinned_controller_contract(
+    run_preflight_fixture,
+    fixture_kubernetes_api_server,
+    version,
+):
+    """#418: the validate-mode report carries the refusal; no mutating role runs after a failed preflight."""
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_test_overrides": {"fixture_kubeconfig_server": fixture_kubernetes_api_server},
+            **_mch_override(version),
+        },
+    )
+
+    assert completed.returncode != 0
+    assert report["status"] == "fail"
+    contract = _contract_results(report)
+    assert set(contract) == {"preflight-acm-controller-contract-primary", "preflight-acm-controller-contract-secondary"}
+    for item in contract.values():
+        assert item["severity"] == "critical" and item["status"] == "fail"
+        assert item["details"]["code"] == "unknown_acm_minor"
+        assert item["message"].startswith("unknown_acm_minor: ")
+    failed = {item["id"] for item in report["results"] if item["status"] in ("fail", "error")}
+    assert failed == set(contract)
+
+
+def test_preflight_accepts_an_acm_minor_with_a_pinned_controller_contract(
+    run_preflight_fixture,
+    fixture_kubernetes_api_server,
+):
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={"acm_switchover_test_overrides": {"fixture_kubeconfig_server": fixture_kubernetes_api_server}},
+    )
+
+    assert completed.returncode == 0
+    contract = _contract_results(report)
+    assert set(contract) == {"preflight-acm-controller-contract-primary", "preflight-acm-controller-contract-secondary"}
+    for item in contract.values():
+        assert item["status"] == "pass" and item["details"]["code"] is None
+        assert item["details"]["acm_minor"] == "2.14"
+        assert item["details"]["controller_contract"] == "legacy_2_12_2_16"
+
+
 def test_preflight_backup_failure_is_reported(run_preflight_fixture):
     completed, report = run_preflight_fixture("backup_failure.yml")
     assert completed.returncode != 0

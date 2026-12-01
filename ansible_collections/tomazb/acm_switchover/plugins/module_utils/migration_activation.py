@@ -45,6 +45,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_ch
     predict_passive_patch_credential_variants,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_evidence import (
+    ACM_MINOR_CONTRACTS,
     MigrationEvidenceError,
     controller_contract_for_acm_minor,
     go_normalize,
@@ -161,12 +162,49 @@ def acm_minor(mch_read: Any) -> Dict[str, str]:
     if len(items) != 1:
         raise ActivationRefused(f"Expected exactly one MultiClusterHub in open-cluster-management, found {len(items)}")
     status = items[0].get("status")
-    version = status.get("currentVersion") if isinstance(status, dict) else None
-    match = _ACM_VERSION.match(version) if isinstance(version, str) else None
-    if match is None:
+    minor = _minor_of(status.get("currentVersion") if isinstance(status, dict) else None)
+    if minor is None:
         raise ActivationRefused("The MultiClusterHub reports no parseable status.currentVersion")
-    minor = f"{int(match.group(1))}.{int(match.group(2))}"
     return {"acm_minor": minor, "controller_contract": _evidence(controller_contract_for_acm_minor, minor)}
+
+
+def preflight_acm_minor(version: Any) -> Dict[str, Any]:
+    """Preflight's decision on one hub's MultiClusterHub currentVersion (#418).
+
+    Mirror of modules/preflight VersionValidator._validate_controller_contract: the same
+    table lookup acm_minor performs at activation, returned rather than raised so the
+    preflight role records it as a critical result before any mutating role runs. The
+    accepted set is ACM_MINOR_CONTRACTS itself; an unparseable version fails closed.
+    """
+    minor = _minor_of(version)
+    try:
+        contract = controller_contract_for_acm_minor(minor)
+    except MigrationEvidenceError as exc:
+        detail = (
+            f"ACM version {version!r} is not parseable"
+            if minor is None
+            else f"ACM {version} (minor {minor}) has no pinned controller contract"
+        )
+        return {
+            "supported": False,
+            "code": exc.code,
+            "acm_minor": minor,
+            "controller_contract": None,
+            "message": f"{exc.code}: {detail}; accepted minors: {', '.join(ACM_MINOR_CONTRACTS)}",
+        }
+    return {
+        "supported": True,
+        "code": None,
+        "acm_minor": minor,
+        "controller_contract": contract,
+        "message": f"ACM {version} (minor {minor}) maps to the pinned controller contract {contract}",
+    }
+
+
+def _minor_of(version: Any) -> Optional[str]:
+    """The ``major.minor`` of an ACM version string, or None when it does not parse."""
+    match = _ACM_VERSION.match(version) if isinstance(version, str) else None
+    return None if match is None else f"{int(match.group(1))}.{int(match.group(2))}"
 
 
 def require_status_subresource(discovery_read: Any) -> None:

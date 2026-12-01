@@ -77,3 +77,49 @@
         ]
       }}
   when: acm_switchover_operation.restore_only | default(false)
+
+# #418: activation refuses an ACM minor with no pinned controller contract, but only after
+# primary_prep has changed the primary hub. The same table lookup runs here, on every hub
+# preflight reads, so such a minor is a critical preflight result before any mutating role.
+- name: Map each hub's ACM minor to its pinned controller contract
+  tomazb.acm_switchover.acm_migration_evidence:
+    operation: preflight_acm_minor
+    inputs:
+      version: "{{ item.version }}"
+  loop: >-
+    {{
+      ([] if (acm_switchover_operation.restore_only | default(false) | bool)
+        else [{"hub": "primary", "version": acm_primary_version}])
+      + [{"hub": "secondary", "version": acm_secondary_version}]
+    }}
+  loop_control:
+    label: "{{ item.hub }}"
+  register: _acm_preflight_acm_minor
+
+- name: Record the ACM controller contract results
+  ansible.builtin.set_fact:
+    acm_switchover_validation_results: >-
+      {{
+        acm_switchover_validation_results
+        + [
+          {
+            "id": "preflight-acm-controller-contract-" ~ item.item.hub,
+            "severity": "critical",
+            "status": "pass" if item.supported else "fail",
+            "message": item.message,
+            "details": {
+              "hub": item.item.hub,
+              "version": item.item.version,
+              "acm_minor": item.acm_minor,
+              "controller_contract": item.controller_contract,
+              "code": item.code
+            },
+            "recommended_action": None
+              if item.supported
+              else "Run the switchover only between hubs on an ACM minor with a pinned controller contract (see the accepted minors in the message); no change was made"
+          }
+        ]
+      }}
+  loop: "{{ _acm_preflight_acm_minor.results }}"
+  loop_control:
+    label: "{{ item.item.hub }}"

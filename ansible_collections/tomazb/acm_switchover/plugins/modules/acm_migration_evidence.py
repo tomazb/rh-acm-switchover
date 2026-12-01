@@ -18,8 +18,8 @@ description:
   - A step that produces a migration journal transition returns the complete validated
     C(candidate); the role persists it only through C(checkpoint_phase) C(status=update).
   - A refusal fails the task with the operator message the Python CLI raises for the same
-    decision, except C(expected_managed_clusters), which returns it as a decision. Always
-    reports C(changed=false).
+    decision, except C(expected_managed_clusters) and C(preflight_acm_minor), which return it as a
+    decision. Always reports C(changed=false).
 options:
   operation:
     description: The transaction step to decide.
@@ -61,6 +61,7 @@ options:
       - pre_create
       - pre_delete
       - pre_patch
+      - preflight_acm_minor
       - reconcile
       - require_completed_restore
       - require_post_activation_completed
@@ -84,6 +85,10 @@ options:
       - C(expected_managed_clusters) takes the strict primary ManagedCluster read as C(mc_read)
         and, unlike the other steps, returns a refused derivation as a decision
         (C(derivable=false)) instead of failing, so preflight records it as a critical result.
+      - C(preflight_acm_minor) takes one hub's MultiClusterHub C(status.currentVersion) as
+        C(version) and returns whether its minor has a pinned controller contract
+        (C(supported=false) with C(code=unknown_acm_minor) when it has none or does not parse),
+        so preflight refuses that minor before any mutating role instead of activation refusing it.
       - The cleanup steps and the old-hub evidence gate C(old_hub_evidence) take the strict read of
         the journaled Restore locator as C(live_read) instead of the object, C(cleanup_generic_restores)
         the strict Restore list as
@@ -143,12 +148,24 @@ derivable:
   returned: for expected_managed_clusters
   type: bool
 code:
-  description: The stable refusal code of a refused derivation, otherwise null.
-  returned: for expected_managed_clusters
+  description: The stable refusal code of a refused decision, otherwise null.
+  returned: for expected_managed_clusters and preflight_acm_minor
   type: str
 message:
-  description: The sanitized preflight result message for the derivation.
-  returned: for expected_managed_clusters
+  description: The sanitized preflight result message for the decision.
+  returned: for expected_managed_clusters and preflight_acm_minor
+  type: str
+supported:
+  description: Whether the hub's ACM minor has a pinned controller contract.
+  returned: for preflight_acm_minor
+  type: bool
+acm_minor:
+  description: The C(major.minor) of the version, or null for preflight_acm_minor when it does not parse.
+  returned: for acm_minor and preflight_acm_minor
+  type: str
+controller_contract:
+  description: The pinned controller contract of the minor, or null for preflight_acm_minor when it has none.
+  returned: for acm_minor and preflight_acm_minor
   type: str
 names:
   description: The sorted expected non-local ManagedCluster names, or null when refused.
@@ -220,6 +237,7 @@ def _expected_managed_clusters(inputs: dict) -> dict:
 
 _OPERATIONS: Dict[str, Callable[[dict], dict]] = {
     "acm_minor": lambda inputs: transaction.acm_minor(inputs["mch_read"]),
+    "preflight_acm_minor": lambda inputs: transaction.preflight_acm_minor(inputs["version"]),
     "status_subresource": lambda inputs: _checked(transaction.require_status_subresource, inputs["discovery_read"]),
     "passive_restore": lambda inputs: {"restore": transaction.find_passive_sync_restore(inputs["restores_read"])},
     "verify_passive_sync": lambda inputs: transaction.verify_passive_sync(inputs["restores_read"], inputs["live_read"]),
