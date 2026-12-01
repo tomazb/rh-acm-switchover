@@ -261,6 +261,9 @@ def test_static_gates_preserve_timeouts_and_discard_the_collection_archive(tmp_p
             assert output_dir.is_dir()
             assert not output_dir.is_relative_to(artifacts.run_dir)
             (output_dir / "collection.tar.gz").write_bytes(b"test archive")
+        if command.gate_id == "collection-playbook-syntax":
+            build = gate_calls[("collection-build-install", "ansible-galaxy-build")]
+            assert not Path(build.command[-1]).exists()
         return _passing_gate(command, artifact_dir)
 
     status, _ = _run_static_gates(

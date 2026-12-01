@@ -11,6 +11,7 @@ GATE_COMMAND_TIMEOUT_SECONDS = 300
 FULL_SUITE_TIMEOUT_SECONDS = 3600
 TIMEOUT_RETURN_CODE = -1
 PYTEST_PARALLEL_ARGS = ("-n", "auto", "--dist", "worksteal")
+COLLECTION_BUILD_GATE_ID = "collection-build-install"
 
 
 @dataclass(frozen=True)
@@ -228,7 +229,7 @@ def build_default_gate_commands(
                     timeout_seconds=FULL_SUITE_TIMEOUT_SECONDS,
                 ),
                 GateCommand(
-                    "collection-build-install",
+                    COLLECTION_BUILD_GATE_ID,
                     "ansible-galaxy-build",
                     [
                         "ansible-galaxy",
