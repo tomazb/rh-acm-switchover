@@ -448,7 +448,7 @@ flowchart TD
 | `primary_prep` | Pauses Argo CD when enabled, pauses BackupSchedule, manages auto-import markers/strategy, scales observability |
 | `activation` | Verifies passive sync when needed, manages auto-import strategy, activates or creates restore resources, waits for completion, applies immediate-import annotations |
 | `post_activation` | Verifies managed clusters, klusterlet state, optional remediation, auto-import cleanup, and observability |
-| `finalization` | Cleans restore resources, enables backups, repairs BackupSchedule collision risk, verifies backups/MCH, resets auto-import strategy, handles old hub |
+| `finalization` | Cleans restore resources, enables backups, repairs an observed BackupSchedule collision, verifies backups/MCH, resets auto-import strategy, handles old hub |
 | `decommission` | Performs old-hub teardown as a separate workflow |
 | `argocd_manage` | Discovers, pauses, and resumes ACM-touching Argo CD Applications |
 | `discovery` | Classifies hub resources and emits guidance |

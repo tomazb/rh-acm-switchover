@@ -717,15 +717,68 @@ Finalization runs in this order on every pass:
 3. **BackupSchedule enablement.** Other switchover Restores (other names) keep the existing
    name-based cleanup, but only once the journaled cleanup is terminal; an object at the
    journaled name blocks instead of being deleted. A fresh strict read must prove the
-   journaled name absent immediately before the BackupSchedule is enabled. BackupSchedule
-   collision repair is the exception to "immediately before the write": it proves the name
-   absent immediately before it deletes the BackupSchedule, then waits for the deletion
-   (about 30 seconds at most) and recreates the schedule without a second read, so a failed
-   read can never leave the hub without a BackupSchedule. Each proof establishes absence only
-   at the instant of the read; it reserves nothing. BackupSchedule inventory reads are strict:
-   an unreadable inventory refuses to change BackupSchedules.
-4. Backup and MultiClusterHub verification, auto-import reset.
-5. **Old-hub disposition** (`--old-hub-action`), behind the old-hub evidence gate.
+   journaled name absent immediately before the BackupSchedule is enabled. Each proof
+   establishes absence only at the instant of the read; it reserves nothing. BackupSchedule
+   inventory reads are strict: an unreadable inventory refuses to change BackupSchedules.
+4. **BackupSchedule collision repair.** See [below](#backupschedule-collision-repair).
+5. Backup and MultiClusterHub verification, auto-import reset.
+6. **Old-hub disposition** (`--old-hub-action`), behind the old-hub evidence gate.
+
+### BackupSchedule collision repair
+
+Finalization repairs the new hub's BackupSchedule only when it has actually collided
+([#341](https://github.com/tomazb/rh-acm-switchover/issues/341)). The Python CLI and the
+Collection decide identically from the same declared vectors
+(`tests/fixtures/backup_schedule_collision_vectors.json`):
+
+- **The decision reads fresh.** A fresh, strictly complete read of the BackupSchedules on the
+  new hub decides. An unreadable inventory fails, and so does a schedule whose `status` is not
+  a mapping, whose `status.phase` is not a string, or whose `spec` is not a mapping
+  (`backup_schedule_status_malformed`). An unreadable schedule is never treated as "no
+  collision".
+- **A paused schedule fails** (`backup_schedule_paused`). Finalization needs an enabled
+  schedule; unpause it and rerun. A paused schedule is never deleted or re-created.
+- **Collision means `status.phase` is exactly `BackupCollision`.** The repair proves the journaled
+  Restore name absent, deletes the schedule, waits for the deletion (Python about 30 seconds,
+  the Collection about 150 seconds), and re-creates it with the same name, labels, annotations
+  and spec. Server-managed metadata and `status` are not copied.
+- **Any other phase is left alone.** That includes `Enabled`, `New`, `Paused` with
+  `spec.paused: false`, `FailedValidation` and a schedule with no status yet: no delete, no
+  re-create, no pause/unpause toggle.
+- **A failed re-create triggers a restoration.** The journaled Restore name is proved absent
+  again, then the saved body is created once more, and the run fails in every case:
+  - restoration succeeded: "The saved BackupSchedule body was restored; rerun finalization";
+  - the proof failed: "The restoration was not attempted …", with no restoration;
+  - the restoration failed: "Restoring the saved BackupSchedule body also failed".
+- **A failed DELETE or deletion wait is not restored.** The object may still exist or still be
+  terminating.
+- **Failure messages say what to do.** Every failure once the DELETE may have run says the new
+  active hub may have no BackupSchedule. It gives the `oc get backupschedule` check and the
+  spec to re-create it with. A BackupSchedule spec holds no credentials. API failures are
+  reported by status and reason only.
+
+Why there is no proactive re-create any more:
+- Upstream keeps a schedule in `BackupCollision` until it is deleted and re-created, and has
+  already stopped its Velero schedules in that phase.
+- Enablement by create already initialises the Velero schedules for this hub.
+- On ACM 2.12–2.14, unpausing also re-creates them. On 2.15 and later, pause and unpause only
+  flip the Velero schedules' `paused` flag.
+- An extra pause/unpause, or a re-create of a healthy schedule, therefore buys nothing on the
+  default path. On 2.15/2.16 a toggle can even trigger a collision that would otherwise not
+  happen.
+- The upstream evidence (pinned controller commits) is kept with the 2.0 release evidence for
+  #341.
+
+Residual risks:
+- **No proactive reset on 2.15/2.16.** A healthy schedule is not reset, so a collision that the
+  controller raises after finalization has finished is not repaired in that run. The next
+  finalization run repairs it. Within the tools, only `scripts/postflight-check.sh` (and
+  `scripts/discover-hub.sh`) report a schedule in `BackupCollision`; the Python CLI and the
+  Collection do not check it after finalization.
+- **A process death between the DELETE and the re-create during a real collision** loses the
+  schedule body. The run is resumable but does not re-create it. Re-create it from the old
+  hub's schedule. A durable record is tracked in
+  [#437](https://github.com/tomazb/rh-acm-switchover/issues/437).
 
 ### Backup continuity and historical checkpoints
 

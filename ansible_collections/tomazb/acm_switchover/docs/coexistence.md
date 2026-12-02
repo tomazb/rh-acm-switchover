@@ -169,7 +169,12 @@ Shared behavior:
   Restores through the generic cleanup, which runs only once the journaled cleanup is terminal;
   then a fresh locator-absence gate before BackupSchedule enablement; then the old-hub
   disposition behind the old-hub evidence gate. BackupSchedule inventory reads are strict in
-  execute mode. The gate sits inside each old-hub adapter (Python
+  execute mode. BackupSchedule collision repair (#341) deletes and re-creates the schedule only
+  when a fresh strict read reports `status.phase == "BackupCollision"`, fails closed on a paused
+  schedule or an unreadable status, and after a failed re-create restores the saved body behind
+  a fresh locator proof, in both form factors (shared vectors in
+  `tests/fixtures/backup_schedule_collision_vectors.json`). The deletion wait differs in length
+  only (Python 30 seconds, Collection 150 seconds). The gate sits inside each old-hub adapter (Python
   `_disable_observability_on_old_hub` and `_handle_old_hub`; collection
   `disable_old_hub_observability.yml` and `handle_old_hub.yml`), so a direct collection
   `tasks_from` entry is gated too: without the validated journal and Restore-cleanup result of

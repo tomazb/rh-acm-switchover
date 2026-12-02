@@ -324,6 +324,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
+  Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
+  executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
+  - **When it repairs.** Finalization now repairs the schedule only when a fresh strict read
+    reports `status.phase == "BackupCollision"`. It leaves every other phase alone. It fails
+    closed on a paused schedule (`backup_schedule_paused`) and on an unreadable or malformed
+    status (`backup_schedule_status_malformed`). Both form factors decide from the same declared
+    vectors.
+  - **Python, aligned with the Collection.** Python keeps the schedule's labels and annotations
+    when it re-creates the schedule. After a failed re-create it restores the saved body once it
+    has proved the journaled Restore name absent again.
+  - **Collection.** The Collection no longer runs its restoration after a failed DELETE or
+    deletion wait.
+  - **Failure messages.** Every failure once the DELETE may have run says the hub may have no
+    BackupSchedule and gives the spec to re-create it. This closes parity-audit divergence H4.
+  - **Why the proactive re-create was removed.** Enablement by create, and on ACM 2.12–2.14 by
+    unpause, already initialises the Velero schedules for this hub. Upstream holds a collided
+    schedule until it is re-created.
+  - **Residual risks.** On ACM 2.15/2.16 the tool no longer resets a healthy schedule. A collision
+    the controller raises after finalization has finished is repaired only by the next
+    finalization run. Within the tools only `scripts/postflight-check.sh` reports it. A process
+    death between the DELETE and the re-create during a real collision still loses the body; #437
+    tracks that. See `docs/operations/usage.md` (BackupSchedule collision repair).
+
 - Collection preflight now uses fresh resource discovery in execute mode, including
   native check mode. Seeded discovery fixtures apply only in explicit preview modes (#346).
 

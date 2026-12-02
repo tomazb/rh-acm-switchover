@@ -609,9 +609,14 @@ admits only two-hub and secondary-only shapes; supplying the identity explicitly
 that reader is never consulted and needs no relaxation, which is what keeps an
 established two-hub checkpoint from being silently downgraded.
 
-BackupSchedule collision repair deletes and recreates the schedule to refresh backup ownership. After delete, it polls
-for schedule absence with a 30-second timeout and 2-second interval before recreating the schedule, preserving UID
-change safety checks without relying on a fixed sleep.
+BackupSchedule collision repair (#341) deletes and re-creates the schedule only when a fresh strict read reports
+`status.phase == "BackupCollision"`; a healthy schedule is left alone. The decision is
+`modules/backup_schedule.classify_backup_schedule_collision`, mirrored by the collection's
+`module_utils/backup_schedule.py` and held equal by `tests/test_backup_schedule_collision_parity.py`. After delete, it
+polls for schedule absence with a 30-second timeout and 2-second interval before recreating the schedule (with its
+labels and annotations), preserving UID change safety checks without relying on a fixed sleep. A failed re-create
+restores the saved body behind a fresh journaled-locator proof, and every failure after the delete reports the spec.
+See [usage](../operations/usage.md#backupschedule-collision-repair).
 
 Important finalization-related flags:
 
