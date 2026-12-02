@@ -11,10 +11,10 @@ import pytest
 
 from tests.release import static_gate_entrypoint as entry
 from tests.release.checks.static_gates import (
-    build_default_gate_commands,
     DiagnosedGateResult,
     GateCommand,
     GateResult,
+    build_default_gate_commands,
     run_gate_command,
     summarize_rejected_output,
 )
