@@ -80,9 +80,12 @@ def test_repair_backup_schedule_collision_deletes_and_recreates_schedule():
         if task.get("kubernetes.core.k8s", {}).get("kind") == "BackupSchedule"
         and task.get("kubernetes.core.k8s", {}).get("state") == "absent"
     ]
+    # #341: the re-create is the create-only, read-back-proven write the restoration also uses.
+    write_tasks = _flatten_tasks(yaml.safe_load((FINALIZATION_TASKS / "write_backup_schedule_proven.yml").read_text()))
+    assert "write_backup_schedule_proven.yml" in text
     create_tasks = [
         task
-        for task in tasks
+        for task in write_tasks
         if task.get("kubernetes.core.k8s", {}).get("kind") == "BackupSchedule"
         and task.get("kubernetes.core.k8s", {}).get("state") == "present"
     ]

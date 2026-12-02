@@ -122,8 +122,10 @@
     - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
     - not (_acm_preview | bool)
 
-# The rescue covers the DELETE, the deletion wait and the re-create, as Python's
-# _restore_after_failed_repair does (Python does not restore over a schedule its wait still sees).
+# One recovery path covers every failure from the DELETE on, as Python's
+# _restore_after_failed_repair does: a fresh locator proof, then the same create-only,
+# read-back-proven write (write_backup_schedule_proven.yml), which never overwrites a schedule
+# at the name and counts only a live object with a new UID as success.
 - name: Recreate BackupSchedule for collision repair
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
@@ -155,18 +157,12 @@
       until: (_backup_schedule_collision_delete_wait.resources | default([]) | length) == 0
 
     - name: Recreate BackupSchedule after collision repair delete
-      kubernetes.core.k8s:
-        api_version: cluster.open-cluster-management.io/v1beta1
-        kind: BackupSchedule
-        state: present
-        definition: "{{ _backup_schedule_collision_repair_body }}"
-        kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
-        context: "{{ acm_switchover_hubs.secondary.context }}"
-      register: _backup_schedule_collision_create
+      ansible.builtin.include_tasks: write_backup_schedule_proven.yml
   rescue:
     - name: Capture BackupSchedule collision repair failure
       ansible.builtin.set_fact:
         _backup_schedule_collision_repair_failure: "{{ ansible_failed_result }}"
+        _backup_schedule_write_started: false
 
     - name: Restore BackupSchedule after failed collision repair
       block:
@@ -175,14 +171,7 @@
           when: not (_acm_preview | bool)
 
         - name: Restore BackupSchedule from saved body after failed collision repair
-          kubernetes.core.k8s:
-            api_version: cluster.open-cluster-management.io/v1beta1
-            kind: BackupSchedule
-            state: present
-            definition: "{{ _backup_schedule_collision_repair_body }}"
-            kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
-            context: "{{ acm_switchover_hubs.secondary.context }}"
-          register: _backup_schedule_collision_restore
+          ansible.builtin.include_tasks: write_backup_schedule_proven.yml
       rescue:
         - name: Fail after BackupSchedule collision repair and restore failure
           ansible.builtin.fail:
@@ -190,7 +179,7 @@
               BackupSchedule collision repair of
               {{ _backup_schedule_collision_repair_body.metadata.name }} failed:
               {{ _backup_schedule_collision_repair_failure.msg | default('unknown repair failure') }}.
-              {% if (ansible_failed_task.name | default('')) == 'Restore BackupSchedule from saved body after failed collision repair' %}Restoring the saved BackupSchedule body also failed:
+              {% if _backup_schedule_write_started | default(false) | bool %}Restoring the saved BackupSchedule body also failed:
               {% else %}The restoration was not attempted because the journaled Restore locator was not proved absent:
               {% endif %}{{ ansible_failed_result.msg | default('unknown restore failure') }}.
               {{ _backup_schedule_collision_stranded }}
@@ -201,7 +190,8 @@
           BackupSchedule collision repair of
           {{ _backup_schedule_collision_repair_body.metadata.name }} failed:
           {{ _backup_schedule_collision_repair_failure.msg | default('unknown repair failure') }}.
-          The saved BackupSchedule body was restored; rerun finalization after resolving the failure.
+          The saved BackupSchedule body was restored (uid {{ _backup_schedule_written.metadata.uid }});
+          rerun finalization after resolving the failure.
 
 - name: Refresh BackupSchedule facts strictly after collision repair
   ansible.builtin.include_tasks: read_backup_schedules.yml

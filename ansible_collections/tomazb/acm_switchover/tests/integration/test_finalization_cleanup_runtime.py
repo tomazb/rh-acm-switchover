@@ -790,6 +790,9 @@ def _replay_collision_flow(run_activation, run_finalization, hub, flow):  # noqa
     if schedule is not None:
         hub.schedules[schedule["metadata"]["name"]] = schedule
     faults = flow.get("faults", {})
+    if faults.get("terminating_delete"):
+        hub.terminating_schedules.add("schedule-rhacm")
+    hub.schedule_create_conflict = faults.get("create_conflict")
     plain_failure = hub._failure
     posts = {"count": 0}
     wait_reads = {"failed": False}
@@ -806,7 +809,7 @@ def _replay_collision_flow(run_activation, run_finalization, hub, flow):  # noqa
                 and not wait_reads["failed"]
             ):
                 wait_reads["failed"] = True
-                return 500
+                return faults["wait_read"]
             if method == "POST" and faults.get("create"):
                 posts["count"] += 1
                 if faults["create"] == "all" or posts["count"] == 1:
