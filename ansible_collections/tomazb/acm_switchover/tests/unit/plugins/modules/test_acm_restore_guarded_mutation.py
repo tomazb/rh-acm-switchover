@@ -977,10 +977,16 @@ def test_the_wire_create_is_one_post_of_the_body(monkeypatch, tmp_path):
 # --- #341: the create-only BackupSchedule write ----------------------------------------
 
 
-_SCHEDULE_BODY = {
+_SCHEDULE_METADATA: dict[str, Any] = {
+    "name": "schedule-rhacm",
+    "namespace": _NAMESPACE,
+    "labels": {},
+    "annotations": {},
+}
+_SCHEDULE_BODY: dict[str, Any] = {
     "apiVersion": _API_VERSION,
     "kind": "BackupSchedule",
-    "metadata": {"name": "schedule-rhacm", "namespace": _NAMESPACE, "labels": {}, "annotations": {}},
+    "metadata": _SCHEDULE_METADATA,
     "spec": {"veleroSchedule": "0 */1 * * *"},
 }
 
@@ -990,7 +996,7 @@ def _schedule_args(**overrides) -> dict:
 
 
 def test_a_backup_schedule_create_is_one_post_resolved_to_its_own_kind(monkeypatch):
-    created = dict(_SCHEDULE_BODY, metadata=dict(_SCHEDULE_BODY["metadata"], uid="u-bs", resourceVersion="11"))
+    created = dict(_SCHEDULE_BODY, metadata=dict(_SCHEDULE_METADATA, uid="u-bs", resourceVersion="11"))
     resource = FakeResource(create_result=created)
     result = _run(monkeypatch, _schedule_args(), resource=resource)
     assert (result["accepted"], result["changed"], result["reason"], result["uid"]) == (True, True, "ok", "u-bs")
