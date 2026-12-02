@@ -13,6 +13,9 @@ version_added: "1.8.0"
 description:
   - Submits exactly one request to a single ACM Restore, guarded so the API server applies
     it only while the Restore is still the object the caller proved.
+  - With C(kind=BackupSchedule) only C(action=create) is accepted. It is the create-only write
+    of finalization's BackupSchedule collision repair (issue 341), with the same one-POST,
+    never-reconciled semantics as a Restore create.
   - C(action=patch) sends one RFC 6902 JSON Patch (C(application/json-patch+json)) whose
     C(test) operations bind the exact C(metadata.uid), C(metadata.resourceVersion) and raw
     C(spec.veleroManagedClustersBackupName) before a C(replace) of that field with
@@ -61,16 +64,17 @@ options:
     required: true
     choices: [cluster.open-cluster-management.io/v1beta1]
   kind:
-    description: Kind of the target.
+    description:
+      - Kind of the target. C(BackupSchedule) is accepted only with C(action=create).
     type: str
     required: true
-    choices: [Restore]
+    choices: [Restore, BackupSchedule]
   namespace:
-    description: Namespace of the Restore.
+    description: Namespace of the target.
     type: str
     required: true
   name:
-    description: Name of the Restore.
+    description: Name of the target.
     type: str
     required: true
   expected_uid:
@@ -87,7 +91,7 @@ options:
     required: false
   body:
     description:
-      - The complete Restore to create. Its C(apiVersion), C(kind) and C(metadata.name) and
+      - The complete object to create. Its C(apiVersion), C(kind) and C(metadata.name) and
         C(metadata.namespace) must equal the other options. Required for, and only accepted
         with, C(action=create).
     type: dict
@@ -218,6 +222,9 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.uid_guarded_
 RESTORE_API_VERSION = "cluster.open-cluster-management.io/v1beta1"
 RESTORE_KIND = "Restore"
 RESTORE_RESOURCE_NAME = "restores"
+BACKUP_SCHEDULE_KIND = "BackupSchedule"
+# The discovery resource name for each accepted kind; BackupSchedule takes only a create.
+_RESOURCE_NAMES = {RESTORE_KIND: RESTORE_RESOURCE_NAME, BACKUP_SCHEDULE_KIND: "backupschedules"}
 
 # Mirrored from lib/kube_client.py; the two test suites hold the same vectors.
 GUARDED_PATCH_CONTENT_TYPE = "application/json-patch+json"
@@ -245,7 +252,7 @@ def _argument_spec() -> dict:
         "context": {"type": "str", "required": True},
         "action": {"type": "str", "required": True, "choices": ["patch", "delete", "create"]},
         "api_version": {"type": "str", "required": True, "choices": [RESTORE_API_VERSION]},
-        "kind": {"type": "str", "required": True, "choices": [RESTORE_KIND]},
+        "kind": {"type": "str", "required": True, "choices": [RESTORE_KIND, BACKUP_SCHEDULE_KIND]},
         "namespace": {"type": "str", "required": True},
         "name": {"type": "str", "required": True},
         "expected_uid": {"type": "str", "required": False},
@@ -386,7 +393,7 @@ def _require_create_body(params: dict) -> None:
         or metadata.get("name") != params["name"]
         or metadata.get("namespace") != params["namespace"]
     ):
-        raise ValueError("body must be the Restore named by api_version, kind, namespace and name.")
+        raise ValueError(f"body must be the {params['kind']} named by api_version, kind, namespace and name.")
 
 
 def _record_create_response(result: dict, body, name: str) -> None:
@@ -409,15 +416,17 @@ def _record_create_response(result: dict, body, name: str) -> None:
         result.update(generation=metadata["generation"], generation_reported=True)
 
 
-def _resolve_restore_resource(kubeconfig: str, context: str, request_timeout):
-    """The explicitly routed client, resolved to the Restore resource by live discovery."""
+def _resolve_restore_resource(kubeconfig: str, context: str, request_timeout, kind: str = RESTORE_KIND):
+    """The explicitly routed client, resolved to the target kind's resource by live discovery."""
     client = build_dynamic_client(kubeconfig, context, request_timeout)
-    return client.resources.get(api_version=RESTORE_API_VERSION, kind=RESTORE_KIND, name=RESTORE_RESOURCE_NAME)
+    return client.resources.get(api_version=RESTORE_API_VERSION, kind=kind, name=_RESOURCE_NAMES[kind])
 
 
 def _validated_request(params: dict):
     """(request_timeout, patch_ops, would_change), or ValueError for inputs that do not fit the action."""
     action = params["action"]
+    if params["kind"] != RESTORE_KIND and action != "create":
+        raise ValueError(f"kind={params['kind']} accepts only action=create.")
     if action != "patch" and any(params.get(option) is not None for option in _PATCH_ONLY_OPTIONS):
         raise ValueError(
             "expected_managed_clusters_backup_name and replacement_managed_clusters_backup_name "
@@ -523,7 +532,7 @@ def run_module(module: AnsibleModule) -> None:
         return
 
     try:
-        resource = _resolve_restore_resource(params["kubeconfig"], params["context"], request_timeout)
+        resource = _resolve_restore_resource(params["kubeconfig"], params["context"], request_timeout, params["kind"])
         validate_namespace_scope(resource, params["namespace"])
     except GuardedDeleteError as exc:
         fail(exc.message, reason=REASON_UNVERIFIABLE)
@@ -532,7 +541,7 @@ def run_module(module: AnsibleModule) -> None:
         # Deliberately does not interpolate the exception: discovery failures echo
         # request content, and the kubeconfig path is itself an infrastructure detail.
         fail(
-            f"Cannot resolve Restore on the target hub, so {params['name']} was not mutated.",
+            f"Cannot resolve {params['kind']} on the target hub, so {params['name']} was not mutated.",
             reason=REASON_UNVERIFIABLE,
         )
         return
@@ -557,7 +566,7 @@ def run_module(module: AnsibleModule) -> None:
         _record_create_response(result, _decode_response(response), params["name"])
         if not result["accepted"]:
             fail(
-                f"The response to the create of {params['name']} does not identify the created Restore, "
+                f"The response to the create of {params['name']} does not identify the created {params['kind']}, "
                 "so the create is not verified and no generation evidence is published."
             )
             return

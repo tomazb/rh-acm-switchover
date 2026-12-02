@@ -86,8 +86,15 @@ def test_repair_backup_schedule_collision_deletes_and_recreates_schedule():
     create_tasks = [
         task
         for task in write_tasks
+        if task.get("tomazb.acm_switchover.acm_restore_guarded_mutation", {}).get("kind") == "BackupSchedule"
+        and task["tomazb.acm_switchover.acm_restore_guarded_mutation"].get("action") == "create"
+    ]
+    # Create-only at the API boundary: no task may create-or-update a BackupSchedule (Astra 9818b022).
+    assert not [
+        task
+        for task in tasks + write_tasks
         if task.get("kubernetes.core.k8s", {}).get("kind") == "BackupSchedule"
-        and task.get("kubernetes.core.k8s", {}).get("state") == "present"
+        and task.get("kubernetes.core.k8s", {}).get("state") in ("present", "patched")
     ]
 
     assert delete_tasks, "collision repair must delete the current BackupSchedule"

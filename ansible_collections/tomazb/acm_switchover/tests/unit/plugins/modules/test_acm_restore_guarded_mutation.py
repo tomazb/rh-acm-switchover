@@ -196,8 +196,8 @@ def _run(monkeypatch, args: dict, *, resource: FakeResource | None = None, check
 
     resolved: list[tuple] = []
 
-    def _fake_resolve(kubeconfig, context, request_timeout):
-        resolved.append((kubeconfig, context, request_timeout))
+    def _fake_resolve(kubeconfig, context, request_timeout, kind="Restore"):
+        resolved.append((kubeconfig, context, request_timeout) + (() if kind == "Restore" else (kind,)))
         if resource is None:
             raise AssertionError("no client may be built here")
         return resource
@@ -972,3 +972,51 @@ def test_the_wire_create_is_one_post_of_the_body(monkeypatch, tmp_path):
     assert requests[0]["path"] == f"/apis/{_API_VERSION}/namespaces/{_NAMESPACE}/restores"
     assert json.loads(requests[0]["body"]) == _CREATE_BODY
     assert (result["reason"], result["uid"], result["generation"]) == ("ok", "u-1", 1)
+
+
+# --- #341: the create-only BackupSchedule write ----------------------------------------
+
+
+_SCHEDULE_BODY = {
+    "apiVersion": _API_VERSION,
+    "kind": "BackupSchedule",
+    "metadata": {"name": "schedule-rhacm", "namespace": _NAMESPACE, "labels": {}, "annotations": {}},
+    "spec": {"veleroSchedule": "0 */1 * * *"},
+}
+
+
+def _schedule_args(**overrides) -> dict:
+    return _create_args(**{"kind": "BackupSchedule", "name": "schedule-rhacm", "body": _SCHEDULE_BODY, **overrides})
+
+
+def test_a_backup_schedule_create_is_one_post_resolved_to_its_own_kind(monkeypatch):
+    created = dict(_SCHEDULE_BODY, metadata=dict(_SCHEDULE_BODY["metadata"], uid="u-bs", resourceVersion="11"))
+    resource = FakeResource(create_result=created)
+    result = _run(monkeypatch, _schedule_args(), resource=resource)
+    assert (result["accepted"], result["changed"], result["reason"], result["uid"]) == (True, True, "ok", "u-bs")
+    assert [call for call, _ in resource.calls] == ["create"]
+    assert result["_resolved"][0][-1] == "BackupSchedule"
+
+
+def test_a_backup_schedule_create_conflict_is_a_conflict_never_an_update(monkeypatch):
+    resource = FakeResource(create_result=ApiException(status=409, reason=_SECRET))
+    result = _run(monkeypatch, _schedule_args(), resource=resource)
+    assert (result["failed"], result["accepted"], result["conflict"], result["reason"]) == (
+        True,
+        False,
+        True,
+        "already_exists",
+    )
+    assert "the name is already taken. It is never adopted." in result["msg"]
+    assert [call for call, _ in resource.calls] == ["create"]
+
+
+@pytest.mark.parametrize("action", ["patch", "delete"])
+def test_a_backup_schedule_accepts_no_patch_or_delete(monkeypatch, action):
+    args = _schedule_args(action=action, body=None, expected_uid="u-1", expected_resource_version="1")
+    if action == "patch":
+        args.update(expected_managed_clusters_backup_name="b1", replacement_managed_clusters_backup_name="latest")
+    result = _run(monkeypatch, args)
+    assert (result["failed"], result["reason"]) == (True, "invalid_input")
+    assert "accepts only action=create" in result["msg"]
+    assert result["_resolved"] == []

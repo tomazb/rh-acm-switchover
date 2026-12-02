@@ -796,8 +796,27 @@ def _replay_collision_flow(run_activation, run_finalization, hub, flow):  # noqa
     plain_failure = hub._failure
     posts = {"count": 0}
     wait_reads = {"failed": False}
+    named = {"gets": 0, "installed": None}
+    named_path = _SCHEDULES_PATH + "/schedule-rhacm"
+
+    def install_replacement():
+        """Before the request that follows the Nth named GET after the DELETE: a healthy replacement."""
+        replacement = copy.deepcopy(schedule)
+        replacement["metadata"].update(uid="uid-replacement", resourceVersion=hub.next_rv())
+        if faults.get("replacement") == "conflicting":
+            replacement["spec"]["veleroSchedule"] = "0 */6 * * *"
+            replacement["metadata"]["labels"] = {"owner": "concurrent"}
+        replacement["status"] = {"phase": "Enabled"}
+        hub.schedules["schedule-rhacm"] = replacement
+        named["installed"] = copy.deepcopy(replacement)
 
     def inject(method, path):
+        after = faults.get("replacement_after_named_get")
+        if after and path.startswith(_SCHEDULES_PATH) and "DELETE" in _schedule_mutations(hub):
+            if named["installed"] is None and named["gets"] >= after:
+                install_replacement()
+            if method == "GET" and path == named_path:
+                named["gets"] += 1
         if path.startswith(_SCHEDULES_PATH):
             if method == "GET" and faults.get("inventory"):
                 return faults["inventory"]
@@ -828,6 +847,7 @@ def _replay_collision_flow(run_activation, run_finalization, hub, flow):  # noqa
     run = run_finalization(
         "full_restore", hub, None, tasks=("cleanup_journaled_restore", "repair_backup_schedule_collision")
     )
+    run.replacement_installed = named["installed"]
     return run, _schedule_mutations(hub)[before:]
 
 
@@ -836,6 +856,9 @@ def test_collision_repair_flow_vectors(run_activation, run_finalization, hub, fl
     run, writes = _replay_collision_flow(run_activation, run_finalization, hub, flow)
 
     assert writes == flow["writes"], run.output
+    if flow.get("replacement_preserved"):
+        assert run.replacement_installed is not None
+        assert hub.schedules["schedule-rhacm"] == run.replacement_installed
     if flow["outcome"] == "pass":
         assert run.completed.returncode == 0, run.output
     else:

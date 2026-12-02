@@ -137,6 +137,17 @@ def complete(hub: "FakeMigrationHub", name: str, *, kind: str, phase=None, child
     return children
 
 
+def _merge(target: dict, patch: dict) -> None:
+    """RFC 7386 JSON merge patch, in place."""
+    for key, value in patch.items():
+        if value is None:
+            target.pop(key, None)
+        elif isinstance(value, dict) and isinstance(target.get(key), dict):
+            _merge(target[key], value)
+        else:
+            target[key] = copy.deepcopy(value)
+
+
 def _resource(name: str, kind: str, namespaced: bool = True, verbs=("get", "list")) -> dict:
     return {"name": name, "singularName": "", "namespaced": namespaced, "kind": kind, "verbs": list(verbs)}
 
@@ -252,7 +263,8 @@ class FakeMigrationHub:
             f"/apis/{ACM_GV}": {
                 "kind": "APIResourceList",
                 "groupVersion": ACM_GV,
-                "resources": restores + [_resource("backupschedules", "BackupSchedule")],
+                "resources": restores
+                + [_resource("backupschedules", "BackupSchedule", verbs=("get", "list", "create", "patch", "delete"))],
             },
             "/apis/cluster.open-cluster-management.io/v1": {
                 "kind": "APIResourceList",
@@ -466,6 +478,16 @@ class FakeMigrationHub:
                 body = self._body()
                 with hub._lock:
                     target = hub._collection(path)
+                    if target is not None and target[0] is hub.schedules and target[3] in hub.schedules:
+                        # A BackupSchedule update (kubernetes.core.k8s state: present over an existing
+                        # object): a JSON merge patch only, as the API server serves custom resources.
+                        if "strategic-merge-patch" in (self.headers.get("Content-Type") or ""):
+                            self._status(415, "UnsupportedMediaType", "strategic merge patch is not supported")
+                            return
+                        _merge(hub.schedules[target[3]], body or {})
+                        hub.schedules[target[3]]["metadata"]["resourceVersion"] = hub.next_rv()
+                        self._json(copy.deepcopy(hub.schedules[target[3]]))
+                        return
                     if target is None or target[0] is not hub.acm or target[3] is None:
                         self._status(404, "NotFound")
                         return
