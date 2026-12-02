@@ -750,10 +750,12 @@ Collection decide identically from the same declared vectors
   (the deleted original still terminating, or a replacement) is never overwritten. After the
   create, a fresh strict read must show a UID other than the deleted schedule's, no
   `deletionTimestamp`, a phase other than `BackupCollision`, and every saved spec field
-  unchanged. Anything else counts as a failed write. A create answered with a conflict therefore
-  counts as success only through that read-back: Python's client may report a conflicting
-  create as done when the object it re-reads matches the body, which the deleted original still
-  terminating does.
+  unchanged. Anything else counts as a failed write. The create itself is one POST that is
+  never retried, reconciled or turned into an update: a schedule that appears between the
+  pre-read and the write makes the POST answer 409, which is a conflict ("the name is already
+  taken. It is never adopted."), never an update of that schedule. Python uses
+  `KubeClient.create_custom_resource_guarded`; the Collection uses
+  `acm_restore_guarded_mutation` with `kind: BackupSchedule`, `action: create`.
 - **Every failure from the DELETE on goes through one recovery path.** That covers a failed or
   refused DELETE, a deletion wait that fails, times out or sees another schedule, and a failed
   or unproven re-create. The journaled Restore name is proved absent again, then the saved body

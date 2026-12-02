@@ -336,11 +336,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     when it re-creates the schedule. After a failed DELETE, deletion wait or re-create it restores
     the saved body once it has proved the journaled Restore name absent again.
   - **Proven writes, both form factors.** The re-create and the restoration are one create-only
-    write. A schedule still at the name is never overwritten; before, the Collection's
-    `state: present` restoration would update it. The write counts as done only when a fresh strict
-    read-back shows a new UID, no `deletionTimestamp`, no `BackupCollision` and the saved spec.
-    Before, a re-create or restoration answered with a conflict could report success for the
-    deleted original still terminating.
+    write: a strict pre-read refuses a schedule at the name, and the create is one POST whose
+    409 is a conflict, never reconciled, adopted or turned into an update. Before, the
+    Collection's `state: present` would update a schedule at the name (including one that
+    appeared after the pre-read), and Python's create accepted a 409 whose re-read matched the
+    body, such as the deleted original still terminating. The write counts as done only when a
+    fresh strict read-back shows a new UID, no `deletionTimestamp`, no `BackupCollision` and the
+    saved spec. Python gains `KubeClient.create_custom_resource_guarded` (Restores and
+    BackupSchedules; `create_restore_guarded` delegates to it); the Collection's
+    `acm_restore_guarded_mutation` accepts `kind: BackupSchedule` for `action: create` only.
   - **Failure messages.** Every failure once the DELETE may have run, except a proven
     restoration, says the hub may have no BackupSchedule and gives the spec to re-create it. This
     closes parity-audit divergence H4.
