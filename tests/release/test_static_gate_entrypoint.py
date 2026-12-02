@@ -380,3 +380,81 @@ def test_diagnostics_never_keep_test_ids_or_paths(line):
     for leak in ("secret-value-123", "ghp_", "EXAMPLEONLY", ".kube", "api.private", "tests/", "test_"):
         assert leak not in joined
     assert "stdout: pytest summary: 1 failed, 2 passed" in lines
+
+
+def test_controlled_env_strips_pytest_and_release_switches(tmp_path):
+    base = {
+        "PATH": "/bin",
+        "HOME": "/h",
+        "PYTEST_ADDOPTS": "tests/release/test_release_certification.py",
+        "PYTEST_PLUGINS": "evil",
+        "ACM_RELEASE_PROFILE": "/profile.yaml",
+        "ACM_ENABLE_LIVE_RBAC_CERTIFICATION": "1",
+        "E2E_PRIMARY_CONTEXT": "hub",
+        "PYTHONPATH": "/evil",
+        "PYTHONSTARTUP": "/evil.py",
+        "HYPOTHESIS_PROFILE": "x",
+    }
+    env = entry.controlled_gate_env(tmp_path, base)
+    assert env["PATH"] == "/bin" and env["HOME"] == "/h"
+    for name in base.keys() - {"PATH", "HOME"}:
+        assert name not in env
+
+
+def test_pytest_addopts_canary_plugin_never_loads_through_runner(tmp_path, monkeypatch):
+    plugin_dir = tmp_path / "plug"
+    plugin_dir.mkdir()
+    marker = tmp_path / "pytest-canary-fired"
+    (plugin_dir / "canary_plugin.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    monkeypatch.setenv("PYTHONPATH", str(plugin_dir))
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-p canary_plugin")
+    commands = build_default_gate_commands(
+        enabled_streams=("python", "ansible"), repo_root=REPO_ROOT, build_output_dir=Path("-")
+    )
+    parity = next(c for c in commands if c.gate_id == "static-parity-tests")
+    # Positive control: without the controlled environment the canary plugin loads.
+    run_gate_command(parity, tmp_path / "uncontrolled")
+    assert marker.exists(), "pytest canary is not effective; the regression test proves nothing"
+    marker.unlink()
+    summary = entry.run_static_gates(
+        repo_root=REPO_ROOT,
+        output_root=tmp_path / "out",
+        selected_gate_ids=("static-parity-tests",),
+        toolchain_probe=lambda root: {},
+    )
+    assert not marker.exists(), "inherited PYTEST_ADDOPTS/PYTHONPATH loaded a plugin"
+    assert [g["status"] for g in summary["gates"]] == ["passed"]
+
+
+def test_launch_failure_is_recorded_and_run_continues(tmp_path):
+    def runner(command, artifact_dir):
+        if command.gate_id == "python-cli-smoke":
+            raise FileNotFoundError(2, "No such file", "/nowhere/bin/black")
+        return _fake_runner()(command, artifact_dir)
+
+    summary = _run(tmp_path, runner, selected_gate_ids=("python-cli-smoke", "static-parity-tests"))
+    assert summary["status"] == entry.STATUS_FAILED
+    assert "required gate failed: python-cli-smoke" in summary["failure_reasons"]
+    by_id = {g["gate_id"]: g for g in summary["gates"]}
+    assert by_id["python-cli-smoke"]["diagnostics"] == ["launch_failed: FileNotFoundError: black"]
+    assert by_id["static-parity-tests"]["status"] == "passed"
+    assert (Path(summary["run_dir"]) / "summary.json").exists()
+
+
+def test_launch_failure_of_optional_gate_does_not_fail_run(tmp_path):
+    def runner(command, artifact_dir):
+        raise FileNotFoundError(2, "x", "black")
+
+    summary = _run(tmp_path, runner, selected_gate_ids=("python-cli-smoke",), optional_gate_ids=("python-cli-smoke",))
+    assert summary["status"] == entry.STATUS_PARTIAL
+
+
+def test_toolchain_records_gate_python_and_launcher_python(tmp_path):
+    summary = entry.run_static_gates(
+        repo_root=REPO_ROOT,
+        output_root=tmp_path,
+        selected_gate_ids=("python-cli-smoke",),
+        toolchain_probe=lambda root: {"launcher_python": "x"},
+    )
+    gate_python = summary["toolchain"]["gate_python"]
+    assert gate_python["python"] and gate_python["python_executable"]

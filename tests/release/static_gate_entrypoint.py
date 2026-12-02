@@ -76,11 +76,40 @@ def probe_toolchain(repo_root: Path) -> dict[str, Any]:
         except (ValueError, AttributeError):
             kubernetes_core = None
     return {
-        "python": sys.version.split()[0],
-        "python_executable": sys.executable,
+        "launcher_python": sys.version.split()[0],
+        "launcher_python_executable": sys.executable,
         "ansible_core": ansible_core,
         "kubernetes_core": kubernetes_core,
         "collections_path": search_path,
+    }
+
+
+def probe_gate_python(env: Mapping[str, str]) -> dict[str, Any]:
+    """Version and executable of the `python` the gates will run (resolved through PATH in the child env)."""
+    script = "import sys;print(sys.version.split()[0]);print(sys.executable)"
+    try:
+        done = subprocess.run(
+            ["python", "-c", script], text=True, capture_output=True, check=False, timeout=60, env=dict(env)
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"python": None, "python_executable": None}
+    lines = (done.stdout or "").splitlines() if done.returncode == 0 else []
+    return {"python": lines[0] if lines else None, "python_executable": lines[1] if len(lines) > 1 else None}
+
+
+def _launch_failure(command: GateCommand, exc: OSError) -> dict[str, Any]:
+    """Failed gate result for a gate whose executable could not be launched (class and basename only)."""
+    missing = os.path.basename(str(exc.filename or command.command[0]))
+    return {
+        "gate_id": command.gate_id,
+        "label": command.label,
+        "command": command.command,
+        "returncode": None,
+        "status": "failed",
+        "stdout_path": "",
+        "stderr_path": "",
+        "required": command.required,
+        "diagnostics": [f"launch_failed: {type(exc).__name__}: {missing}"],
     }
 
 
@@ -116,7 +145,24 @@ def _git_report(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]
     }
 
 
-CLUSTER_ENV_PREFIXES = ("KUBECONFIG", "KUBERNETES_", "K8S_AUTH_", "OC_", "ANSIBLE_")
+# Prefixes removed from the child environment: cluster credentials, Ansible loaders, and every switch that
+# selects a release profile or live behaviour (ACM_RELEASE_PROFILE, ACM_ENABLE_LIVE_*, E2E_*), or injects pytest
+# options and plugins (PYTEST_ADDOPTS, PYTEST_PLUGINS) or Python start-up code.
+CLUSTER_ENV_PREFIXES = (
+    "KUBECONFIG",
+    "KUBERNETES_",
+    "K8S_AUTH_",
+    "OC_",
+    "ANSIBLE_",
+    "ACM_",
+    "E2E_",
+    "PYTEST_",
+    "HYPOTHESIS_",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONINSPECT",
+    "PYTHONBREAKPOINT",
+)
 
 
 # Every ansible-core setting that adds a plugin, module or role search directory (ansible/config/base.yml).
@@ -146,7 +192,8 @@ PRIVATE_PATH_KEYS = (
 def controlled_gate_env(scratch: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Child environment for non-live gates, so inherited settings cannot reach a cluster.
 
-    Removed: KUBECONFIG, KUBERNETES_*, K8S_AUTH_*, OC_* and every ANSIBLE_* variable. ANSIBLE_* can load
+    Removed: KUBECONFIG, KUBERNETES_*, K8S_AUTH_*, OC_*, ACM_*, E2E_*, PYTEST_*, HYPOTHESIS_*, PYTHONPATH,
+    PYTHONSTARTUP, PYTHONINSPECT, PYTHONBREAKPOINT and every ANSIBLE_* variable. ANSIBLE_* can load
     code or inventory (ANSIBLE_INVENTORY script/plugin sources, ANSIBLE_CONFIG, plugin and module paths,
     vault and Galaxy server tokens). Set ANSIBLE_HOME to a private directory, every plugin, module and role
     search path to a private empty directory, and the enabled inventory plugins to ansible.builtin.ini only.
@@ -218,8 +265,10 @@ def run_static_gates(
     results: list[dict[str, Any]] = []
     available_ids: list[str] = []
     with TemporaryDirectory(prefix="acm-release-build-") as build_dir:
+        gate_python: dict[str, Any] | None = None
         if gate_runner is None:
             child_env = controlled_gate_env(Path(build_dir))
+            gate_python = probe_gate_python(child_env)
             gate_runner = lambda command, artifact_dir: run_gate_command(  # noqa: E731
                 command, artifact_dir, rejection_diagnostics=True, env=child_env
             )
@@ -231,7 +280,10 @@ def run_static_gates(
             if selected_gate_ids and command.gate_id not in selected_gate_ids:
                 continue
             gate = replace(command, required=command.gate_id not in optional)
-            results.append(asdict(gate_runner(gate, gate_artifact_dir)))
+            try:
+                results.append(asdict(gate_runner(gate, gate_artifact_dir)))
+            except OSError as exc:
+                results.append(_launch_failure(gate, exc))
 
     git = _git_report(git_before, _git_state(repo_root))
     failed_required = [item["gate_id"] for item in results if item["required"] and item["status"] != "passed"]
@@ -279,7 +331,7 @@ def run_static_gates(
         "optional_gate_ids": sorted(optional),
         "release_metadata": metadata,
         "git": git,
-        "toolchain": toolchain_probe(repo_root),
+        "toolchain": {**toolchain_probe(repo_root), **({"gate_python": gate_python} if gate_python else {})},
         "gates": [
             {key: item[key] for key in ("gate_id", "label", "status", "required", "returncode") if key in item}
             | ({"diagnostics": item["diagnostics"]} if item.get("diagnostics") else {})

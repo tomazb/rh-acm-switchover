@@ -83,17 +83,20 @@ vocabulary, which deliberately excludes `passed` and `failed`:
 | `non_live_failed` | A required gate or release metadata validation failed, or a gate ID was unknown |
 
 The summary also records the resolved Python, `ansible-core`, and `kubernetes.core` versions under
-`toolchain`, per-gate results, and git state recorded before and after the gates (`git.before`, `git.after`,
+`toolchain` (including the `python` the gates resolve, as `gate_python`), per-gate results, and git state recorded before and after the gates (`git.before`, `git.after`,
 `git.new_paths_after_gates`; paths only), so a gate that dirties the checkout is visible. The run directory holds only
 `summary.json`, `static-gates.json`, `redaction.json` and `static-gates/`; it has none of the certification-run files. When the sanitizer rejects a gate's
 captured output, the artifact is still withheld, but the gate result keeps `diagnostics`: the rejection
 class and pytest summary counts (integers only). Test IDs, assertion messages and other free text are never copied.
-Gates run in a controlled child environment: `KUBECONFIG=/dev/null`; `KUBERNETES_*`, `K8S_AUTH_*`, `OC_*` and all
-inherited `ANSIBLE_*` variables are removed; `ANSIBLE_HOME`, every Ansible plugin, module and role path, and the
+Gates run in a controlled child environment: `KUBECONFIG=/dev/null`; `KUBERNETES_*`, `K8S_AUTH_*`, `OC_*`, `ACM_*`,
+`E2E_*`, `PYTEST_*`, `HYPOTHESIS_*`, `PYTHONPATH`, `PYTHONSTARTUP` and all inherited `ANSIBLE_*` variables are removed
+(so `PYTEST_ADDOPTS` or `ACM_RELEASE_PROFILE` cannot pull in live release tests); `ANSIBLE_HOME`, every Ansible plugin, module and role path, and the
 inventory are private (an empty directory, a localhost-only inventory, `ansible.builtin.ini` only), so an operator's
 dynamic inventory or `~/.ansible/plugins` cannot run. `PATH`, `HOME` and the gates' own collections path are kept.
 That collections path (the checkout and `~/.ansible/collections`) is trusted input: Ansible can execute Python
 from a collection it resolves, so it must hold only the collection under test and its pinned dependencies.
+A gate whose executable cannot be launched is recorded as failed with `launch_failed: <ExceptionClass>: <basename>`
+and the remaining gates still run.
 Live certification still runs only under an explicit profile.
 
 ## Profiles
