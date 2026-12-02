@@ -94,7 +94,14 @@ def test_every_collision_recreation_is_gated_on_a_proven_empty_locator():
     ], "no locator proof inside the delete/recreate"
     # #341: the re-create and the restoration are the one create-only, read-back-proven write.
     assert cycle["block"][-1][_INCLUDE] == "write_backup_schedule_proven.yml"
-    restoration = cycle["rescue"][1]["block"]
+    restoration = next(
+        task for task in cycle["rescue"] if task.get("name") == "Restore BackupSchedule after failed collision repair"
+    )["block"]
+    # CodeRabbit r4771278162: the DELETE is preconditioned on the classified UID, and a refusal that
+    # deleted nothing fails before the restoration.
+    guarded = cycle["block"][0]["block"][0]["tomazb.acm_switchover.acm_uid_guarded_delete"]
+    assert guarded["expected_uid"] == "{{ _backup_schedule_collision_repair_uid }}"
+    assert cycle["rescue"][0]["when"] == "_backup_schedule_delete_refused | default(false) | bool"
     steps = [task.get("name") for task in restoration]
     restore_write = restoration[steps.index("Restore BackupSchedule from saved body after failed collision repair")]
     assert restore_write[_INCLUDE] == "write_backup_schedule_proven.yml"

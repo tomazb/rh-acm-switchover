@@ -238,6 +238,14 @@ def run_finalization(tmp_path):
                                 },
                                 "when": "_acm_report_schedules | default(false)",
                             },
+                            {
+                                "name": "Report the collision repair result",
+                                "ansible.builtin.debug": {
+                                    "msg": "COLLISION_RESULT={{ acm_switchover_repair_backup_schedule_collision_result"
+                                    " | default({}) | to_json }}"
+                                },
+                                "when": "_acm_report_collision | default(false)",
+                            },
                             {"name": "Report the cleanup", "ansible.builtin.debug": {"msg": "FINALIZATION_CLEANUP=ok"}},
                         ],
                     }
@@ -796,8 +804,11 @@ def _replay_collision_flow(run_activation, run_finalization, hub, flow):  # noqa
     plain_failure = hub._failure
     posts = {"count": 0}
     wait_reads = {"failed": False}
-    named = {"gets": 0, "installed": None}
+    named = {"gets": 0, "installed": None, "listed": False}
     named_path = _SCHEDULES_PATH + "/schedule-rhacm"
+    # The collection's named schedule GETs after the DELETE: the guarded delete's absence poll and
+    # its final proof, then the re-create's pre-read (3); after a failed create, the restoration's (4).
+    pre_read_gets = {"recreate": 3, "restore": 4}
 
     def install_replacement():
         """Before the request that follows the Nth named GET after the DELETE: a healthy replacement."""
@@ -811,12 +822,16 @@ def _replay_collision_flow(run_activation, run_finalization, hub, flow):  # noqa
         named["installed"] = copy.deepcopy(replacement)
 
     def inject(method, path):
-        after = faults.get("replacement_after_named_get")
-        if after and path.startswith(_SCHEDULES_PATH) and "DELETE" in _schedule_mutations(hub):
-            if named["installed"] is None and named["gets"] >= after:
+        before_write = faults.get("replacement_before_write")
+        if path.startswith(_SCHEDULES_PATH) and named["installed"] is None:
+            if faults.get("replacement_after_list") and named["listed"]:
                 install_replacement()
-            if method == "GET" and path == named_path:
-                named["gets"] += 1
+            elif before_write and named["gets"] >= pre_read_gets[before_write]:
+                install_replacement()
+        if method == "GET" and path == _SCHEDULES_PATH:
+            named["listed"] = True
+        if before_write and "DELETE" in _schedule_mutations(hub) and method == "GET" and path == named_path:
+            named["gets"] += 1
         if path.startswith(_SCHEDULES_PATH):
             if method == "GET" and faults.get("inventory"):
                 return faults["inventory"]
@@ -884,6 +899,36 @@ def test_the_recreate_keeps_labels_and_annotations_without_server_managed_metada
     assert recreated["spec"] == {"veleroSchedule": "0 */1 * * *", "veleroTtl": "120h"}
     assert not {"generation", "creationTimestamp", "managedFields"} & set(recreated["metadata"])
     assert "status" not in recreated
+
+
+def test_native_check_mode_plans_the_collision_repair_and_writes_nothing(
+    run_activation, run_finalization, hub  # noqa: F811
+):
+    """CodeRabbit r4771278148: --check with execution mode execute is a preview: no DELETE, no wait,
+    no restoration, and a planned recreate is published, as Python's dry-run logs it."""
+    journal = completed_journal(run_activation, "full_restore", hub)
+    assert run_finalization("full_restore", hub, journal).journal["cleanup"]["state"] == "completed"
+    schedule = _flow_schedule(next(flow for flow in _COLLISION_FLOWS if flow["id"] == "collision"))
+    hub.schedules["schedule-rhacm"] = schedule
+    before = len(hub.writes)
+
+    run = run_finalization(
+        "full_restore",
+        hub,
+        None,
+        check=True,
+        tasks=("cleanup_journaled_restore", "repair_backup_schedule_collision"),
+        extra={"_acm_report_collision": True},
+    )
+
+    assert run.completed.returncode == 0, run.output
+    assert hub.writes[before:] == []
+    line = next(line for line in run.output.splitlines() if "COLLISION_RESULT=" in line)
+    result = json.loads(line.split("COLLISION_RESULT=", 1)[1].strip().strip('"').replace('\\"', '"'))
+    assert result["status"] == "skipped"
+    assert result["planned_action"] == "recreate"
+    assert "Would delete and re-create BackupSchedule schedule-rhacm (it reports BackupCollision)" in result["message"]
+    assert hub.schedules["schedule-rhacm"]["metadata"]["uid"] == "uid-bs"
 
 
 def test_the_poll_deadline_writes_no_completion(run_activation, run_finalization, hub):  # noqa: F811

@@ -77,6 +77,13 @@ def test_repair_backup_schedule_collision_deletes_and_recreates_schedule():
     delete_tasks = [
         task
         for task in tasks
+        if task.get("tomazb.acm_switchover.acm_uid_guarded_delete", {}).get("kind") == "BackupSchedule"
+        and task["tomazb.acm_switchover.acm_uid_guarded_delete"].get("expected_uid")
+    ]
+    # Never a name-only delete of a BackupSchedule (CodeRabbit r4771278162).
+    assert not [
+        task
+        for task in tasks
         if task.get("kubernetes.core.k8s", {}).get("kind") == "BackupSchedule"
         and task.get("kubernetes.core.k8s", {}).get("state") == "absent"
     ]

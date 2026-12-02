@@ -523,7 +523,11 @@ class FakeMigrationHub:
                 with hub._lock:
                     target = hub._collection(path)
                     if target is not None and target[0] is hub.schedules and target[3] in hub.schedules:
-                        # A plain BackupSchedule delete (collision repair); no preconditions.
+                        # A BackupSchedule delete (collision repair); a UID precondition is honoured.
+                        expected = (body.get("preconditions") or {}).get("uid")
+                        if expected is not None and hub.schedules[target[3]]["metadata"].get("uid") != expected:
+                            self._status(409, "Conflict", "the delete preconditions failed")
+                            return
                         if target[3] in hub.terminating_schedules:
                             hub.schedules[target[3]]["metadata"]["deletionTimestamp"] = "2024-01-02T00:00:00Z"
                             self._json(copy.deepcopy(hub.schedules[target[3]]))

@@ -62,7 +62,9 @@
 # The create task is no_log (its arguments carry the kubeconfig path), so its own failure would
 # carry a censored result; the rescue re-raises a refusal from the registered classification only.
 - name: Create the BackupSchedule and report a refusal by its classification
-  when: acm_switchover_execution.mode | default('dry_run') == 'execute'
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - not (_acm_preview | bool)
   block:
     - name: Create the BackupSchedule with exactly one request
       tomazb.acm_switchover.acm_restore_guarded_mutation:
