@@ -1536,7 +1536,11 @@ class TestFinalization:
             None,
         ]
         collided = StrictReadOutcome.from_resource(
-            {"metadata": {"name": "schedule", "uid": "uid-new"}, "status": {"phase": "BackupCollision"}}
+            {
+                "metadata": {"name": "schedule", "uid": "uid-new"},
+                "spec": {"veleroSchedule": "*/15 * * * *"},
+                "status": {"phase": "BackupCollision"},
+            }
         )
         _strict_reads(mock_secondary_client, [ABSENT], schedules=[ABSENT, collided])
 
@@ -3302,12 +3306,15 @@ def _collision_fin(tmp_path, cleanup_secondary):
 def _strict_reads(secondary, locator, schedules=None):
     """Serve strict GETs by kind: the journaled Restore locator, and the BackupSchedule name
     (absent before the create, then a live object with a new UID read back)."""
-    created = StrictReadOutcome.from_resource({"metadata": {"name": "schedule", "uid": "uid-new"}})
-    by_plural = {"restores": list(locator), BACKUP_SCHEDULE_PLURAL: list(schedules or [ABSENT, created])}
+    by_plural = {"restores": list(locator), BACKUP_SCHEDULE_PLURAL: list(schedules or [ABSENT, "created"])}
 
     def _get(**kwargs):
         reads = by_plural[kwargs["plural"]]
-        return reads.pop(0) if len(reads) > 1 else reads[0]
+        read = reads.pop(0) if len(reads) > 1 else reads[0]
+        if read == "created":  # the object the create just wrote, read back with a new UID
+            spec = secondary.create_custom_resource.call_args.kwargs["body"]["spec"]
+            return StrictReadOutcome.from_resource({"metadata": {"name": "schedule", "uid": "uid-new"}, "spec": spec})
+        return read
 
     secondary.get_custom_resource_strict.side_effect = _get
 

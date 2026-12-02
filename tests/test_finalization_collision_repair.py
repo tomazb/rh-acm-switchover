@@ -333,3 +333,25 @@ def test_a_replacement_seen_by_the_deletion_wait_is_never_restored_over(tmp_path
     assert "reappeared with a different uid" in error
     assert "uid-replacement" in error and "was not overwritten" in error
     assert transport.schedules[NAME]["metadata"]["uid"] == "uid-replacement"
+
+
+@pytest.mark.unit
+def test_a_read_back_with_another_spec_is_never_success(tmp_path):
+    """A 2xx create proves nothing about a different object read back at the name: the read-back
+    must carry the saved spec (the collection's kubernetes.core create can return over a 409)."""
+    flow = _flow("collision")
+    transport = ScheduleTransport(flow)
+    plain_create = transport.create_namespaced_custom_object
+
+    def create_then_replace(**kwargs):
+        created = plain_create(**kwargs)
+        transport.schedules[NAME]["spec"]["veleroSchedule"] = "0 */6 * * *"
+        return created
+
+    transport.create_namespaced_custom_object = create_then_replace
+
+    transport, error = replay(flow, tmp_path, transport)
+
+    assert transport.writes == ["DELETE", "POST"]
+    assert "is not proven re-created (uid uid-schedule-rhacm-recreated, spec differs)" in error
+    assert "was not overwritten" in error and "may have no BackupSchedule" in error

@@ -1335,7 +1335,7 @@ class Finalization:
         A schedule already at the name is never overwritten. KubeClient answers a 409 whose re-read
         matches the body with the existing object, which may be the deleted original still
         terminating, so success is decided only by the read-back: a UID other than the deleted
-        one, no deletionTimestamp, and not in BackupCollision.
+        one, no deletionTimestamp, not in BackupCollision, and every saved spec field unchanged.
         """
         schedule_name = body["metadata"]["name"]
         present = self._read_backup_schedule_strict(schedule_name)
@@ -1355,6 +1355,10 @@ class Finalization:
         created = self._read_backup_schedule_strict(schedule_name)
         metadata = (created or {}).get("metadata") or {}
         uid = metadata.get("uid")
+        live_spec = (created or {}).get("spec")
+        spec_matches = isinstance(live_spec, dict) and all(
+            live_spec.get(key) == value for key, value in body["spec"].items()
+        )
         if (
             created is None
             or not isinstance(uid, str)
@@ -1362,10 +1366,12 @@ class Finalization:
             or uid == deleted_uid
             or metadata.get("deletionTimestamp")
             or _schedule_phase(created) == BACKUP_COLLISION_PHASE
+            or not spec_matches
         ):
-            raise SwitchoverError(
-                f"BackupSchedule {schedule_name} is not proven re-created ({_describe_schedule(created, deleted_uid)})"
-            )
+            facts = _describe_schedule(created, deleted_uid)
+            if created is not None and not spec_matches:
+                facts += ", spec differs"
+            raise SwitchoverError(f"BackupSchedule {schedule_name} is not proven re-created ({facts})")
         return uid
 
     def _restore_after_failed_repair(
