@@ -969,4 +969,5 @@ def test_agents_documents_the_release_branch_exception():
     text = AGENT_INSTRUCTIONS.read_text()
 
     assert "`release-2.0` is the 2.0 stabilization branch" in text
-    assert "Every post-freeze change must also land on `ansible`" in text
+    assert "fix PRs still land on `ansible`" in text
+    assert "Only the release PR itself" in text

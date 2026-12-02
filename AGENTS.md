@@ -33,11 +33,11 @@ target `ansible`.
 
 - Before the freeze, `release-2.0` only moves by fast-forward to `origin/ansible`, pushed
   by the release coordinator. Nobody else pushes to it.
-- The freeze is recorded in release tracker #419. After it, `release-2.0` accepts only
-  release fixes and the release PR, opened with `--base release-2.0`.
-- Every post-freeze change must also land on `ansible`. Prefer a merge-back of
-  `release-2.0` into `ansible` after each change; cherry-pick is acceptable for a single
-  isolated fix.
+- The freeze is recorded in release tracker #419. After it, fix PRs still land on `ansible`
+  first through the normal governed PR. A small cherry-pick PR then brings each one to
+  `release-2.0`, opened with `--base release-2.0`.
+- Only the release PR itself (version bump, changelog promotion) targets `release-2.0`
+  directly. It is merged back into `ansible` once, at the end of the release.
 - Release tags `v2.0.x` are cut from `release-2.0`.
 
 ## Mandatory Start Gate
