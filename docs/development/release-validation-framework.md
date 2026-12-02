@@ -92,6 +92,8 @@ Gates run in a controlled child environment: `KUBECONFIG=/dev/null`; `KUBERNETES
 inherited `ANSIBLE_*` variables are removed; `ANSIBLE_HOME`, every Ansible plugin, module and role path, and the
 inventory are private (an empty directory, a localhost-only inventory, `ansible.builtin.ini` only), so an operator's
 dynamic inventory or `~/.ansible/plugins` cannot run. `PATH`, `HOME` and the gates' own collections path are kept.
+That collections path (the checkout and `~/.ansible/collections`) is trusted input: Ansible can execute Python
+from a collection it resolves, so it must hold only the collection under test and its pinned dependencies.
 Live certification still runs only under an explicit profile.
 
 ## Profiles
