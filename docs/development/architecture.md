@@ -614,9 +614,11 @@ BackupSchedule collision repair (#341) deletes and re-creates the schedule only 
 `modules/backup_schedule.classify_backup_schedule_collision`, mirrored by the collection's
 `module_utils/backup_schedule.py` and held equal by `tests/test_backup_schedule_collision_parity.py`. After delete, it
 polls for schedule absence with a 30-second timeout and 2-second interval before recreating the schedule (with its
-labels and annotations), preserving UID change safety checks without relying on a fixed sleep. A failed delete,
-deletion wait or re-create restores the saved body behind a fresh journaled-locator proof (never over a schedule the
-wait still sees), and every failure after the delete reports the spec.
+labels and annotations), preserving UID change safety checks without relying on a fixed sleep. The re-create and the
+restoration are one create-only write (`_create_backup_schedule_proven`) that refuses any schedule at the name and
+succeeds only on a fresh strict read-back with a new UID, no `deletionTimestamp`, no `BackupCollision` and the saved
+spec. Every failure after the delete restores the saved body that way behind a fresh journaled-locator proof and
+reports the spec unless the restoration is proven.
 See [usage](../operations/usage.md#backupschedule-collision-repair).
 
 Important finalization-related flags:

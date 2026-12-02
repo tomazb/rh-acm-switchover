@@ -745,21 +745,30 @@ Collection decide identically from the same declared vectors
 - **Any other phase is left alone.** That includes `Enabled`, `New`, `Paused` with
   `spec.paused: false`, `FailedValidation` and a schedule with no status yet: no delete, no
   re-create, no pause/unpause toggle.
-- **A failed DELETE, deletion wait or re-create triggers a restoration.** The journaled Restore
-  name is proved absent again, then the saved body is created once more, and the run fails in
-  every case:
-  - restoration succeeded: "The saved BackupSchedule body was restored; rerun finalization";
-  - the proof failed: "The restoration was not attempted …", with no restoration;
-  - the restoration failed: "Restoring the saved BackupSchedule body also failed".
-- **Restoration over a schedule still present.** Python never restores over one: its deletion
-  wait that still sees a schedule (the original still terminating, or a replacement) fails
-  without a restoration, and its restoration is a create that a present schedule answers with
-  409. The Collection's restoration is `state: present`, which updates a schedule still present
-  (an existing difference, kept from before #341).
-- **Failure messages say what to do.** Every failure once the DELETE may have run says the new
-  active hub may have no BackupSchedule. It gives the `oc get backupschedule` check and the
-  spec to re-create it with. A BackupSchedule spec holds no credentials. API failures are
-  reported by status and reason only.
+- **Every write is create-only and proven by a read-back.** The re-create and the restoration
+  use the same write. A fresh strict read of the name comes first, and a schedule still there
+  (the deleted original still terminating, or a replacement) is never overwritten. After the
+  create, a fresh strict read must show a UID other than the deleted schedule's, no
+  `deletionTimestamp`, a phase other than `BackupCollision`, and every saved spec field
+  unchanged. Anything else counts as a failed write. A create answered with a conflict therefore
+  counts as success only through that read-back: Python's client may report a conflicting
+  create as done when the object it re-reads matches the body, which the deleted original still
+  terminating does.
+- **Every failure from the DELETE on goes through one recovery path.** That covers a failed or
+  refused DELETE, a deletion wait that fails, times out or sees another schedule, and a failed
+  or unproven re-create. The journaled Restore name is proved absent again, then the saved body
+  is written with the same proven write, and the run fails in every case:
+  - restoration proven: "The saved BackupSchedule body was restored (uid …); rerun
+    finalization";
+  - the proof failed: "The restoration was not attempted …", with no write;
+  - the restoration failed or is unproven: "Restoring the saved BackupSchedule body also
+    failed", including "… is still at the name (…); it was not overwritten" when a schedule is
+    there.
+- **Failure messages say what to do.** Every failure once the DELETE may have run, except a
+  proven restoration, says the new active hub may have no BackupSchedule. It gives the
+  `oc get backupschedule` check and the spec to re-create it with. A BackupSchedule spec holds
+  no credentials. Python reports API failures by status and reason only; the Collection's
+  messages still carry the `kubernetes.core` module text.
 
 Why there is no proactive re-create any more:
 - Upstream keeps a schedule in `BackupCollision` until it is deleted and re-created, and has

@@ -334,10 +334,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     vectors.
   - **Python, aligned with the Collection.** Python keeps the schedule's labels and annotations
     when it re-creates the schedule. After a failed DELETE, deletion wait or re-create it restores
-    the saved body once it has proved the journaled Restore name absent again. It never restores
-    over a schedule its deletion wait still sees.
-  - **Failure messages.** Every failure once the DELETE may have run says the hub may have no
-    BackupSchedule and gives the spec to re-create it. This closes parity-audit divergence H4.
+    the saved body once it has proved the journaled Restore name absent again.
+  - **Proven writes, both form factors.** The re-create and the restoration are one create-only
+    write. A schedule still at the name is never overwritten; before, the Collection's
+    `state: present` restoration would update it. The write counts as done only when a fresh strict
+    read-back shows a new UID, no `deletionTimestamp`, no `BackupCollision` and the saved spec.
+    Before, a re-create or restoration answered with a conflict could report success for the
+    deleted original still terminating.
+  - **Failure messages.** Every failure once the DELETE may have run, except a proven
+    restoration, says the hub may have no BackupSchedule and gives the spec to re-create it. This
+    closes parity-audit divergence H4.
   - **Why the proactive re-create was removed.** Enablement by create, and on ACM 2.12–2.14 by
     unpause, already initialises the Velero schedules for this hub. Upstream holds a collided
     schedule until it is re-created.

@@ -173,10 +173,11 @@ Shared behavior:
   when a fresh strict read reports `status.phase == "BackupCollision"`, fails closed on a paused
   schedule or an unreadable status, and after a failed delete, deletion wait or re-create restores
   the saved body behind a fresh locator proof, in both form factors (shared vectors in
-  `tests/fixtures/backup_schedule_collision_vectors.json`). Two mechanism differences remain:
-  the deletion wait (Python 30 seconds, Collection 150 seconds), and a schedule still present
-  after the wait, which Python never restores over while the Collection's `state: present`
-  restoration updates it (unchanged from before #341). The gate sits inside each old-hub adapter (Python
+  `tests/fixtures/backup_schedule_collision_vectors.json`). Both re-create and restore with one
+  create-only write that never overwrites a schedule at the name and succeeds only on a strict
+  read-back showing a new UID, no `deletionTimestamp`, no `BackupCollision` and the saved spec
+  (Python `_create_backup_schedule_proven`, collection `write_backup_schedule_proven.yml`). The
+  deletion wait differs in length only (Python 30 seconds, Collection 150 seconds). The gate sits inside each old-hub adapter (Python
   `_disable_observability_on_old_hub` and `_handle_old_hub`; collection
   `disable_old_hub_observability.yml` and `handle_old_hub.yml`), so a direct collection
   `tasks_from` entry is gated too: without the validated journal and Restore-cleanup result of
