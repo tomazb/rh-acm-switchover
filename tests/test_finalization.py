@@ -8,7 +8,7 @@ import inspect
 import json
 import logging
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import ANY, Mock, call, patch
@@ -340,12 +340,10 @@ class TestFinalization:
         )
 
         mch_response = {"metadata": {"name": "multiclusterhub"}, "status": {"phase": "Running"}}
-        # _fix_backup_schedule_collision calls get_custom_resource twice (before-delete read + post-delete
-        # re-read), _verify_backup_integrity reads the recorded backup by name, then _verify_mch_health
+        # The healthy (Enabled) schedule needs no collision repair (#341), so no schedule GET:
+        # _verify_backup_integrity reads the recorded backup by name, then _verify_mch_health
         # calls it once for the MCH object.
         mock_secondary_client.get_custom_resource.side_effect = [
-            {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}},  # before deletion
-            None,  # after deletion — schedule gone, safe to create
             {
                 "metadata": {
                     "name": "backup-1",
@@ -1387,7 +1385,7 @@ class TestFinalization:
                 {
                     "metadata": {"name": "schedule", "uid": "uid-old"},
                     "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
+                    "status": {"phase": "BackupCollision"},
                 }
             ]
         )
@@ -1419,7 +1417,7 @@ class TestFinalization:
                 {
                     "metadata": {"name": "schedule", "uid": "uid-old"},
                     "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
+                    "status": {"phase": "BackupCollision"},
                 }
             ]
         )
@@ -1527,7 +1525,7 @@ class TestFinalization:
                 {
                     "metadata": {"name": "schedule", "uid": "uid-old"},
                     "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
+                    "status": {"phase": "BackupCollision"},
                 }
             ]
         )
@@ -1562,7 +1560,7 @@ class TestFinalization:
                 {
                     "metadata": {"name": "schedule", "uid": "uid-old"},
                     "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
+                    "status": {"phase": "BackupCollision"},
                 }
             ]
         )
@@ -1595,7 +1593,7 @@ class TestFinalization:
                 {
                     "metadata": {"name": "schedule", "uid": "uid-old"},
                     "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
+                    "status": {"phase": "BackupCollision"},
                 }
             ]
         )
@@ -2041,8 +2039,6 @@ class TestFinalization:
             ],
         )
         mock_secondary_client.get_custom_resource.side_effect = [
-            {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}},  # before deletion
-            None,  # after deletion
             {
                 "metadata": {
                     "name": "backup-1",
@@ -2126,8 +2122,6 @@ class TestFinalization:
             ],
         )
         mock_secondary_client.get_custom_resource.side_effect = [
-            {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}},  # before deletion
-            None,  # after deletion
             {
                 "metadata": {
                     "name": "backup-1",
@@ -3339,7 +3333,7 @@ def test_a_changed_controller_lane_refuses_before_the_barrier_or_a_resumed_delet
 def test_collision_recreation_requires_a_fresh_absent_locator(tmp_path, cleanup_secondary):
     """Finding 1: with the enablement marker complete, collision repair alone may still recreate the schedule."""
     cleanup_secondary.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
-        [{"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}, "status": {"phase": "Enabled"}}]
+        [{"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}, "status": {"phase": "BackupCollision"}}]
     )
     cleanup_secondary.get_custom_resource.return_value = {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}}
     cleanup_secondary.get_custom_resource_strict.return_value = _live(uid="uid-new", rv="3003")
@@ -3357,7 +3351,11 @@ def test_collision_recreation_requires_a_fresh_absent_locator(tmp_path, cleanup_
 
 
 def _collision_fin(tmp_path, cleanup_secondary):
-    schedule = {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {"paused": False}, "status": {}}
+    schedule = {
+        "metadata": {"name": "schedule", "uid": "uid-1"},
+        "spec": {"paused": False},
+        "status": {"phase": "BackupCollision"},
+    }
     cleanup_secondary.list_custom_resources_strict.return_value = StrictReadOutcome.from_items([schedule])
     cleanup_secondary.get_custom_resource.return_value = copy.deepcopy(schedule)
     state = _cleanup_state(tmp_path, CLEANUP_DONE)
@@ -3404,6 +3402,234 @@ def test_a_transient_locator_read_error_leaves_the_backup_schedule_intact_and_re
         fin._fix_backup_schedule_collision()
     cleanup_secondary.delete_custom_resource.assert_called_once()
     cleanup_secondary.create_custom_resource.assert_called_once()
+
+
+# -- #341 option B: repair only an observed BackupCollision (shared flow vectors) ----------------
+
+_COLLISION_FLOWS = json.loads(
+    (Path(__file__).parent / "fixtures" / "backup_schedule_collision_vectors.json").read_text(encoding="utf-8")
+)["flows"]
+_WRITE_METHODS = {
+    "delete_custom_resource": "DELETE",
+    "create_custom_resource": "POST",
+    "patch_custom_resource": "PATCH",
+}
+
+
+def _vector_schedule(flow):
+    """The live BackupSchedule a flow vector describes (the collection's fake-API tests build the same one)."""
+    if flow["phase"] is None:
+        return None
+    return {
+        "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+        "kind": "BackupSchedule",
+        "metadata": {
+            "name": "schedule-rhacm",
+            "namespace": finalization_module.BACKUP_NAMESPACE,
+            "uid": "uid-bs",
+            "resourceVersion": "7",
+            "generation": 3,
+            "creationTimestamp": "2024-01-01T00:00:00Z",
+            "managedFields": [{"manager": "kubectl"}],
+            "labels": {"app.kubernetes.io/managed-by": "gitops"},
+            "annotations": {"example.com/owner": "platform"},
+        },
+        "spec": {
+            "veleroSchedule": "0 */1 * * *",
+            "veleroTtl": "120h",
+            **({"paused": True} if flow.get("paused") else {}),
+        },
+        "status": flow["status"] if "status" in flow else {"phase": flow["phase"]},
+    }
+
+
+def _replay_collision_flow(flow, tmp_path, secondary):
+    """Run the Python repair step against one flow vector; return (writes, error, create bodies)."""
+    schedule = _vector_schedule(flow)
+    faults = flow.get("faults", {})
+    mch = secondary.list_custom_resources_strict.return_value
+    deleted = {"done": False}
+
+    def _list(**kwargs):
+        if kwargs.get("plural") != BACKUP_SCHEDULE_PLURAL:
+            return mch
+        if faults.get("inventory"):
+            return StrictReadOutcome.error("Forbidden")
+        return StrictReadOutcome.from_items([] if schedule is None else [copy.deepcopy(schedule)])
+
+    def _get(**kwargs):
+        return None if deleted["done"] or schedule is None else copy.deepcopy(schedule)
+
+    def _delete(**kwargs):
+        deleted["done"] = True
+
+    def _locator(**kwargs):
+        if faults.get("locator_after_delete") and deleted["done"]:
+            return StrictReadOutcome.error("Timeout")
+        return ABSENT
+
+    creates = {"count": 0}
+
+    def _create(**kwargs):
+        creates["count"] += 1
+        if faults.get("create") == "all" or (faults.get("create") == "first" and creates["count"] == 1):
+            raise ApiException(status=403, reason="Forbidden")
+        return copy.deepcopy(kwargs["body"])
+
+    secondary.list_custom_resources_strict.side_effect = _list
+    secondary.get_custom_resource.side_effect = _get
+    secondary.delete_custom_resource.side_effect = _delete
+    secondary.get_custom_resource_strict.side_effect = _locator
+    secondary.create_custom_resource.side_effect = _create
+    state = _cleanup_state(tmp_path, CLEANUP_DONE)
+    fin = _cleanup_fin(state, secondary)
+    fin._cleanup_journal = CLEANUP_DONE
+
+    error = None
+    with patch("modules.finalization.time.sleep"):
+        try:
+            fin._fix_backup_schedule_collision()
+        except SwitchoverError as exc:
+            error = str(exc)
+    writes = [_WRITE_METHODS[name] for name, _args, _kwargs in secondary.mock_calls if name in _WRITE_METHODS]
+    bodies = [c.kwargs["body"] for c in secondary.create_custom_resource.call_args_list]
+    return writes, error, bodies
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("flow", _COLLISION_FLOWS, ids=lambda flow: flow["id"])
+def test_collision_repair_flow_vectors(flow, tmp_path, cleanup_secondary):
+    writes, error, _bodies = _replay_collision_flow(flow, tmp_path, cleanup_secondary)
+
+    assert writes == flow["writes"]
+    if flow["outcome"] == "pass":
+        assert error is None
+    else:
+        assert error is not None
+        for fragment in flow["fragments"]:
+            assert fragment in error
+        for fragment in flow.get("absent", []):
+            assert fragment not in error
+
+
+@pytest.mark.unit
+def test_a_healthy_schedule_is_neither_read_by_name_nor_proved_nor_written(tmp_path, cleanup_secondary):
+    flow = next(flow for flow in _COLLISION_FLOWS if flow["id"] == "healthy")
+
+    writes, error, _bodies = _replay_collision_flow(flow, tmp_path, cleanup_secondary)
+
+    assert (writes, error) == ([], None)
+    cleanup_secondary.get_custom_resource.assert_not_called()
+    cleanup_secondary.get_custom_resource_strict.assert_not_called()
+
+
+@pytest.mark.unit
+def test_the_recreate_keeps_labels_and_annotations_without_server_managed_metadata(tmp_path, cleanup_secondary):
+    flow = next(flow for flow in _COLLISION_FLOWS if flow["id"] == "collision")
+
+    _writes, error, bodies = _replay_collision_flow(flow, tmp_path, cleanup_secondary)
+
+    assert error is None
+    assert bodies == [
+        {
+            "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+            "kind": "BackupSchedule",
+            "metadata": {
+                "name": "schedule-rhacm",
+                "namespace": finalization_module.BACKUP_NAMESPACE,
+                "labels": {"app.kubernetes.io/managed-by": "gitops"},
+                "annotations": {"example.com/owner": "platform"},
+            },
+            "spec": {"veleroSchedule": "0 */1 * * *", "veleroTtl": "120h"},
+        }
+    ]
+
+
+@pytest.mark.unit
+def test_a_failed_recreate_restores_the_saved_body_only_after_a_fresh_locator_proof(tmp_path, cleanup_secondary):
+    flow = next(flow for flow in _COLLISION_FLOWS if flow["id"] == "create-fails-restore-succeeds")
+
+    writes, error, bodies = _replay_collision_flow(flow, tmp_path, cleanup_secondary)
+
+    assert writes == ["DELETE", "POST", "POST"]
+    assert bodies[0] == bodies[1]
+    # One proof before the DELETE, one fresh proof between the failed re-create and the restoration.
+    names = [name for name, _a, _k in cleanup_secondary.mock_calls]
+    proofs = [i for i, name in enumerate(names) if name == "get_custom_resource_strict"]
+    posts = [i for i, name in enumerate(names) if name == "create_custom_resource"]
+    deletes = [i for i, name in enumerate(names) if name == "delete_custom_resource"]
+    assert len(proofs) == 2
+    assert proofs[0] < deletes[0] < posts[0] < proofs[1] < posts[1]
+    assert "may have no BackupSchedule" not in error
+
+
+@pytest.mark.unit
+def test_a_failed_locator_proof_after_a_failed_recreate_never_restores_blindly(tmp_path, cleanup_secondary):
+    flow = next(flow for flow in _COLLISION_FLOWS if flow["id"] == "create-fails-locator-proof-fails")
+
+    writes, error, _bodies = _replay_collision_flow(flow, tmp_path, cleanup_secondary)
+
+    assert writes == ["DELETE", "POST"]
+    assert "unreadable is never absent" in error
+    assert '"veleroSchedule": "0 */1 * * *"' in error
+
+
+@pytest.mark.unit
+def test_repair_failure_messages_carry_no_raw_api_response(tmp_path, cleanup_secondary):
+    canary = "RAW-RESPONSE-CANARY"
+    flow = next(flow for flow in _COLLISION_FLOWS if flow["id"] == "restore-fails")
+    refused = ApiException(status=403, reason="Forbidden")
+    refused.body = '{"message":"%s"}' % canary
+    refused.headers = {"X-Canary": canary}
+    cleanup_secondary.create_custom_resource.side_effect = refused
+    cleanup_secondary.list_custom_resources_strict.side_effect = lambda **kw: (
+        StrictReadOutcome.from_items([_vector_schedule(flow)])
+        if kw.get("plural") == BACKUP_SCHEDULE_PLURAL
+        else StrictReadOutcome.from_items([])
+    )
+    cleanup_secondary.get_custom_resource.side_effect = [_vector_schedule(flow), None]
+    cleanup_secondary.get_custom_resource_strict.side_effect = None
+    cleanup_secondary.get_custom_resource_strict.return_value = ABSENT
+    fin = _cleanup_fin(_cleanup_state(tmp_path, CLEANUP_DONE), cleanup_secondary)
+    fin._cleanup_journal = CLEANUP_DONE
+    with patch("modules.finalization.time.sleep"), pytest.raises(SwitchoverError) as failed:
+        fin._fix_backup_schedule_collision()
+
+    assert canary not in str(failed.value)
+    assert "API error 403 Forbidden" in str(failed.value)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "failure",
+    [ApiException(status=403, reason="Forbidden"), SwitchoverError("still present (uid=uid-bs) after deletion")],
+    ids=["delete-refused", "deletion-wait-failed"],
+)
+def test_a_failed_delete_or_deletion_wait_reports_the_spec_without_a_restoration(tmp_path, cleanup_secondary, failure):
+    flow = next(flow for flow in _COLLISION_FLOWS if flow["id"] == "collision")
+    if isinstance(failure, ApiException):
+        cleanup_secondary.delete_custom_resource.side_effect = failure
+        target = nullcontext()
+    else:
+        target = patch.object(Finalization, "_wait_for_backup_schedule_deletion", side_effect=failure)
+
+    with target:
+        schedule = _vector_schedule(flow)
+        cleanup_secondary.list_custom_resources_strict.side_effect = lambda **kw: (
+            StrictReadOutcome.from_items([copy.deepcopy(schedule)])
+            if kw.get("plural") == BACKUP_SCHEDULE_PLURAL
+            else cleanup_secondary.list_custom_resources_strict.return_value
+        )
+        cleanup_secondary.get_custom_resource.return_value = copy.deepcopy(schedule)
+        cleanup_secondary.get_custom_resource_strict.return_value = ABSENT
+        fin = _cleanup_fin(_cleanup_state(tmp_path, CLEANUP_DONE), cleanup_secondary)
+        fin._cleanup_journal = CLEANUP_DONE
+        with pytest.raises(SwitchoverError) as refused:
+            fin._fix_backup_schedule_collision()
+
+    assert "may have no BackupSchedule" in str(refused.value)
+    assert '"veleroSchedule": "0 */1 * * *"' in str(refused.value)
+    cleanup_secondary.create_custom_resource.assert_not_called()
 
 
 @pytest.mark.unit

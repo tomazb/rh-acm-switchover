@@ -2,12 +2,14 @@
 
 # Runbook: Steps 11-12 (finalization) and Step 14 (old hub handling)
 
+import copy
+import json
 import logging
 import time
 import uuid
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NoReturn, Optional
 
 from kubernetes.client.rest import ApiException
 
@@ -77,7 +79,12 @@ from lib.waiter import WaitConditionResult, wait_for_condition, wait_for_restore
 from modules.backup_continuity import BackupContinuityError, resolve_enable_boundary, verify_backup_continuity
 
 from .activation import SecondaryActivation
-from .backup_schedule import BackupScheduleManager, fail_on_multiple_backup_schedules
+from .backup_schedule import (
+    BACKUP_COLLISION_PHASE,
+    BackupScheduleManager,
+    classify_backup_schedule_collision,
+    fail_on_multiple_backup_schedules,
+)
 from .decommission import Decommission
 
 logger = logging.getLogger("acm_switchover")
@@ -89,6 +96,39 @@ def _now_iso() -> str:
 
 # A strict read that would end after the absence-poll deadline: never classified.
 _DEADLINE_PASSED = object()
+
+
+def _collision_repair_body(schedule_name: str, schedule: Dict[str, Any]) -> Dict[str, Any]:
+    """The re-create body: name, namespace, labels, annotations and spec; no server-managed metadata."""
+    metadata = schedule.get("metadata") or {}
+    return {
+        "apiVersion": CLUSTER_BACKUP_API_VERSION_FULL,
+        "kind": "BackupSchedule",
+        "metadata": {
+            "name": schedule_name,
+            "namespace": BACKUP_NAMESPACE,
+            "labels": copy.deepcopy(metadata.get("labels") or {}),
+            "annotations": copy.deepcopy(metadata.get("annotations") or {}),
+        },
+        "spec": copy.deepcopy(schedule.get("spec") or {}),
+    }
+
+
+def _describe_repair_failure(error: BaseException) -> str:
+    """An API failure as its status and reason only: str(ApiException) carries response headers and body."""
+    if isinstance(error, ApiException):
+        return f"API error {error.status} {error.reason}"
+    return str(error)
+
+
+def _stranded_schedule_guidance(body: Dict[str, Any]) -> str:
+    """Operator guidance once a repair DELETE may have run. A BackupSchedule spec carries no secrets."""
+    metadata = body["metadata"]
+    return (
+        f"The new active hub may have no BackupSchedule. Check with "
+        f"'oc get backupschedule -n {metadata['namespace']}'; if none exists, re-create "
+        f"{metadata['name']} in {metadata['namespace']} with this spec: {json.dumps(body['spec'], sort_keys=True)}"
+    )
 
 
 class Finalization:
@@ -1158,24 +1198,20 @@ class Finalization:
             self.primary, restore_name, dry_run=self.dry_run, timeout=timeout, where=" on primary", logger=logger
         )
 
-    @dry_run_skip(message="Would recreate BackupSchedule to prevent collision")
+    @dry_run_skip(message="Would repair the BackupSchedule only if it reports BackupCollision")
     def _fix_backup_schedule_collision(self):
-        """
-        Proactively fix BackupSchedule collision by recreating it.
+        """Repair an observed BackupSchedule collision by deleting and re-creating the schedule (#341).
 
-        After switchover, the new primary's BackupSchedule will eventually show
-        "BackupCollision" because it detects old backups from the previous primary
-        in storage. The collision is only detected after Velero schedules run
-        and attempt to write to the shared storage location.
-
-        To avoid this race condition, we proactively recreate the BackupSchedule
-        during switchover. This resets the cluster ID association and prevents
-        the collision from occurring.
+        Upstream keeps a schedule in ``BackupCollision`` until it is deleted and re-created, and in
+        that phase it has already stopped the Velero schedules. A schedule in any other phase is left
+        alone: create and unpause already (re)initialise the Velero schedules, and on ACM 2.15+ an
+        extra pause/unpause can itself trigger a collision. The decision comes from a fresh strict
+        read (``classify_backup_schedule_collision``); an unreadable or paused schedule fails closed.
         """
-        # Check current BackupSchedule status (force refresh to get latest state)
         schedules = self._get_backup_schedules(force_refresh=True)
+        action = classify_backup_schedule_collision(schedules)
 
-        if not schedules:
+        if action == "missing":
             if self._restore_only_missing_backup_schedule(schedules):
                 logger.warning(
                     "Skipping BackupSchedule collision repair in restore-only mode because no BackupSchedule exists yet"
@@ -1185,23 +1221,16 @@ class Finalization:
 
         schedule = schedules[0]
         schedule_name = schedule.get("metadata", {}).get("name", BACKUP_SCHEDULE_DEFAULT_NAME)
-        phase = schedule.get("status", {}).get("phase", "")
-
-        # Proactively recreate to prevent collision, or fix if already in collision
-        # The collision may not appear immediately - it only shows after Velero
-        # schedules run and detect backups from a different cluster ID
-        if phase == "BackupCollision":
-            logger.warning("BackupSchedule %s has collision, recreating...", schedule_name)
-        else:
+        if action == "none":
             logger.info(
-                "Proactively recreating BackupSchedule %s to prevent future collision " "(current phase: %s)",
+                "BackupSchedule %s is not in BackupCollision (phase: %s); no repair needed",
                 schedule_name,
-                phase or "Unknown",
+                schedule.get("status", {}).get("phase") or "not reported",
             )
+            return
 
+        logger.warning("BackupSchedule %s reports BackupCollision; deleting and re-creating it", schedule_name)
         schedule_uid = schedule.get("metadata", {}).get("uid")
-        # Save the spec for recreation
-        schedule_spec = schedule.get("spec", {})
 
         # Re-verify schedule still exists before deletion (handles race conditions)
         current_schedule = self.secondary.get_custom_resource(
@@ -1211,19 +1240,7 @@ class Finalization:
             name=schedule_name,
             namespace=BACKUP_NAMESPACE,
         )
-
-        # R4-04: an enabled BackupSchedule is recreated only after terminal Restore cleanup and a
-        # fresh strict read proving the journaled locator empty, enablement marker or not. The
-        # proof is the last step before the first mutation, never between the delete and the
-        # re-create: a refusal or a read failure there would leave the hub without a schedule.
-        if not current_schedule:
-            logger.warning(
-                "BackupSchedule %s no longer exists (may have been deleted by another process), creating new one",
-                schedule_name,
-            )
-            # Skip deletion, just create new schedule below
-            self._require_journaled_locator_absent(self._cleanup_journal)
-        else:
+        if current_schedule:
             current_uid = current_schedule.get("metadata", {}).get("uid")
             if schedule_uid and current_uid and current_uid != schedule_uid:
                 raise SwitchoverError(
@@ -1231,98 +1248,140 @@ class Finalization:
                     "manual verification is required before retrying collision repair"
                     % (schedule_name, schedule_uid, current_uid)
                 )
+            # Use the latest object to avoid re-creating from stale data.
+            schedule = current_schedule
+        body = _collision_repair_body(schedule_name, schedule)
 
-            # Use latest spec to avoid recreating from stale data
-            schedule_spec = current_schedule.get("spec", {})
-
-            self._require_journaled_locator_absent(self._cleanup_journal)
-            # Delete the old schedule
-            try:
-                self.secondary.delete_custom_resource(
-                    group=CLUSTER_BACKUP_API_GROUP,
-                    version=CLUSTER_BACKUP_API_VERSION,
-                    plural=BACKUP_SCHEDULE_PLURAL,
-                    name=schedule_name,
-                    namespace=BACKUP_NAMESPACE,
-                    timeout_seconds=DELETE_REQUEST_TIMEOUT,
-                )
-                logger.info("Deleted old BackupSchedule %s", schedule_name)
-            except ApiException as e:
-                # If deletion fails with 404, schedule was already deleted
-                if e.status == 404:
-                    logger.info("BackupSchedule %s already deleted", schedule_name)
-                else:
-                    raise
-
-            self._wait_for_backup_schedule_deletion(schedule_name, schedule_uid)
-
-        # Recreate the schedule
-        try:
-            new_schedule = {
-                "apiVersion": CLUSTER_BACKUP_API_VERSION_FULL,
-                "kind": "BackupSchedule",
-                "metadata": {
-                    "name": schedule_name,
-                    "namespace": BACKUP_NAMESPACE,
-                },
-                "spec": schedule_spec,
-            }
-
-            self.secondary.create_custom_resource(
-                group=CLUSTER_BACKUP_API_GROUP,
-                version=CLUSTER_BACKUP_API_VERSION,
-                plural=BACKUP_SCHEDULE_PLURAL,
-                body=new_schedule,
-                namespace=BACKUP_NAMESPACE,
-            )
-            logger.info("Recreated BackupSchedule %s to prevent collision", schedule_name)
-            # Invalidate cache since we recreated the schedule
-            self._cached_schedules = None
-
-        except ApiException as e:
-            if e.status != 409:
-                raise SwitchoverError(f"Failed to recreate BackupSchedule {schedule_name}: {e}") from e
-
+        # R4-04: an enabled BackupSchedule is recreated only after terminal Restore cleanup and a
+        # fresh strict read proving the journaled locator empty, enablement marker or not. The
+        # proof is the last step before the first mutation, never between the delete and the
+        # re-create: a refusal or a read failure there would leave the hub without a schedule.
+        self._require_journaled_locator_absent(self._cleanup_journal)
+        if not current_schedule:
             logger.warning(
-                "BackupSchedule %s already exists during recreation (409); checking current state",
+                "BackupSchedule %s no longer exists (may have been deleted by another process), creating new one",
                 schedule_name,
             )
-            current_schedule = self.secondary.get_custom_resource(
+        else:
+            try:
+                self._delete_backup_schedule_for_repair(schedule_name)
+                self._wait_for_backup_schedule_deletion(schedule_name, schedule_uid)
+            except Exception as e:
+                raise SwitchoverError(
+                    f"BackupSchedule collision repair failed while deleting {schedule_name}: {_describe_repair_failure(e)}. "
+                    + _stranded_schedule_guidance(body)
+                ) from e
+
+        self._recreate_backup_schedule(body, schedule_uid)
+
+    def _delete_backup_schedule_for_repair(self, schedule_name: str) -> None:
+        try:
+            self.secondary.delete_custom_resource(
                 group=CLUSTER_BACKUP_API_GROUP,
                 version=CLUSTER_BACKUP_API_VERSION,
                 plural=BACKUP_SCHEDULE_PLURAL,
                 name=schedule_name,
                 namespace=BACKUP_NAMESPACE,
+                timeout_seconds=DELETE_REQUEST_TIMEOUT,
             )
-            if not current_schedule:
-                raise SwitchoverError(
-                    "BackupSchedule %s returned 409 on recreate but could not be re-read afterward" % schedule_name
-                )
+            logger.info("Deleted BackupSchedule %s in BackupCollision", schedule_name)
+        except ApiException as e:
+            # If deletion fails with 404, schedule was already deleted
+            if e.status != 404:
+                raise
+            logger.info("BackupSchedule %s already deleted", schedule_name)
 
-            current_phase = current_schedule.get("status", {}).get("phase", "")
-            current_uid = current_schedule.get("metadata", {}).get("uid")
-            self._cached_schedules = None
+    def _create_backup_schedule(self, body: Dict[str, Any]) -> None:
+        self.secondary.create_custom_resource(
+            group=CLUSTER_BACKUP_API_GROUP,
+            version=CLUSTER_BACKUP_API_VERSION,
+            plural=BACKUP_SCHEDULE_PLURAL,
+            body=copy.deepcopy(body),
+            namespace=BACKUP_NAMESPACE,
+        )
+        self._cached_schedules = None
 
-            if schedule_uid and current_uid == schedule_uid:
-                raise SwitchoverError(
-                    "BackupSchedule %s returned 409 on recreate but still has the original uid (%s). "
-                    "Manual verification is required before retrying collision repair." % (schedule_name, current_uid)
-                )
-
-            if current_phase == "BackupCollision":
-                raise SwitchoverError(
-                    "BackupSchedule %s exists after recreate conflict (uid=%s) but remains in BackupCollision"
-                    % (schedule_name, current_uid or "unknown")
-                )
-            else:
-                logger.info(
-                    "BackupSchedule %s exists after conflict (uid=%s, phase=%s); continuing",
-                    schedule_name,
-                    current_uid or "unknown",
-                    current_phase or "Unknown",
-                )
+    def _recreate_backup_schedule(self, body: Dict[str, Any], schedule_uid: Optional[str]) -> None:
+        """Re-create the repaired schedule; a failed create restores the saved body behind a fresh proof."""
+        schedule_name = body["metadata"]["name"]
+        try:
+            self._create_backup_schedule(body)
+        except ApiException as e:
+            if e.status != 409:
+                self._restore_after_failed_recreate(body, e)
+            self._reconcile_recreate_conflict(body, schedule_uid, e)
         except Exception as e:
-            raise SwitchoverError(f"Failed to recreate BackupSchedule {schedule_name}: {e}") from e
+            self._restore_after_failed_recreate(body, e)
+        else:
+            logger.info("Recreated BackupSchedule %s after BackupCollision", schedule_name)
+
+    def _reconcile_recreate_conflict(
+        self, body: Dict[str, Any], schedule_uid: Optional[str], conflict: ApiException
+    ) -> None:
+        """A 409 on the re-create: accept only a different, non-colliding schedule."""
+        schedule_name = body["metadata"]["name"]
+        logger.warning(
+            "BackupSchedule %s already exists during recreation (409); checking current state",
+            schedule_name,
+        )
+        current_schedule = self.secondary.get_custom_resource(
+            group=CLUSTER_BACKUP_API_GROUP,
+            version=CLUSTER_BACKUP_API_VERSION,
+            plural=BACKUP_SCHEDULE_PLURAL,
+            name=schedule_name,
+            namespace=BACKUP_NAMESPACE,
+        )
+        self._cached_schedules = None
+        if not current_schedule:
+            raise SwitchoverError(
+                "BackupSchedule %s returned 409 on recreate but could not be re-read afterward. %s"
+                % (schedule_name, _stranded_schedule_guidance(body))
+            ) from conflict
+
+        current_phase = current_schedule.get("status", {}).get("phase", "")
+        current_uid = current_schedule.get("metadata", {}).get("uid")
+        if schedule_uid and current_uid == schedule_uid:
+            raise SwitchoverError(
+                "BackupSchedule %s returned 409 on recreate but still has the original uid (%s). "
+                "Manual verification is required before retrying collision repair." % (schedule_name, current_uid)
+            )
+        if current_phase == BACKUP_COLLISION_PHASE:
+            raise SwitchoverError(
+                "BackupSchedule %s exists after recreate conflict (uid=%s) but remains in BackupCollision"
+                % (schedule_name, current_uid or "unknown")
+            )
+        logger.info(
+            "BackupSchedule %s exists after conflict (uid=%s, phase=%s); continuing",
+            schedule_name,
+            current_uid or "unknown",
+            current_phase or "Unknown",
+        )
+
+    def _restore_after_failed_recreate(self, body: Dict[str, Any], failure: Exception) -> NoReturn:
+        """Restore the saved body after a failed re-create, as the collection's rescue does; always raises.
+
+        The journaled Restore locator is proved absent again first (R4-04): an unproven locator
+        never gets an enabled BackupSchedule, so a failed proof skips the restoration.
+        """
+        schedule_name = body["metadata"]["name"]
+        failed = f"Failed to recreate BackupSchedule {schedule_name}: {_describe_repair_failure(failure)}."
+        try:
+            self._require_journaled_locator_absent(self._cleanup_journal)
+        except Exception as proof_error:
+            raise SwitchoverError(
+                f"{failed} The restoration was not attempted because the journaled Restore locator was not "
+                f"proved absent: {proof_error}. {_stranded_schedule_guidance(body)}"
+            ) from failure
+        try:
+            self._create_backup_schedule(body)
+        except Exception as restore_error:
+            raise SwitchoverError(
+                f"{failed} Restoring the saved BackupSchedule body also failed: {_describe_repair_failure(restore_error)}. "
+                f"{_stranded_schedule_guidance(body)}"
+            ) from failure
+        raise SwitchoverError(
+            f"{failed} The saved BackupSchedule body was restored; rerun finalization after resolving the failure."
+        ) from failure
 
     def _wait_for_backup_schedule_deletion(
         self,
