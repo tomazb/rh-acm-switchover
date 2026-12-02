@@ -242,3 +242,41 @@ def test_pipe_holder_outside_the_group_cannot_stall_the_runner(tmp_path: Path, m
                 pass
     assert result.status == "failed" and result.returncode == -1
     assert elapsed < 15, "runner stalled on a pipe held outside the process group"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr-only"])
+@pytest.mark.parametrize("diagnostics", [False, True], ids=["diag-off", "diag-on"])
+def test_secret_with_any_line_ending_is_withheld(tmp_path: Path, newline: str, diagnostics: bool) -> None:
+    (tmp_path / "redaction.json").write_text(
+        '{"schema_version": 1, "status": "not_applicable", "scanned_artifacts": [], "rejected_artifacts": []}'
+    )
+    script = (
+        "import sys;"
+        f"nl={newline!r};"
+        "sys.stdout.buffer.write(('apiVersion: v1'+nl+'kind: Secret'+nl+'data:'+nl+'  password: hunter2-clear'+nl).encode())"
+    )
+    result = run_gate_command(
+        GateCommand("sec", "nl", ["python", "-c", script], Path.cwd()),
+        tmp_path / "static-gates",
+        rejection_diagnostics=diagnostics,
+    )
+    assert result.status == "failed"
+    stored = Path(result.stdout_path).read_text() + Path(result.stderr_path).read_text()
+    assert "hunter2-clear" not in stored
+    assert "hunter2-clear" not in str(getattr(result, "diagnostics", ""))
+
+
+def test_cr_only_secret_is_withheld_on_the_timeout_path_too(tmp_path: Path) -> None:
+    (tmp_path / "redaction.json").write_text(
+        '{"schema_version": 1, "status": "not_applicable", "scanned_artifacts": [], "rejected_artifacts": []}'
+    )
+    script = (
+        "import sys,time;"
+        "sys.stdout.buffer.write(b'kind: Secret\\rdata:\\r  password: hunter2-clear\\r');sys.stdout.flush();time.sleep(30)"
+    )
+    result = run_gate_command(
+        GateCommand("sec", "cr-timeout", ["python", "-c", script], Path.cwd(), timeout_seconds=1),
+        tmp_path / "static-gates",
+    )
+    assert result.status == "failed" and result.returncode == -1
+    assert "hunter2-clear" not in Path(result.stdout_path).read_text() + Path(result.stderr_path).read_text()

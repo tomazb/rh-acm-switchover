@@ -118,11 +118,12 @@ def _kill_process_group(process: subprocess.Popen) -> None:
 
 
 def _decode(value: bytes | str | None) -> str:
+    """The single path from captured process output to text: decode with replacement, then apply the universal-newline
+    translation text mode used to do (CRLF and bare CR become LF), so the sanitizer sees line-anchored text."""
     if value is None:
         return ""
-    if isinstance(value, str):
-        return value
-    return value.decode("utf-8", errors="replace")
+    text = value if isinstance(value, str) else value.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _run_captured(
@@ -161,11 +162,7 @@ def _run_captured(
 
 
 def _text_output(value: str | bytes | None) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value
+    return _decode(value)
 
 
 def run_gate_command(
