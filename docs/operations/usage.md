@@ -745,13 +745,17 @@ Collection decide identically from the same declared vectors
 - **Any other phase is left alone.** That includes `Enabled`, `New`, `Paused` with
   `spec.paused: false`, `FailedValidation` and a schedule with no status yet: no delete, no
   re-create, no pause/unpause toggle.
-- **A failed re-create triggers a restoration.** The journaled Restore name is proved absent
-  again, then the saved body is created once more, and the run fails in every case:
+- **A failed DELETE, deletion wait or re-create triggers a restoration.** The journaled Restore
+  name is proved absent again, then the saved body is created once more, and the run fails in
+  every case:
   - restoration succeeded: "The saved BackupSchedule body was restored; rerun finalization";
   - the proof failed: "The restoration was not attempted …", with no restoration;
   - the restoration failed: "Restoring the saved BackupSchedule body also failed".
-- **A failed DELETE or deletion wait is not restored.** The object may still exist or still be
-  terminating.
+- **Restoration over a schedule still present.** Python never restores over one: its deletion
+  wait that still sees a schedule (the original still terminating, or a replacement) fails
+  without a restoration, and its restoration is a create that a present schedule answers with
+  409. The Collection's restoration is `state: present`, which updates a schedule still present
+  (an existing difference, kept from before #341).
 - **Failure messages say what to do.** Every failure once the DELETE may have run says the new
   active hub may have no BackupSchedule. It gives the `oc get backupschedule` check and the
   spec to re-create it with. A BackupSchedule spec holds no credentials. API failures are
@@ -770,11 +774,13 @@ Why there is no proactive re-create any more:
   #341.
 
 Residual risks:
-- **No proactive reset on 2.15/2.16.** A healthy schedule is not reset, so a collision that the
-  controller raises after finalization has finished is not repaired in that run. The next
-  finalization run repairs it. Within the tools, only `scripts/postflight-check.sh` (and
-  `scripts/discover-hub.sh`) report a schedule in `BackupCollision`; the Python CLI and the
-  Collection do not check it after finalization.
+- **No proactive reset on 2.15/2.16.** A healthy schedule is not reset. If the controller raises a
+  collision after finalization has finished, no run repairs it: a completed run does not re-enter
+  finalization, and the Python CLI and the Collection do not read the schedule phase afterwards.
+  The schedule's Velero schedules are paused by the collision, so backups stop. Only
+  `scripts/postflight-check.sh` (and `scripts/discover-hub.sh`) report a schedule in
+  `BackupCollision`. Recover by hand as upstream documents and as the postflight check prints:
+  delete the BackupSchedule and re-create it from the same spec.
 - **A process death between the DELETE and the re-create during a real collision** loses the
   schedule body. The run is resumable but does not re-create it. Re-create it from the old
   hub's schedule. A durable record is tracked in

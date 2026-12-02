@@ -98,6 +98,10 @@ def _now_iso() -> str:
 _DEADLINE_PASSED = object()
 
 
+class _ScheduleStillPresent(SwitchoverError):
+    """The deletion wait saw a BackupSchedule at the name: nothing to restore, and nothing to overwrite."""
+
+
 def _collision_repair_body(schedule_name: str, schedule: Dict[str, Any]) -> Dict[str, Any]:
     """The re-create body: name, namespace, labels, annotations and spec; no server-managed metadata."""
     metadata = schedule.get("metadata") or {}
@@ -1266,11 +1270,14 @@ class Finalization:
             try:
                 self._delete_backup_schedule_for_repair(schedule_name)
                 self._wait_for_backup_schedule_deletion(schedule_name, schedule_uid)
+            except _ScheduleStillPresent as e:
+                # A schedule is at the name (the original, still terminating, or a replacement).
+                raise SwitchoverError(f"{e} {_stranded_schedule_guidance(body)}") from e
             except Exception as e:
-                raise SwitchoverError(
-                    f"BackupSchedule collision repair failed while deleting {schedule_name}: {_describe_repair_failure(e)}. "
-                    + _stranded_schedule_guidance(body)
-                ) from e
+                # As the collection's rescue: a refused DELETE, or a deletion wait that could not
+                # read, restores the saved body (create-only: a schedule still present answers
+                # 409 and is never overwritten).
+                self._restore_after_failed_repair(body, e)
 
         self._recreate_backup_schedule(body, schedule_uid)
 
@@ -1308,10 +1315,10 @@ class Finalization:
             self._create_backup_schedule(body)
         except ApiException as e:
             if e.status != 409:
-                self._restore_after_failed_recreate(body, e)
+                self._restore_after_failed_repair(body, e)
             self._reconcile_recreate_conflict(body, schedule_uid, e)
         except Exception as e:
-            self._restore_after_failed_recreate(body, e)
+            self._restore_after_failed_repair(body, e)
         else:
             logger.info("Recreated BackupSchedule %s after BackupCollision", schedule_name)
 
@@ -1357,14 +1364,15 @@ class Finalization:
             current_phase or "Unknown",
         )
 
-    def _restore_after_failed_recreate(self, body: Dict[str, Any], failure: Exception) -> NoReturn:
-        """Restore the saved body after a failed re-create, as the collection's rescue does; always raises.
+    def _restore_after_failed_repair(self, body: Dict[str, Any], failure: Exception) -> NoReturn:
+        """Restore the saved body after a failed DELETE, deletion wait or re-create; always raises.
 
-        The journaled Restore locator is proved absent again first (R4-04): an unproven locator
-        never gets an enabled BackupSchedule, so a failed proof skips the restoration.
+        Mirrors the collection's rescue around the delete/wait/re-create block. The journaled
+        Restore locator is proved absent again first (R4-04): an unproven locator never gets an
+        enabled BackupSchedule, so a failed proof skips the restoration.
         """
         schedule_name = body["metadata"]["name"]
-        failed = f"Failed to recreate BackupSchedule {schedule_name}: {_describe_repair_failure(failure)}."
+        failed = f"BackupSchedule collision repair of {schedule_name} failed: {_describe_repair_failure(failure)}."
         try:
             self._require_journaled_locator_absent(self._cleanup_journal)
         except Exception as proof_error:
@@ -1405,7 +1413,7 @@ class Finalization:
 
             current_uid = schedule.get("metadata", {}).get("uid")
             if schedule_uid and current_uid and current_uid != schedule_uid:
-                raise SwitchoverError(
+                raise _ScheduleStillPresent(
                     "BackupSchedule %s reappeared with a different uid (%s, previous=%s) after deletion. "
                     "Manual verification is required before retrying collision repair."
                     % (schedule_name, current_uid, schedule_uid)
@@ -1435,7 +1443,7 @@ class Finalization:
             return
 
         after_uid = (schedule_after_delete or {}).get("metadata", {}).get("uid")
-        raise SwitchoverError(
+        raise _ScheduleStillPresent(
             "BackupSchedule %s still present (uid=%s) after deletion attempt. "
             "Deletion has not completed; manual verification is required before retrying collision repair."
             % (schedule_name, after_uid or "unknown")

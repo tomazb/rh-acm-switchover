@@ -792,11 +792,21 @@ def _replay_collision_flow(run_activation, run_finalization, hub, flow):  # noqa
     faults = flow.get("faults", {})
     plain_failure = hub._failure
     posts = {"count": 0}
+    wait_reads = {"failed": False}
 
     def inject(method, path):
         if path.startswith(_SCHEDULES_PATH):
             if method == "GET" and faults.get("inventory"):
                 return faults["inventory"]
+            if (
+                method == "GET"
+                and faults.get("wait_read")
+                and path != _SCHEDULES_PATH
+                and "DELETE" in _schedule_mutations(hub)
+                and not wait_reads["failed"]
+            ):
+                wait_reads["failed"] = True
+                return 500
             if method == "POST" and faults.get("create"):
                 posts["count"] += 1
                 if faults["create"] == "all" or posts["count"] == 1:

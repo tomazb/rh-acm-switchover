@@ -333,18 +333,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     status (`backup_schedule_status_malformed`). Both form factors decide from the same declared
     vectors.
   - **Python, aligned with the Collection.** Python keeps the schedule's labels and annotations
-    when it re-creates the schedule. After a failed re-create it restores the saved body once it
-    has proved the journaled Restore name absent again.
-  - **Collection.** The Collection no longer runs its restoration after a failed DELETE or
-    deletion wait.
+    when it re-creates the schedule. After a failed DELETE, deletion wait or re-create it restores
+    the saved body once it has proved the journaled Restore name absent again. It never restores
+    over a schedule its deletion wait still sees.
   - **Failure messages.** Every failure once the DELETE may have run says the hub may have no
     BackupSchedule and gives the spec to re-create it. This closes parity-audit divergence H4.
   - **Why the proactive re-create was removed.** Enablement by create, and on ACM 2.12–2.14 by
     unpause, already initialises the Velero schedules for this hub. Upstream holds a collided
     schedule until it is re-created.
   - **Residual risks.** On ACM 2.15/2.16 the tool no longer resets a healthy schedule. A collision
-    the controller raises after finalization has finished is repaired only by the next
-    finalization run. Within the tools only `scripts/postflight-check.sh` reports it. A process
+    the controller raises after finalization has finished is not repaired by any run (a
+    completed run does not re-enter finalization) and is reported only by
+    `scripts/postflight-check.sh`; recover by deleting and re-creating the schedule. A process
     death between the DELETE and the re-create during a real collision still loses the body; #437
     tracks that. See `docs/operations/usage.md` (BackupSchedule collision repair).
 

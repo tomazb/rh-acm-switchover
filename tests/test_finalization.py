@@ -3457,7 +3457,12 @@ def _replay_collision_flow(flow, tmp_path, secondary):
             return StrictReadOutcome.error("Forbidden")
         return StrictReadOutcome.from_items([] if schedule is None else [copy.deepcopy(schedule)])
 
+    wait_reads = {"failed": False}
+
     def _get(**kwargs):
+        if faults.get("wait_read") and deleted["done"] and not wait_reads["failed"]:
+            wait_reads["failed"] = True
+            raise ApiException(status=500, reason="InternalError")
         return None if deleted["done"] or schedule is None else copy.deepcopy(schedule)
 
     def _delete(**kwargs):
@@ -3602,16 +3607,21 @@ def test_repair_failure_messages_carry_no_raw_api_response(tmp_path, cleanup_sec
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "failure",
-    [ApiException(status=403, reason="Forbidden"), SwitchoverError("still present (uid=uid-bs) after deletion")],
-    ids=["delete-refused", "deletion-wait-failed"],
+    [ApiException(status=403, reason="Forbidden"), ApiException(status=500, reason="InternalError")],
+    ids=["delete-refused", "deletion-wait-unreadable"],
 )
-def test_a_failed_delete_or_deletion_wait_reports_the_spec_without_a_restoration(tmp_path, cleanup_secondary, failure):
+def test_a_failed_delete_or_deletion_wait_restores_create_only_behind_a_fresh_proof(
+    tmp_path, cleanup_secondary, failure
+):
+    """As the collection's rescue around delete/wait/re-create. The restoration is a create, so a
+    schedule that is still present answers 409 and is never overwritten."""
     flow = next(flow for flow in _COLLISION_FLOWS if flow["id"] == "collision")
-    if isinstance(failure, ApiException):
+    if failure.status == 403:
         cleanup_secondary.delete_custom_resource.side_effect = failure
         target = nullcontext()
     else:
         target = patch.object(Finalization, "_wait_for_backup_schedule_deletion", side_effect=failure)
+    cleanup_secondary.create_custom_resource.side_effect = ApiException(status=409, reason="Conflict")
 
     with target:
         schedule = _vector_schedule(flow)
@@ -3627,9 +3637,37 @@ def test_a_failed_delete_or_deletion_wait_reports_the_spec_without_a_restoration
         with pytest.raises(SwitchoverError) as refused:
             fin._fix_backup_schedule_collision()
 
-    assert "may have no BackupSchedule" in str(refused.value)
+    message = str(refused.value)
+    assert "Restoring the saved BackupSchedule body also failed: API error 409 Conflict" in message
+    assert "may have no BackupSchedule" in message
+    assert '"veleroSchedule": "0 */1 * * *"' in message
+    cleanup_secondary.create_custom_resource.assert_called_once()
+    assert cleanup_secondary.get_custom_resource_strict.call_count == 2  # before the DELETE and before the restore
+
+
+@pytest.mark.unit
+def test_a_schedule_still_present_after_the_delete_is_never_restored_over(tmp_path, cleanup_secondary):
+    flow = next(flow for flow in _COLLISION_FLOWS if flow["id"] == "collision")
+    schedule = _vector_schedule(flow)
+    replacement = copy.deepcopy(schedule)
+    replacement["metadata"]["uid"] = "uid-replacement"
+    cleanup_secondary.list_custom_resources_strict.side_effect = lambda **kw: (
+        StrictReadOutcome.from_items([copy.deepcopy(schedule)])
+        if kw.get("plural") == BACKUP_SCHEDULE_PLURAL
+        else cleanup_secondary.list_custom_resources_strict.return_value
+    )
+    cleanup_secondary.get_custom_resource.side_effect = [copy.deepcopy(schedule), replacement]
+    cleanup_secondary.get_custom_resource_strict.return_value = ABSENT
+    fin = _cleanup_fin(_cleanup_state(tmp_path, CLEANUP_DONE), cleanup_secondary)
+    fin._cleanup_journal = CLEANUP_DONE
+
+    with patch("modules.finalization.time.sleep"), pytest.raises(SwitchoverError) as refused:
+        fin._fix_backup_schedule_collision()
+
+    assert "reappeared with a different uid" in str(refused.value)
     assert '"veleroSchedule": "0 */1 * * *"' in str(refused.value)
     cleanup_secondary.create_custom_resource.assert_not_called()
+    assert cleanup_secondary.get_custom_resource_strict.call_count == 1
 
 
 @pytest.mark.unit

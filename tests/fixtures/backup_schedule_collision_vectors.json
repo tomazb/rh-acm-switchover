@@ -26,6 +26,7 @@
     {"id": "missing", "phase": null, "writes": [], "outcome": "fail", "fragments": ["No BackupSchedule found"]},
     {"id": "unreadable-inventory", "phase": "BackupCollision", "faults": {"inventory": 403}, "writes": [], "outcome": "fail", "fragments": ["BackupSchedule inventory on the secondary hub could not be read"]},
     {"id": "malformed-status", "phase": "BackupCollision", "status": "BackupCollision", "writes": [], "outcome": "fail", "fragments": ["(backup_schedule_status_malformed)"]},
+    {"id": "deletion-wait-read-fails-restore-succeeds", "phase": "BackupCollision", "faults": {"wait_read": true}, "writes": ["DELETE", "POST"], "outcome": "fail", "fragments": ["The saved BackupSchedule body was restored"], "absent": ["may have no BackupSchedule"]},
     {"id": "create-fails-restore-succeeds", "phase": "BackupCollision", "faults": {"create": "first"}, "writes": ["DELETE", "POST", "POST"], "outcome": "fail", "fragments": ["The saved BackupSchedule body was restored"], "absent": ["may have no BackupSchedule"]},
     {"id": "create-fails-locator-proof-fails", "phase": "BackupCollision", "faults": {"create": "all", "locator_after_delete": true}, "writes": ["DELETE", "POST"], "outcome": "fail", "fragments": ["restoration was not attempted", "may have no BackupSchedule", "0 */1 * * *"]},
     {"id": "restore-fails", "phase": "BackupCollision", "faults": {"create": "all"}, "writes": ["DELETE", "POST", "POST"], "outcome": "fail", "fragments": ["Restoring the saved BackupSchedule body also failed", "may have no BackupSchedule", "0 */1 * * *"]}

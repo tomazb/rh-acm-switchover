@@ -45,9 +45,13 @@
 - name: Skip BackupSchedule collision repair in dry-run mode
   ansible.builtin.set_fact:
     acm_switchover_repair_backup_schedule_collision_result:
+      # One expression, so the boolean survives the non-native templating of the ansible-core floor.
       changed: >-
-        {%- set _status = (acm_finalization_backup_schedules_info.resources | default([]) | first | default({})).get('status') -%}
-        {{ _status is mapping and _status.get('phase') == 'BackupCollision' }}
+        {{
+          ((acm_finalization_backup_schedules_info.resources | default([]) | first | default({})).get('status') is mapping)
+          and ((acm_finalization_backup_schedules_info.resources | default([]) | first | default({})).get('status')
+          .get('phase') == 'BackupCollision')
+        }}
       status: skipped
       reason: "{{ acm_switchover_execution.mode | default('dry_run') }}"
       message: >-
@@ -118,14 +122,14 @@
     - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
     - not (_acm_preview | bool)
 
-# A refused DELETE leaves the schedule; a failed or timed-out wait may leave it terminating. Neither
-# is restored: a write over a terminating object can report success just before it disappears.
-- name: Delete BackupSchedule for collision repair
+# The rescue covers the DELETE, the deletion wait and the re-create, as Python's
+# _restore_after_failed_repair does (Python does not restore over a schedule its wait still sees).
+- name: Recreate BackupSchedule for collision repair
   when:
     - acm_switchover_repair_backup_schedule_collision_result is not defined
     - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
   block:
-    - name: Delete BackupSchedule in BackupCollision
+    - name: Delete BackupSchedule for collision repair
       kubernetes.core.k8s:
         api_version: cluster.open-cluster-management.io/v1beta1
         kind: BackupSchedule
@@ -148,20 +152,7 @@
       retries: 30
       delay: 5
       until: (_backup_schedule_collision_delete_wait.resources | default([]) | length) == 0
-  rescue:
-    - name: Fail after a failed BackupSchedule collision repair delete
-      ansible.builtin.fail:
-        msg: >-
-          BackupSchedule collision repair failed while deleting
-          {{ _backup_schedule_collision_repair_body.metadata.name }}:
-          {{ ansible_failed_result.msg | default('unknown delete failure') }}.
-          {{ _backup_schedule_collision_stranded }}
 
-- name: Recreate BackupSchedule for collision repair
-  when:
-    - acm_switchover_repair_backup_schedule_collision_result is not defined
-    - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
-  block:
     - name: Recreate BackupSchedule after collision repair delete
       kubernetes.core.k8s:
         api_version: cluster.open-cluster-management.io/v1beta1
@@ -195,8 +186,8 @@
         - name: Fail after BackupSchedule collision repair and restore failure
           ansible.builtin.fail:
             msg: >-
-              Failed to recreate BackupSchedule
-              {{ _backup_schedule_collision_repair_body.metadata.name }}:
+              BackupSchedule collision repair of
+              {{ _backup_schedule_collision_repair_body.metadata.name }} failed:
               {{ _backup_schedule_collision_repair_failure.msg | default('unknown repair failure') }}.
               {% if (ansible_failed_task.name | default('')) == 'Restore BackupSchedule from saved body after failed collision repair' %}Restoring the saved BackupSchedule body also failed:
               {% else %}The restoration was not attempted because the journaled Restore locator was not proved absent:
@@ -206,8 +197,8 @@
     - name: Fail after BackupSchedule collision repair failure
       ansible.builtin.fail:
         msg: >-
-          Failed to recreate BackupSchedule
-          {{ _backup_schedule_collision_repair_body.metadata.name }}:
+          BackupSchedule collision repair of
+          {{ _backup_schedule_collision_repair_body.metadata.name }} failed:
           {{ _backup_schedule_collision_repair_failure.msg | default('unknown repair failure') }}.
           The saved BackupSchedule body was restored; rerun finalization after resolving the failure.
 
