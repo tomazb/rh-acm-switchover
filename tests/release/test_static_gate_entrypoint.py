@@ -144,7 +144,6 @@ def test_no_cluster_contact_on_this_path(tmp_path, monkeypatch):
         repo_root=REPO_ROOT,
         output_root=tmp_path,
         selected_gate_ids=("python-cli-smoke",),
-        gate_runner=lambda c, d: run_gate_command(c, d, rejection_diagnostics=True),
     )
     assert summary["certification_eligible"] is False
     assert seen, "expected gate and probe subprocesses to be recorded"
@@ -262,3 +261,84 @@ def test_git_before_already_dirty_is_not_blamed_on_gates(tmp_path):
     git = summary["git"]
     assert git["before"]["dirty"] is True and git["before"]["changed_paths"] == ["pre.txt"]
     assert git["gates_dirtied_checkout"] is False
+
+
+def test_controlled_env_neutralizes_cluster_and_ansible_settings(tmp_path):
+    base = {
+        "PATH": "/bin",
+        "HOME": "/h",
+        "KUBECONFIG": "/real",
+        "K8S_AUTH_HOST": "https://api.private:6443",
+        "ANSIBLE_INVENTORY": "/evil",
+        "ANSIBLE_CONFIG": "/evil.cfg",
+        "ANSIBLE_GALAXY_SERVER_X_TOKEN": "t",
+    }
+    env = entry.controlled_gate_env(tmp_path, base)
+    assert env["KUBECONFIG"] == "/dev/null"
+    assert env["PATH"] == "/bin" and env["HOME"] == "/h"
+    assert "K8S_AUTH_HOST" not in env and "ANSIBLE_GALAXY_SERVER_X_TOKEN" not in env
+    assert Path(env["ANSIBLE_INVENTORY"]).read_text() == "localhost ansible_connection=local\n"
+    assert env["ANSIBLE_CONFIG"] != "/evil.cfg"
+
+
+def test_inherited_inventory_canary_never_runs_in_real_syntax_gate(tmp_path, monkeypatch):
+    shutil = pytest.importorskip("shutil")
+    if shutil.which("ansible-playbook") is None:
+        pytest.skip("ansible-playbook not available")
+    marker = tmp_path / "canary-fired"
+    canary = tmp_path / "canary.sh"
+    canary.write_text(f"#!/bin/sh\ntouch {marker}\necho '{{}}'\n")
+    canary.chmod(0o755)
+    monkeypatch.setenv("ANSIBLE_INVENTORY", str(canary))
+    monkeypatch.setenv("KUBECONFIG", str(tmp_path / "real-kubeconfig"))
+    summary = entry.run_static_gates(
+        repo_root=REPO_ROOT,
+        output_root=tmp_path / "out",
+        selected_gate_ids=("collection-playbook-syntax",),
+        toolchain_probe=lambda root: {},
+    )
+    assert not marker.exists(), "inherited ANSIBLE_INVENTORY executed"
+    assert summary["gates"], "syntax gate did not run"
+
+
+def test_default_runner_passes_controlled_env_to_child(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_run(argv, *args, **kwargs):
+        seen.append(kwargs.get("env"))
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setenv("KUBECONFIG", "/real")
+    entry.run_static_gates(
+        repo_root=REPO_ROOT,
+        output_root=tmp_path,
+        selected_gate_ids=("python-cli-smoke",),
+        toolchain_probe=lambda root: {},
+    )
+    gate_envs = [e for e in seen if e is not None]
+    assert gate_envs and all(e["KUBECONFIG"] == "/dev/null" for e in gate_envs)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "FAILED tests/test_auth.py::test_auth[secret-value-123]",
+        "FAILED tests/test_auth.py::test_auth[/home/operator/.kube/config] - boom",
+        "FAILED tests/test_auth.py::test_auth[https://api.private:6443]",
+        "FAILED /home/operator/.kube/config::test_x",
+        "FAILED https://api.private:6443::test_x",
+        "FAILED ../outside/test_a.py::test_x",
+        "ERROR tests/test_a.py::test_x::secret-value-123",
+    ],
+)
+def test_diagnostics_never_keep_parameters_or_odd_ids(line):
+    lines = summarize_rejected_output(("stdout", f"{line}\ntoken: secret-value-123\n"))
+    joined = "\n".join(lines)
+    for leak in ("secret-value-123", ".kube", "api.private", "outside", "["):
+        assert leak not in joined
+
+
+def test_diagnostics_keep_plain_id_and_drop_param_suffix():
+    lines = summarize_rejected_output(("stdout", "FAILED tests/test_a.py::TestX::test_y[p1]\ntoken: x\n"))
+    assert "stdout: FAILED tests/test_a.py::TestX::test_y" in lines

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,7 +46,9 @@ class DiagnosedGateResult(GateResult):
     diagnostics: list[str] = field(default_factory=list)
 
 
-_FAILED_TEST_ID = re.compile(r"^(?:FAILED|ERROR)\s+([\w./\[\]:-]+(?:::[\w.\[\]:/-]+)*)")
+_FAILED_TEST_ID = re.compile(
+    r"^(FAILED|ERROR)\s+((?:[A-Za-z0-9_][\w.-]*/)*[A-Za-z0-9_][\w.-]*\.py)::([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)(?![\w:])"
+)
 _PYTEST_SUMMARY = re.compile(r"^=*\s*((?:\d+ (?:failed|passed|errors?|skipped|warnings?|deselected)(?:, )?)+)\s+in\b")
 _MAX_DIAGNOSTIC_LINES = 50
 
@@ -67,14 +70,17 @@ def summarize_rejected_output(*streams: tuple[str, str]) -> list[str]:
             stripped = raw.strip()
             match = _FAILED_TEST_ID.match(stripped)
             if match:
-                candidate = f"{name}: {stripped.split()[0]} {match.group(1)}"
+                if ".." in match.group(2).split("/"):
+                    continue
+                # Parameter suffixes ([...]) and trailing messages are dropped, never copied.
+                candidate = f"{name}: {match.group(1)} {match.group(2)}::{match.group(3)}"
             else:
                 match = _PYTEST_SUMMARY.match(stripped)
                 if not match:
                     continue
                 candidate = f"{name}: {match.group(1)}"
             try:
-                sanitize_text(candidate)
+                candidate = sanitize_text(candidate).text
             except RedactionError:
                 continue
             if candidate not in lines:
@@ -92,7 +98,13 @@ def _text_output(value: str | bytes | None) -> str:
     return value
 
 
-def run_gate_command(command: GateCommand, artifact_dir: Path, *, rejection_diagnostics: bool = False) -> GateResult:
+def run_gate_command(
+    command: GateCommand,
+    artifact_dir: Path,
+    *,
+    rejection_diagnostics: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> GateResult:
     artifact_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = artifact_dir / f"{command.gate_id}-{command.label}.stdout"
     stderr_path = artifact_dir / f"{command.gate_id}-{command.label}.stderr"
@@ -106,6 +118,7 @@ def run_gate_command(command: GateCommand, artifact_dir: Path, *, rejection_diag
             capture_output=True,
             check=False,
             timeout=command.timeout_seconds,
+            **({} if env is None else {"env": env}),
         )
         stdout_text = completed.stdout
         stderr_text = completed.stderr

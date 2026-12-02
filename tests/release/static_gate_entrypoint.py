@@ -16,7 +16,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -116,6 +116,27 @@ def _git_report(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]
     }
 
 
+CLUSTER_ENV_PREFIXES = ("KUBECONFIG", "KUBERNETES_", "K8S_AUTH_", "OC_", "ANSIBLE_")
+
+
+def controlled_gate_env(scratch: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Child environment for non-live gates, so inherited settings cannot reach a cluster.
+
+    Removed: KUBECONFIG, KUBERNETES_*, K8S_AUTH_*, OC_* and every ANSIBLE_* variable. ANSIBLE_* can load
+    code or inventory (ANSIBLE_INVENTORY script/plugin sources, ANSIBLE_CONFIG, plugin and module paths,
+    vault and Galaxy server tokens). Set: KUBECONFIG=/dev/null, ANSIBLE_INVENTORY to a private
+    localhost-only file, ANSIBLE_CONFIG to a private empty file. Kept: PATH, HOME, container runtime
+    variables, and the collections path, which the gate commands set explicitly.
+    """
+    env = {k: v for k, v in (os.environ if base is None else base).items() if not k.startswith(CLUSTER_ENV_PREFIXES)}
+    inventory = scratch / "inventory.ini"
+    inventory.write_text("localhost ansible_connection=local\n", encoding="utf-8")
+    config = scratch / "ansible.cfg"
+    config.write_text("[defaults]\n", encoding="utf-8")
+    env.update({"KUBECONFIG": "/dev/null", "ANSIBLE_INVENTORY": str(inventory), "ANSIBLE_CONFIG": str(config)})
+    return env
+
+
 def run_static_gates(
     *,
     repo_root: Path,
@@ -126,7 +147,7 @@ def run_static_gates(
     metadata_files: tuple[str, ...] = (),
     expected_version: str | None = None,
     profile_name: str | None = None,
-    gate_runner: GateRunner = run_gate_command,
+    gate_runner: GateRunner | None = None,
     toolchain_probe: ToolchainProbe = probe_toolchain,
     run_id: str | None = None,
 ) -> dict[str, Any]:
@@ -156,6 +177,11 @@ def run_static_gates(
     results: list[dict[str, Any]] = []
     available_ids: list[str] = []
     with TemporaryDirectory(prefix="acm-release-build-") as build_dir:
+        if gate_runner is None:
+            child_env = controlled_gate_env(Path(build_dir))
+            gate_runner = lambda command, artifact_dir: run_gate_command(  # noqa: E731
+                command, artifact_dir, rejection_diagnostics=True, env=child_env
+            )
         commands = build_default_gate_commands(
             enabled_streams=streams, repo_root=repo_root, build_output_dir=Path(build_dir)
         )
@@ -264,9 +290,6 @@ def main(argv: Sequence[str] | None = None, *, gate_runner: GateRunner | None = 
         if profile.release is not None:
             metadata_files = profile.release.metadata_files
             expected_version = profile.release.expected_version
-    runner = gate_runner or (
-        lambda command, artifact_dir: run_gate_command(command, artifact_dir, rejection_diagnostics=True)
-    )
     summary = run_static_gates(
         repo_root=repo_root,
         output_root=args.output_dir,
@@ -276,7 +299,7 @@ def main(argv: Sequence[str] | None = None, *, gate_runner: GateRunner | None = 
         metadata_files=metadata_files,
         expected_version=expected_version,
         profile_name=profile_name,
-        gate_runner=runner,
+        gate_runner=gate_runner,
     )
     print(f"{summary['status']} (non-live, not certification evidence): {summary['run_dir']}")
     for reason in summary["failure_reasons"]:
