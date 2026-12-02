@@ -95,6 +95,11 @@ inventory are private (an empty directory, a localhost-only inventory, `ansible.
 dynamic inventory or `~/.ansible/plugins` cannot run. `PATH`, `HOME` and the gates' own collections path are kept.
 That collections path (the checkout and `~/.ansible/collections`) is trusted input: Ansible can execute Python
 from a collection it resolves, so it must hold only the collection under test and its pinned dependencies.
+The runner neutralizes the environment variables and user-directory locations that can select a cluster, an inventory,
+plugins or a release mode (`PYTHONUSERBASE` and `PYTHONHOME` are removed and `PYTHONNOUSERSITE=1` is set). Trusted inputs
+are not isolated: the interpreter found on `PATH`, its own site-packages and installed pytest plugins, the container
+runtime, and the gates' collections path. Run the entry point from a dedicated, controlled toolchain.
+
 A gate whose executable cannot be launched is recorded as failed with `launch_failed: <ExceptionClass>: <basename>`
 and the remaining gates still run.
 Live certification still runs only under an explicit profile.

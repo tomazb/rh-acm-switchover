@@ -5,6 +5,10 @@ gates for the selected streams, then writes a redacted ``static-gates.json`` and
 non-live summary. It never contacts a cluster: this module must not import the live
 orchestrator, the Kubernetes client, or the discovery code, and it makes no ``oc`` or
 ``kubectl`` call. Its output is never certification evidence.
+Trust boundary: the runner neutralizes the environment variables and user-directory locations that can select a
+cluster, an inventory, plugins or a release mode. The interpreter found on PATH, its own site-packages and installed
+pytest plugins, the container runtime, and the gates' collections path are trusted inputs; run this entry point
+from a dedicated, controlled toolchain.
 """
 
 from __future__ import annotations
@@ -98,8 +102,8 @@ def probe_gate_python(env: Mapping[str, str]) -> dict[str, Any]:
 
 
 def _launch_failure(command: GateCommand, exc: OSError) -> dict[str, Any]:
-    """Failed gate result for a gate whose executable could not be launched (class and basename only)."""
-    missing = os.path.basename(str(exc.filename or command.command[0]))
+    """Failed gate result for a gate whose executable could not be launched (class and fixed executable basename only)."""
+    missing = os.path.basename(command.command[0])
     return {
         "gate_id": command.gate_id,
         "label": command.label,
@@ -159,6 +163,8 @@ CLUSTER_ENV_PREFIXES = (
     "PYTEST_",
     "HYPOTHESIS_",
     "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONUSERBASE",
     "PYTHONSTARTUP",
     "PYTHONINSPECT",
     "PYTHONBREAKPOINT",
@@ -192,12 +198,12 @@ PRIVATE_PATH_KEYS = (
 def controlled_gate_env(scratch: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Child environment for non-live gates, so inherited settings cannot reach a cluster.
 
-    Removed: KUBECONFIG, KUBERNETES_*, K8S_AUTH_*, OC_*, ACM_*, E2E_*, PYTEST_*, HYPOTHESIS_*, PYTHONPATH,
+    Removed: KUBECONFIG, KUBERNETES_*, K8S_AUTH_*, OC_*, ACM_*, E2E_*, PYTEST_*, HYPOTHESIS_*, PYTHONPATH, PYTHONHOME, PYTHONUSERBASE,
     PYTHONSTARTUP, PYTHONINSPECT, PYTHONBREAKPOINT and every ANSIBLE_* variable. ANSIBLE_* can load
     code or inventory (ANSIBLE_INVENTORY script/plugin sources, ANSIBLE_CONFIG, plugin and module paths,
     vault and Galaxy server tokens). Set ANSIBLE_HOME to a private directory, every plugin, module and role
     search path to a private empty directory, and the enabled inventory plugins to ansible.builtin.ini only.
-    Set: KUBECONFIG=/dev/null, ANSIBLE_INVENTORY to a private
+    Set: KUBECONFIG=/dev/null, PYTHONNOUSERSITE=1, ANSIBLE_INVENTORY to a private
     localhost-only file, ANSIBLE_CONFIG to a private empty file. Kept: PATH, HOME, container runtime
     variables, and the collections path, which the gate commands set explicitly.
     """
@@ -217,6 +223,7 @@ def controlled_gate_env(scratch: Path, base: Mapping[str, str] | None = None) ->
     env.update(
         {
             "KUBECONFIG": "/dev/null",
+            "PYTHONNOUSERSITE": "1",
             "ANSIBLE_INVENTORY": str(inventory),
             "ANSIBLE_CONFIG": str(config),
             "ANSIBLE_HOME": str(ansible_home),

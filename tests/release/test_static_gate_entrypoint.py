@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -393,10 +394,12 @@ def test_controlled_env_strips_pytest_and_release_switches(tmp_path):
         "E2E_PRIMARY_CONTEXT": "hub",
         "PYTHONPATH": "/evil",
         "PYTHONSTARTUP": "/evil.py",
+        "PYTHONUSERBASE": "/evil-base",
+        "PYTHONHOME": "/evil-home",
         "HYPOTHESIS_PROFILE": "x",
     }
     env = entry.controlled_gate_env(tmp_path, base)
-    assert env["PATH"] == "/bin" and env["HOME"] == "/h"
+    assert env["PATH"] == "/bin" and env["HOME"] == "/h" and env["PYTHONNOUSERSITE"] == "1"
     for name in base.keys() - {"PATH", "HOME"}:
         assert name not in env
 
@@ -406,6 +409,8 @@ def test_pytest_addopts_canary_plugin_never_loads_through_runner(tmp_path, monke
     plugin_dir.mkdir()
     marker = tmp_path / "pytest-canary-fired"
     (plugin_dir / "canary_plugin.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    # Gates run `python` from PATH; make it the interpreter running this test (it has the test dependencies).
+    monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("PYTHONPATH", str(plugin_dir))
     monkeypatch.setenv("PYTEST_ADDOPTS", "-p canary_plugin")
     commands = build_default_gate_commands(
@@ -429,14 +434,14 @@ def test_pytest_addopts_canary_plugin_never_loads_through_runner(tmp_path, monke
 def test_launch_failure_is_recorded_and_run_continues(tmp_path):
     def runner(command, artifact_dir):
         if command.gate_id == "python-cli-smoke":
-            raise FileNotFoundError(2, "No such file", "/nowhere/bin/black")
+            raise FileNotFoundError(2, "No such file", "/some/workdir")
         return _fake_runner()(command, artifact_dir)
 
     summary = _run(tmp_path, runner, selected_gate_ids=("python-cli-smoke", "static-parity-tests"))
     assert summary["status"] == entry.STATUS_FAILED
     assert "required gate failed: python-cli-smoke" in summary["failure_reasons"]
     by_id = {g["gate_id"]: g for g in summary["gates"]}
-    assert by_id["python-cli-smoke"]["diagnostics"] == ["launch_failed: FileNotFoundError: black"]
+    assert by_id["python-cli-smoke"]["diagnostics"] == ["launch_failed: FileNotFoundError: python"]
     assert by_id["static-parity-tests"]["status"] == "passed"
     assert (Path(summary["run_dir"]) / "summary.json").exists()
 
@@ -458,3 +463,49 @@ def test_toolchain_records_gate_python_and_launcher_python(tmp_path):
     )
     gate_python = summary["toolchain"]["gate_python"]
     assert gate_python["python"] and gate_python["python_executable"]
+
+
+def _user_site_interpreter():
+    for candidate in (sys.executable, "/usr/bin/python3"):
+        if candidate and Path(candidate).exists():
+            done = subprocess.run(
+                [candidate, "-c", "import site;print(site.ENABLE_USER_SITE)"],
+                text=True,
+                capture_output=True,
+                check=False,
+                env={"PATH": "/usr/bin:/bin"},
+            )
+            if done.stdout.strip() == "True":
+                return candidate
+    return None
+
+
+def test_usercustomize_canary_in_user_base_never_loads_through_runner(tmp_path, monkeypatch):
+    interpreter = _user_site_interpreter()
+    if interpreter is None:
+        pytest.skip("no interpreter with user site enabled on this host; environment contents are tested instead")
+    base = tmp_path / "userbase"
+    monkeypatch.setenv("PYTHONUSERBASE", str(base))
+    site_dir = subprocess.run(
+        [interpreter, "-c", "import site;print(site.getusersitepackages())"],
+        text=True,
+        capture_output=True,
+        check=True,
+        env={**os.environ, "PYTHONUSERBASE": str(base)},
+    ).stdout.strip()
+    Path(site_dir).mkdir(parents=True)
+    marker = tmp_path / "usercustomize-fired"
+    (Path(site_dir) / "usercustomize.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    command = GateCommand("uc", "probe", [interpreter, "-c", "pass"], tmp_path)
+    # Positive control: inherited environment, user site enabled.
+    run_gate_command(command, tmp_path / "uncontrolled")
+    assert marker.exists(), "usercustomize canary is not effective; the regression test proves nothing"
+    marker.unlink()
+    run_gate_command(command, tmp_path / "controlled", env=entry.controlled_gate_env(_scratch(tmp_path)))
+    assert not marker.exists(), "PYTHONUSERBASE usercustomize ran in the controlled environment"
+
+
+def _scratch(tmp_path):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(exist_ok=True)
+    return scratch
