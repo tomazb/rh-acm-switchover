@@ -1404,7 +1404,7 @@ class TestFinalization:
             finalization._fix_backup_schedule_collision()
 
         mock_secondary_client.delete_custom_resource.assert_called_once()
-        mock_secondary_client.create_custom_resource.assert_not_called()
+        mock_secondary_client.create_custom_resource_guarded.assert_not_called()
 
     @patch("modules.finalization.wait_for_condition", return_value=True)
     @patch("modules.finalization.time.sleep")
@@ -1434,7 +1434,7 @@ class TestFinalization:
         assert wait_kwargs["timeout"] > 0
         assert wait_kwargs["interval"] > 0
         mock_sleep.assert_not_called()
-        mock_secondary_client.create_custom_resource.assert_called_once()
+        mock_secondary_client.create_custom_resource_guarded.assert_called_once()
 
     @patch("modules.finalization.wait_for_condition", return_value=False)
     def test_wait_for_backup_schedule_deletion_accepts_absent_final_reread(
@@ -1552,7 +1552,7 @@ class TestFinalization:
         assert "Restoring the saved BackupSchedule body also failed" in message
         assert "is still at the name (uid uid-new, phase BackupCollision); it was not overwritten" in message
         assert "may have no BackupSchedule" in message
-        mock_secondary_client.create_custom_resource.assert_called_once()
+        mock_secondary_client.create_custom_resource_guarded.assert_called_once()
 
     def test_a_rejected_mco_delete_never_writes_a_raw_response_into_the_state_file(
         self, terminal_cleanup, mock_secondary_client, mock_backup_manager, tmp_path, caplog
@@ -3285,7 +3285,7 @@ def test_collision_recreation_requires_a_fresh_absent_locator(tmp_path, cleanup_
 
     cleanup_secondary.delete_custom_resource.assert_not_called()
     cleanup_secondary.delete_custom_resource_preconditioned.assert_not_called()
-    cleanup_secondary.create_custom_resource.assert_not_called()
+    cleanup_secondary.create_custom_resource_guarded.assert_not_called()
 
 
 def _collision_fin(tmp_path, cleanup_secondary):
@@ -3312,7 +3312,7 @@ def _strict_reads(secondary, locator, schedules=None):
         reads = by_plural[kwargs["plural"]]
         read = reads.pop(0) if len(reads) > 1 else reads[0]
         if read == "created":  # the object the create just wrote, read back with a new UID
-            spec = secondary.create_custom_resource.call_args.kwargs["body"]["spec"]
+            spec = secondary.create_custom_resource_guarded.call_args.args[0]["spec"]
             return StrictReadOutcome.from_resource({"metadata": {"name": "schedule", "uid": "uid-new"}, "spec": spec})
         return read
 
@@ -3336,7 +3336,7 @@ def test_collision_repair_never_reads_the_locator_between_the_delete_and_the_rec
 
     assert len(_locator_reads(cleanup_secondary)) == 1
     cleanup_secondary.delete_custom_resource.assert_called_once()
-    cleanup_secondary.create_custom_resource.assert_called_once()
+    cleanup_secondary.create_custom_resource_guarded.assert_called_once()
 
 
 @pytest.mark.unit
@@ -3351,14 +3351,14 @@ def test_a_transient_locator_read_error_leaves_the_backup_schedule_intact_and_re
     # Raised as the real cause, not wrapped as a recreate failure.
     assert "Failed to recreate" not in str(refused.value)
     cleanup_secondary.delete_custom_resource.assert_not_called()
-    cleanup_secondary.create_custom_resource.assert_not_called()
+    cleanup_secondary.create_custom_resource_guarded.assert_not_called()
 
     # The BackupSchedule is still there, so a plain retry repairs it.
     _strict_reads(cleanup_secondary, [ABSENT])
     with patch.object(fin, "_wait_for_backup_schedule_deletion"):
         fin._fix_backup_schedule_collision()
     cleanup_secondary.delete_custom_resource.assert_called_once()
-    cleanup_secondary.create_custom_resource.assert_called_once()
+    cleanup_secondary.create_custom_resource_guarded.assert_called_once()
 
 
 # -- #341 option B flow vectors run through the real KubeClient: tests/test_finalization_collision_repair.py --

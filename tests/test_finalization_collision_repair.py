@@ -82,14 +82,35 @@ class ScheduleTransport:
         self.posts = 0
         self.wait_read_failed = False
         self.schedule_reads_fail = False
+        self.named_gets_after_delete = 0
+        self.replacement_installed = None
         self._rv = 100
 
     def _next_rv(self):
         self._rv += 1
         return str(self._rv)
 
+    def _maybe_install_replacement(self):
+        """Before the request that follows the Nth named GET after the DELETE: a healthy replacement."""
+        after = self.faults.get("replacement_after_named_get")
+        if not after or self.replacement_installed is not None or self.named_gets_after_delete < after:
+            return
+        replacement = copy.deepcopy(self.original)
+        replacement["metadata"].update(uid="uid-replacement", resourceVersion=self._next_rv())
+        replacement["metadata"].pop("deletionTimestamp", None)
+        if self.faults.get("replacement") == "conflicting":
+            replacement["spec"]["veleroSchedule"] = "0 */6 * * *"
+            replacement["metadata"]["labels"] = {"owner": "concurrent"}
+        replacement["status"] = {"phase": "Enabled"}
+        self.schedules[NAME] = replacement
+        self.replacement_installed = copy.deepcopy(replacement)
+
     # -- discovery (KubeClient._request_bytes) --
     def call_api(self, path, method, **kwargs):
+        if method == "POST":  # KubeClient's one-request guarded create
+            assert path == "/apis/{group}/{version}/namespaces/{namespace}/{plural}"
+            assert kwargs["path_params"]["plural"] == "backupschedules"
+            return SimpleNamespace(data=json.dumps(self._create(kwargs["body"])).encode())
         assert (path, method) == (f"/apis/{GROUP_VERSION}", "GET")
         resources = [
             {"name": "backupschedules", "kind": "BackupSchedule", "namespaced": True},
@@ -117,6 +138,9 @@ class ScheduleTransport:
                 raise _error(500)
             raise _error(404)
         assert kwargs["plural"] == "backupschedules"
+        self._maybe_install_replacement()
+        if self.deleted:
+            self.named_gets_after_delete += 1
         if self.schedule_reads_fail:
             raise _error(403)
         if self.faults.get("wait_read") and self.deleted and not self.wait_read_failed:
@@ -136,7 +160,10 @@ class ScheduleTransport:
         return {"kind": "Status", "status": "Success"}
 
     def create_namespaced_custom_object(self, **kwargs):
-        body = kwargs["body"]
+        return self._create(kwargs["body"])
+
+    def _create(self, body):
+        self._maybe_install_replacement()
         name = body["metadata"]["name"]
         self.writes.append("POST")
         self.bodies.append(copy.deepcopy(body))
@@ -205,6 +232,9 @@ def test_collision_repair_flow_vectors(flow, tmp_path):
     transport, error = replay(flow, tmp_path)
 
     assert transport.writes == flow["writes"]
+    if flow.get("replacement_preserved"):
+        assert transport.replacement_installed is not None
+        assert transport.schedules[NAME] == transport.replacement_installed
     if flow["outcome"] == "pass":
         assert error is None
     else:
@@ -291,7 +321,7 @@ def test_repair_failure_messages_carry_no_raw_api_response(tmp_path):
 
     assert transport.writes == ["DELETE", "POST", "POST"]
     assert canary not in error
-    assert "API error 403" in error
+    assert "did not complete verifiably" in error
 
 
 @pytest.mark.unit
@@ -341,17 +371,28 @@ def test_a_read_back_with_another_spec_is_never_success(tmp_path):
     must carry the saved spec (the collection's kubernetes.core create can return over a 409)."""
     flow = _flow("collision")
     transport = ScheduleTransport(flow)
-    plain_create = transport.create_namespaced_custom_object
+    plain_create = transport._create
 
-    def create_then_replace(**kwargs):
-        created = plain_create(**kwargs)
+    def create_then_replace(body):
+        created = plain_create(body)
         transport.schedules[NAME]["spec"]["veleroSchedule"] = "0 */6 * * *"
         return created
 
-    transport.create_namespaced_custom_object = create_then_replace
+    transport._create = create_then_replace
 
     transport, error = replay(flow, tmp_path, transport)
 
     assert transport.writes == ["DELETE", "POST"]
     assert "is not proven re-created (uid uid-schedule-rhacm-recreated, spec differs)" in error
     assert "was not overwritten" in error and "may have no BackupSchedule" in error
+
+
+@pytest.mark.unit
+def test_the_guarded_create_serves_only_restores_and_backup_schedules(tmp_path):
+    from lib.validation import ValidationError
+
+    client = _client(ScheduleTransport(_flow("collision")))
+    with pytest.raises(ValidationError, match="only restores and backupschedules"):
+        client.create_custom_resource_guarded(
+            {"metadata": {"name": "x"}}, plural="managedclusters", namespace=NAMESPACE
+        )

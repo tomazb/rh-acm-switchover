@@ -1332,10 +1332,10 @@ class Finalization:
     def _create_backup_schedule_proven(self, body: Dict[str, Any], deleted_uid: Optional[str]) -> str:
         """Create-only write of ``body``, proven by a fresh strict read; returns the new UID.
 
-        A schedule already at the name is never overwritten. KubeClient answers a 409 whose re-read
-        matches the body with the existing object, which may be the deleted original still
-        terminating, so success is decided only by the read-back: a UID other than the deleted
-        one, no deletionTimestamp, not in BackupCollision, and every saved spec field unchanged.
+        A schedule already at the name is never overwritten, and the create is one guarded POST
+        whose 409 is a conflict, never reconciled or adopted. Success is decided only by the
+        read-back: a UID other than the deleted one, no deletionTimestamp, not in BackupCollision,
+        and every saved spec field unchanged.
         """
         schedule_name = body["metadata"]["name"]
         present = self._read_backup_schedule_strict(schedule_name)
@@ -1344,14 +1344,18 @@ class Finalization:
                 f"BackupSchedule {schedule_name} is still at the name ({_describe_schedule(present, deleted_uid)}); "
                 "it was not overwritten"
             )
-        self.secondary.create_custom_resource(
-            group=CLUSTER_BACKUP_API_GROUP,
-            version=CLUSTER_BACKUP_API_VERSION,
-            plural=BACKUP_SCHEDULE_PLURAL,
-            body=copy.deepcopy(body),
-            namespace=BACKUP_NAMESPACE,
+        # One POST, never retried and never reconciled: a 409 is a conflict, not an update or an
+        # adoption (KubeClient.create_custom_resource would accept a matching object on a 409).
+        created_result = self.secondary.create_custom_resource_guarded(
+            copy.deepcopy(body), plural=BACKUP_SCHEDULE_PLURAL, namespace=BACKUP_NAMESPACE
         )
         self._cached_schedules = None
+        if not created_result.get("accepted"):
+            if created_result.get("conflict"):
+                raise SwitchoverError(
+                    f"The create of {schedule_name} was refused: the name is already taken. It is never adopted."
+                )
+            raise SwitchoverError(f"The create of {schedule_name} did not complete verifiably; it is not accepted.")
         created = self._read_backup_schedule_strict(schedule_name)
         metadata = (created or {}).get("metadata") or {}
         uid = metadata.get("uid")
