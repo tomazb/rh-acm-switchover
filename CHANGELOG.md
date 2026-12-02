@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `scripts/release/run_static_gates.py` runs the release static gate set without contacting any cluster
+  and writes a redacted `static-gates.json` plus a `summary.json` marked `non_live` with
+  `certification_eligible: false` and a `non_live_*` status. It records the resolved Python,
+  `ansible-core`, and `kubernetes.core` versions, exits non-zero when a required gate fails, and keeps a
+  redacted failure summary (rejection class, pytest counts, failing test IDs) when the artifact sanitizer
+  rejects a gate's captured output. A guard test proves it makes no cluster call. Refs
+  [#420](https://github.com/tomazb/rh-acm-switchover/issues/420).
+
 - Python now logs one warning when a run resumes at `finalization` (including a failed state
   whose last error was in finalization) or reaches the completed no-op banner with only the
   pre-fix `verify_klusterlet_connections` marker and no `verify_klusterlet_connections_v2`.

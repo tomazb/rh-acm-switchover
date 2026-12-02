@@ -54,6 +54,40 @@ The run's `static-gates/` artifact directory retains the sanitized gate logs.
 To mark individual static gates optional, list their IDs in
 `baseline.static_gates.optional_gate_ids`. Required gate failures block the scenario.
 
+## Non-live static gate entry point
+
+`scripts/release/run_static_gates.py` runs the static gate set on a checkout without contacting any
+cluster. It reuses `build_default_gate_commands` and `run_gate_command`, so it runs exactly the gates of
+step 4 above. It needs no kubeconfig and no profile lab section, makes no discovery call, and never
+invokes `oc` or `kubectl`. A guard test (`tests/release/test_static_gate_entrypoint.py`) fails if the
+path reaches a cluster CLI, discovery, or Kubernetes client construction.
+
+```bash
+python scripts/release/run_static_gates.py --output-dir "$ARTIFACT_ROOT"
+# optional: --stream python|ansible (repeatable), --gate GATE_ID (repeatable), --optional-gate GATE_ID,
+#           --profile PROFILE.yaml, --list-gates
+```
+
+The command exits non-zero when any required gate fails or release metadata validation fails. A profile
+is optional. When given, it supplies `release.metadata_files`/`expected_version` for metadata validation
+(otherwise reported as `not_run`) and `baseline.static_gates.optional_gate_ids`.
+
+The output is non-live evidence and is never certification evidence. `summary.json` and
+`static-gates.json` carry `non_live: true`, `certification_eligible: false`, and a status from this
+vocabulary, which deliberately excludes `passed` and `failed`:
+
+| Status | Meaning |
+| --- | --- |
+| `non_live_passed` | Every gate for the selected streams ran and every required gate passed |
+| `non_live_partial` | Selected gates passed but `--gate` skipped others (`skipped_gate_ids` lists them) |
+| `non_live_failed` | A required gate or release metadata validation failed, or a gate ID was unknown |
+
+The summary also records the resolved Python, `ansible-core`, and `kubernetes.core` versions under
+`toolchain`, the git commit and dirty state, and per-gate results. When the sanitizer rejects a gate's
+captured output, the artifact is still withheld, but the gate result keeps `diagnostics`: the rejection
+class, pytest summary counts, and failing test IDs. Assertion messages and other free text are never copied.
+Live certification still runs only under an explicit profile.
+
 ## Profiles
 
 Profiles describe the lab, enabled streams, required scenarios, release metadata, recovery expectations, and artifact policy. Checked-in examples live under:
