@@ -7,7 +7,8 @@ orchestrator, the Kubernetes client, or the discovery code, and it makes no ``oc
 ``kubectl`` call. Its output is never certification evidence.
 Trust boundary: the runner neutralizes the environment variables and user-directory locations that can select a
 cluster, an inventory, plugins or a release mode. The interpreter found on PATH, its own site-packages and installed
-pytest plugins, the container runtime, and the gates' collections path are trusted inputs; run this entry point
+pytest plugins, the container runtime, the gates' collections path, and the checkout with its local Git
+metadata (repo-local config such as filter or clean drivers, and tracked .gitattributes) are trusted inputs; run this entry point
 from a dedicated, controlled toolchain.
 """
 
@@ -127,25 +128,30 @@ GIT_NEUTRAL_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/nu
 
 
 def _git_state(repo_root: Path, env: Mapping[str, str]) -> dict[str, Any]:
-    """Commit, dirty flag and changed paths (paths only, never contents). Read-only, config and hooks neutralized."""
-    state: dict[str, Any] = {"commit": None, "dirty": None, "changed_paths": []}
+    """Commit, dirty flag and changed paths (paths only, never contents). Read-only, config and hooks neutralized.
+
+    ``status`` is ``ok`` or ``unreadable``; an unreadable state has no commit or dirty flag and must never be read
+    as clean. ``failure`` is a fixed class name, never free text from git.
+    """
+    state: dict[str, Any] = {"status": "ok", "failure": None, "commit": None, "dirty": None, "changed_paths": []}
     base = ["git", *GIT_NEUTRAL_FLAGS, "-C", str(repo_root)]
     commit = (_run_controlled([*base, "rev-parse", "HEAD"], env=env, cwd=repo_root) or "").strip()
-    if commit:
-        state["commit"] = commit
-        status = _run_controlled([*base, "status", "--porcelain"], env=env, cwd=repo_root)
-        lines = [line for line in (status or "").splitlines() if line.strip()]
-        state["changed_paths"] = sorted(line[3:] for line in lines)
-        state["dirty"] = bool(lines) if status is not None else None
-    return state
+    if not commit:
+        return {**state, "status": "unreadable", "failure": "rev_parse_failed"}
+    status = _run_controlled([*base, "status", "--porcelain"], env=env, cwd=repo_root)
+    if status is None:
+        return {**state, "status": "unreadable", "failure": "status_failed", "commit": commit}
+    lines = [line for line in status.splitlines() if line.strip()]
+    return {**state, "commit": commit, "changed_paths": sorted(line[3:] for line in lines), "dirty": bool(lines)}
 
 
 def _git_report(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
-    new_paths = sorted(set(after["changed_paths"]) - set(before["changed_paths"]))
+    readable = before["status"] == "ok" and after["status"] == "ok"
+    new_paths = sorted(set(after["changed_paths"]) - set(before["changed_paths"])) if readable else []
     return {
         "before": before,
         "after": after,
-        "gates_dirtied_checkout": bool(new_paths),
+        "gates_dirtied_checkout": bool(new_paths) if readable else None,
         "new_paths_after_gates": new_paths,
     }
 
@@ -316,6 +322,9 @@ def run_static_gates(
     unknown = [gate_id for gate_id in selected_gate_ids if gate_id not in available_ids]
     failure_reasons.extend(f"unknown gate id: {gate_id}" for gate_id in unknown)
     warnings = []
+    for phase in ("before", "after"):
+        if git[phase]["status"] != "ok":
+            warnings.append(f"git state unreadable ({phase}): {git[phase]['failure']}")
     if git["gates_dirtied_checkout"]:
         warnings.append("gates changed the checkout: " + ", ".join(git["new_paths_after_gates"]))
     if failure_reasons:

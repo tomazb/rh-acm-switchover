@@ -683,3 +683,22 @@ def test_git_probe_works_in_a_linked_worktree(tmp_path):
     assert (linked / ".git").is_file()
     state = entry._git_state(linked, entry.controlled_gate_env(_scratch(tmp_path)))
     assert state["commit"] and state["dirty"] is False
+
+
+def test_unreadable_git_state_is_explicit_and_never_reads_as_clean(tmp_path):
+    not_a_repo = tmp_path / "plain"
+    not_a_repo.mkdir()
+    summary = _gates_run(tmp_path, not_a_repo, _fake_runner())
+    git = summary["git"]
+    for phase in ("before", "after"):
+        assert git[phase]["status"] == "unreadable"
+        assert git[phase]["failure"] == "rev_parse_failed"
+        assert git[phase]["commit"] is None and git[phase]["dirty"] is None
+    assert git["gates_dirtied_checkout"] is None
+    assert any("git state unreadable (before)" in w for w in summary["warnings"])
+    assert any("git state unreadable (after)" in w for w in summary["warnings"])
+
+
+def test_readable_git_state_reports_ok(tmp_path):
+    summary = _gates_run(tmp_path, _git_repo(tmp_path), _fake_runner())
+    assert summary["git"]["before"]["status"] == "ok" and summary["git"]["after"]["failure"] is None

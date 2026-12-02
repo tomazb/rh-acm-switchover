@@ -98,7 +98,8 @@ from a collection it resolves, so it must hold only the collection under test an
 The runner neutralizes the environment variables and user-directory locations that can select a cluster, an inventory,
 plugins or a release mode (`PYTHONUSERBASE` and `PYTHONHOME` are removed and `PYTHONNOUSERSITE=1` is set). Trusted inputs
 are not isolated: the interpreter found on `PATH`, its own site-packages and installed pytest plugins, the container
-runtime, and the gates' collections path. Run the entry point from a dedicated, controlled toolchain. The entry point's own probes (git, `ansible`, `python`)
+runtime, the gates' collections path, and the checkout with its local Git metadata (repo-local config such as filter or
+clean drivers, and tracked `.gitattributes`, can still run during `git status`). Run the entry point from a dedicated, controlled toolchain. The entry point's own probes (git, `ansible`, `python`)
 run in the same controlled environment, from the repository root: every `GIT_*` variable is removed,
 `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null` are set, and git runs read-only with `core.fsmonitor`,
 `core.hooksPath` and `core.untrackedCache` overridden, so git config and hooks cannot run code. A test enforces that

@@ -80,6 +80,7 @@ def summarize_rejected_output(*streams: tuple[str, str]) -> list[str]:
 
 
 GROUP_TERM_GRACE_SECONDS = 5
+POST_KILL_DRAIN_SECONDS = 10
 
 
 def _group_alive(pgid: int) -> bool:
@@ -93,44 +94,49 @@ def _group_alive(pgid: int) -> bool:
 
 
 def _kill_process_group(process: subprocess.Popen) -> None:
-    """SIGTERM the gate's whole process group, wait briefly, then SIGKILL it and reap the leader."""
+    """SIGTERM the gate's whole process group, give it a real grace period, then SIGKILL it and reap the leader."""
     pgid = process.pid
     try:
         os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         pass
-    try:
-        process.wait(timeout=GROUP_TERM_GRACE_SECONDS)
-    except subprocess.TimeoutExpired:
-        pass
-    deadline = GROUP_TERM_GRACE_SECONDS
-    while deadline > 0 and _group_alive(pgid):
-        deadline -= 0.1
-        try:
-            process.wait(timeout=0.1)
-        except subprocess.TimeoutExpired:
-            pass
+    deadline = time.monotonic() + GROUP_TERM_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        process.poll()  # reap the leader as soon as it exits so only live descendants keep the group alive
+        if not _group_alive(pgid):
+            break
+        time.sleep(0.05)
     try:
         os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     process.wait()
     # SIGKILL is asynchronous: give the group a moment to disappear before the next gate starts.
-    deadline = 2.0
-    while deadline > 0 and _group_alive(pgid):
-        deadline -= 0.05
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and _group_alive(pgid):
         time.sleep(0.05)
+
+
+def _decode(value: bytes | str | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return value.decode("utf-8", errors="replace")
 
 
 def _run_captured(
     argv: list[str], *, cwd: Path, env: Mapping[str, str] | None, timeout: int
 ) -> subprocess.CompletedProcess:
-    """Run a gate in its own process group so a timeout also stops worker descendants (for example xdist)."""
+    """Run a gate in its own process group so a timeout also stops worker descendants (for example xdist).
+
+    Output is captured as bytes and decoded with errors="replace", so a split UTF-8 sequence cannot crash the run.
+    After a timeout the final drain is bounded: a process outside the group that still holds a pipe cannot stall us.
+    """
     kwargs = {} if env is None else {"env": env}
     with subprocess.Popen(
         argv,
         cwd=cwd,
-        text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
@@ -138,14 +144,20 @@ def _run_captured(
     ) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as first:
             _kill_process_group(process)
-            stdout, stderr = process.communicate()
-            raise subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr) from None
+            try:
+                stdout, stderr = process.communicate(timeout=POST_KILL_DRAIN_SECONDS)
+            except subprocess.TimeoutExpired as second:
+                stdout, stderr = second.output or first.output, second.stderr or first.stderr
+                for pipe in (process.stdout, process.stderr):
+                    if pipe is not None:
+                        pipe.close()
+            raise subprocess.TimeoutExpired(argv, timeout, output=_decode(stdout), stderr=_decode(stderr)) from None
         except BaseException:
             _kill_process_group(process)
             raise
-    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+    return subprocess.CompletedProcess(argv, process.returncode, _decode(stdout), _decode(stderr))
 
 
 def _text_output(value: str | bytes | None) -> str:

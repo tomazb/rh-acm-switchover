@@ -177,3 +177,68 @@ def test_timeout_kills_whole_process_group(tmp_path: Path) -> None:
     while _alive(child) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not _alive(child), "descendant of the timed-out gate survived"
+
+
+def test_term_grace_period_is_honoured_when_leader_exits_immediately(tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    clean = tmp_path / "child-exited-cleanly"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import signal, sys, time, pathlib\n"
+        f"ready = pathlib.Path({str(ready)!r})\n"
+        f"clean = pathlib.Path({str(clean)!r})\n"
+        "def handler(*args):\n    time.sleep(1)\n    clean.write_text('ok')\n    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, handler)\n"
+        "ready.write_text('1')\n"
+        "time.sleep(120)\n"
+    )
+    leader = (
+        "import signal, subprocess, sys, time, pathlib\n"
+        f"p = subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
+        f"while not pathlib.Path({str(ready)!r}).exists():\n    time.sleep(0.05)\n"
+        "signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n"
+        "time.sleep(120)\n"
+    )
+    result = run_gate_command(
+        GateCommand("grace", "term", ["python", "-c", leader], Path.cwd(), timeout_seconds=3), tmp_path / "gates"
+    )
+    assert result.returncode == -1
+    assert clean.exists(), "child was SIGKILLed before its SIGTERM grace period elapsed"
+
+
+def test_split_utf8_sequence_then_timeout_does_not_crash(tmp_path: Path) -> None:
+    script = "import os,time;os.write(1, b'ok \\xe2\\x82');time.sleep(30)"
+    result = run_gate_command(
+        GateCommand("utf8", "split", ["python", "-c", script], Path.cwd(), timeout_seconds=1), tmp_path / "gates"
+    )
+    assert result.status == "failed" and result.returncode == -1
+    assert Path(result.stdout_path).read_text(encoding="utf-8").startswith("ok ")
+
+
+def test_pipe_holder_outside_the_group_cannot_stall_the_runner(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(static_gates, "POST_KILL_DRAIN_SECONDS", 1)
+    pidfile = tmp_path / "holder.pid"
+    script = (
+        "import os,time\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    os.setsid()\n"
+        f"    open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+        "    time.sleep(30)\n"
+        "else:\n"
+        "    time.sleep(30)\n"
+    )
+    started = time.monotonic()
+    try:
+        result = run_gate_command(
+            GateCommand("hold", "pipe", ["python", "-c", script], Path.cwd(), timeout_seconds=2), tmp_path / "gates"
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), 9)
+            except (OSError, ValueError):
+                pass
+    assert result.status == "failed" and result.returncode == -1
+    assert elapsed < 15, "runner stalled on a pipe held outside the process group"
