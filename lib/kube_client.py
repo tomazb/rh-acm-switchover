@@ -27,6 +27,7 @@ from urllib3.exceptions import SSLError as Urllib3SSLError
 from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
 
 from lib.constants import (
+    BACKUP_SCHEDULE_PLURAL,
     CLUSTER_BACKUP_API_GROUP,
     CLUSTER_BACKUP_API_VERSION,
     MANAGED_CLUSTER_API_GROUP,
@@ -2227,7 +2228,16 @@ class KubeClient:
     def create_restore_guarded(
         self, body: Dict[str, Any], *, namespace: str, timeout_seconds: Optional[int] = None
     ) -> Dict[str, Any]:
-        """Create an ACM Restore with exactly one request and no inferred acceptance.
+        """Create an ACM Restore with exactly one request; see `create_custom_resource_guarded`."""
+        return self.create_custom_resource_guarded(
+            body, plural=RESTORE_PLURAL, namespace=namespace, timeout_seconds=timeout_seconds
+        )
+
+    def create_custom_resource_guarded(
+        self, body: Dict[str, Any], *, plural: str, namespace: str, timeout_seconds: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """Create one cluster-backup custom resource (`plural` in cluster.open-cluster-management.io/v1beta1,
+        a Restore or a BackupSchedule) with exactly one request and no inferred acceptance.
 
         Unlike `create_custom_resource`, nothing is retried and a 409 is never reconciled by
         re-reading the object: the create is accepted only when the 2xx response names the
@@ -2246,14 +2256,16 @@ class KubeClient:
         """
         metadata = body.get("metadata") if isinstance(body, dict) else None
         name = metadata.get("name") if isinstance(metadata, dict) else None
+        if plural not in (RESTORE_PLURAL, BACKUP_SCHEDULE_PLURAL):
+            raise ValidationError(f"A guarded create supports only {RESTORE_PLURAL} and {BACKUP_SCHEDULE_PLURAL}.")
         if not isinstance(namespace, str) or not namespace:
-            raise ValidationError(f"A namespace is required to create {RESTORE_PLURAL}/{name}.")
+            raise ValidationError(f"A namespace is required to create {plural}/{name}.")
         self._validate_resource_inputs(namespace, name, "custom resource")
         result = self._guarded_restore_result()
         result.update(generation=None, generation_reported=False)
 
         if self.dry_run:
-            logger.info("[DRY-RUN] Would create %s/%s", RESTORE_PLURAL, name)
+            logger.info("[DRY-RUN] Would create %s/%s", plural, name)
             result.update(would_change=True, reason="predicted")
             return result
 
@@ -2268,7 +2280,7 @@ class KubeClient:
                     "group": CLUSTER_BACKUP_API_GROUP,
                     "version": CLUSTER_BACKUP_API_VERSION,
                     "namespace": namespace,
-                    "plural": RESTORE_PLURAL,
+                    "plural": plural,
                 },
                 header_params={"Content-Type": "application/json", "Accept": "application/json"},
                 body=body,
@@ -2276,12 +2288,12 @@ class KubeClient:
             )
         except ApiException as exc:
             if exc.status == 409:
-                logger.warning("Create of %s/%s rejected: the name is already taken", RESTORE_PLURAL, name)
+                logger.warning("Create of %s/%s rejected: the name is already taken", plural, name)
                 result.update(conflict=True, reason="already_exists")
             else:
                 logger.error(
                     "Create of %s/%s failed with HTTP %s (%s)",
-                    RESTORE_PLURAL,
+                    plural,
                     name,
                     exc.status,
                     _failure_category_of(exc),
@@ -2290,7 +2302,7 @@ class KubeClient:
         except Exception as exc:
             logger.error(
                 "Create of %s/%s did not complete (%s: %s); it is not accepted",
-                RESTORE_PLURAL,
+                plural,
                 name,
                 type(exc).__name__,
                 _failure_category_of(exc),
