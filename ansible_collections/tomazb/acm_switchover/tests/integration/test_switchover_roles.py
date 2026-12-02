@@ -76,7 +76,9 @@ def test_finalization_plans_no_collision_repair_for_a_healthy_enabled_schedule(
     assert report["phases"]["finalization"]["enable_backups"]["operation"]["action"] == "none"
     repair = report["phases"]["finalization"]["backup_schedule_collision_repair"]
     assert repair["changed"] is False
-    assert "only if a fresh read in execute mode reports BackupCollision" in repair["message"]
+    assert repair["planned_action"] == "none"
+    assert "No BackupSchedule collision repair planned:" in repair["message"]
+    assert "does not report BackupCollision" in repair["message"]
 
 
 def test_switchover_invalid_report_dir_fails_without_writing_report(

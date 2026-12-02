@@ -345,7 +345,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     saved spec. Python gains `KubeClient.create_custom_resource_guarded` (Restores and
     BackupSchedules; `create_restore_guarded` delegates to it); the Collection's
     `acm_restore_guarded_mutation` accepts `kind: BackupSchedule` for `action: create` only.
-  - **Failure messages.** Every failure once the DELETE may have run, except a proven
+  - **UID-guarded DELETE, both form factors.** The DELETE carries the classified schedule's UID as
+    a precondition (Python `delete_custom_resource_preconditioned`, the Collection
+    `acm_uid_guarded_delete`). Before, both deleted by name, and the Collection could delete a
+    replacement and restore the older saved spec. A refusal deleted nothing and fails as "left
+    intact", without a restoration.
+  - **Preview.** Native check mode under `execute` is a preview in the Collection, as `dry_run`
+    and `validate` are: it publishes `planned_action` (`recreate` or `none`) and runs no delete,
+    wait or write. Before, it simulated the delete, waited out its retries and failed with the
+    stranded-hub warning. Python's dry-run now reads the schedule and logs the same plan.
+  - **Failure messages.** Every failure once the DELETE may have deleted, except a proven
     restoration, says the hub may have no BackupSchedule and gives the spec to re-create it. This
     closes parity-audit divergence H4.
   - **Why the proactive re-create was removed.** Enablement by create, and on ACM 2.12–2.14 by

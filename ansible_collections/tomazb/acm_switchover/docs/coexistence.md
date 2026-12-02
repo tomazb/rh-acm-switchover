@@ -171,8 +171,12 @@ Shared behavior:
   disposition behind the old-hub evidence gate. BackupSchedule inventory reads are strict in
   execute mode. BackupSchedule collision repair (#341) deletes and re-creates the schedule only
   when a fresh strict read reports `status.phase == "BackupCollision"`, fails closed on a paused
-  schedule or an unreadable status, and after a failed delete, deletion wait or re-create restores
-  the saved body behind a fresh locator proof, in both form factors (shared vectors in
+  schedule or an unreadable status, deletes only under the classified UID (Python
+  `delete_custom_resource_preconditioned`, collection `acm_uid_guarded_delete`; a refusal deleted
+  nothing and is reported as left intact without a restoration), previews the same plan in
+  Python's dry-run and the collection's dry_run, validate and native check mode, and after a
+  failed delete, deletion wait or re-create restores the saved body behind a fresh locator
+  proof, in both form factors (shared vectors in
   `tests/fixtures/backup_schedule_collision_vectors.json`). Both re-create and restore with one
   create-only write that never overwrites a schedule at the name and succeeds only on a strict
   read-back showing a new UID, no `deletionTimestamp`, no `BackupCollision` and the saved spec

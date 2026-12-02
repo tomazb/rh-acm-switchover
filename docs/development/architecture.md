@@ -610,7 +610,8 @@ that reader is never consulted and needs no relaxation, which is what keeps an
 established two-hub checkpoint from being silently downgraded.
 
 BackupSchedule collision repair (#341) deletes and re-creates the schedule only when a fresh strict read reports
-`status.phase == "BackupCollision"`; a healthy schedule is left alone. The decision is
+`status.phase == "BackupCollision"`; a healthy schedule is left alone. The DELETE is preconditioned on the classified
+UID (`delete_custom_resource_preconditioned`), so a replacement is never deleted. The decision is
 `modules/backup_schedule.classify_backup_schedule_collision`, mirrored by the collection's
 `module_utils/backup_schedule.py` and held equal by `tests/test_backup_schedule_collision_parity.py`. After delete, it
 polls for schedule absence with a 30-second timeout and 2-second interval before recreating the schedule (with its

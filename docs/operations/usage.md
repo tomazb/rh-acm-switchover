@@ -742,6 +742,17 @@ Collection decide identically from the same declared vectors
   Restore name absent, deletes the schedule, waits for the deletion (Python about 30 seconds,
   the Collection about 150 seconds), and re-creates it with the same name, labels, annotations
   and spec. Server-managed metadata and `status` are not copied.
+- **The DELETE is guarded by the classified UID.** It carries the UID of the schedule the fresh
+  read classified as a UID precondition (Python `delete_custom_resource_preconditioned`, the
+  Collection `acm_uid_guarded_delete`). A schedule replaced since that read is never deleted: the
+  run fails with "… was not deleted: it is no longer the BackupSchedule classified in
+  BackupCollision …; it was left intact. Rerun finalization." Nothing was deleted, so nothing is
+  restored and there is no stranded-hub warning.
+- **A preview plans only.** Python's dry-run, the Collection's `dry_run` and `validate` modes,
+  and native check mode under `execute` read the schedule and report the plan: "Would delete and
+  re-create BackupSchedule … (it reports BackupCollision)" or "No BackupSchedule collision
+  repair planned: … does not report BackupCollision" (Collection result `planned_action`
+  `recreate` or `none`). No delete, wait, write or restoration runs.
 - **Any other phase is left alone.** That includes `Enabled`, `New`, `Paused` with
   `spec.paused: false`, `FailedValidation` and a schedule with no status yet: no delete, no
   re-create, no pause/unpause toggle.
@@ -756,9 +767,9 @@ Collection decide identically from the same declared vectors
   taken. It is never adopted."), never an update of that schedule. Python uses
   `KubeClient.create_custom_resource_guarded`; the Collection uses
   `acm_restore_guarded_mutation` with `kind: BackupSchedule`, `action: create`.
-- **Every failure from the DELETE on goes through one recovery path.** That covers a failed or
-  refused DELETE, a deletion wait that fails, times out or sees another schedule, and a failed
-  or unproven re-create. The journaled Restore name is proved absent again, then the saved body
+- **Every failure after a DELETE that may have deleted goes through one recovery path.** That
+  covers a DELETE that failed for any reason other than its UID precondition, a deletion wait
+  that fails, times out or sees another schedule, and a failed or unproven re-create. The journaled Restore name is proved absent again, then the saved body
   is written with the same proven write, and the run fails in every case:
   - restoration proven: "The saved BackupSchedule body was restored (uid …); rerun
     finalization";
