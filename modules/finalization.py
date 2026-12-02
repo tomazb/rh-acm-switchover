@@ -98,10 +98,6 @@ def _now_iso() -> str:
 _DEADLINE_PASSED = object()
 
 
-class _ScheduleStillPresent(SwitchoverError):
-    """The deletion wait saw a BackupSchedule at the name: nothing to restore, and nothing to overwrite."""
-
-
 def _collision_repair_body(schedule_name: str, schedule: Dict[str, Any]) -> Dict[str, Any]:
     """The re-create body: name, namespace, labels, annotations and spec; no server-managed metadata."""
     metadata = schedule.get("metadata") or {}
@@ -123,6 +119,27 @@ def _describe_repair_failure(error: BaseException) -> str:
     if isinstance(error, ApiException):
         return f"API error {error.status} {error.reason}"
     return str(error)
+
+
+def _schedule_phase(schedule: Dict[str, Any]) -> Optional[str]:
+    status = schedule.get("status")
+    phase = status.get("phase") if isinstance(status, dict) else None
+    return phase if isinstance(phase, str) else None
+
+
+def _describe_schedule(schedule: Optional[Dict[str, Any]], deleted_uid: Optional[str]) -> str:
+    """Identity facts of the object at the name, for a refusal message."""
+    if schedule is None:
+        return "absent after the create"
+    metadata = schedule.get("metadata") or {}
+    uid = metadata.get("uid") or "unknown"
+    facts = [f"uid {uid}" + (", the deleted schedule" if uid == deleted_uid else "")]
+    if metadata.get("deletionTimestamp"):
+        facts.append("being deleted")
+    phase = _schedule_phase(schedule)
+    if phase:
+        facts.append(f"phase {phase}")
+    return ", ".join(facts)
 
 
 def _stranded_schedule_guidance(body: Dict[str, Any]) -> str:
@@ -1266,20 +1283,16 @@ class Finalization:
                 "BackupSchedule %s no longer exists (may have been deleted by another process), creating new one",
                 schedule_name,
             )
-        else:
-            try:
+
+        # Every failure from the DELETE on goes through the one guarded recovery path.
+        try:
+            if current_schedule:
                 self._delete_backup_schedule_for_repair(schedule_name)
                 self._wait_for_backup_schedule_deletion(schedule_name, schedule_uid)
-            except _ScheduleStillPresent as e:
-                # A schedule is at the name (the original, still terminating, or a replacement).
-                raise SwitchoverError(f"{e} {_stranded_schedule_guidance(body)}") from e
-            except Exception as e:
-                # As the collection's rescue: a refused DELETE, or a deletion wait that could not
-                # read, restores the saved body (create-only: a schedule still present answers
-                # 409 and is never overwritten).
-                self._restore_after_failed_repair(body, e)
-
-        self._recreate_backup_schedule(body, schedule_uid)
+            new_uid = self._create_backup_schedule_proven(body, schedule_uid)
+        except Exception as e:
+            self._restore_after_failed_repair(body, schedule_uid, e)
+        logger.info("Recreated BackupSchedule %s after BackupCollision (uid %s)", schedule_name, new_uid)
 
     def _delete_backup_schedule_for_repair(self, schedule_name: str) -> None:
         try:
@@ -1298,7 +1311,39 @@ class Finalization:
                 raise
             logger.info("BackupSchedule %s already deleted", schedule_name)
 
-    def _create_backup_schedule(self, body: Dict[str, Any]) -> None:
+    def _read_backup_schedule_strict(self, schedule_name: str) -> Optional[Dict[str, Any]]:
+        """The object at the name from one fresh strict GET; None only for a proven absence."""
+        outcome = self.secondary.get_custom_resource_strict(
+            group=CLUSTER_BACKUP_API_GROUP,
+            version=CLUSTER_BACKUP_API_VERSION,
+            plural=BACKUP_SCHEDULE_PLURAL,
+            name=schedule_name,
+            namespace=BACKUP_NAMESPACE,
+        )
+        if outcome.status is StrictReadStatus.OBJECT_ABSENT:
+            return None
+        if not outcome.is_success or not isinstance(outcome.resource, dict):
+            raise SwitchoverError(
+                f"BackupSchedule {schedule_name} could not be read ({outcome.status.value}: {outcome.reason}); "
+                "nothing was written"
+            )
+        return outcome.resource
+
+    def _create_backup_schedule_proven(self, body: Dict[str, Any], deleted_uid: Optional[str]) -> str:
+        """Create-only write of ``body``, proven by a fresh strict read; returns the new UID.
+
+        A schedule already at the name is never overwritten. KubeClient answers a 409 whose re-read
+        matches the body with the existing object, which may be the deleted original still
+        terminating, so success is decided only by the read-back: a UID other than the deleted
+        one, no deletionTimestamp, and not in BackupCollision.
+        """
+        schedule_name = body["metadata"]["name"]
+        present = self._read_backup_schedule_strict(schedule_name)
+        if present is not None:
+            raise SwitchoverError(
+                f"BackupSchedule {schedule_name} is still at the name ({_describe_schedule(present, deleted_uid)}); "
+                "it was not overwritten"
+            )
         self.secondary.create_custom_resource(
             group=CLUSTER_BACKUP_API_GROUP,
             version=CLUSTER_BACKUP_API_VERSION,
@@ -1307,69 +1352,32 @@ class Finalization:
             namespace=BACKUP_NAMESPACE,
         )
         self._cached_schedules = None
-
-    def _recreate_backup_schedule(self, body: Dict[str, Any], schedule_uid: Optional[str]) -> None:
-        """Re-create the repaired schedule; a failed create restores the saved body behind a fresh proof."""
-        schedule_name = body["metadata"]["name"]
-        try:
-            self._create_backup_schedule(body)
-        except ApiException as e:
-            if e.status != 409:
-                self._restore_after_failed_repair(body, e)
-            self._reconcile_recreate_conflict(body, schedule_uid, e)
-        except Exception as e:
-            self._restore_after_failed_repair(body, e)
-        else:
-            logger.info("Recreated BackupSchedule %s after BackupCollision", schedule_name)
-
-    def _reconcile_recreate_conflict(
-        self, body: Dict[str, Any], schedule_uid: Optional[str], conflict: ApiException
-    ) -> None:
-        """A 409 on the re-create: accept only a different, non-colliding schedule."""
-        schedule_name = body["metadata"]["name"]
-        logger.warning(
-            "BackupSchedule %s already exists during recreation (409); checking current state",
-            schedule_name,
-        )
-        current_schedule = self.secondary.get_custom_resource(
-            group=CLUSTER_BACKUP_API_GROUP,
-            version=CLUSTER_BACKUP_API_VERSION,
-            plural=BACKUP_SCHEDULE_PLURAL,
-            name=schedule_name,
-            namespace=BACKUP_NAMESPACE,
-        )
-        self._cached_schedules = None
-        if not current_schedule:
+        created = self._read_backup_schedule_strict(schedule_name)
+        metadata = (created or {}).get("metadata") or {}
+        uid = metadata.get("uid")
+        if (
+            created is None
+            or not isinstance(uid, str)
+            or not uid
+            or uid == deleted_uid
+            or metadata.get("deletionTimestamp")
+            or _schedule_phase(created) == BACKUP_COLLISION_PHASE
+        ):
             raise SwitchoverError(
-                "BackupSchedule %s returned 409 on recreate but could not be re-read afterward. %s"
-                % (schedule_name, _stranded_schedule_guidance(body))
-            ) from conflict
-
-        current_phase = current_schedule.get("status", {}).get("phase", "")
-        current_uid = current_schedule.get("metadata", {}).get("uid")
-        if schedule_uid and current_uid == schedule_uid:
-            raise SwitchoverError(
-                "BackupSchedule %s returned 409 on recreate but still has the original uid (%s). "
-                "Manual verification is required before retrying collision repair." % (schedule_name, current_uid)
+                f"BackupSchedule {schedule_name} is not proven re-created ({_describe_schedule(created, deleted_uid)})"
             )
-        if current_phase == BACKUP_COLLISION_PHASE:
-            raise SwitchoverError(
-                "BackupSchedule %s exists after recreate conflict (uid=%s) but remains in BackupCollision"
-                % (schedule_name, current_uid or "unknown")
-            )
-        logger.info(
-            "BackupSchedule %s exists after conflict (uid=%s, phase=%s); continuing",
-            schedule_name,
-            current_uid or "unknown",
-            current_phase or "Unknown",
-        )
+        return uid
 
-    def _restore_after_failed_repair(self, body: Dict[str, Any], failure: Exception) -> NoReturn:
-        """Restore the saved body after a failed DELETE, deletion wait or re-create; always raises.
+    def _restore_after_failed_repair(
+        self, body: Dict[str, Any], deleted_uid: Optional[str], failure: Exception
+    ) -> NoReturn:
+        """The one recovery path after the first repair mutation; always raises.
 
         Mirrors the collection's rescue around the delete/wait/re-create block. The journaled
-        Restore locator is proved absent again first (R4-04): an unproven locator never gets an
-        enabled BackupSchedule, so a failed proof skips the restoration.
+        Restore locator is proved absent again first (R4-04), so a failed proof skips the
+        restoration. The restoration is the same create-only, read-back-proven write as the
+        re-create: it never overwrites a schedule at the name and claims success only for a
+        live object with a new UID.
         """
         schedule_name = body["metadata"]["name"]
         failed = f"BackupSchedule collision repair of {schedule_name} failed: {_describe_repair_failure(failure)}."
@@ -1381,14 +1389,15 @@ class Finalization:
                 f"proved absent: {proof_error}. {_stranded_schedule_guidance(body)}"
             ) from failure
         try:
-            self._create_backup_schedule(body)
+            restored_uid = self._create_backup_schedule_proven(body, deleted_uid)
         except Exception as restore_error:
             raise SwitchoverError(
-                f"{failed} Restoring the saved BackupSchedule body also failed: {_describe_repair_failure(restore_error)}. "
-                f"{_stranded_schedule_guidance(body)}"
+                f"{failed} Restoring the saved BackupSchedule body also failed: "
+                f"{_describe_repair_failure(restore_error)}. {_stranded_schedule_guidance(body)}"
             ) from failure
         raise SwitchoverError(
-            f"{failed} The saved BackupSchedule body was restored; rerun finalization after resolving the failure."
+            f"{failed} The saved BackupSchedule body was restored (uid {restored_uid}); rerun finalization after "
+            "resolving the failure."
         ) from failure
 
     def _wait_for_backup_schedule_deletion(
@@ -1413,7 +1422,7 @@ class Finalization:
 
             current_uid = schedule.get("metadata", {}).get("uid")
             if schedule_uid and current_uid and current_uid != schedule_uid:
-                raise _ScheduleStillPresent(
+                raise SwitchoverError(
                     "BackupSchedule %s reappeared with a different uid (%s, previous=%s) after deletion. "
                     "Manual verification is required before retrying collision repair."
                     % (schedule_name, current_uid, schedule_uid)
@@ -1443,7 +1452,7 @@ class Finalization:
             return
 
         after_uid = (schedule_after_delete or {}).get("metadata", {}).get("uid")
-        raise _ScheduleStillPresent(
+        raise SwitchoverError(
             "BackupSchedule %s still present (uid=%s) after deletion attempt. "
             "Deletion has not completed; manual verification is required before retrying collision repair."
             % (schedule_name, after_uid or "unknown")

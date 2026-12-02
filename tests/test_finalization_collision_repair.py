@@ -1,0 +1,335 @@
+"""#341 option B: BackupSchedule collision repair through the real KubeClient.
+
+Only the transport is fake (``ScheduleTransport`` stands in for the SDK's CustomObjectsApi and
+ApiClient), so KubeClient's own behaviour is exercised: strict reads, retries, and the named
+create's 409 reconciliation, which treats a re-read object matching the requested body as a
+successful create. The flow vectors in tests/fixtures/backup_schedule_collision_vectors.json are
+replayed here and, against a fake API server, by the collection's integration tests.
+"""
+
+import copy
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from kubernetes.client.rest import ApiException
+
+import modules.finalization as finalization_module
+from lib.exceptions import SwitchoverError
+from lib.kube_client import KubeClient
+from lib.utils import StateManager
+
+FLOWS = json.loads(
+    (Path(__file__).parent / "fixtures" / "backup_schedule_collision_vectors.json").read_text(encoding="utf-8")
+)["flows"]
+_CASES = {
+    case["id"]: case
+    for case in json.loads(
+        (Path(__file__).parent / "fixtures" / "r4_04_migration_evidence_vectors.json").read_text(encoding="utf-8")
+    )["cases"]
+}
+JOURNAL = _CASES["journal-cleanup-completed"]["input"]["candidate"]
+NAMESPACE = finalization_module.BACKUP_NAMESPACE
+NAME = "schedule-rhacm"
+GROUP_VERSION = "cluster.open-cluster-management.io/v1beta1"
+
+
+def vector_schedule(flow):
+    """The live BackupSchedule a flow vector describes (the collection's fake-API tests build the same one)."""
+    if flow["phase"] is None:
+        return None
+    return {
+        "apiVersion": GROUP_VERSION,
+        "kind": "BackupSchedule",
+        "metadata": {
+            "name": NAME,
+            "namespace": NAMESPACE,
+            "uid": "uid-bs",
+            "resourceVersion": "7",
+            "generation": 3,
+            "creationTimestamp": "2024-01-01T00:00:00Z",
+            "managedFields": [{"manager": "kubectl"}],
+            "labels": {"app.kubernetes.io/managed-by": "gitops"},
+            "annotations": {"example.com/owner": "platform"},
+        },
+        "spec": {
+            "veleroSchedule": "0 */1 * * *",
+            "veleroTtl": "120h",
+            **({"paused": True} if flow.get("paused") else {}),
+        },
+        "status": flow["status"] if "status" in flow else {"phase": flow["phase"]},
+    }
+
+
+def _error(status):
+    return ApiException(status=status, reason={403: "Forbidden", 404: "NotFound", 409: "Conflict"}.get(status, "Error"))
+
+
+class ScheduleTransport:
+    """A tiny destination hub: BackupSchedules, the journaled Restore locator, and the vector's faults."""
+
+    def __init__(self, flow):
+        self.faults = flow.get("faults", {})
+        schedule = vector_schedule(flow)
+        self.schedules = {} if schedule is None else {NAME: schedule}
+        self.original = copy.deepcopy(schedule)
+        self.writes = []
+        self.bodies = []
+        self.locator_reads = 0
+        self.deleted = False
+        self.posts = 0
+        self.wait_read_failed = False
+        self.schedule_reads_fail = False
+        self._rv = 100
+
+    def _next_rv(self):
+        self._rv += 1
+        return str(self._rv)
+
+    # -- discovery (KubeClient._request_bytes) --
+    def call_api(self, path, method, **kwargs):
+        assert (path, method) == (f"/apis/{GROUP_VERSION}", "GET")
+        resources = [
+            {"name": "backupschedules", "kind": "BackupSchedule", "namespaced": True},
+            {"name": "restores", "kind": "Restore", "namespaced": True},
+        ]
+        return SimpleNamespace(
+            data=json.dumps({"kind": "APIResourceList", "groupVersion": GROUP_VERSION, "resources": resources}).encode()
+        )
+
+    def list_namespaced_custom_object(self, **kwargs):
+        assert kwargs["plural"] == "backupschedules"
+        if self.faults.get("inventory"):
+            raise _error(self.faults["inventory"])
+        return {
+            "apiVersion": GROUP_VERSION,
+            "kind": "BackupScheduleList",
+            "metadata": {"resourceVersion": self._next_rv()},
+            "items": [copy.deepcopy(item) for item in self.schedules.values()],
+        }
+
+    def get_namespaced_custom_object(self, **kwargs):
+        if kwargs["plural"] == "restores":
+            self.locator_reads += 1
+            if self.faults.get("locator_after_delete") and self.deleted:
+                raise _error(500)
+            raise _error(404)
+        assert kwargs["plural"] == "backupschedules"
+        if self.schedule_reads_fail:
+            raise _error(403)
+        if self.faults.get("wait_read") and self.deleted and not self.wait_read_failed:
+            self.wait_read_failed = True
+            raise _error(self.faults["wait_read"])
+        if kwargs["name"] not in self.schedules:
+            raise _error(404)
+        return copy.deepcopy(self.schedules[kwargs["name"]])
+
+    def delete_namespaced_custom_object(self, **kwargs):
+        self.writes.append("DELETE")
+        self.deleted = True
+        if self.faults.get("terminating_delete"):
+            self.schedules[kwargs["name"]]["metadata"]["deletionTimestamp"] = "2024-01-02T00:00:00Z"
+        else:
+            self.schedules.pop(kwargs["name"], None)
+        return {"kind": "Status", "status": "Success"}
+
+    def create_namespaced_custom_object(self, **kwargs):
+        body = kwargs["body"]
+        name = body["metadata"]["name"]
+        self.writes.append("POST")
+        self.bodies.append(copy.deepcopy(body))
+        self.posts += 1
+        create = self.faults.get("create")
+        if create == "all" or (create == "first" and self.posts == 1):
+            raise self.faults.get("create_error") or _error(403)
+        conflict = self.faults.get("create_conflict")
+        if conflict and self.posts == 1:
+            if conflict == "replacement":
+                replacement = copy.deepcopy(self.original)
+                replacement["metadata"].update(uid="uid-replacement", resourceVersion=self._next_rv())
+                replacement["spec"]["veleroSchedule"] = "0 */6 * * *"
+                replacement["status"] = {"phase": "Enabled"}
+                self.schedules[name] = replacement
+            elif conflict == "terminating":
+                original = copy.deepcopy(self.original)
+                original["metadata"]["deletionTimestamp"] = "2024-01-02T00:00:00Z"
+                self.schedules[name] = original
+            elif conflict == "unreadable":
+                self.schedule_reads_fail = True
+            raise _error(409)
+        if name in self.schedules:
+            raise _error(409)
+        created = copy.deepcopy(body)
+        created["metadata"].update(uid=f"uid-{name}-recreated", resourceVersion=self._next_rv())
+        self.schedules[name] = created
+        return copy.deepcopy(created)
+
+
+def _client(transport):
+    client = object.__new__(KubeClient)
+    client.context = "fake-secondary"
+    client.dry_run = False
+    client.request_timeout = 1
+    client.disable_hostname_verification = False
+    client.custom_api = transport
+    client._api_client = transport
+    client.core_v1 = transport
+    return client
+
+
+def replay(flow, tmp_path, transport=None):
+    """Run the Python repair step against one flow vector; return (transport, error message or None)."""
+    transport = transport or ScheduleTransport(flow)
+    state = StateManager(str(tmp_path / "state.json"))
+    state.state["config"]["migration_backups"] = copy.deepcopy(JOURNAL)
+    state.flush_state()
+    with patch("modules.finalization.BackupScheduleManager"):
+        fin = finalization_module.Finalization(
+            secondary_client=_client(transport), state_manager=state, acm_version="2.14.0"
+        )
+    fin._cleanup_journal = copy.deepcopy(JOURNAL)
+    error = None
+    with patch("modules.finalization.time.sleep"), patch("lib.waiter.time.sleep"):
+        try:
+            fin._fix_backup_schedule_collision()
+        except SwitchoverError as exc:
+            error = str(exc)
+    return transport, error
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("flow", FLOWS, ids=lambda flow: flow["id"])
+def test_collision_repair_flow_vectors(flow, tmp_path):
+    transport, error = replay(flow, tmp_path)
+
+    assert transport.writes == flow["writes"]
+    if flow["outcome"] == "pass":
+        assert error is None
+    else:
+        assert error is not None
+        for fragment in flow["fragments"]:
+            assert fragment in error
+        for fragment in flow.get("absent", []):
+            assert fragment not in error
+
+
+def _flow(flow_id):
+    return next(flow for flow in FLOWS if flow["id"] == flow_id)
+
+
+@pytest.mark.unit
+def test_a_healthy_schedule_is_neither_read_by_name_nor_proved_nor_written(tmp_path):
+    transport, error = replay(_flow("healthy"), tmp_path)
+
+    assert (transport.writes, error, transport.locator_reads) == ([], None, 0)
+
+
+@pytest.mark.unit
+def test_the_recreate_keeps_labels_and_annotations_without_server_managed_metadata(tmp_path):
+    transport, error = replay(_flow("collision"), tmp_path)
+
+    assert error is None
+    assert transport.bodies == [
+        {
+            "apiVersion": GROUP_VERSION,
+            "kind": "BackupSchedule",
+            "metadata": {
+                "name": NAME,
+                "namespace": NAMESPACE,
+                "labels": {"app.kubernetes.io/managed-by": "gitops"},
+                "annotations": {"example.com/owner": "platform"},
+            },
+            "spec": {"veleroSchedule": "0 */1 * * *", "veleroTtl": "120h"},
+        }
+    ]
+    assert transport.schedules[NAME]["metadata"]["uid"] == "uid-schedule-rhacm-recreated"
+
+
+@pytest.mark.unit
+def test_a_failed_recreate_restores_the_saved_body_only_after_a_fresh_locator_proof(tmp_path):
+    transport, error = replay(_flow("create-fails-restore-succeeds"), tmp_path)
+
+    assert transport.writes == ["DELETE", "POST", "POST"]
+    assert transport.bodies[0] == transport.bodies[1]
+    assert transport.locator_reads == 2  # before the DELETE, and again before the restoration
+    assert "uid-schedule-rhacm-recreated" in error
+
+
+@pytest.mark.unit
+def test_a_terminating_original_returned_by_the_409_reconciliation_is_never_success(tmp_path):
+    """Astra 9e85083b H1: KubeClient answers a 409 whose re-read matches the body with the existing
+    object. The deleted original, still terminating, matches; it is not a re-created schedule."""
+    transport, error = replay(_flow("recreate-conflict-terminating-original"), tmp_path)
+
+    assert transport.writes == ["DELETE", "POST"]
+    assert "uid-bs" in error and "being deleted" in error
+    assert "was restored" not in error
+    assert transport.schedules[NAME]["metadata"]["deletionTimestamp"]
+
+
+@pytest.mark.unit
+def test_a_failed_locator_proof_after_a_failed_recreate_never_restores_blindly(tmp_path):
+    transport, error = replay(_flow("create-fails-locator-proof-fails"), tmp_path)
+
+    assert transport.writes == ["DELETE", "POST"]
+    assert "unreadable is never absent" in error
+    assert '"veleroSchedule": "0 */1 * * *"' in error
+
+
+@pytest.mark.unit
+def test_repair_failure_messages_carry_no_raw_api_response(tmp_path):
+    canary = "RAW-RESPONSE-CANARY"
+    refused = ApiException(status=403, reason="Forbidden")
+    refused.body = '{"message":"%s"}' % canary
+    refused.headers = {"X-Canary": canary}
+    flow = copy.deepcopy(_flow("restore-fails"))
+    flow["faults"]["create_error"] = refused
+
+    transport, error = replay(flow, tmp_path)
+
+    assert transport.writes == ["DELETE", "POST", "POST"]
+    assert canary not in error
+    assert "API error 403" in error
+
+
+@pytest.mark.unit
+def test_a_refused_delete_restores_nothing_over_the_schedule_still_present(tmp_path):
+    flow = _flow("collision")
+    transport = ScheduleTransport(flow)
+
+    def refuse(**kwargs):
+        transport.writes.append("DELETE")
+        raise _error(403)
+
+    transport.delete_namespaced_custom_object = refuse
+
+    transport, error = replay(flow, tmp_path, transport)
+
+    assert transport.writes == ["DELETE"]
+    assert "uid-bs" in error and "was not overwritten" in error
+    assert "may have no BackupSchedule" in error
+    assert transport.locator_reads == 2
+
+
+@pytest.mark.unit
+def test_a_replacement_seen_by_the_deletion_wait_is_never_restored_over(tmp_path):
+    flow = _flow("collision")
+    transport = ScheduleTransport(flow)
+    plain_delete = transport.delete_namespaced_custom_object
+
+    def delete_then_replace(**kwargs):
+        plain_delete(**kwargs)
+        replacement = copy.deepcopy(transport.original)
+        replacement["metadata"]["uid"] = "uid-replacement"
+        transport.schedules[NAME] = replacement
+
+    transport.delete_namespaced_custom_object = delete_then_replace
+
+    transport, error = replay(flow, tmp_path, transport)
+
+    assert transport.writes == ["DELETE"]
+    assert "reappeared with a different uid" in error
+    assert "uid-replacement" in error and "was not overwritten" in error
+    assert transport.schedules[NAME]["metadata"]["uid"] == "uid-replacement"
