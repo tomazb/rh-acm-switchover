@@ -48,17 +48,21 @@ GateRunner = Callable[[GateCommand, Path], Any]
 ToolchainProbe = Callable[[Path], dict[str, Any]]  # test seam; the default probe uses the controlled environment
 
 
-def _run_probe(argv: list[str], env: Mapping[str, str] | None = None, cwd: Path | None = None) -> str | None:
+def _run_controlled(argv: list[str], *, env: Mapping[str, str], cwd: Path) -> str | None:
+    """The only place this module starts a subprocess itself: env and cwd are mandatory, never inherited.
+
+    Returns raw stdout, or None when the process could not start or exited non-zero.
+    """
     try:
-        completed = subprocess.run(argv, text=True, capture_output=True, check=False, timeout=60, env=env, cwd=cwd)
+        completed = subprocess.run(
+            argv, text=True, capture_output=True, check=False, timeout=60, env=dict(env), cwd=cwd
+        )
     except (OSError, subprocess.SubprocessError):
         return None
-    if completed.returncode != 0:
-        return None
-    return (completed.stdout or "").strip() or None
+    return completed.stdout or "" if completed.returncode == 0 else None
 
 
-def probe_toolchain(repo_root: Path, env: Mapping[str, str] | None = None, *, ansible: bool = True) -> dict[str, Any]:
+def probe_toolchain(repo_root: Path, env: Mapping[str, str], *, ansible: bool = True) -> dict[str, Any]:
     """Record the resolved Python, ansible-core and kubernetes.core versions (read-only, no cluster).
 
     The Ansible probes run in the same controlled environment as the gates, and are skipped (``not_probed``)
@@ -73,15 +77,15 @@ def probe_toolchain(repo_root: Path, env: Mapping[str, str] | None = None, *, an
     if not ansible:
         return result
     search_path = os.pathsep.join((str(repo_root), str(Path.home() / ".ansible/collections")))
-    probe_env = {**(os.environ if env is None else env), "ANSIBLE_COLLECTIONS_PATH": search_path}
-    first = (_run_probe(["ansible", "--version"], probe_env, repo_root) or "").splitlines()
+    probe_env = {**env, "ANSIBLE_COLLECTIONS_PATH": search_path}
+    first = (_run_controlled(["ansible", "--version"], env=probe_env, cwd=repo_root) or "").splitlines()
     ansible_core = None
     if first:
         match = re.search(r"core\s+(\S+?)\]?\s*$", first[0]) or re.search(r"(\d+\.\d+\.\d+\S*)", first[0])
         ansible_core = match.group(1).rstrip("]") if match else first[0]
     kubernetes_core = None
-    listing = _run_probe(
-        ["ansible-galaxy", "collection", "list", "kubernetes.core", "--format", "json"], probe_env, repo_root
+    listing = _run_controlled(
+        ["ansible-galaxy", "collection", "list", "kubernetes.core", "--format", "json"], env=probe_env, cwd=repo_root
     )
     if listing:
         try:
@@ -98,13 +102,8 @@ def probe_toolchain(repo_root: Path, env: Mapping[str, str] | None = None, *, an
 def probe_gate_python(env: Mapping[str, str], cwd: Path) -> dict[str, Any]:
     """Version and executable of the `python` the gates will run (PATH resolved in the child env and gate cwd)."""
     script = "import sys;print(sys.version.split()[0]);print(sys.executable)"
-    try:
-        done = subprocess.run(
-            ["python", "-c", script], text=True, capture_output=True, check=False, timeout=60, env=dict(env), cwd=cwd
-        )
-    except (OSError, subprocess.SubprocessError):
-        return {"python": None, "python_executable": None}
-    lines = (done.stdout or "").splitlines() if done.returncode == 0 else []
+    out = _run_controlled(["python", "-c", script], env=env, cwd=cwd)
+    lines = out.splitlines() if out else []
     return {"python": lines[0] if lines else None, "python_executable": lines[1] if len(lines) > 1 else None}
 
 
@@ -124,25 +123,20 @@ def _launch_failure(command: GateCommand, exc: OSError) -> dict[str, Any]:
     }
 
 
-def _git_state(repo_root: Path) -> dict[str, Any]:
-    """Commit, dirty flag and changed paths (paths only, never contents)."""
+GIT_NEUTRAL_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false")
+
+
+def _git_state(repo_root: Path, env: Mapping[str, str]) -> dict[str, Any]:
+    """Commit, dirty flag and changed paths (paths only, never contents). Read-only, config and hooks neutralized."""
     state: dict[str, Any] = {"commit": None, "dirty": None, "changed_paths": []}
-    commit = _run_probe(["git", "-C", str(repo_root), "rev-parse", "HEAD"])
+    base = ["git", *GIT_NEUTRAL_FLAGS, "-C", str(repo_root)]
+    commit = (_run_controlled([*base, "rev-parse", "HEAD"], env=env, cwd=repo_root) or "").strip()
     if commit:
         state["commit"] = commit
-        try:
-            done = subprocess.run(
-                ["git", "-C", str(repo_root), "status", "--porcelain"],
-                text=True,
-                capture_output=True,
-                check=False,
-                timeout=60,
-            )
-            lines = [line for line in (done.stdout or "").splitlines() if line.strip()] if done.returncode == 0 else []
-        except (OSError, subprocess.SubprocessError):
-            return state
+        status = _run_controlled([*base, "status", "--porcelain"], env=env, cwd=repo_root)
+        lines = [line for line in (status or "").splitlines() if line.strip()]
         state["changed_paths"] = sorted(line[3:] for line in lines)
-        state["dirty"] = bool(lines)
+        state["dirty"] = bool(lines) if status is not None else None
     return state
 
 
@@ -165,6 +159,7 @@ CLUSTER_ENV_PREFIXES = (
     "K8S_AUTH_",
     "OC_",
     "ANSIBLE_",
+    "GIT_",
     "ACM_",
     "E2E_",
     "PYTEST_",
@@ -205,7 +200,7 @@ PRIVATE_PATH_KEYS = (
 def controlled_gate_env(scratch: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Child environment for non-live gates, so inherited settings cannot reach a cluster.
 
-    Removed: KUBECONFIG, KUBERNETES_*, K8S_AUTH_*, OC_*, ACM_*, E2E_*, PYTEST_*, HYPOTHESIS_*, PYTHONPATH, PYTHONHOME, PYTHONUSERBASE,
+    Removed: every GIT_* variable (GIT_CONFIG_*, GIT_DIR, GIT_EXEC_PATH ...), KUBECONFIG, KUBERNETES_*, K8S_AUTH_*, OC_*, ACM_*, E2E_*, PYTEST_*, HYPOTHESIS_*, PYTHONPATH, PYTHONHOME, PYTHONUSERBASE,
     PYTHONSTARTUP, PYTHONINSPECT, PYTHONBREAKPOINT and every ANSIBLE_* variable. ANSIBLE_* can load
     code or inventory (ANSIBLE_INVENTORY script/plugin sources, ANSIBLE_CONFIG, plugin and module paths,
     vault and Galaxy server tokens). Set ANSIBLE_HOME to a private directory, every plugin, module and role
@@ -231,6 +226,9 @@ def controlled_gate_env(scratch: Path, base: Mapping[str, str] | None = None) ->
         {
             "KUBECONFIG": "/dev/null",
             "PYTHONNOUSERSITE": "1",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0",
             "ANSIBLE_INVENTORY": str(inventory),
             "ANSIBLE_CONFIG": str(config),
             "ANSIBLE_HOME": str(ansible_home),
@@ -255,7 +253,6 @@ def run_static_gates(
 ) -> dict[str, Any]:
     """Run the non-live gate set and return the summary payload (also written to disk)."""
     run_id = run_id or "static-gates-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    git_before = _git_state(repo_root)
     # Create only the files this entry point owns; ReleaseArtifacts.create() would add certification-run stubs.
     run_dir = output_root / run_id
     run_dir.mkdir(parents=True, exist_ok=False)
@@ -281,6 +278,7 @@ def run_static_gates(
     with TemporaryDirectory(prefix="acm-release-build-") as build_dir:
         gate_python: dict[str, Any] | None = None
         child_env = controlled_gate_env(Path(build_dir))
+        git_before = _git_state(repo_root, child_env)  # before any gate runs
         if gate_runner is None:
             gate_python = probe_gate_python(child_env, repo_root)
             gate_runner = lambda command, artifact_dir: run_gate_command(  # noqa: E731
@@ -307,8 +305,9 @@ def run_static_gates(
         )
         if gate_python:
             toolchain = {**toolchain, "gate_python": gate_python}
+        git_after = _git_state(repo_root, child_env)
 
-    git = _git_report(git_before, _git_state(repo_root))
+    git = _git_report(git_before, git_after)
     failed_required = [item["gate_id"] for item in results if item["required"] and item["status"] != "passed"]
     failure_reasons = [f"required gate failed: {gate_id}" for gate_id in dict.fromkeys(failed_required)]
     if metadata["status"] == "failed":

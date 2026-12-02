@@ -523,11 +523,11 @@ def _scratch(tmp_path):
 def test_toolchain_probes_use_controlled_env_and_skip_without_ansible_gates(tmp_path, monkeypatch):
     seen = []
 
-    def fake_probe(argv, env=None, cwd=None):
+    def fake_probe(argv, *, env, cwd):
         seen.append((argv[0], env))
         return None
 
-    monkeypatch.setattr(entry, "_run_probe", fake_probe)
+    monkeypatch.setattr(entry, "_run_controlled", fake_probe)
     monkeypatch.setenv("ANSIBLE_INVENTORY", "/evil")
     monkeypatch.setenv("PYTEST_ADDOPTS", "evil")
     skipped = entry.probe_toolchain(REPO_ROOT, entry.controlled_gate_env(_scratch(tmp_path)), ansible=False)
@@ -576,6 +576,110 @@ def test_gate_python_probe_resolves_relative_path_in_gate_cwd(tmp_path, monkeypa
 
 def test_ansible_probes_run_in_gate_cwd(tmp_path, monkeypatch):
     cwds = []
-    monkeypatch.setattr(entry, "_run_probe", lambda argv, env=None, cwd=None: cwds.append(cwd))
+    monkeypatch.setattr(entry, "_run_controlled", lambda argv, *, env, cwd: cwds.append(cwd))
     entry.probe_toolchain(tmp_path, {"PATH": "bin"}, ansible=True)
     assert cwds == [tmp_path, tmp_path]
+
+
+def test_every_subprocess_started_by_the_entry_module_goes_through_run_controlled():
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(entry))
+    owners = {}
+    for func in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+        for node in ast.walk(func):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "subprocess":
+                if node.attr in {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}:
+                    owners.setdefault(func.name, []).append(node.attr)
+    assert owners == {"_run_controlled": ["run"]}, f"subprocess started outside _run_controlled: {owners}"
+    for name in ("os", "pty", "posix_spawn"):
+        assert not any(
+            isinstance(n, ast.Attribute)
+            and isinstance(n.value, ast.Name)
+            and n.value.id == name
+            and n.attr.startswith(("system", "popen", "spawn", "exec", "fork"))
+            for n in ast.walk(tree)
+        )
+    params = inspect.signature(entry._run_controlled).parameters
+    assert params["env"].default is inspect.Parameter.empty and params["cwd"].default is inspect.Parameter.empty
+
+
+def test_all_entry_subprocesses_see_the_controlled_env_at_runtime(tmp_path, monkeypatch):
+    repo = _git_repo(tmp_path)
+    calls = []
+    real_run = subprocess.run
+
+    def recording_run(argv, *args, **kwargs):
+        calls.append((list(argv), kwargs.get("env"), kwargs.get("cwd")))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recording_run)
+    monkeypatch.setenv("KUBECONFIG", "/real/kubeconfig")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.fsmonitor")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "/bin/false")
+    monkeypatch.setenv("GIT_DIR", "/nonexistent")
+    entry.run_static_gates(
+        repo_root=repo,
+        output_root=tmp_path / "out",
+        selected_gate_ids=("collection-playbook-syntax",),
+        gate_runner=_fake_runner(),
+    )
+    assert calls
+    for argv, env, cwd in calls:
+        assert env is not None and cwd is not None, argv
+        assert env["KUBECONFIG"] == "/dev/null", argv
+        assert not any(
+            k.startswith("GIT_") and k not in {"GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT"}
+            for k in env
+        ), argv
+        assert env["GIT_CONFIG_GLOBAL"] == "/dev/null" and env["GIT_CONFIG_NOSYSTEM"] == "1"
+    git_calls = [argv for argv, _, _ in calls if argv[0] == "git"]
+    assert git_calls
+    for argv in git_calls:
+        for flag in ("core.fsmonitor=false", "core.hooksPath=/dev/null", "core.untrackedCache=false"):
+            assert flag in argv
+
+
+def _fsmonitor_canary(tmp_path, monkeypatch):
+    marker = tmp_path / "fsmonitor-fired"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\nprintf '\\0'\n")
+    hook.chmod(0o755)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.fsmonitor")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(hook))
+    return marker
+
+
+def test_git_fsmonitor_canary_fires_with_plain_git_status_positive_control(tmp_path, monkeypatch):
+    repo = _git_repo(tmp_path)
+    marker = _fsmonitor_canary(tmp_path, monkeypatch)
+    subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], check=False, capture_output=True)
+    assert marker.exists(), "fsmonitor canary is not effective; the regression test proves nothing"
+
+
+def test_git_fsmonitor_and_repo_local_config_never_run_through_the_entry_point(tmp_path, monkeypatch):
+    repo = _git_repo(tmp_path)
+    marker = _fsmonitor_canary(tmp_path, monkeypatch)
+    local_marker = tmp_path / "local-fsmonitor-fired"
+    local_hook = tmp_path / "local-hook.sh"
+    local_hook.write_text(f"#!/bin/sh\ntouch {local_marker}\nprintf '\\0'\n")
+    local_hook.chmod(0o755)
+    subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", str(local_hook)], check=True)
+    summary = _gates_run(tmp_path, repo, _fake_runner())
+    assert not marker.exists(), "GIT_CONFIG_* fsmonitor hook ran"
+    assert not local_marker.exists(), "repo-local fsmonitor hook ran"
+    assert summary["git"]["before"]["commit"] and summary["git"]["before"]["dirty"] is False
+
+
+def test_git_probe_works_in_a_linked_worktree(tmp_path):
+    repo = _git_repo(tmp_path)
+    linked = tmp_path / "linked"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-q", str(linked), "-b", "wt"], check=True, capture_output=True
+    )
+    assert (linked / ".git").is_file()
+    state = entry._git_state(linked, entry.controlled_gate_env(_scratch(tmp_path)))
+    assert state["commit"] and state["dirty"] is False

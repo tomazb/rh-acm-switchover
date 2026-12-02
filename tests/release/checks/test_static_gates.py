@@ -1,6 +1,7 @@
 import os
 import shlex
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -172,4 +173,7 @@ def test_timeout_kills_whole_process_group(tmp_path: Path) -> None:
     )
     assert result.status == "failed" and result.returncode == -1
     child = int(pidfile.read_text())
+    deadline = time.monotonic() + 3
+    while _alive(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
     assert not _alive(child), "descendant of the timed-out gate survived"

@@ -4,6 +4,7 @@ import os
 import re
 import signal
 import subprocess
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,6 +115,11 @@ def _kill_process_group(process: subprocess.Popen) -> None:
     except ProcessLookupError:
         pass
     process.wait()
+    # SIGKILL is asynchronous: give the group a moment to disappear before the next gate starts.
+    deadline = 2.0
+    while deadline > 0 and _group_alive(pgid):
+        deadline -= 0.05
+        time.sleep(0.05)
 
 
 def _run_captured(
