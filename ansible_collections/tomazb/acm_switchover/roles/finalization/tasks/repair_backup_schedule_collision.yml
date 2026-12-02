@@ -126,6 +126,7 @@
 # _restore_after_failed_repair does (Python does not restore over a schedule its wait still sees).
 - name: Recreate BackupSchedule for collision repair
   when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - acm_switchover_repair_backup_schedule_collision_result is not defined
     - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
   block:
