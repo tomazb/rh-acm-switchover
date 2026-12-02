@@ -46,17 +46,15 @@ class DiagnosedGateResult(GateResult):
     diagnostics: list[str] = field(default_factory=list)
 
 
-_FAILED_TEST_ID = re.compile(
-    r"^(FAILED|ERROR)\s+((?:[A-Za-z0-9_][\w.-]*/)*[A-Za-z0-9_][\w.-]*\.py)::([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)(?![\w:])"
-)
 _PYTEST_SUMMARY = re.compile(r"^=*\s*((?:\d+ (?:failed|passed|errors?|skipped|warnings?|deselected)(?:, )?)+)\s+in\b")
+_COUNT = re.compile(r"(\d+) (failed|passed|errors?|skipped|warnings?|deselected)")
 _MAX_DIAGNOSTIC_LINES = 50
 
 
 def summarize_rejected_output(*streams: tuple[str, str]) -> list[str]:
     """Return a redacted failure summary for captured output the sanitizer refused to persist.
 
-    Only the rejection class, pytest summary counts, and failing test IDs are kept. Free-form
+    Only the rejection class and pytest summary counts (parsed as integers) are kept; test IDs are never kept. Free-form
     lines (assertion messages, tracebacks, command output) are never copied, so nothing the
     sanitizer protects can leak. Every kept line is re-checked by the sanitizer.
     """
@@ -67,22 +65,11 @@ def summarize_rejected_output(*streams: tuple[str, str]) -> list[str]:
         except RedactionError as exc:
             lines.append(f"{name}: output withheld by sanitizer (class: {exc.rejected_class})")
         for raw in text.splitlines():
-            stripped = raw.strip()
-            match = _FAILED_TEST_ID.match(stripped)
-            if match:
-                if ".." in match.group(2).split("/"):
-                    continue
-                # Parameter suffixes ([...]) and trailing messages are dropped, never copied.
-                candidate = f"{name}: {match.group(1)} {match.group(2)}::{match.group(3)}"
-            else:
-                match = _PYTEST_SUMMARY.match(stripped)
-                if not match:
-                    continue
-                candidate = f"{name}: {match.group(1)}"
-            try:
-                candidate = sanitize_text(candidate).text
-            except RedactionError:
+            match = _PYTEST_SUMMARY.match(raw.strip())
+            if not match:
                 continue
+            counts = ", ".join(f"{int(n)} {word}" for n, word in _COUNT.findall(match.group(1)))
+            candidate = f"{name}: pytest summary: {counts}"
             if candidate not in lines:
                 lines.append(candidate)
             if len(lines) >= _MAX_DIAGNOSTIC_LINES:

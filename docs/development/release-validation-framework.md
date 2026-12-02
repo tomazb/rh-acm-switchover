@@ -87,7 +87,11 @@ The summary also records the resolved Python, `ansible-core`, and `kubernetes.co
 `git.new_paths_after_gates`; paths only), so a gate that dirties the checkout is visible. The run directory holds only
 `summary.json`, `static-gates.json`, `redaction.json` and `static-gates/`; it has none of the certification-run files. When the sanitizer rejects a gate's
 captured output, the artifact is still withheld, but the gate result keeps `diagnostics`: the rejection
-class, pytest summary counts, and failing test IDs. Assertion messages and other free text are never copied.
+class and pytest summary counts (integers only). Test IDs, assertion messages and other free text are never copied.
+Gates run in a controlled child environment: `KUBECONFIG=/dev/null`; `KUBERNETES_*`, `K8S_AUTH_*`, `OC_*` and all
+inherited `ANSIBLE_*` variables are removed; `ANSIBLE_HOME`, every Ansible plugin, module and role path, and the
+inventory are private (an empty directory, a localhost-only inventory, `ansible.builtin.ini` only), so an operator's
+dynamic inventory or `~/.ansible/plugins` cannot run. `PATH`, `HOME` and the gates' own collections path are kept.
 Live certification still runs only under an explicit profile.
 
 ## Profiles

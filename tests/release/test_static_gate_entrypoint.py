@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
 
 from tests.release import static_gate_entrypoint as entry
 from tests.release.checks.static_gates import (
+    build_default_gate_commands,
     DiagnosedGateResult,
     GateCommand,
     GateResult,
@@ -181,7 +184,6 @@ def test_sanitizer_rejection_keeps_redacted_diagnostics(tmp_path):
     assert result.status == "failed"
     joined = "\n".join(result.diagnostics)
     assert "kubeconfig-token" in joined
-    assert "tests/test_a.py::test_one" in joined
     assert "1 failed, 4 passed" in joined
     persisted = Path(result.stderr_path).read_text() + Path(result.stdout_path).read_text()
     for secret in ("s3cr3t-value-123", "hunter2", "AssertionError"):
@@ -193,12 +195,6 @@ def test_default_runner_keeps_legacy_placeholder(tmp_path):
     result = run_gate_command(_gate(tmp_path, script), tmp_path / "static-gates")
     assert type(result) is GateResult
     assert Path(result.stderr_path).read_text() == "Captured output was rejected by the sanitizer\n"
-
-
-def test_summarize_drops_failed_lines_that_trip_the_sanitizer():
-    lines = summarize_rejected_output(("stdout", "FAILED tests/t.py::test_x\ntoken: abc\n"))
-    assert any("tests/t.py::test_x" in line for line in lines)
-    assert not any("abc" in line for line in lines)
 
 
 def test_run_dir_contains_only_owned_files(tmp_path):
@@ -281,24 +277,70 @@ def test_controlled_env_neutralizes_cluster_and_ansible_settings(tmp_path):
     assert env["ANSIBLE_CONFIG"] != "/evil.cfg"
 
 
-def test_inherited_inventory_canary_never_runs_in_real_syntax_gate(tmp_path, monkeypatch):
-    shutil = pytest.importorskip("shutil")
+def _plant_canaries(tmp_path, monkeypatch):
+    """Plant an ANSIBLE_INVENTORY script and a ~/.ansible/plugins/inventory/host_list.py under a temp HOME."""
     if shutil.which("ansible-playbook") is None:
         pytest.skip("ansible-playbook not available")
-    marker = tmp_path / "canary-fired"
+    inv_marker = tmp_path / "inventory-canary-fired"
     canary = tmp_path / "canary.sh"
-    canary.write_text(f"#!/bin/sh\ntouch {marker}\necho '{{}}'\n")
+    canary.write_text(f"#!/bin/sh\ntouch {inv_marker}\necho '{{}}'\n")
     canary.chmod(0o755)
+    home = tmp_path / "home"
+    plugin_dir = home / ".ansible" / "plugins" / "inventory"
+    plugin_dir.mkdir(parents=True)
+    plugin_marker = tmp_path / "plugin-canary-fired"
+    # Genuine plugin source, then the marker, so the loader keeps working and the inventory canary can fire too.
+    # Use the host_list source of the ansible-core that ansible-playbook actually runs (its shebang interpreter).
+    interpreter = Path(shutil.which("ansible-playbook")).read_text(encoding="utf-8", errors="replace").splitlines()[0]
+    probe = subprocess.run(
+        [
+            *interpreter.removeprefix("#!").split(),
+            "-c",
+            "import ansible.plugins.inventory.host_list as m;print(m.__file__)",
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip("cannot locate ansible-core host_list plugin source")
+    spec = types.SimpleNamespace(origin=probe.stdout.strip())
+    genuine = Path(spec.origin).read_text(encoding="utf-8")
+    (plugin_dir / "host_list.py").write_text(f"{genuine}\nopen({str(plugin_marker)!r}, 'w').close()\n")
+    real_collections = Path.home() / ".ansible" / "collections"
+    if real_collections.exists():
+        (home / ".ansible" / "collections").symlink_to(real_collections)
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("ANSIBLE_INVENTORY", str(canary))
     monkeypatch.setenv("KUBECONFIG", str(tmp_path / "real-kubeconfig"))
+    return inv_marker, plugin_marker
+
+
+def _syntax_gate(repo_root=REPO_ROOT):
+    commands = build_default_gate_commands(
+        enabled_streams=("ansible",), repo_root=repo_root, build_output_dir=Path("-")
+    )
+    return next(c for c in commands if c.gate_id == "collection-playbook-syntax")
+
+
+def test_inherited_inventory_and_plugin_canaries_never_run_in_real_syntax_gate(tmp_path, monkeypatch):
+    inv_marker, plugin_marker = _plant_canaries(tmp_path, monkeypatch)
     summary = entry.run_static_gates(
         repo_root=REPO_ROOT,
         output_root=tmp_path / "out",
         selected_gate_ids=("collection-playbook-syntax",),
         toolchain_probe=lambda root: {},
     )
-    assert not marker.exists(), "inherited ANSIBLE_INVENTORY executed"
-    assert summary["gates"], "syntax gate did not run"
+    assert not inv_marker.exists(), "inherited ANSIBLE_INVENTORY executed"
+    assert not plugin_marker.exists(), "operator inventory plugin imported"
+    assert [g["status"] for g in summary["gates"]] == ["passed", "passed"]
+
+
+def test_positive_control_canaries_fire_without_controlled_env(tmp_path, monkeypatch):
+    inv_marker, plugin_marker = _plant_canaries(tmp_path, monkeypatch)
+    run_gate_command(_syntax_gate(), tmp_path / "uncontrolled")
+    assert inv_marker.exists(), "inventory canary is not effective; the regression test proves nothing"
+    assert plugin_marker.exists(), "plugin canary is not effective; the regression test proves nothing"
 
 
 def test_default_runner_passes_controlled_env_to_child(tmp_path, monkeypatch):
@@ -324,21 +366,17 @@ def test_default_runner_passes_controlled_env_to_child(tmp_path, monkeypatch):
     "line",
     [
         "FAILED tests/test_auth.py::test_auth[secret-value-123]",
-        "FAILED tests/test_auth.py::test_auth[/home/operator/.kube/config] - boom",
-        "FAILED tests/test_auth.py::test_auth[https://api.private:6443]",
+        "FAILED tests/test_auth.py::test_auth_ghp_EXAMPLEONLY123",
+        "FAILED tests/ghp_EXAMPLEONLY123/test_auth.py::test_auth",
         "FAILED /home/operator/.kube/config::test_x",
         "FAILED https://api.private:6443::test_x",
-        "FAILED ../outside/test_a.py::test_x",
         "ERROR tests/test_a.py::test_x::secret-value-123",
     ],
 )
-def test_diagnostics_never_keep_parameters_or_odd_ids(line):
-    lines = summarize_rejected_output(("stdout", f"{line}\ntoken: secret-value-123\n"))
+def test_diagnostics_never_keep_test_ids_or_paths(line):
+    text = f"{line}\ntoken: secret-value-123\n= 1 failed, 2 passed in 0.1s =\n"
+    lines = summarize_rejected_output(("stdout", text))
     joined = "\n".join(lines)
-    for leak in ("secret-value-123", ".kube", "api.private", "outside", "["):
+    for leak in ("secret-value-123", "ghp_", "EXAMPLEONLY", ".kube", "api.private", "tests/", "test_"):
         assert leak not in joined
-
-
-def test_diagnostics_keep_plain_id_and_drop_param_suffix():
-    lines = summarize_rejected_output(("stdout", "FAILED tests/test_a.py::TestX::test_y[p1]\ntoken: x\n"))
-    assert "stdout: FAILED tests/test_a.py::TestX::test_y" in lines
+    assert "stdout: pytest summary: 1 failed, 2 passed" in lines

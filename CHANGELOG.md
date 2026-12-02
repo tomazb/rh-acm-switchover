@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and writes a redacted `static-gates.json` plus a `summary.json` marked `non_live` with
   `certification_eligible: false` and a `non_live_*` status. It records the resolved Python,
   `ansible-core`, and `kubernetes.core` versions, exits non-zero when a required gate fails, and keeps a
-  redacted failure summary (rejection class, pytest counts, failing test IDs) when the artifact sanitizer
+  redacted failure summary (rejection class and pytest counts only) when the artifact sanitizer
   rejects a gate's captured output. A guard test proves it makes no cluster call. Refs
   [#420](https://github.com/tomazb/rh-acm-switchover/issues/420).
 

@@ -119,21 +119,62 @@ def _git_report(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]
 CLUSTER_ENV_PREFIXES = ("KUBECONFIG", "KUBERNETES_", "K8S_AUTH_", "OC_", "ANSIBLE_")
 
 
+# Every ansible-core setting that adds a plugin, module or role search directory (ansible/config/base.yml).
+PRIVATE_PATH_KEYS = (
+    "action_plugins",
+    "become_plugins",
+    "cache_plugins",
+    "callback_plugins",
+    "cliconf_plugins",
+    "connection_plugins",
+    "doc_fragment_plugins",
+    "filter_plugins",
+    "httpapi_plugins",
+    "inventory_plugins",
+    "lookup_plugins",
+    "netconf_plugins",
+    "strategy_plugins",
+    "terminal_plugins",
+    "test_plugins",
+    "vars_plugins",
+    "library",
+    "module_utils",
+    "roles_path",
+)
+
+
 def controlled_gate_env(scratch: Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Child environment for non-live gates, so inherited settings cannot reach a cluster.
 
     Removed: KUBECONFIG, KUBERNETES_*, K8S_AUTH_*, OC_* and every ANSIBLE_* variable. ANSIBLE_* can load
     code or inventory (ANSIBLE_INVENTORY script/plugin sources, ANSIBLE_CONFIG, plugin and module paths,
-    vault and Galaxy server tokens). Set: KUBECONFIG=/dev/null, ANSIBLE_INVENTORY to a private
+    vault and Galaxy server tokens). Set ANSIBLE_HOME to a private directory, every plugin, module and role
+    search path to a private empty directory, and the enabled inventory plugins to ansible.builtin.ini only.
+    Set: KUBECONFIG=/dev/null, ANSIBLE_INVENTORY to a private
     localhost-only file, ANSIBLE_CONFIG to a private empty file. Kept: PATH, HOME, container runtime
     variables, and the collections path, which the gate commands set explicitly.
     """
     env = {k: v for k, v in (os.environ if base is None else base).items() if not k.startswith(CLUSTER_ENV_PREFIXES)}
     inventory = scratch / "inventory.ini"
     inventory.write_text("localhost ansible_connection=local\n", encoding="utf-8")
+    empty = scratch / "empty-plugins"
+    empty.mkdir(exist_ok=True)
+    ansible_home = scratch / "ansible-home"
+    ansible_home.mkdir(exist_ok=True)
+    defaults = "".join(f"{key} = {empty}\n" for key in PRIVATE_PATH_KEYS)
     config = scratch / "ansible.cfg"
-    config.write_text("[defaults]\n", encoding="utf-8")
-    env.update({"KUBECONFIG": "/dev/null", "ANSIBLE_INVENTORY": str(inventory), "ANSIBLE_CONFIG": str(config)})
+    config.write_text(
+        f"[defaults]\n{defaults}[inventory]\nenable_plugins = ansible.builtin.ini\n",
+        encoding="utf-8",
+    )
+    env.update(
+        {
+            "KUBECONFIG": "/dev/null",
+            "ANSIBLE_INVENTORY": str(inventory),
+            "ANSIBLE_CONFIG": str(config),
+            "ANSIBLE_HOME": str(ansible_home),
+        }
+    )
     return env
 
 
