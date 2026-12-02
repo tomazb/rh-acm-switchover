@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from tests.release.reporting.artifacts import write_capture_artifact
+from tests.release.reporting.redaction import RedactionError, sanitize_text
 
 GATE_COMMAND_TIMEOUT_SECONDS = 300
 FULL_SUITE_TIMEOUT_SECONDS = 3600
@@ -36,6 +38,52 @@ class GateResult:
     required: bool
 
 
+@dataclass(frozen=True)
+class DiagnosedGateResult(GateResult):
+    """Gate result that also carries a redacted failure summary for sanitizer-rejected output."""
+
+    diagnostics: list[str] = field(default_factory=list)
+
+
+_FAILED_TEST_ID = re.compile(r"^(?:FAILED|ERROR)\s+([\w./\[\]:-]+(?:::[\w.\[\]:/-]+)*)")
+_PYTEST_SUMMARY = re.compile(r"^=*\s*((?:\d+ (?:failed|passed|errors?|skipped|warnings?|deselected)(?:, )?)+)\s+in\b")
+_MAX_DIAGNOSTIC_LINES = 50
+
+
+def summarize_rejected_output(*streams: tuple[str, str]) -> list[str]:
+    """Return a redacted failure summary for captured output the sanitizer refused to persist.
+
+    Only the rejection class, pytest summary counts, and failing test IDs are kept. Free-form
+    lines (assertion messages, tracebacks, command output) are never copied, so nothing the
+    sanitizer protects can leak. Every kept line is re-checked by the sanitizer.
+    """
+    lines: list[str] = []
+    for name, text in streams:
+        try:
+            sanitize_text(text)
+        except RedactionError as exc:
+            lines.append(f"{name}: output withheld by sanitizer (class: {exc.rejected_class})")
+        for raw in text.splitlines():
+            stripped = raw.strip()
+            match = _FAILED_TEST_ID.match(stripped)
+            if match:
+                candidate = f"{name}: {stripped.split()[0]} {match.group(1)}"
+            else:
+                match = _PYTEST_SUMMARY.match(stripped)
+                if not match:
+                    continue
+                candidate = f"{name}: {match.group(1)}"
+            try:
+                sanitize_text(candidate)
+            except RedactionError:
+                continue
+            if candidate not in lines:
+                lines.append(candidate)
+            if len(lines) >= _MAX_DIAGNOSTIC_LINES:
+                return lines
+    return lines
+
+
 def _text_output(value: str | bytes | None) -> str:
     if value is None:
         return ""
@@ -44,7 +92,7 @@ def _text_output(value: str | bytes | None) -> str:
     return value
 
 
-def run_gate_command(command: GateCommand, artifact_dir: Path) -> GateResult:
+def run_gate_command(command: GateCommand, artifact_dir: Path, *, rejection_diagnostics: bool = False) -> GateResult:
     artifact_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = artifact_dir / f"{command.gate_id}-{command.label}.stdout"
     stderr_path = artifact_dir / f"{command.gate_id}-{command.label}.stderr"
@@ -83,10 +131,27 @@ def run_gate_command(command: GateCommand, artifact_dir: Path) -> GateResult:
         rejected_placeholder="Captured output was rejected by the sanitizer\n",
     )
     status = "passed" if returncode == 0 else "failed"
+    diagnostics: list[str] = []
     if not stdout_written or not stderr_written:
         status = "failed"
         stdout_path.write_text("", encoding="utf-8")
-        stderr_path.write_text("Captured output was rejected by the sanitizer\n", encoding="utf-8")
+        stderr_text_out = "Captured output was rejected by the sanitizer\n"
+        if rejection_diagnostics:
+            diagnostics = summarize_rejected_output(("stdout", stdout_text), ("stderr", stderr_text))
+            stderr_text_out += "".join(f"{line}\n" for line in diagnostics)
+        stderr_path.write_text(stderr_text_out, encoding="utf-8")
+    if rejection_diagnostics:
+        return DiagnosedGateResult(
+            gate_id=command.gate_id,
+            label=command.label,
+            command=command.command,
+            returncode=returncode,
+            status=status,
+            stdout_path=str(stdout_path),
+            stderr_path=str(stderr_path),
+            required=command.required,
+            diagnostics=diagnostics,
+        )
     return GateResult(
         gate_id=command.gate_id,
         label=command.label,

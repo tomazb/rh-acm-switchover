@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.release import static_gate_entrypoint as entry
+from tests.release.checks.static_gates import (
+    DiagnosedGateResult,
+    GateCommand,
+    GateResult,
+    run_gate_command,
+    summarize_rejected_output,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TOOLCHAIN = {"python": "3.12.0", "ansible_core": "2.18.0", "kubernetes_core": "6.0.0"}
+
+
+def _fake_runner(failing: set[str] = frozenset()):
+    calls: list[str] = []
+
+    def runner(command: GateCommand, artifact_dir: Path) -> GateResult:
+        calls.append(command.gate_id)
+        return GateResult(
+            gate_id=command.gate_id,
+            label=command.label,
+            command=command.command,
+            returncode=1 if command.gate_id in failing else 0,
+            status="failed" if command.gate_id in failing else "passed",
+            stdout_path="",
+            stderr_path="",
+            required=command.required,
+        )
+
+    runner.calls = calls
+    return runner
+
+
+def _run(tmp_path, runner, **kwargs):
+    return entry.run_static_gates(
+        repo_root=REPO_ROOT,
+        output_root=tmp_path,
+        gate_runner=runner,
+        toolchain_probe=lambda root: dict(TOOLCHAIN),
+        **kwargs,
+    )
+
+
+def test_summary_is_non_live_and_never_certification_eligible(tmp_path):
+    summary = _run(tmp_path, _fake_runner())
+    assert summary["status"] == entry.STATUS_PASSED
+    assert summary["non_live"] is True
+    assert summary["certification_eligible"] is False
+    assert summary["release_mode"] == entry.NON_LIVE_MODE
+    assert summary["toolchain"] == TOOLCHAIN
+    run_dir = Path(summary["run_dir"])
+    gates = json.loads((run_dir / "static-gates.json").read_text())
+    assert gates["non_live"] is True and gates["certification_eligible"] is False
+    assert gates["status"] not in {"passed", "failed"}
+    on_disk = json.loads((run_dir / "summary.json").read_text())
+    assert on_disk["certification_eligible"] is False and on_disk["non_live"] is True
+
+
+def test_required_gate_failure_is_failed_and_exits_nonzero(tmp_path, monkeypatch):
+    runner = _fake_runner({"python-cli-smoke"})
+    summary = _run(tmp_path, runner)
+    assert summary["status"] == entry.STATUS_FAILED
+    assert "required gate failed: python-cli-smoke" in summary["failure_reasons"]
+    monkeypatch.setattr(entry, "probe_toolchain", lambda root: dict(TOOLCHAIN))
+    code = entry.main(
+        ["--output-dir", str(tmp_path / "cli"), "--gate", "python-cli-smoke", "--stream", "python"], gate_runner=runner
+    )
+    assert code == 1
+
+
+def test_optional_gate_failure_does_not_fail_run(tmp_path):
+    summary = _run(tmp_path, _fake_runner({"python-cli-smoke"}), optional_gate_ids=("python-cli-smoke",))
+    assert summary["status"] == entry.STATUS_PASSED
+
+
+def test_gate_selection_marks_run_partial(tmp_path):
+    runner = _fake_runner()
+    summary = _run(tmp_path, runner, selected_gate_ids=("python-cli-smoke",))
+    assert runner.calls == ["python-cli-smoke"]
+    assert summary["status"] == entry.STATUS_PARTIAL
+    assert summary["gate_set_complete"] is False
+    assert "root-non-e2e-tests" in summary["skipped_gate_ids"]
+
+
+def test_unknown_gate_id_fails(tmp_path):
+    summary = _run(tmp_path, _fake_runner(), selected_gate_ids=("nope",))
+    assert summary["status"] == entry.STATUS_FAILED
+
+
+def test_metadata_failure_fails_run(tmp_path):
+    summary = _run(
+        tmp_path,
+        _fake_runner(),
+        metadata_files=("CHANGELOG.md",),
+        expected_version="999.999.999",
+    )
+    assert summary["status"] == entry.STATUS_FAILED
+    assert summary["release_metadata"]["status"] == "failed"
+
+
+def test_no_cluster_contact_on_this_path(tmp_path, monkeypatch):
+    """No oc/kubectl subprocess, no discovery, no Kubernetes client construction."""
+    forbidden = {"oc", "kubectl"}
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def guarded_run(argv, *args, **kwargs):
+        seen.append(list(argv))
+        assert Path(argv[0]).name not in forbidden, f"cluster CLI invoked: {argv}"
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", guarded_run)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("Popen reached"))
+
+    import tests.release.baseline.discovery as discovery
+    import tests.release.orchestrator as orchestrator
+
+    def boom(*args, **kwargs):
+        raise AssertionError("cluster path reached")
+
+    for owner, name in (
+        (orchestrator, "_discover_fingerprint"),
+        (orchestrator, "build_default_discovery_clients"),
+        (orchestrator, "discover_hub_facts"),
+        (discovery, "discover_hub_facts"),
+    ):
+        monkeypatch.setattr(owner, name, boom)
+    import kubernetes
+
+    monkeypatch.setattr(kubernetes.config, "load_kube_config", boom)
+    monkeypatch.setattr(kubernetes.client, "ApiClient", boom)
+
+    # Real probe + real runner shape, with gate execution replaced by the guarded subprocess.run.
+    summary = entry.run_static_gates(
+        repo_root=REPO_ROOT,
+        output_root=tmp_path,
+        selected_gate_ids=("python-cli-smoke",),
+        gate_runner=lambda c, d: run_gate_command(c, d, rejection_diagnostics=True),
+    )
+    assert summary["certification_eligible"] is False
+    assert seen, "expected gate and probe subprocesses to be recorded"
+    assert not any(Path(argv[0]).name in forbidden for argv in seen)
+    assert real_run is not guarded_run
+
+
+def test_entry_module_does_not_import_cluster_code():
+    code = (
+        "import sys, tests.release.static_gate_entrypoint as m;"
+        "bad=[n for n in ('kubernetes','tests.release.orchestrator','tests.release.baseline.discovery','lib.kube_client') if n in sys.modules];"
+        "print(','.join(bad))"
+    )
+    done = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, text=True, capture_output=True, check=True)
+    assert done.stdout.strip() == ""
+
+
+def _gate(tmp_path, script):
+    return GateCommand("diag-gate", "case", [sys.executable, "-c", script], tmp_path)
+
+
+def test_sanitizer_rejection_keeps_redacted_diagnostics(tmp_path):
+    (tmp_path / "redaction.json").write_text(
+        json.dumps({"schema_version": 1, "status": "not_applicable", "scanned_artifacts": [], "rejected_artifacts": []})
+    )
+    script = (
+        "import sys;"
+        "print('FAILED tests/test_a.py::test_one - AssertionError: password=hunter2');"
+        "print('token: s3cr3t-value-123');"
+        "print('= 1 failed, 4 passed in 0.5s =');"
+        "sys.exit(1)"
+    )
+    result = run_gate_command(_gate(tmp_path, script), tmp_path / "static-gates", rejection_diagnostics=True)
+    assert isinstance(result, DiagnosedGateResult)
+    assert result.status == "failed"
+    joined = "\n".join(result.diagnostics)
+    assert "kubeconfig-token" in joined
+    assert "tests/test_a.py::test_one" in joined
+    assert "1 failed, 4 passed" in joined
+    persisted = Path(result.stderr_path).read_text() + Path(result.stdout_path).read_text()
+    for secret in ("s3cr3t-value-123", "hunter2", "AssertionError"):
+        assert secret not in persisted and secret not in joined
+
+
+def test_default_runner_keeps_legacy_placeholder(tmp_path):
+    script = "print('token: abc')"
+    result = run_gate_command(_gate(tmp_path, script), tmp_path / "static-gates")
+    assert type(result) is GateResult
+    assert Path(result.stderr_path).read_text() == "Captured output was rejected by the sanitizer\n"
+
+
+def test_summarize_drops_failed_lines_that_trip_the_sanitizer():
+    lines = summarize_rejected_output(("stdout", "FAILED tests/t.py::test_x\ntoken: abc\n"))
+    assert any("tests/t.py::test_x" in line for line in lines)
+    assert not any("abc" in line for line in lines)
