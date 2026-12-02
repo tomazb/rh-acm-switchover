@@ -83,13 +83,15 @@ def test_every_collision_recreation_is_gated_on_a_proven_empty_locator():
     """
     tasks = _load("repair_backup_schedule_collision.yml")
     names = [task.get("name") for task in tasks]
-    cycle_index = names.index("Recreate BackupSchedule for collision repair")
-    gate = tasks[cycle_index - 1]
+    delete_index = names.index("Delete BackupSchedule for collision repair")
+    gate = tasks[delete_index - 1]
     assert gate["name"] == "Prove the journaled Restore locator empty before collision repair"
     assert gate[_INCLUDE] == "require_journaled_locator_absent.yml"
-    cycle = tasks[cycle_index]
-    assert cycle["block"][0]["name"] == "Delete BackupSchedule for collision repair"
-    assert not [task for task in cycle["block"] if _INCLUDE in task], "no locator proof inside the delete/recreate"
+    delete, cycle = tasks[delete_index], tasks[delete_index + 1]
+    assert cycle["name"] == "Recreate BackupSchedule for collision repair"
+    assert delete["block"][0]["name"] == "Delete BackupSchedule in BackupCollision"
+    for step in (delete["block"], delete["rescue"], cycle["block"]):
+        assert not [task for task in step if _INCLUDE in task], "no locator proof inside the delete/recreate"
     restoration = cycle["rescue"][1]["block"]
     steps = [task.get("name") for task in restoration]
     restore_gate = restoration[steps.index("Restore BackupSchedule from saved body after failed collision repair") - 1]

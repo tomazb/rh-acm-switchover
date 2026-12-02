@@ -1,4 +1,16 @@
 ---
+# Issue #341 option B: the BackupSchedule is deleted and re-created only when a fresh strict
+# read reports status.phase == BackupCollision. Upstream keeps a schedule in that phase until it
+# is re-created and has already stopped its Velero schedules; a schedule in any other phase is
+# left alone. Mirrors Python's Finalization._fix_backup_schedule_collision; the decision itself
+# is plugins/module_utils/backup_schedule.py, held to Python by shared vectors.
+
+# R4-04 (strict-read correction): an executing run decides from a fresh, strictly complete
+# inventory; an unproven read fails here and is never "no collision". A preview reads nothing.
+- name: Read the BackupSchedules strictly before deciding collision repair
+  ansible.builtin.include_tasks: read_backup_schedules.yml
+  when: acm_switchover_execution.mode | default('dry_run') == 'execute'
+
 - name: Skip BackupSchedule collision repair when restore_only has no BackupSchedule
   ansible.builtin.set_fact:
     acm_switchover_repair_backup_schedule_collision_result:
@@ -33,14 +45,40 @@
 - name: Skip BackupSchedule collision repair in dry-run mode
   ansible.builtin.set_fact:
     acm_switchover_repair_backup_schedule_collision_result:
-      changed: "{{ (acm_finalization_backup_schedules_info.resources | default([]) | length) > 0 }}"
+      changed: >-
+        {%- set _status = (acm_finalization_backup_schedules_info.resources | default([]) | first | default({})).get('status') -%}
+        {{ _status is mapping and _status.get('phase') == 'BackupCollision' }}
       status: skipped
       reason: "{{ acm_switchover_execution.mode | default('dry_run') }}"
       message: >-
-        [{{ acm_switchover_execution.mode | default('dry_run') }}] Would recreate the BackupSchedule to prevent or repair BackupCollision.
+        [{{ acm_switchover_execution.mode | default('dry_run') }}] Would delete and re-create the
+        BackupSchedule only if a fresh read in execute mode reports BackupCollision.
   when:
     - acm_switchover_execution.mode | default('dry_run') != 'execute'
     - acm_switchover_repair_backup_schedule_collision_result is not defined
+
+- name: Decide BackupSchedule collision repair from the fresh read
+  tomazb.acm_switchover.acm_backup_schedule:
+    intent: repair_collision
+    schedules: "{{ acm_finalization_backup_schedules_info.resources }}"
+  register: _backup_schedule_collision_plan
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - acm_switchover_repair_backup_schedule_collision_result is not defined
+
+- name: Leave a BackupSchedule that is not in BackupCollision alone
+  ansible.builtin.set_fact:
+    acm_switchover_repair_backup_schedule_collision_result:
+      changed: false
+      status: pass
+      reason: no_collision
+      schedule_name: "{{ (acm_finalization_backup_schedules_info.resources | first).metadata.name }}"
+      message: >-
+        BackupSchedule {{ (acm_finalization_backup_schedules_info.resources | first).metadata.name }}
+        is not in BackupCollision; no repair needed.
+  when:
+    - acm_switchover_repair_backup_schedule_collision_result is not defined
+    - _backup_schedule_collision_plan.operation.action | default('') == 'none'
 
 - name: Save BackupSchedule body for collision repair
   ansible.builtin.set_fact:
@@ -55,9 +93,19 @@
       spec: "{{ (acm_finalization_backup_schedules_info.resources | first).spec | default({}) }}"
     _backup_schedule_collision_repair_uid: "{{ (acm_finalization_backup_schedules_info.resources | first).metadata.uid | default('') }}"
   when:
-    - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - acm_switchover_repair_backup_schedule_collision_result is not defined
-    - (acm_finalization_backup_schedules_info.resources | default([]) | length) == 1
+    - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
+
+# Shown in every failure once the DELETE may have run. A BackupSchedule spec carries no secrets.
+- name: Prepare the operator guidance for a failed collision repair
+  ansible.builtin.set_fact:
+    _backup_schedule_collision_stranded: >-
+      The new active hub may have no BackupSchedule. Check with
+      'oc get backupschedule -n {{ _backup_schedule_collision_repair_body.metadata.namespace }}';
+      if none exists, re-create {{ _backup_schedule_collision_repair_body.metadata.name }} in
+      {{ _backup_schedule_collision_repair_body.metadata.namespace }} with this spec:
+      {{ _backup_schedule_collision_repair_body.spec | to_json(sort_keys=true) }}
+  when: _backup_schedule_collision_repair_body is defined
 
 # R4-04: collision repair recreates an enabled BackupSchedule; it starts only over terminal
 # Restore cleanup and a proven-empty journaled locator, whatever enablement already recorded.
@@ -66,16 +114,18 @@
 - name: Prove the journaled Restore locator empty before collision repair
   ansible.builtin.include_tasks: require_journaled_locator_absent.yml
   when:
-    - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - acm_switchover_repair_backup_schedule_collision_result is not defined
+    - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
     - not (_acm_preview | bool)
 
-- name: Recreate BackupSchedule for collision repair
+# A refused DELETE leaves the schedule; a failed or timed-out wait may leave it terminating. Neither
+# is restored: a write over a terminating object can report success just before it disappears.
+- name: Delete BackupSchedule for collision repair
   when:
-    - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - acm_switchover_repair_backup_schedule_collision_result is not defined
+    - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
   block:
-    - name: Delete BackupSchedule for collision repair
+    - name: Delete BackupSchedule in BackupCollision
       kubernetes.core.k8s:
         api_version: cluster.open-cluster-management.io/v1beta1
         kind: BackupSchedule
@@ -98,7 +148,20 @@
       retries: 30
       delay: 5
       until: (_backup_schedule_collision_delete_wait.resources | default([]) | length) == 0
+  rescue:
+    - name: Fail after a failed BackupSchedule collision repair delete
+      ansible.builtin.fail:
+        msg: >-
+          BackupSchedule collision repair failed while deleting
+          {{ _backup_schedule_collision_repair_body.metadata.name }}:
+          {{ ansible_failed_result.msg | default('unknown delete failure') }}.
+          {{ _backup_schedule_collision_stranded }}
 
+- name: Recreate BackupSchedule for collision repair
+  when:
+    - acm_switchover_repair_backup_schedule_collision_result is not defined
+    - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
+  block:
     - name: Recreate BackupSchedule after collision repair delete
       kubernetes.core.k8s:
         api_version: cluster.open-cluster-management.io/v1beta1
@@ -132,48 +195,36 @@
         - name: Fail after BackupSchedule collision repair and restore failure
           ansible.builtin.fail:
             msg: >-
-              BackupSchedule collision repair failed and restore from the saved
-              body also failed. Original repair error:
+              Failed to recreate BackupSchedule
+              {{ _backup_schedule_collision_repair_body.metadata.name }}:
               {{ _backup_schedule_collision_repair_failure.msg | default('unknown repair failure') }}.
-              Restore error: {{ ansible_failed_result.msg | default('unknown restore failure') }}.
-              Saved schedule name:
-              {{ _backup_schedule_collision_repair_body.metadata.name | default('unknown') }}.
+              {% if (ansible_failed_task.name | default('')) == 'Restore BackupSchedule from saved body after failed collision repair' %}Restoring the saved BackupSchedule body also failed:
+              {% else %}The restoration was not attempted because the journaled Restore locator was not proved absent:
+              {% endif %}{{ ansible_failed_result.msg | default('unknown restore failure') }}.
+              {{ _backup_schedule_collision_stranded }}
 
     - name: Fail after BackupSchedule collision repair failure
       ansible.builtin.fail:
         msg: >-
-          BackupSchedule collision repair failed. Restore from the saved
-          BackupSchedule body completed; rerun after resolving the repair
-          failure. Original repair error:
+          Failed to recreate BackupSchedule
+          {{ _backup_schedule_collision_repair_body.metadata.name }}:
           {{ _backup_schedule_collision_repair_failure.msg | default('unknown repair failure') }}.
-          Restore result: {{ _backup_schedule_collision_restore | default({}) }}.
+          The saved BackupSchedule body was restored; rerun finalization after resolving the failure.
 
-- name: Refresh BackupSchedule facts after collision repair
-  kubernetes.core.k8s_info:
-    api_version: cluster.open-cluster-management.io/v1beta1
-    kind: BackupSchedule
-    namespace: "{{ _backup_schedule_collision_repair_body.metadata.namespace | default('open-cluster-management-backup') }}"
-    kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
-    context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: _acm_finalization_backup_schedules_collision_repair_info
+- name: Refresh BackupSchedule facts strictly after collision repair
+  ansible.builtin.include_tasks: read_backup_schedules.yml
   when:
-    - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - acm_switchover_repair_backup_schedule_collision_result is not defined
-
-- name: Publish refreshed BackupSchedule facts after collision repair
-  ansible.builtin.set_fact:
-    acm_finalization_backup_schedules_info: "{{ _acm_finalization_backup_schedules_collision_repair_info }}"
-  when:
-    - _acm_finalization_backup_schedules_collision_repair_info is defined
-    - not (_acm_finalization_backup_schedules_collision_repair_info.skipped | default(false))
+    - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'
 
 - name: Publish BackupSchedule collision repair result
   ansible.builtin.set_fact:
     acm_switchover_repair_backup_schedule_collision_result:
       changed: true
       status: pass
+      reason: collision_repaired
       schedule_name: "{{ _backup_schedule_collision_repair_body.metadata.name }}"
       previous_uid: "{{ _backup_schedule_collision_repair_uid }}"
   when:
-    - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - acm_switchover_repair_backup_schedule_collision_result is not defined
+    - _backup_schedule_collision_plan.operation.action | default('') == 'recreate'

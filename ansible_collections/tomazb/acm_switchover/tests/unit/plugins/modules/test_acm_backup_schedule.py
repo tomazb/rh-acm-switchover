@@ -206,3 +206,45 @@ def test_run_module_enable_when_already_enabled_is_idempotent(monkeypatch):
         "changed": False,
         "operation": {"action": "none", "mode": "pause"},
     }
+
+
+# -- #341 option B: collision repair decision -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "status,action",
+    [({"phase": "BackupCollision"}, "recreate"), ({"phase": "Enabled"}, "none"), ({}, "none")],
+    ids=["collision", "enabled", "no-phase"],
+)
+def test_repair_collision_intent_reports_the_classified_action(monkeypatch, status, action):
+    result = _run_module(
+        monkeypatch,
+        intent="repair_collision",
+        schedules=[{"metadata": {"name": "schedule-rhacm"}, "spec": {}, "status": status}],
+    )
+
+    assert result["exit"]["operation"]["action"] == action
+    assert result["exit"]["changed"] is (action == "recreate")
+
+
+def test_repair_collision_intent_reports_a_missing_schedule(monkeypatch):
+    result = _run_module(monkeypatch, intent="repair_collision", schedules=[])
+
+    assert result["exit"]["operation"]["action"] == "missing"
+
+
+@pytest.mark.parametrize(
+    "schedule,code",
+    [
+        (
+            {"metadata": {"name": "s"}, "spec": {"paused": True}, "status": {"phase": "Paused"}},
+            "backup_schedule_paused",
+        ),
+        ({"metadata": {"name": "s"}, "spec": {}, "status": "BackupCollision"}, "backup_schedule_status_malformed"),
+    ],
+    ids=["paused", "malformed"],
+)
+def test_repair_collision_intent_fails_closed(monkeypatch, schedule, code):
+    result = _run_module(monkeypatch, intent="repair_collision", schedules=[schedule])
+
+    assert code in result["fail"]["msg"]

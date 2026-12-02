@@ -13,13 +13,20 @@ author:
   - ACM Switchover Contributors (@tomazb)
 options:
   acm_version:
-    description: ACM version string (e.g. C(2.14.3)). Determines the pause mechanism.
-    required: true
+    description:
+      - ACM version string (e.g. C(2.14.3)). Determines the pause mechanism.
+      - Required for C(pause) and C(enable); not used by C(repair_collision).
     type: str
+    default: ""
   intent:
-    description: Desired state. Use C(pause) during primary prep, C(enable) during finalization.
+    description:
+      - Desired state. Use C(pause) during primary prep, C(enable) during finalization.
+      - C(repair_collision) decides finalization's BackupSchedule collision repair from a fresh
+        strict inventory; C(recreate) only when C(status.phase) is exactly C(BackupCollision).
+        A paused schedule or an unreadable status or spec fails.
     required: true
     type: str
+    choices: [pause, enable, repair_collision]
   schedules:
     description: List of BackupSchedule resource dicts from the Kubernetes API.
     type: list
@@ -62,7 +69,8 @@ operation:
     action:
       description: >
         Action to perform. C(patch) to update spec, C(delete) to remove the resource
-        (ACM <= 2.11 pause), C(none) when no change is required.
+        (ACM <= 2.11 pause), C(create) to restore a saved body, C(none) when no change is required.
+        For C(repair_collision): C(recreate), C(none) or C(missing).
       type: str
       sample: patch
     mode:
@@ -80,6 +88,10 @@ import copy
 import re
 
 from ansible.module_utils.basic import AnsibleModule
+
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.backup_schedule import (
+    classify_backup_schedule_collision,
+)
 
 ACM_VERSION_RE = re.compile(r"^\s*(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][A-Za-z0-9][A-Za-z0-9.+-]*)?\s*$")
 
@@ -130,6 +142,8 @@ def build_backup_schedule_operation(
     schedules: list[dict],
     saved_schedule: dict | None = None,
 ) -> dict:
+    if intent == "repair_collision":
+        return {"action": classify_backup_schedule_collision(schedules)}
     mode = backup_schedule_pause_mode(acm_version)
     if len(schedules) > 1:
         raise ValueError(
@@ -161,8 +175,8 @@ def build_backup_schedule_operation(
 def main() -> None:
     module = AnsibleModule(
         argument_spec={
-            "acm_version": {"type": "str", "required": True},
-            "intent": {"type": "str", "required": True, "choices": ["pause", "enable"]},
+            "acm_version": {"type": "str", "default": ""},
+            "intent": {"type": "str", "required": True, "choices": ["pause", "enable", "repair_collision"]},
             "schedules": {"type": "list", "elements": "dict", "default": []},
             "saved_schedule": {"type": "dict", "default": {}},
         },
@@ -178,7 +192,7 @@ def main() -> None:
     except ValueError as e:
         module.fail_json(msg=str(e))
     module.exit_json(
-        changed=(operation["action"] != "none"),
+        changed=(operation["action"] not in ("none", "missing")),
         operation=operation,
     )
 
