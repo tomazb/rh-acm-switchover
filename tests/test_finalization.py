@@ -1389,21 +1389,26 @@ class TestFinalization:
                 }
             ]
         )
+        replacement = {
+            "metadata": {"name": "schedule", "uid": "uid-new"},
+            "spec": {"veleroSchedule": "*/15 * * * *"},
+            "status": {"phase": "Enabled"},
+        }
         mock_secondary_client.get_custom_resource.side_effect = [
             {
                 "metadata": {"name": "schedule", "uid": "uid-old"},
                 "spec": {"veleroSchedule": "*/15 * * * *"},
             },
-            {
-                "metadata": {"name": "schedule", "uid": "uid-new"},
-                "status": {"phase": "Enabled"},
-            },
+            replacement,
         ]
+        # The restoration's strict pre-read sees the same replacement and refuses to overwrite it.
+        _strict_reads(mock_secondary_client, [ABSENT], schedules=[StrictReadOutcome.from_resource(replacement)])
 
-        with pytest.raises(SwitchoverError, match="reappeared with a different uid"):
+        with pytest.raises(SwitchoverError, match="reappeared with a different uid") as refused:
             finalization._fix_backup_schedule_collision()
 
-        mock_secondary_client.delete_custom_resource.assert_called_once()
+        assert "is still at the name (uid uid-new, phase Enabled); it was not overwritten" in str(refused.value)
+        mock_secondary_client.delete_custom_resource_preconditioned.assert_called_once()
         mock_secondary_client.create_custom_resource_guarded.assert_not_called()
 
     @patch("modules.finalization.wait_for_condition", return_value=True)
@@ -3283,7 +3288,7 @@ def test_collision_recreation_requires_a_fresh_absent_locator(tmp_path, cleanup_
     with pytest.raises(FatalError, match="locator_occupied"):
         fin._fix_backup_schedule_collision()
 
-    cleanup_secondary.delete_custom_resource.assert_not_called()
+    cleanup_secondary.delete_custom_resource_preconditioned.assert_not_called()
     cleanup_secondary.delete_custom_resource_preconditioned.assert_not_called()
     cleanup_secondary.create_custom_resource_guarded.assert_not_called()
 
@@ -3335,7 +3340,7 @@ def test_collision_repair_never_reads_the_locator_between_the_delete_and_the_rec
         fin._fix_backup_schedule_collision()
 
     assert len(_locator_reads(cleanup_secondary)) == 1
-    cleanup_secondary.delete_custom_resource.assert_called_once()
+    cleanup_secondary.delete_custom_resource_preconditioned.assert_called_once()
     cleanup_secondary.create_custom_resource_guarded.assert_called_once()
 
 
@@ -3350,14 +3355,14 @@ def test_a_transient_locator_read_error_leaves_the_backup_schedule_intact_and_re
 
     # Raised as the real cause, not wrapped as a recreate failure.
     assert "Failed to recreate" not in str(refused.value)
-    cleanup_secondary.delete_custom_resource.assert_not_called()
+    cleanup_secondary.delete_custom_resource_preconditioned.assert_not_called()
     cleanup_secondary.create_custom_resource_guarded.assert_not_called()
 
     # The BackupSchedule is still there, so a plain retry repairs it.
     _strict_reads(cleanup_secondary, [ABSENT])
     with patch.object(fin, "_wait_for_backup_schedule_deletion"):
         fin._fix_backup_schedule_collision()
-    cleanup_secondary.delete_custom_resource.assert_called_once()
+    cleanup_secondary.delete_custom_resource_preconditioned.assert_called_once()
     cleanup_secondary.create_custom_resource_guarded.assert_called_once()
 
 

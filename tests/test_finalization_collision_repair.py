@@ -83,6 +83,7 @@ class ScheduleTransport:
         self.wait_read_failed = False
         self.schedule_reads_fail = False
         self.named_gets_after_delete = 0
+        self.listed = False
         self.replacement_installed = None
         self._rv = 100
 
@@ -90,10 +91,19 @@ class ScheduleTransport:
         self._rv += 1
         return str(self._rv)
 
+    # Python's named schedule GETs after the DELETE: the deletion wait's poll, then the re-create's
+    # pre-read (2); after a failed create, the restoration's pre-read (3).
+    _PRE_READ_GETS = {"recreate": 2, "restore": 3}
+
     def _maybe_install_replacement(self):
-        """Before the request that follows the Nth named GET after the DELETE: a healthy replacement."""
-        after = self.faults.get("replacement_after_named_get")
-        if not after or self.replacement_installed is not None or self.named_gets_after_delete < after:
+        """A healthy replacement, before the request that follows the write's pre-read (or the LIST)."""
+        if self.replacement_installed is not None:
+            return
+        before_write = self.faults.get("replacement_before_write")
+        due = (self.faults.get("replacement_after_list") and self.listed) or (
+            before_write and self.named_gets_after_delete >= self._PRE_READ_GETS[before_write]
+        )
+        if not due:
             return
         replacement = copy.deepcopy(self.original)
         replacement["metadata"].update(uid="uid-replacement", resourceVersion=self._next_rv())
@@ -124,6 +134,7 @@ class ScheduleTransport:
         assert kwargs["plural"] == "backupschedules"
         if self.faults.get("inventory"):
             raise _error(self.faults["inventory"])
+        self.listed = True
         return {
             "apiVersion": GROUP_VERSION,
             "kind": "BackupScheduleList",
@@ -151,7 +162,15 @@ class ScheduleTransport:
         return copy.deepcopy(self.schedules[kwargs["name"]])
 
     def delete_namespaced_custom_object(self, **kwargs):
+        self._maybe_install_replacement()
         self.writes.append("DELETE")
+        preconditions = getattr(kwargs.get("body"), "preconditions", None)
+        expected = getattr(preconditions, "uid", None)
+        live = self.schedules.get(kwargs["name"])
+        if live is None:
+            raise _error(404)
+        if expected is not None and live["metadata"]["uid"] != expected:
+            raise _error(409)
         self.deleted = True
         if self.faults.get("terminating_delete"):
             self.schedules[kwargs["name"]]["metadata"]["deletionTimestamp"] = "2024-01-02T00:00:00Z"
@@ -396,3 +415,56 @@ def test_the_guarded_create_serves_only_restores_and_backup_schedules(tmp_path):
         client.create_custom_resource_guarded(
             {"metadata": {"name": "x"}}, plural="managedclusters", namespace=NAMESPACE
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "flow_id,planned",
+    [
+        ("collision", "Would delete and re-create BackupSchedule schedule-rhacm (it reports BackupCollision)"),
+        ("healthy", "No BackupSchedule collision repair planned: schedule-rhacm does not report BackupCollision"),
+    ],
+)
+def test_a_dry_run_reports_the_planned_repair_and_writes_nothing(tmp_path, caplog, flow_id, planned):
+    """The collection's preview (dry-run, validate, or check mode) publishes the same plan."""
+    transport = ScheduleTransport(_flow(flow_id))
+    client = _client(transport)
+    client.dry_run = True
+    state = StateManager(str(tmp_path / "state.json"))
+    with patch("modules.finalization.BackupScheduleManager"):
+        fin = finalization_module.Finalization(
+            secondary_client=client, state_manager=state, acm_version="2.14.0", dry_run=True
+        )
+
+    with caplog.at_level("INFO", logger="acm_switchover"):
+        fin._fix_backup_schedule_collision()
+
+    assert planned in caplog.text
+    assert transport.writes == []
+    assert transport.locator_reads == 0
+
+
+@pytest.mark.unit
+def test_a_replacement_installed_at_the_delete_itself_is_refused_by_the_uid_precondition(tmp_path):
+    """The pre-delete read narrows the window; the UID precondition closes it. Nothing is deleted,
+    nothing is restored, and the refusal carries no stranded-hub warning."""
+    flow = _flow("collision")
+    transport = ScheduleTransport(flow)
+    plain_delete = transport.delete_namespaced_custom_object
+
+    def replace_then_delete(**kwargs):
+        replacement = copy.deepcopy(transport.original)
+        replacement["metadata"]["uid"] = "uid-replacement"
+        transport.schedules[NAME] = replacement
+        transport.replacement_installed = copy.deepcopy(replacement)
+        return plain_delete(**kwargs)
+
+    transport.delete_namespaced_custom_object = replace_then_delete
+
+    transport, error = replay(flow, tmp_path, transport)
+
+    assert transport.writes == ["DELETE"]
+    assert transport.schedules[NAME] == transport.replacement_installed
+    assert "was not deleted" in error and "was left intact" in error
+    assert "may have no BackupSchedule" not in error
+    assert transport.locator_reads == 1
