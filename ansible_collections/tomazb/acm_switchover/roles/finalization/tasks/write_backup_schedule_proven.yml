@@ -59,31 +59,31 @@
 # One POST through the guarded-create module, never kubernetes.core.k8s state: present (which
 # would update or patch a schedule that appeared after the pre-read). A 409 is a conflict, never an
 # update or an adoption, and fails into the caller's recovery path, as in Python.
-- name: Create the BackupSchedule with exactly one request
-  tomazb.acm_switchover.acm_restore_guarded_mutation:
-    kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
-    context: "{{ acm_switchover_hubs.secondary.context }}"
-    action: create
-    api_version: cluster.open-cluster-management.io/v1beta1
-    kind: BackupSchedule
-    namespace: "{{ _backup_schedule_collision_repair_body.metadata.namespace }}"
-    name: "{{ _backup_schedule_collision_repair_body.metadata.name }}"
-    body: "{{ _backup_schedule_collision_repair_body }}"
-  register: _backup_schedule_create
-  failed_when: false
-  no_log: true
+# The create task is no_log (its arguments carry the kubeconfig path), so its own failure would
+# carry a censored result; the rescue re-raises a refusal from the registered classification only.
+- name: Create the BackupSchedule and report a refusal by its classification
   when: acm_switchover_execution.mode | default('dry_run') == 'execute'
-
-- name: Refuse a BackupSchedule create that was not accepted
-  ansible.builtin.fail:
-    msg: >-
-      {% if _backup_schedule_create.conflict | default(false) | bool %}The create of
-      {{ _backup_schedule_collision_repair_body.metadata.name }} was refused: the name is already taken. It is
-      never adopted.{% else %}The create of {{ _backup_schedule_collision_repair_body.metadata.name }} did not
-      complete verifiably; it is not accepted.{% endif %}
-  when:
-    - acm_switchover_execution.mode | default('dry_run') == 'execute'
-    - not (_backup_schedule_create.accepted | default(false) | bool)
+  block:
+    - name: Create the BackupSchedule with exactly one request
+      tomazb.acm_switchover.acm_restore_guarded_mutation:
+        kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
+        context: "{{ acm_switchover_hubs.secondary.context }}"
+        action: create
+        api_version: cluster.open-cluster-management.io/v1beta1
+        kind: BackupSchedule
+        namespace: "{{ _backup_schedule_collision_repair_body.metadata.namespace }}"
+        name: "{{ _backup_schedule_collision_repair_body.metadata.name }}"
+        body: "{{ _backup_schedule_collision_repair_body }}"
+      register: _backup_schedule_create
+      no_log: true
+  rescue:
+    - name: Refuse a BackupSchedule create that was not accepted
+      ansible.builtin.fail:
+        msg: >-
+          {% if _backup_schedule_create.conflict | default(false) | bool %}The create of
+          {{ _backup_schedule_collision_repair_body.metadata.name }} was refused: the name is already taken. It is
+          never adopted.{% else %}The create of {{ _backup_schedule_collision_repair_body.metadata.name }} did not
+          complete verifiably; it is not accepted.{% endif %}
 
 - name: Read the BackupSchedule back strictly after the write
   ansible.builtin.include_tasks: "{{ role_path }}/../activation/tasks/strict_read.yml"
