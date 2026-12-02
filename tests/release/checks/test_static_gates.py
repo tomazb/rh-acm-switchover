@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.release.checks import static_gates
 from tests.release.checks.static_gates import GateCommand, build_default_gate_commands, run_gate_command
 from tests.release.reporting.artifacts import ReleaseArtifacts
 
@@ -40,7 +41,7 @@ def test_run_gate_command_records_timeout_as_failed_result(tmp_path: Path, monke
             stderr="partial stderr\n",
         )
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(static_gates, "_run_captured", fake_run)
 
     result = run_gate_command(
         GateCommand(gate_id="sample", label="timeout", command=["python", "-c", "print('slow')"], cwd=Path.cwd()),
@@ -60,7 +61,7 @@ def test_run_full_suite_allows_more_than_the_smoke_check_timeout(tmp_path: Path,
         assert kwargs["timeout"] > 300
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(static_gates, "_run_captured", fake_run)
     root_gate = build_default_gate_commands(enabled_streams=("python",), repo_root=tmp_path, build_output_dir=tmp_path)[
         0
     ]
@@ -149,3 +150,26 @@ def test_run_gate_command_rejects_unredacted_secret_output(tmp_path: Path) -> No
     assert Path(result.stdout_path).read_text(encoding="utf-8") == ""
     assert "rejected by the sanitizer" in Path(result.stderr_path).read_text(encoding="utf-8")
     assert "static-gates/sample-secret.stdout" in (artifacts.run_dir / "redaction.json").read_text(encoding="utf-8")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+def test_timeout_kills_whole_process_group(tmp_path: Path) -> None:
+    pidfile = tmp_path / "child.pid"
+    script = (
+        "import subprocess,sys,time;"
+        f"c=subprocess.Popen([sys.executable,'-c','import time;time.sleep(120)']);"
+        f"open({str(pidfile)!r},'w').write(str(c.pid));time.sleep(120)"
+    )
+    result = run_gate_command(
+        GateCommand("grp", "timeout", ["python", "-c", script], Path.cwd(), timeout_seconds=2), tmp_path / "gates"
+    )
+    assert result.status == "failed" and result.returncode == -1
+    child = int(pidfile.read_text())
+    assert not _alive(child), "descendant of the timed-out gate survived"

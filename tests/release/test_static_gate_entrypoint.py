@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.release import static_gate_entrypoint as entry
+from tests.release.checks import static_gates
 from tests.release.checks.static_gates import (
     DiagnosedGateResult,
     GateCommand,
@@ -74,7 +75,7 @@ def test_required_gate_failure_is_failed_and_exits_nonzero(tmp_path, monkeypatch
     summary = _run(tmp_path, runner)
     assert summary["status"] == entry.STATUS_FAILED
     assert "required gate failed: python-cli-smoke" in summary["failure_reasons"]
-    monkeypatch.setattr(entry, "probe_toolchain", lambda root: dict(TOOLCHAIN))
+    monkeypatch.setattr(entry, "probe_toolchain", lambda root, env=None, **kw: dict(TOOLCHAIN))
     code = entry.main(
         ["--output-dir", str(tmp_path / "cli"), "--gate", "python-cli-smoke", "--stream", "python"], gate_runner=runner
     )
@@ -123,6 +124,7 @@ def test_no_cluster_contact_on_this_path(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", guarded_run)
+    monkeypatch.setattr(static_gates, "_run_captured", lambda argv, **kw: guarded_run(argv))
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("Popen reached"))
 
     import tests.release.baseline.discovery as discovery
@@ -351,7 +353,11 @@ def test_default_runner_passes_controlled_env_to_child(tmp_path, monkeypatch):
         seen.append(kwargs.get("env"))
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        static_gates,
+        "_run_captured",
+        lambda argv, *, cwd, env, timeout: fake_run(argv, env=env),
+    )
     monkeypatch.setenv("KUBECONFIG", "/real")
     entry.run_static_gates(
         repo_root=REPO_ROOT,
@@ -432,17 +438,20 @@ def test_pytest_addopts_canary_plugin_never_loads_through_runner(tmp_path, monke
 
 
 def test_launch_failure_is_recorded_and_run_continues(tmp_path):
-    def runner(command, artifact_dir):
-        if command.gate_id == "python-cli-smoke":
-            raise FileNotFoundError(2, "No such file", "/some/workdir")
-        return _fake_runner()(command, artifact_dir)
+    inner = _fake_runner()
 
-    summary = _run(tmp_path, runner, selected_gate_ids=("python-cli-smoke", "static-parity-tests"))
+    def runner(command, artifact_dir):
+        if command.gate_id == "static-parity-tests":
+            raise FileNotFoundError(2, "No such file", "/some/workdir")
+        return inner(command, artifact_dir)
+
+    summary = _run(tmp_path, runner, selected_gate_ids=("static-parity-tests", "python-cli-smoke"))
     assert summary["status"] == entry.STATUS_FAILED
-    assert "required gate failed: python-cli-smoke" in summary["failure_reasons"]
+    assert "required gate failed: static-parity-tests" in summary["failure_reasons"]
     by_id = {g["gate_id"]: g for g in summary["gates"]}
-    assert by_id["python-cli-smoke"]["diagnostics"] == ["launch_failed: FileNotFoundError: python"]
-    assert by_id["static-parity-tests"]["status"] == "passed"
+    assert by_id["static-parity-tests"]["diagnostics"] == ["launch_failed: FileNotFoundError: python"]
+    assert inner.calls == ["python-cli-smoke"], "a later gate must still run after an earlier launch failure"
+    assert by_id["python-cli-smoke"]["status"] == "passed"
     assert (Path(summary["run_dir"]) / "summary.json").exists()
 
 
@@ -509,3 +518,64 @@ def _scratch(tmp_path):
     scratch = tmp_path / "scratch"
     scratch.mkdir(exist_ok=True)
     return scratch
+
+
+def test_toolchain_probes_use_controlled_env_and_skip_without_ansible_gates(tmp_path, monkeypatch):
+    seen = []
+
+    def fake_probe(argv, env=None, cwd=None):
+        seen.append((argv[0], env))
+        return None
+
+    monkeypatch.setattr(entry, "_run_probe", fake_probe)
+    monkeypatch.setenv("ANSIBLE_INVENTORY", "/evil")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "evil")
+    skipped = entry.probe_toolchain(REPO_ROOT, entry.controlled_gate_env(_scratch(tmp_path)), ansible=False)
+    assert skipped["ansible_core"] == "not_probed" and skipped["kubernetes_core"] == "not_probed"
+    assert seen == []
+    entry.probe_toolchain(REPO_ROOT, entry.controlled_gate_env(_scratch(tmp_path)), ansible=True)
+    probes = [(name, env) for name, env in seen if name in {"ansible", "ansible-galaxy"}]
+    assert {name for name, _ in probes} == {"ansible", "ansible-galaxy"}
+    for _, env in probes:
+        assert env["ANSIBLE_INVENTORY"] != "/evil" and "PYTEST_ADDOPTS" not in env
+        assert env["KUBECONFIG"] == "/dev/null" and env["PYTHONNOUSERSITE"] == "1"
+
+
+def test_default_run_probes_ansible_only_when_an_ansible_gate_ran(tmp_path, monkeypatch):
+    flags = []
+    monkeypatch.setattr(entry, "probe_toolchain", lambda root, env=None, *, ansible=True: flags.append(ansible) or {})
+    entry.run_static_gates(
+        repo_root=REPO_ROOT,
+        output_root=tmp_path / "a",
+        gate_runner=_fake_runner(),
+        selected_gate_ids=("python-cli-smoke",),
+    )
+    entry.run_static_gates(
+        repo_root=REPO_ROOT,
+        output_root=tmp_path / "b",
+        gate_runner=_fake_runner(),
+        selected_gate_ids=("collection-playbook-syntax",),
+    )
+    assert flags == [False, True]
+
+
+def test_gate_python_probe_resolves_relative_path_in_gate_cwd(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / "bin").mkdir(parents=True)
+    fake = repo / "bin" / "python"
+    fake.write_text("#!/bin/sh\nprintf '9.9.9\\n/fake/python\\n'\n")
+    fake.chmod(0o755)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    env = {"PATH": "bin"}
+    assert entry.probe_gate_python(env, repo) == {"python": "9.9.9", "python_executable": "/fake/python"}
+    # From the launcher's own directory the relative entry resolves to nothing.
+    assert entry.probe_gate_python(env, elsewhere)["python"] is None
+
+
+def test_ansible_probes_run_in_gate_cwd(tmp_path, monkeypatch):
+    cwds = []
+    monkeypatch.setattr(entry, "_run_probe", lambda argv, env=None, cwd=None: cwds.append(cwd))
+    entry.probe_toolchain(tmp_path, {"PATH": "bin"}, ansible=True)
+    assert cwds == [tmp_path, tmp_path]

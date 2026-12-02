@@ -100,6 +100,11 @@ plugins or a release mode (`PYTHONUSERBASE` and `PYTHONHOME` are removed and `PY
 are not isolated: the interpreter found on `PATH`, its own site-packages and installed pytest plugins, the container
 runtime, and the gates' collections path. Run the entry point from a dedicated, controlled toolchain.
 
+The toolchain probes (`ansible --version`, `ansible-galaxy collection list`) run in the same controlled environment and
+are recorded as `not_probed` when no collection gate ran. Each gate runs in its own process group, and a timeout sends
+SIGTERM and then SIGKILL to the whole group, so pytest-xdist workers cannot outlive the gate. This timeout cleanup is in
+the shared `run_gate_command`, so live certification gets it too.
+
 A gate whose executable cannot be launched is recorded as failed with `launch_failed: <ExceptionClass>: <basename>`
 and the remaining gates still run.
 Live certification still runs only under an explicit profile.

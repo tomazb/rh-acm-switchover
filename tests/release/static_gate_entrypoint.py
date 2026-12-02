@@ -45,12 +45,12 @@ NOT_CERTIFICATION_NOTICE = (
 )
 
 GateRunner = Callable[[GateCommand, Path], Any]
-ToolchainProbe = Callable[[Path], dict[str, Any]]
+ToolchainProbe = Callable[[Path], dict[str, Any]]  # test seam; the default probe uses the controlled environment
 
 
-def _run_probe(argv: list[str], env: dict[str, str] | None = None) -> str | None:
+def _run_probe(argv: list[str], env: Mapping[str, str] | None = None, cwd: Path | None = None) -> str | None:
     try:
-        completed = subprocess.run(argv, text=True, capture_output=True, check=False, timeout=60, env=env)
+        completed = subprocess.run(argv, text=True, capture_output=True, check=False, timeout=60, env=env, cwd=cwd)
     except (OSError, subprocess.SubprocessError):
         return None
     if completed.returncode != 0:
@@ -58,19 +58,31 @@ def _run_probe(argv: list[str], env: dict[str, str] | None = None) -> str | None
     return (completed.stdout or "").strip() or None
 
 
-def probe_toolchain(repo_root: Path) -> dict[str, Any]:
-    """Record the resolved Python, ansible-core and kubernetes.core versions (read-only, no cluster)."""
+def probe_toolchain(repo_root: Path, env: Mapping[str, str] | None = None, *, ansible: bool = True) -> dict[str, Any]:
+    """Record the resolved Python, ansible-core and kubernetes.core versions (read-only, no cluster).
+
+    The Ansible probes run in the same controlled environment as the gates, and are skipped (``not_probed``)
+    when no Ansible gate ran.
+    """
+    result: dict[str, Any] = {
+        "launcher_python": sys.version.split()[0],
+        "launcher_python_executable": sys.executable,
+        "ansible_core": "not_probed",
+        "kubernetes_core": "not_probed",
+    }
+    if not ansible:
+        return result
     search_path = os.pathsep.join((str(repo_root), str(Path.home() / ".ansible/collections")))
-    env = {**os.environ, "ANSIBLE_COLLECTIONS_PATH": search_path}
-    ansible_first = (_run_probe(["ansible", "--version"], env) or "").splitlines()
+    probe_env = {**(os.environ if env is None else env), "ANSIBLE_COLLECTIONS_PATH": search_path}
+    first = (_run_probe(["ansible", "--version"], probe_env, repo_root) or "").splitlines()
     ansible_core = None
-    if ansible_first:
-        match = re.search(r"core\s+(\S+?)\]?\s*$", ansible_first[0]) or re.search(
-            r"(\d+\.\d+\.\d+\S*)", ansible_first[0]
-        )
-        ansible_core = match.group(1).rstrip("]") if match else ansible_first[0]
+    if first:
+        match = re.search(r"core\s+(\S+?)\]?\s*$", first[0]) or re.search(r"(\d+\.\d+\.\d+\S*)", first[0])
+        ansible_core = match.group(1).rstrip("]") if match else first[0]
     kubernetes_core = None
-    listing = _run_probe(["ansible-galaxy", "collection", "list", "kubernetes.core", "--format", "json"], env)
+    listing = _run_probe(
+        ["ansible-galaxy", "collection", "list", "kubernetes.core", "--format", "json"], probe_env, repo_root
+    )
     if listing:
         try:
             for collections in json.loads(listing).values():
@@ -79,21 +91,16 @@ def probe_toolchain(repo_root: Path) -> dict[str, Any]:
                     break
         except (ValueError, AttributeError):
             kubernetes_core = None
-    return {
-        "launcher_python": sys.version.split()[0],
-        "launcher_python_executable": sys.executable,
-        "ansible_core": ansible_core,
-        "kubernetes_core": kubernetes_core,
-        "collections_path": search_path,
-    }
+    result.update({"ansible_core": ansible_core, "kubernetes_core": kubernetes_core, "collections_path": search_path})
+    return result
 
 
-def probe_gate_python(env: Mapping[str, str]) -> dict[str, Any]:
-    """Version and executable of the `python` the gates will run (resolved through PATH in the child env)."""
+def probe_gate_python(env: Mapping[str, str], cwd: Path) -> dict[str, Any]:
+    """Version and executable of the `python` the gates will run (PATH resolved in the child env and gate cwd)."""
     script = "import sys;print(sys.version.split()[0]);print(sys.executable)"
     try:
         done = subprocess.run(
-            ["python", "-c", script], text=True, capture_output=True, check=False, timeout=60, env=dict(env)
+            ["python", "-c", script], text=True, capture_output=True, check=False, timeout=60, env=dict(env), cwd=cwd
         )
     except (OSError, subprocess.SubprocessError):
         return {"python": None, "python_executable": None}
@@ -243,7 +250,7 @@ def run_static_gates(
     expected_version: str | None = None,
     profile_name: str | None = None,
     gate_runner: GateRunner | None = None,
-    toolchain_probe: ToolchainProbe = probe_toolchain,
+    toolchain_probe: ToolchainProbe | None = None,
     run_id: str | None = None,
 ) -> dict[str, Any]:
     """Run the non-live gate set and return the summary payload (also written to disk)."""
@@ -273,9 +280,9 @@ def run_static_gates(
     available_ids: list[str] = []
     with TemporaryDirectory(prefix="acm-release-build-") as build_dir:
         gate_python: dict[str, Any] | None = None
+        child_env = controlled_gate_env(Path(build_dir))
         if gate_runner is None:
-            child_env = controlled_gate_env(Path(build_dir))
-            gate_python = probe_gate_python(child_env)
+            gate_python = probe_gate_python(child_env, repo_root)
             gate_runner = lambda command, artifact_dir: run_gate_command(  # noqa: E731
                 command, artifact_dir, rejection_diagnostics=True, env=child_env
             )
@@ -291,6 +298,15 @@ def run_static_gates(
                 results.append(asdict(gate_runner(gate, gate_artifact_dir)))
             except OSError as exc:
                 results.append(_launch_failure(gate, exc))
+        ansible_ran = any(item["gate_id"].startswith("collection-") for item in results)
+        # Probed inside the scratch directory's lifetime, in the same controlled environment as the gates.
+        toolchain = (
+            toolchain_probe(repo_root)
+            if toolchain_probe is not None
+            else probe_toolchain(repo_root, child_env, ansible=ansible_ran)
+        )
+        if gate_python:
+            toolchain = {**toolchain, "gate_python": gate_python}
 
     git = _git_report(git_before, _git_state(repo_root))
     failed_required = [item["gate_id"] for item in results if item["required"] and item["status"] != "passed"]
@@ -338,7 +354,7 @@ def run_static_gates(
         "optional_gate_ids": sorted(optional),
         "release_metadata": metadata,
         "git": git,
-        "toolchain": {**toolchain_probe(repo_root), **({"gate_python": gate_python} if gate_python else {})},
+        "toolchain": toolchain,
         "gates": [
             {key: item[key] for key in ("gate_id", "label", "status", "required", "returncode") if key in item}
             | ({"diagnostics": item["diagnostics"]} if item.get("diagnostics") else {})

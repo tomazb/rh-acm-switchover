@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -77,6 +78,70 @@ def summarize_rejected_output(*streams: tuple[str, str]) -> list[str]:
     return lines
 
 
+GROUP_TERM_GRACE_SECONDS = 5
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _kill_process_group(process: subprocess.Popen) -> None:
+    """SIGTERM the gate's whole process group, wait briefly, then SIGKILL it and reap the leader."""
+    pgid = process.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        process.wait(timeout=GROUP_TERM_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    deadline = GROUP_TERM_GRACE_SECONDS
+    while deadline > 0 and _group_alive(pgid):
+        deadline -= 0.1
+        try:
+            process.wait(timeout=0.1)
+        except subprocess.TimeoutExpired:
+            pass
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
+def _run_captured(
+    argv: list[str], *, cwd: Path, env: Mapping[str, str] | None, timeout: int
+) -> subprocess.CompletedProcess:
+    """Run a gate in its own process group so a timeout also stops worker descendants (for example xdist)."""
+    kwargs = {} if env is None else {"env": env}
+    with subprocess.Popen(
+        argv,
+        cwd=cwd,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        **kwargs,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(process)
+            stdout, stderr = process.communicate()
+            raise subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr) from None
+        except BaseException:
+            _kill_process_group(process)
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 def _text_output(value: str | bytes | None) -> str:
     if value is None:
         return ""
@@ -98,15 +163,7 @@ def run_gate_command(
     run_dir = artifact_dir.parent if (artifact_dir.parent / "redaction.json").exists() else artifact_dir
 
     try:
-        completed = subprocess.run(
-            command.command,
-            cwd=command.cwd,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=command.timeout_seconds,
-            **({} if env is None else {"env": env}),
-        )
+        completed = _run_captured(command.command, cwd=command.cwd, env=env, timeout=command.timeout_seconds)
         stdout_text = completed.stdout
         stderr_text = completed.stderr
         returncode = completed.returncode
