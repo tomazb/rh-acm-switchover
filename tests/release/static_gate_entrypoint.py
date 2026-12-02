@@ -10,6 +10,7 @@ orchestrator, the Kubernetes client, or the discovery code, and it makes no ``oc
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from tests.release.checks.static_gates import (
     build_default_gate_commands,
     run_gate_command,
 )
-from tests.release.reporting.artifacts import ReleaseArtifacts
+from tests.release.reporting.artifacts import REQUIRED_JSON_ARTIFACTS, ReleaseArtifacts
 
 NON_LIVE_MODE = "non_live_static_gates"
 STATUS_PASSED = "non_live_passed"
@@ -84,12 +85,35 @@ def probe_toolchain(repo_root: Path) -> dict[str, Any]:
 
 
 def _git_state(repo_root: Path) -> dict[str, Any]:
-    state: dict[str, Any] = {"commit": None, "dirty": None}
+    """Commit, dirty flag and changed paths (paths only, never contents)."""
+    state: dict[str, Any] = {"commit": None, "dirty": None, "changed_paths": []}
     commit = _run_probe(["git", "-C", str(repo_root), "rev-parse", "HEAD"])
     if commit:
         state["commit"] = commit
-        state["dirty"] = bool(_run_probe(["git", "-C", str(repo_root), "status", "--porcelain"]))
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(repo_root), "status", "--porcelain"],
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=60,
+            )
+            lines = [line for line in (done.stdout or "").splitlines() if line.strip()] if done.returncode == 0 else []
+        except (OSError, subprocess.SubprocessError):
+            return state
+        state["changed_paths"] = sorted(line[3:] for line in lines)
+        state["dirty"] = bool(lines)
     return state
+
+
+def _git_report(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    new_paths = sorted(set(after["changed_paths"]) - set(before["changed_paths"]))
+    return {
+        "before": before,
+        "after": after,
+        "gates_dirtied_checkout": bool(new_paths),
+        "new_paths_after_gates": new_paths,
+    }
 
 
 def run_static_gates(
@@ -108,7 +132,12 @@ def run_static_gates(
 ) -> dict[str, Any]:
     """Run the non-live gate set and return the summary payload (also written to disk)."""
     run_id = run_id or "static-gates-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    artifacts = ReleaseArtifacts.create(root=output_root, run_id=run_id)
+    git_before = _git_state(repo_root)
+    # Create only the files this entry point owns; ReleaseArtifacts.create() would add certification-run stubs.
+    run_dir = output_root / run_id
+    run_dir.mkdir(parents=True, exist_ok=False)
+    artifacts = ReleaseArtifacts.bind_existing_run(run_dir)
+    artifacts.write_json("redaction.json", copy.deepcopy(REQUIRED_JSON_ARTIFACTS["redaction.json"]))
     gate_artifact_dir = artifacts.run_dir / "static-gates"
     optional = set(optional_gate_ids)
 
@@ -137,6 +166,7 @@ def run_static_gates(
             gate = replace(command, required=command.gate_id not in optional)
             results.append(asdict(gate_runner(gate, gate_artifact_dir)))
 
+    git = _git_report(git_before, _git_state(repo_root))
     failed_required = [item["gate_id"] for item in results if item["required"] and item["status"] != "passed"]
     failure_reasons = [f"required gate failed: {gate_id}" for gate_id in dict.fromkeys(failed_required)]
     if metadata["status"] == "failed":
@@ -144,6 +174,9 @@ def run_static_gates(
     skipped = [gate_id for gate_id in available_ids if selected_gate_ids and gate_id not in selected_gate_ids]
     unknown = [gate_id for gate_id in selected_gate_ids if gate_id not in available_ids]
     failure_reasons.extend(f"unknown gate id: {gate_id}" for gate_id in unknown)
+    warnings = []
+    if git["gates_dirtied_checkout"]:
+        warnings.append("gates changed the checkout: " + ", ".join(git["new_paths_after_gates"]))
     if failure_reasons:
         status = STATUS_FAILED
     elif skipped:
@@ -178,27 +211,17 @@ def run_static_gates(
         "skipped_gate_ids": skipped,
         "optional_gate_ids": sorted(optional),
         "release_metadata": metadata,
-        "git": _git_state(repo_root),
+        "git": git,
         "toolchain": toolchain_probe(repo_root),
         "gates": [
             {key: item[key] for key in ("gate_id", "label", "status", "required", "returncode") if key in item}
             | ({"diagnostics": item["diagnostics"]} if item.get("diagnostics") else {})
             for item in results
         ],
-        "warnings": [],
+        "warnings": warnings,
         "failure_reasons": failure_reasons,
     }
     artifacts.write_json("summary.json", summary)
-    artifacts.write_json(
-        "manifest.json",
-        {
-            k: summary[k]
-            for k in ("schema_version", "run_id", "mode", "non_live", "certification_eligible", "status", "git")
-        },
-    )
-    (artifacts.run_dir / "release-report.md").write_text(
-        f"# Non-live static gate report\n\n{NOT_CERTIFICATION_NOTICE}\n\nStatus: {status}\n", encoding="utf-8"
-    )
     summary["run_dir"] = str(artifacts.run_dir)
     return summary
 

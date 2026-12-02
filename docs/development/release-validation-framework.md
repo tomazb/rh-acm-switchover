@@ -83,7 +83,9 @@ vocabulary, which deliberately excludes `passed` and `failed`:
 | `non_live_failed` | A required gate or release metadata validation failed, or a gate ID was unknown |
 
 The summary also records the resolved Python, `ansible-core`, and `kubernetes.core` versions under
-`toolchain`, the git commit and dirty state, and per-gate results. When the sanitizer rejects a gate's
+`toolchain`, per-gate results, and git state recorded before and after the gates (`git.before`, `git.after`,
+`git.new_paths_after_gates`; paths only), so a gate that dirties the checkout is visible. The run directory holds only
+`summary.json`, `static-gates.json`, `redaction.json` and `static-gates/`; it has none of the certification-run files. When the sanitizer rejects a gate's
 captured output, the artifact is still withheld, but the gate result keeps `diagnostics`: the rejection
 class, pytest summary counts, and failing test IDs. Assertion messages and other free text are never copied.
 Live certification still runs only under an explicit profile.

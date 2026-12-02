@@ -200,3 +200,65 @@ def test_summarize_drops_failed_lines_that_trip_the_sanitizer():
     lines = summarize_rejected_output(("stdout", "FAILED tests/t.py::test_x\ntoken: abc\n"))
     assert any("tests/t.py::test_x" in line for line in lines)
     assert not any("abc" in line for line in lines)
+
+
+def test_run_dir_contains_only_owned_files(tmp_path):
+    summary = _run(tmp_path, _fake_runner())
+    run_dir = Path(summary["run_dir"])
+    assert sorted(path.name for path in run_dir.iterdir()) == ["redaction.json", "static-gates.json", "summary.json"]
+
+
+def _git_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for argv in (
+        ["init", "-q"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True)
+    return repo
+
+
+def _gates_run(tmp_path, repo, runner):
+    return entry.run_static_gates(
+        repo_root=repo,
+        output_root=tmp_path / "out",
+        selected_gate_ids=("python-cli-smoke",),
+        gate_runner=runner,
+        toolchain_probe=lambda root: {},
+    )
+
+
+def test_git_before_after_clean_when_gate_does_not_dirty(tmp_path):
+    repo = _git_repo(tmp_path)
+    summary = _gates_run(tmp_path, repo, _fake_runner())
+    git = summary["git"]
+    assert git["before"]["dirty"] is False and git["after"]["dirty"] is False
+    assert git["gates_dirtied_checkout"] is False and git["new_paths_after_gates"] == []
+
+
+def test_git_reports_paths_a_gate_dirties(tmp_path):
+    repo = _git_repo(tmp_path)
+    inner = _fake_runner()
+
+    def dirtying(command, artifact_dir):
+        (repo / "tests" / "output").mkdir(parents=True)
+        (repo / "tests" / "output" / "secret.txt").write_text("token: contents-never-reported")
+        return inner(command, artifact_dir)
+
+    summary = _gates_run(tmp_path, repo, dirtying)
+    git = summary["git"]
+    assert git["before"]["dirty"] is False and git["after"]["dirty"] is True
+    assert git["gates_dirtied_checkout"] is True
+    assert git["new_paths_after_gates"] == ["tests/"]
+    assert any("tests/" in w for w in summary["warnings"])
+    assert "contents-never-reported" not in json.dumps(summary)
+
+
+def test_git_before_already_dirty_is_not_blamed_on_gates(tmp_path):
+    repo = _git_repo(tmp_path)
+    (repo / "pre.txt").write_text("x")
+    summary = _gates_run(tmp_path, repo, _fake_runner())
+    git = summary["git"]
+    assert git["before"]["dirty"] is True and git["before"]["changed_paths"] == ["pre.txt"]
+    assert git["gates_dirtied_checkout"] is False
