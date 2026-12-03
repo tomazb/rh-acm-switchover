@@ -223,6 +223,19 @@ class TestKlusterletReverification:
         assert "acm_switchover_observability_check_result" in content
         assert "status: \"{{ 'pass' if acm_cluster_verify_result.passed else 'fail' }}\"" not in content
 
+    def test_post_activation_fails_before_cleanup_and_observability_when_clusters_unready(self):
+        """#465: Failed ManagedCluster verification must abort before annotation cleanup or Observability checks."""
+        names = [task.get("name") for task in self.block_tasks]
+        reverify_idx = names.index("Re-verify managed clusters after klusterlet remediation")
+        publish_fail_idx = names.index("Publish failed post activation result before aborting")
+        fail_idx = names.index("Fail if post activation checks did not pass")
+        names_evidence_idx = names.index("Record the post-activation ManagedCluster name evidence")
+        cleanup_idx = names.index("Clean stale disable-auto-import annotations")
+        obs_idx = names.index("Verify observability")
+
+        assert reverify_idx < publish_fail_idx < fail_idx < names_evidence_idx < cleanup_idx < obs_idx
+        assert names.count("Fail if post activation checks did not pass") == 1
+
 
 # ── Issue 4: Negative min_managed_clusters rejection ──
 

@@ -187,6 +187,8 @@ class FakeMigrationHub:
         self.managed_clusters = list(managed_clusters if managed_clusters is not None else ["cluster-a"])
         # ManagedClusters served without the Available condition (all are Available and Joined otherwise).
         self.unavailable_clusters: set[str] = set()
+        # Optional explicit per-cluster status overrides (e.g. None or {"conditions": None}).
+        self.managed_cluster_status_overrides: dict[str, Any] = {}
         # ManagedClusters served with a stale disable-auto-import annotation (the fake never patches them).
         self.annotated_clusters: set[str] = set()
         # Successive ManagedCluster LISTs serve these name lists first, then managed_clusters.
@@ -345,15 +347,19 @@ class FakeMigrationHub:
                             else {}
                         ),
                     },
-                    "status": {
-                        "conditions": [
-                            {
-                                "type": "ManagedClusterConditionAvailable",
-                                "status": "False" if name in self.unavailable_clusters else "True",
-                            },
-                            {"type": "ManagedClusterJoined", "status": "True"},
-                        ]
-                    },
+                    "status": (
+                        copy.deepcopy(self.managed_cluster_status_overrides[name])
+                        if name in self.managed_cluster_status_overrides
+                        else {
+                            "conditions": [
+                                {
+                                    "type": "ManagedClusterConditionAvailable",
+                                    "status": "False" if name in self.unavailable_clusters else "True",
+                                },
+                                {"type": "ManagedClusterJoined", "status": "True"},
+                            ]
+                        }
+                    ),
                 }
                 for name in names + (["local-cluster"] if self.serve_local_cluster else [])
             ]

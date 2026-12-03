@@ -34,9 +34,14 @@ from ansible.module_utils.basic import AnsibleModule
 
 
 def summarize_cluster(cluster: dict) -> dict:
-    conditions = cluster.get("status", {}).get("conditions", [])
+    raw_metadata = cluster.get("metadata") if isinstance(cluster, dict) else None
+    metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+    raw_status = cluster.get("status") if isinstance(cluster, dict) else None
+    status = raw_status if isinstance(raw_status, dict) else {}
+    raw_conditions = status.get("conditions")
+    conditions = [item for item in raw_conditions if isinstance(item, dict)] if isinstance(raw_conditions, list) else []
     return {
-        "name": cluster.get("metadata", {}).get("name", "unknown"),
+        "name": metadata.get("name") or "unknown",
         "joined": any(
             item.get("type") == "ManagedClusterJoined" and item.get("status") == "True" for item in conditions
         ),

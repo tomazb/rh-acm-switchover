@@ -363,6 +363,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Collection `post_activation` null-safety and fail-fast on ManagedCluster verification failure
+  (#464, #465).**
+  - `plugins/modules/acm_managedcluster_status.py` (`summarize_cluster`) now handles explicit
+    `null` `metadata`, `status`, and `status.conditions` instead of crashing with
+    `TypeError`/`AttributeError` during initial soft-fail polling before klusterlet remediation
+    can run (#464).
+  - `roles/post_activation/tasks/main.yml` now publishes the failed
+    `acm_switchover_post_activation_result` and aborts immediately after klusterlet
+    verification/re-verification when ManagedCluster readiness still has not passed, instead of
+    mutating auto-import annotations or waiting up to 10 minutes on Observability workloads
+    before surfacing the failure (#465).
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
