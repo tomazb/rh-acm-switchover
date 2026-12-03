@@ -996,6 +996,15 @@ def test_an_unprovable_primary_inventory_fails_preflight_instead_of_deriving_zer
     (result,) = [item for item in report["results"] if item["id"] == "preflight-managed-cluster-inventory"]
     assert result["status"] == "fail" and result["severity"] == "critical"
     assert code in result["message"]
+    results = {item["id"]: item for item in report["results"]}
+    for check_id in (
+        "preflight-managed-clusters-backup-completed",
+        "preflight-managed-clusters-after-latest-backup",
+    ):
+        check = results[check_id]
+        assert check["status"] == "error" and check["severity"] == "critical"
+        assert check["details"]["code"] == code
+        assert "re-run preflight" in check["recommended_action"]
 
 
 def test_a_complete_primary_inventory_derives_the_expectation_in_preflight(
@@ -1021,3 +1030,9 @@ def test_a_complete_primary_inventory_derives_the_expectation_in_preflight(
     (result,) = [item for item in report["results"] if item["id"] == "preflight-managed-cluster-inventory"]
     assert result["status"] == "pass"
     assert result["details"] == {"expected_managed_cluster_names": ["cluster-a"], "expected_managed_cluster_count": 1}
+    results = {item["id"]: item for item in report["results"]}
+    for check_id in (
+        "preflight-managed-clusters-backup-completed",
+        "preflight-managed-clusters-after-latest-backup",
+    ):
+        assert results[check_id]["status"] == "pass"

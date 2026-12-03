@@ -25,6 +25,7 @@ from lib.constants import (
 )
 from lib.gitops_detector import safe_record_gitops_markers
 from lib.kube_client import KubeClient
+from lib.migration_evidence import MigrationEvidenceError
 from lib.validation import InputValidator, ValidationError
 
 from ..restore_discovery import find_passive_sync_restore, restore_messages_are_benign_already_available
@@ -585,27 +586,44 @@ class PassiveSyncValidator(BaseValidator):
 class ManagedClusterBackupValidator(BaseValidator):
     """Validates that all joined ManagedClusters are included in the latest backup."""
 
-    def run(self, primary: KubeClient) -> None:  # noqa: C901
-        """Check that all joined ManagedClusters are in the latest managed-clusters backup."""
-        try:
-            # Get all joined ManagedClusters (excluding local-cluster)
-            managed_clusters = primary.list_custom_resources(
-                group=MANAGED_CLUSTER_API_GROUP,
-                version=MANAGED_CLUSTER_API_VERSION,
-                plural=MANAGED_CLUSTER_PLURAL,
-            )
+    def record_inventory_error(self, error: MigrationEvidenceError) -> None:
+        """Report both backup checks as unproven when their required inventory is unusable."""
+        message = (
+            f"Cannot validate managed-clusters backup coverage ({error}). "
+            "Restore a complete, readable ManagedCluster inventory on the primary hub and re-run preflight."
+        )
+        for check in ("ManagedClusters in backup", "Clusters imported after backup"):
+            self.add_result(check, False, message, critical=True)
 
+    def run(self, primary: KubeClient, managed_clusters: List[Dict[str, Any]]) -> None:  # noqa: C901
+        """Check backup coverage using the complete inventory validated by preflight."""
+        try:
             joined_clusters = []
             for mc in managed_clusters:
-                mc_name = mc.get("metadata", {}).get("name", "unknown")
+                metadata = mc["metadata"]
+                mc_name = metadata["name"]
                 if mc_name == LOCAL_CLUSTER_NAME:
                     continue
 
                 # Check if cluster is joined (has Joined condition = True)
-                conditions = mc.get("status", {}).get("conditions", [])
-                is_joined = any(
-                    c.get("type") == "ManagedClusterJoined" and c.get("status") == "True" for c in conditions
-                )
+                status = mc.get("status", {})
+                conditions = status.get("conditions", []) if isinstance(status, dict) else None
+                created = metadata.get("creationTimestamp")
+                if created is not None and not isinstance(created, str):
+                    raise MigrationEvidenceError(
+                        "malformed_inventory", f"ManagedCluster {mc_name} has a malformed creation timestamp"
+                    )
+                if not isinstance(conditions, list) or not all(
+                    isinstance(condition, dict)
+                    and isinstance(condition.get("type"), str)
+                    and condition["type"].strip()
+                    and condition.get("status") in ("True", "False", "Unknown")
+                    for condition in conditions
+                ):
+                    raise MigrationEvidenceError(
+                        "malformed_inventory", f"ManagedCluster {mc_name} has malformed status or conditions"
+                    )
+                is_joined = any(c["type"] == "ManagedClusterJoined" and c["status"] == "True" for c in conditions)
                 if is_joined:
                     joined_clusters.append(mc_name)
 
@@ -726,6 +744,8 @@ class ManagedClusterBackupValidator(BaseValidator):
                     critical=False,
                 )
 
+        except MigrationEvidenceError as exc:
+            self.record_inventory_error(exc)
         except Exception as exc:
             self.add_result(
                 "ManagedClusters in backup",

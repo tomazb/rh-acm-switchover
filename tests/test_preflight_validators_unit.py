@@ -1186,13 +1186,42 @@ class TestPassiveSyncValidator:
 class TestManagedClusterBackupValidator:
     """Tests for ManagedClusterBackupValidator."""
 
+    @pytest.mark.parametrize(
+        ("condition", "valid"),
+        [
+            pytest.param({"type": "ManagedClusterJoined", "status": True}, False, id="boolean-status"),
+            pytest.param({"status": "True"}, False, id="missing-type"),
+            pytest.param({"type": "ManagedClusterJoined", "status": "true"}, False, id="invalid-status"),
+            pytest.param({"type": "ManagedClusterJoined", "status": "False"}, True, id="not-joined"),
+            pytest.param({"type": "ManagedClusterJoined", "status": "Unknown"}, True, id="unknown"),
+        ],
+    )
+    def test_backup_checks_validate_condition_fields(self, reporter, mock_kube_client, condition, valid):
+        validator = ManagedClusterBackupValidator(reporter)
+        managed_clusters = [{"metadata": {"name": "cluster-a"}, "status": {"conditions": [condition]}}]
+
+        validator.run(mock_kube_client, managed_clusters)
+
+        mock_kube_client.list_custom_resources.assert_not_called()
+        if valid:
+            (result,) = reporter.results
+            assert result["check"] == "ManagedClusters in backup"
+            assert result["passed"] is True
+        else:
+            assert {result["check"] for result in reporter.results} == {
+                "ManagedClusters in backup",
+                "Clusters imported after backup",
+            }
+            for result in reporter.results:
+                assert result["passed"] is False and result["critical"] is True
+                assert "malformed_inventory" in result["message"]
+
     def test_no_joined_clusters(self, reporter, mock_kube_client):
         """Test that no joined clusters is handled with info message."""
         validator = ManagedClusterBackupValidator(reporter)
-        # Return local-cluster only, which is excluded
-        mock_kube_client.list_custom_resources.return_value = [{"metadata": {"name": "local-cluster"}}]
+        managed_clusters = [{"metadata": {"name": "local-cluster"}}]
 
-        validator.run(mock_kube_client)
+        validator.run(mock_kube_client, managed_clusters)
 
         results = reporter.results
         assert len(results) == 1
@@ -1209,8 +1238,7 @@ class TestManagedClusterBackupValidator:
         validator = ManagedClusterBackupValidator(reporter)
 
         # Mock joined managed clusters (one created before backup, one after)
-        mock_kube_client.list_custom_resources.side_effect = [
-            # First call: list managed clusters
+        managed_clusters, backups = (
             [
                 {
                     "metadata": {"name": "cluster-before", "creationTimestamp": "2025-12-01T10:00:00Z"},
@@ -1221,7 +1249,6 @@ class TestManagedClusterBackupValidator:
                     "status": {"conditions": [{"type": "ManagedClusterJoined", "status": "True"}]},
                 },
             ],
-            # Second call: list backups (with required ACM label)
             [
                 {
                     "metadata": {
@@ -1232,7 +1259,8 @@ class TestManagedClusterBackupValidator:
                     "status": {"phase": "Completed", "completionTimestamp": "2025-12-10T10:05:00Z"},
                 },
             ],
-        ]
+        )
+        mock_kube_client.list_custom_resources.return_value = backups
 
         # Mock get_custom_resource for individual cluster lookups
         def get_cluster(group, version, plural, name):
@@ -1244,7 +1272,7 @@ class TestManagedClusterBackupValidator:
 
         mock_kube_client.get_custom_resource.side_effect = get_cluster
 
-        validator.run(mock_kube_client)
+        validator.run(mock_kube_client, managed_clusters)
 
         # Should have a critical failure result about cluster-after
         results = reporter.results
@@ -1262,7 +1290,7 @@ class TestManagedClusterBackupValidator:
 
         validator = ManagedClusterBackupValidator(reporter)
         joined = {"status": {"conditions": [{"type": "ManagedClusterJoined", "status": "True"}]}}
-        mock_kube_client.list_custom_resources.side_effect = [
+        managed_clusters, backups = (
             [
                 {"metadata": {"name": "cluster-malformed"}, **joined},
                 {"metadata": {"name": "cluster-after"}, **joined},
@@ -1277,7 +1305,8 @@ class TestManagedClusterBackupValidator:
                     "status": {"phase": "Completed", "completionTimestamp": "2025-12-10T10:05:00Z"},
                 },
             ],
-        ]
+        )
+        mock_kube_client.list_custom_resources.return_value = backups
 
         def get_cluster(group, version, plural, name):
             if name == "cluster-malformed":
@@ -1287,7 +1316,7 @@ class TestManagedClusterBackupValidator:
 
         mock_kube_client.get_custom_resource.side_effect = get_cluster
 
-        validator.run(mock_kube_client)
+        validator.run(mock_kube_client, managed_clusters)
 
         assert not any(result["passed"] for result in reporter.results)
         assert any(result["critical"] and not result["passed"] for result in reporter.results)
@@ -1297,7 +1326,7 @@ class TestManagedClusterBackupValidator:
         clusters are still compared against the backup."""
         validator = ManagedClusterBackupValidator(reporter)
         joined = {"status": {"conditions": [{"type": "ManagedClusterJoined", "status": "True"}]}}
-        mock_kube_client.list_custom_resources.side_effect = [
+        managed_clusters, backups = (
             [
                 {"metadata": {"name": "cluster-bad-time"}, **joined},
                 {"metadata": {"name": "cluster-after"}, **joined},
@@ -1312,7 +1341,8 @@ class TestManagedClusterBackupValidator:
                     "status": {"phase": "Completed", "completionTimestamp": "2025-12-10T10:05:00Z"},
                 },
             ],
-        ]
+        )
+        mock_kube_client.list_custom_resources.return_value = backups
 
         def get_cluster(group, version, plural, name):
             if name == "cluster-bad-time":
@@ -1321,7 +1351,7 @@ class TestManagedClusterBackupValidator:
 
         mock_kube_client.get_custom_resource.side_effect = get_cluster
 
-        validator.run(mock_kube_client)
+        validator.run(mock_kube_client, managed_clusters)
 
         after = [r for r in reporter.results if r["check"] == "Clusters imported after backup"]
         assert len(after) == 1 and after[0]["passed"] is False and after[0]["critical"] is True
@@ -1332,8 +1362,7 @@ class TestManagedClusterBackupValidator:
         validator = ManagedClusterBackupValidator(reporter)
 
         # Mock joined managed clusters (all created before backup)
-        mock_kube_client.list_custom_resources.side_effect = [
-            # First call: list managed clusters
+        managed_clusters, backups = (
             [
                 {
                     "metadata": {"name": "cluster-1", "creationTimestamp": "2025-12-01T10:00:00Z"},
@@ -1344,7 +1373,6 @@ class TestManagedClusterBackupValidator:
                     "status": {"conditions": [{"type": "ManagedClusterJoined", "status": "True"}]},
                 },
             ],
-            # Second call: list backups (with required ACM label)
             [
                 {
                     "metadata": {
@@ -1355,7 +1383,8 @@ class TestManagedClusterBackupValidator:
                     "status": {"phase": "Completed", "completionTimestamp": "2025-12-10T10:05:00Z"},
                 },
             ],
-        ]
+        )
+        mock_kube_client.list_custom_resources.return_value = backups
 
         # Mock get_custom_resource for individual cluster lookups
         def get_cluster(group, version, plural, name):
@@ -1367,7 +1396,7 @@ class TestManagedClusterBackupValidator:
 
         mock_kube_client.get_custom_resource.side_effect = get_cluster
 
-        validator.run(mock_kube_client)
+        validator.run(mock_kube_client, managed_clusters)
 
         # Should NOT have any warning about clusters after backup
         results = reporter.results
@@ -1378,7 +1407,7 @@ class TestManagedClusterBackupValidator:
         """Malformed backup labels should not prevent finding valid managed-clusters backups."""
         validator = ManagedClusterBackupValidator(reporter)
 
-        mock_kube_client.list_custom_resources.side_effect = [
+        managed_clusters, backups = (
             [
                 {
                     "metadata": {"name": "cluster-1", "creationTimestamp": "2025-12-01T10:00:00Z"},
@@ -1403,12 +1432,13 @@ class TestManagedClusterBackupValidator:
                     "status": {"phase": "Completed", "completionTimestamp": "2025-12-10T10:05:00Z"},
                 },
             ],
-        ]
+        )
+        mock_kube_client.list_custom_resources.return_value = backups
         mock_kube_client.get_custom_resource.return_value = {
             "metadata": {"name": "cluster-1", "creationTimestamp": "2025-12-01T10:00:00Z"}
         }
 
-        validator.run(mock_kube_client)
+        validator.run(mock_kube_client, managed_clusters)
 
         results = reporter.results
         assert len(results) == 1

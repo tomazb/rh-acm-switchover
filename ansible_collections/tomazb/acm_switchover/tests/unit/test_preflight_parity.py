@@ -392,7 +392,14 @@ def test_preflight_discovery_uses_private_registers_and_one_preview_guard():
         assert "_acm_preflight_discovery" in (PREFLIGHT_TASKS / filename).read_text()
     backup_checks = (PREFLIGHT_TASKS / "validate_backups" / "managed_cluster_backups.yml").read_text()
     assert "acm_primary_managed_clusters_info" not in backup_checks
-    assert backup_checks.count("_acm_preflight_discovery.primary_managed_clusters.resources") == 2
+    backup_tasks = yaml.safe_load(backup_checks)
+    selection_fact = "_acm_primary_backup_cluster_inventory"
+    (selected_inventory,) = [
+        task["ansible.builtin.set_fact"][selection_fact]
+        for task in backup_tasks
+        if selection_fact in task.get("ansible.builtin.set_fact", {})
+    ]
+    assert "_acm_preflight_discovery.primary_managed_clusters.resources" in selected_inventory
 
 
 def test_preflight_persists_observability_detection_for_later_phases():

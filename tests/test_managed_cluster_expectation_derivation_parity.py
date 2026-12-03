@@ -4,7 +4,7 @@ complete strict primary inventory (#340, design 2026-10-15 E1).
 lib.migration_post_activation.expected_managed_cluster_names and its collection mirror
 share no code. Both take the members of a strict LIST whose caller already refused every
 non-success read outcome as ``inventory_unreadable`` (Python
-PreflightValidator._derive_expected_managed_cluster_names, collection
+PreflightValidator._validate_primary_managed_cluster_inventory, collection
 acm_migration_evidence ``expected_managed_clusters``; each caller is tested on its own
 side). Here both must derive the same names or refuse with the same code: a nameless,
 malformed or repeated member refuses the whole derivation and is never dropped.
@@ -23,7 +23,6 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_po
 from lib.migration_evidence import MigrationEvidenceError
 from lib.migration_post_activation import expected_managed_cluster_names as py_derive
 from lib.strict_read import StrictReadOutcome
-from modules.preflight import ValidationReporter
 from modules.preflight_coordinator import PreflightValidator
 
 
@@ -85,25 +84,19 @@ def test_a_malformed_inventory_refuses_the_whole_derivation_identically(items, c
 def test_python_refuses_every_non_success_read_as_inventory_unreadable(outcome):
     """The Python caller half of the contract; the collection half is in
     tests/unit/test_preflight_managed_cluster_expectation.py with the same code."""
-    validator = PreflightValidator.__new__(PreflightValidator)
-    validator.restore_only = False
-    validator.primary = Mock()
+    validator = PreflightValidator(Mock(), Mock())
     validator.primary.list_managed_clusters_strict.return_value = outcome
-    validator.reporter = ValidationReporter()
 
-    assert validator._derive_expected_managed_cluster_names() == []
-    (failure,) = validator.reporter.critical_failures()
+    assert validator._validate_primary_managed_cluster_inventory() == []
+    (failure,) = [r for r in validator.reporter.critical_failures() if r["check"] == "ManagedCluster inventory"]
     assert "inventory_unreadable" in failure["message"]
     assert outcome.reason in failure["message"]
 
 
 def test_python_refuses_a_missing_primary_outside_restore_only():
     """No primary read is never zero names; the collection refuses an absent read the same way."""
-    validator = PreflightValidator.__new__(PreflightValidator)
-    validator.restore_only = False
-    validator.primary = None
-    validator.reporter = ValidationReporter()
+    validator = PreflightValidator(None, Mock())
 
-    assert validator._derive_expected_managed_cluster_names() == []
-    (failure,) = validator.reporter.critical_failures()
+    assert validator._validate_primary_managed_cluster_inventory() == []
+    (failure,) = [r for r in validator.reporter.critical_failures() if r["check"] == "ManagedCluster inventory"]
     assert "inventory_unreadable" in failure["message"]

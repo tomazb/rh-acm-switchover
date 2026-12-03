@@ -265,7 +265,6 @@ class PreflightValidator:
             self.backup_schedule_validator.run(self.primary)
             self.backup_storage_location_validator.run(self.primary, "primary")
             self.cluster_deployment_validator.run(self.primary)
-            self.managed_cluster_backup_validator.run(self.primary)
 
         # BSL on secondary is always checked (required for restore)
         self.backup_storage_location_validator.run(self.secondary, "secondary")
@@ -281,7 +280,7 @@ class PreflightValidator:
         if secondary_observability:
             self.observability_prereq_validator.run(self.secondary)
 
-        expected_managed_cluster_names = self._derive_expected_managed_cluster_names()
+        expected_managed_cluster_names = self._validate_primary_managed_cluster_inventory()
 
         self.reporter.print_summary()
 
@@ -298,8 +297,8 @@ class PreflightValidator:
         critical_failures = self.reporter.critical_failures()
         return len(critical_failures) == 0, config
 
-    def _derive_expected_managed_cluster_names(self) -> List[str]:
-        """Return the expected non-local ManagedCluster names from one strict primary inventory.
+    def _validate_primary_managed_cluster_inventory(self) -> List[str]:
+        """Derive expected names and validate backup coverage from one strict primary inventory.
 
         Only a positively complete strict read derives an expectation (#340 E1); any other
         outcome is a critical preflight failure, never an expectation of zero clusters.
@@ -326,6 +325,7 @@ class PreflightValidator:
                 f"Cannot derive the expected ManagedClusters from the primary hub ({exc})",
                 critical=True,
             )
+            self.managed_cluster_backup_validator.record_inventory_error(exc)
             logger.warning("Unable to derive the expected ManagedClusters from the primary hub inventory.")
             return []
         self.reporter.add_result(
@@ -334,4 +334,5 @@ class PreflightValidator:
             f"primary hub inventory expects {len(names)} non-local ManagedCluster(s)",
             critical=True,
         )
+        self.managed_cluster_backup_validator.run(self.primary, outcome.items)
         return names
