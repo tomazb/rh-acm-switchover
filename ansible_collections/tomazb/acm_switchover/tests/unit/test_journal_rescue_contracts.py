@@ -123,7 +123,10 @@ def test_the_retry_repause_clears_the_marker_only_after_every_hub_paused():
     # Regardless of acm_switchover_features.argocd.manage (amendment 2.2 rule 3).
     assert "manage" not in _when(block) + _when(pause)
     hubs = _named(tasks, "Resolve the recorded Argo CD re-pause obligation")["ansible.builtin.set_fact"]
-    assert "['secondary'] if (acm_switchover_operation.restore_only" in hubs["_argocd_repause_hubs"]
+    assert (
+        "['secondary'] if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true))"
+        ".restore_only"
+    ) in hubs["_argocd_repause_hubs"]
     assert "['primary', 'secondary']" in hubs["_argocd_repause_hubs"]
     assert [t["name"] for t in block["rescue"]] == [
         "Record the failed Argo CD re-pause",

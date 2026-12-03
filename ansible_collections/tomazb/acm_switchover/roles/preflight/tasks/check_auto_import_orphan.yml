@@ -20,7 +20,7 @@
     {{
       (
         []
-        if (acm_switchover_operation.restore_only | default(false))
+        if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
         else [{
           'hub': 'primary',
           'kubeconfig': acm_switchover_hubs.primary.kubeconfig,

@@ -289,7 +289,7 @@ def test_preflight_gitops_runs_read_only_argocd_advisory_on_expected_hubs():
     assert "acm_switchover_argocd_mode_override: discover" in text
     assert "_argocd_discover_hub: primary" in text
     assert "_argocd_discover_hub: secondary" in text
-    assert "acm_switchover_operation.restore_only" in text
+    assert "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only" in text
     assert "acm_switchover_features.argocd.manage" in text
     assert "ACM resources detected" in text
     public_output = _static_preflight_public_fields()

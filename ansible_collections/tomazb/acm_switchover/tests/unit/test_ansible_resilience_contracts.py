@@ -60,11 +60,19 @@ def test_full_restore_waits_for_managed_cluster_presence_after_acm_restore():
     assert names.index(poll["name"]) < names.index(mc_wait["name"]) < names.index(verify["name"])
     assert names.index(verify["name"]) < names.index(bundle["name"])
     assert mc_wait["ansible.builtin.include_tasks"] == "poll_managed_clusters.yml"
-    assert "acm_switchover_operation.method == 'full'" in str(mc_wait["when"])
+    assert "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).method == 'full'" in str(
+        mc_wait["when"]
+    )
     assert verify["tomazb.acm_switchover.acm_migration_evidence"]["operation"] == "verify_managed_clusters"
-    assert "acm_switchover_operation.min_managed_clusters is defined" in expectation_text
+    assert (
+        "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters"
+        " is defined"
+    ) in expectation_text
     assert "acm_switchover_expected_managed_cluster_count" in expectation_text
-    assert "1\n          if (acm_switchover_operation.restore_only | default(false) | bool)" in expectation_text
+    assert (
+        "1\n          if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true))"
+        ".restore_only | default(false) | bool)"
+    ) in expectation_text
 
 
 def test_preflight_validate_rbac_detects_argocd_install_type():

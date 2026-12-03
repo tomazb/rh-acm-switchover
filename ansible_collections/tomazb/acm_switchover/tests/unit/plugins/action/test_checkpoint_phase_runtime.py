@@ -4666,3 +4666,179 @@ def test_update_refuses_operational_data_beyond_the_journal(tmp_path, mode, chec
     assert result["failed"] is True
     assert "only migration_backups" in result["msg"]
     assert _dir_snapshot(tmp_path) == before
+
+
+def test_resolve_effective_operation_prefers_effective_mapping_and_falls_back():
+    conflicting_extra = {
+        "restore_only": False,
+        "method": "passive",
+        "old_hub_action": "decommission",
+    }
+    pinned = {
+        "restore_only": True,
+        "method": "full",
+        "old_hub_action": "none",
+        "allow_zero_managed_clusters": True,
+    }
+    assert (
+        ActionModule._resolve_effective_operation(
+            {"_acm_effective_operation": pinned, "acm_switchover_operation": conflicting_extra}
+        )
+        == pinned
+    )
+    fallback_values: tuple[Any, ...] = (None, {}, "invalid", ["not-a-dict"])
+    for fallback_value in fallback_values:
+        assert (
+            ActionModule._resolve_effective_operation(
+                {"_acm_effective_operation": fallback_value, "acm_switchover_operation": conflicting_extra}
+            )
+            == conflicting_extra
+        )
+    assert ActionModule._resolve_effective_operation({"acm_switchover_operation": conflicting_extra}) == (
+        conflicting_extra
+    )
+    assert ActionModule._resolve_effective_operation({"acm_switchover_operation": "invalid"}) == {}
+    assert ActionModule._resolve_effective_operation({}) == {}
+
+
+def test_checkpoint_reset_identity_uses_effective_operation_over_conflicting_extra_var(tmp_path):
+    checkpoint_file = _write_phase_checkpoint(tmp_path)
+    task_vars = _task_vars_with_operation_identity(collection_version="9.8.7")
+    task_vars["acm_switchover_operation"] = {
+        "method": "passive",
+        "activation_method": "patch",
+        "restore_only": False,
+        "old_hub_action": "decommission",
+    }
+    task_vars["_acm_effective_operation"] = {
+        "method": "full",
+        "activation_method": "patch",
+        "restore_only": True,
+        "old_hub_action": "none",
+    }
+    action = _make_checkpoint_action(
+        {
+            "phase": "preflight",
+            "checkpoint": {
+                "enabled": True,
+                "backend": "file",
+                "path": str(checkpoint_file),
+                "reset": True,
+            },
+            "status": "enter",
+        }
+    )
+
+    result = action.run(task_vars=task_vars)
+
+    assert result.get("failed") is not True
+    assert _stored(checkpoint_file)["operation_identity"] == build_operation_identity(
+        hubs=task_vars["acm_switchover_hubs"],
+        operation=task_vars["_acm_effective_operation"],
+        collection_version="9.8.7",
+        hub_identities=task_vars["acm_switchover_hub_identities"],
+    )
+
+
+def _load_play_effective_operation_expr(tmp_path: pathlib.Path) -> tuple[Any, Any]:
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.playbook import Playbook
+
+    loader = DataLoader()
+    playbook_path = tmp_path / "play.yml"
+    playbook_path.write_text(
+        """---
+- hosts: localhost
+  gather_facts: false
+  vars:
+    _acm_effective_operation: >-
+      {{
+        (acm_switchover_operation | default({}, true))
+        | combine({
+            'restore_only': true,
+            'method': 'full',
+            'old_hub_action': 'none',
+            'allow_zero_managed_clusters': (acm_switchover_operation | default({}, true)).allow_zero_managed_clusters | default(false)
+          })
+      }}
+  tasks: []
+""",
+        encoding="utf-8",
+    )
+    pb = Playbook.load(str(playbook_path), loader=loader)
+    return loader, pb.get_plays()[0].get_vars()["_acm_effective_operation"]
+
+
+def test_resolve_effective_operation_templates_play_vars_with_real_templar(tmp_path):
+    from ansible.template import Templar
+
+    loader, raw_expr = _load_play_effective_operation_expr(tmp_path)
+    conflicting_extra = {
+        "restore_only": False,
+        "method": "passive",
+        "old_hub_action": "decommission",
+        "allow_zero_managed_clusters": True,
+    }
+    templar = Templar(loader=loader, variables={"acm_switchover_operation": conflicting_extra})
+    resolved = ActionModule._resolve_effective_operation(
+        {"_acm_effective_operation": raw_expr, "acm_switchover_operation": conflicting_extra},
+        templar=templar,
+    )
+    assert resolved == {
+        "restore_only": True,
+        "method": "full",
+        "old_hub_action": "none",
+        "allow_zero_managed_clusters": True,
+    }
+
+    fallback = ActionModule._resolve_effective_operation(
+        {"_acm_effective_operation": "invalid", "acm_switchover_operation": conflicting_extra},
+        templar=templar,
+    )
+    assert fallback == conflicting_extra
+
+
+def test_checkpoint_reset_identity_templates_play_vars_effective_operation(tmp_path):
+    from ansible.template import Templar
+
+    loader, raw_expr = _load_play_effective_operation_expr(tmp_path)
+    checkpoint_file = _write_phase_checkpoint(tmp_path)
+    task_vars = _task_vars_with_operation_identity(collection_version="9.8.7")
+    conflicting_extra = {
+        "method": "passive",
+        "activation_method": "patch",
+        "restore_only": False,
+        "old_hub_action": "decommission",
+    }
+    task_vars["acm_switchover_operation"] = conflicting_extra
+    task_vars["_acm_effective_operation"] = raw_expr
+
+    action = _make_checkpoint_action(
+        {
+            "phase": "preflight",
+            "checkpoint": {
+                "enabled": True,
+                "backend": "file",
+                "path": str(checkpoint_file),
+                "reset": True,
+            },
+            "status": "enter",
+        }
+    )
+    action._templar = Templar(loader=loader, variables=task_vars)
+
+    result = action.run(task_vars=task_vars)
+
+    assert result.get("failed") is not True
+    assert _stored(checkpoint_file)["operation_identity"] == build_operation_identity(
+        hubs=task_vars["acm_switchover_hubs"],
+        operation={
+            "method": "full",
+            "activation_method": "patch",
+            "restore_only": True,
+            "old_hub_action": "none",
+            "allow_zero_managed_clusters": False,
+        },
+        collection_version="9.8.7",
+        hub_identities=task_vars["acm_switchover_hub_identities"],
+    )

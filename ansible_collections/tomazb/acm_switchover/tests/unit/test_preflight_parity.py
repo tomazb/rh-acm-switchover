@@ -234,7 +234,7 @@ def test_collection_identity_barrier_keeps_namespace_evidence_action_local() -> 
         "status": "enter",
         "checkpoint": "{{ acm_switchover_execution.checkpoint | default({}) }}",
         "hubs": "{{ acm_switchover_hubs | default({}) }}",
-        "operation": "{{ acm_switchover_operation | default({}) }}",
+        "operation": "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}",
         "execution": "{{ acm_switchover_execution | default({}) }}",
         "test_overrides": "{{ acm_switchover_test_overrides | default({}) }}",
         "collection_version": "{{ acm_switchover_collection_version | default('') }}",
@@ -448,7 +448,10 @@ def test_preflight_rbac_primary_restore_only_skip_expression_is_consistent():
     tasks = _load_yaml("validate_rbac.yml")
     table_task = next(t for t in tasks if "_rbac_hub_validations" in t.get("ansible.builtin.set_fact", {}))
     primary = table_task["ansible.builtin.set_fact"]["_rbac_hub_validations"][0]
-    restore_only_expression = "acm_switchover_operation.restore_only | default(false)"
+    restore_only_expression = (
+        "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only"
+        " | default(false)"
+    )
 
     assert primary["enabled"] == "{{ not (%s) }}" % restore_only_expression
     for field in ("kubeconfig", "context"):
@@ -592,6 +595,8 @@ def test_validate_backups_enforces_backup_and_cluster_parity_checks():
     assert "not required for full restore" not in msa_block
     assert (
         "acm_switchover_operation.method == 'full'" not in msa_block
+        and "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).method == 'full'"
+        not in msa_block
     ), "useManagedServiceAccount validation must be critical for full and passive non-restore-only switchovers"
 
 

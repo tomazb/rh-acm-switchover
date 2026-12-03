@@ -363,6 +363,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Restore-only playbook pins are no longer overridden by `-e` extra vars (#448, Collection).**
+  `restore_only.yml` previously used `ansible.builtin.set_fact` on `acm_switchover_operation`, which
+  in `ansible-core` variable precedence cannot override `-e` / AAP `extra_vars`. Passing a partial
+  or conflicting `acm_switchover_operation` mapping via `-e` therefore silently dropped
+  `restore_only: true`, `method: full`, or `old_hub_action: none`.
+  - **Play-scoped effective operation variable.** `restore_only.yml` defines
+    `_acm_effective_operation` in play-level `vars:` (scoped strictly to the restore-only play so
+    it does not persist into later plays on `localhost`), validates that
+    `acm_switchover_operation` is a mapping when supplied, and asserts the enforced
+    `restore_only: true`, `method: full`, and `old_hub_action: none` pins in `pre_tasks` without
+    mutating `acm_switchover_operation`.
+  - **Roles and checkpoint identity.** Consuming role tasks across `preflight`, `argocd_manage`,
+    `common`, `activation`, and `finalization`, as well as `checkpoint_phase` identity
+    construction and validation, now read `_acm_effective_operation` with fallback to
+    `acm_switchover_operation`.
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

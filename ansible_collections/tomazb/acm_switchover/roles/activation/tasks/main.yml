@@ -51,7 +51,7 @@
     - name: Verify passive sync when method is passive
       ansible.builtin.include_tasks: verify_passive_sync.yml
       when:
-        - acm_switchover_operation.method == 'passive'
+        - (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).method == 'passive'
         - not (_acm_has_journal | bool)
 
     - name: Resolve auto-import support for ACM 2.14+
@@ -75,8 +75,8 @@
           phase: activation
           status: pass
           changed: "{{ acm_switchover_restore_activation_result.changed | default(false) }}"
-          method: "{{ acm_switchover_operation.method }}"
-          activation_method: "{{ acm_switchover_operation.activation_method | default('patch') }}"
+          method: "{{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).method }}"
+          activation_method: "{{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).activation_method | default('patch') }}"
           restore: "{{ acm_switchover_restore_activation_result.restore | default({}) }}"
           patch: "{{ acm_switchover_restore_activation_result.patch | default(omit) }}"
           operation: "{{ acm_switchover_restore_activation_result.operation | default({}) }}"

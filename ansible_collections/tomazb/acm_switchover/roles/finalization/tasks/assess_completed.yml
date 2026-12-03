@@ -52,7 +52,7 @@
         status: enter
         checkpoint: "{{ acm_switchover_execution.checkpoint }}"
         hubs: "{{ acm_switchover_hubs | default({}) }}"
-        operation: "{{ acm_switchover_operation | default({}) }}"
+        operation: "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}"
         execution: "{{ (acm_switchover_execution | default({})) | combine({'mode': 'execute'}) }}"
         collection_version: "{{ acm_switchover_collection_version | default('') }}"
       check_mode: true

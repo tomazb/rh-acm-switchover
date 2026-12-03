@@ -21,7 +21,7 @@
         Restore-only mode has no BackupSchedule to repair. Create a BackupSchedule
         manually after finalization.
   when:
-    - acm_switchover_operation.restore_only | default(false)
+    - (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
     - (acm_finalization_backup_schedules_info.resources | default([]) | length) == 0
 
 - name: Fail fast when normal finalization has no BackupSchedule to repair
@@ -30,7 +30,7 @@
       No BackupSchedule found on the new hub during finalization. Normal switchover
       finalization requires an enabled BackupSchedule before backup continuity checks.
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - (acm_finalization_backup_schedules_info.resources | default([]) | length) == 0
 
 - name: Refuse to repair when multiple BackupSchedules exist
