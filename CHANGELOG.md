@@ -363,6 +363,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed E2E Phase 0 baseline cleanup in `tests/e2e/test_e2e_full_validation.py` and
+  `tests/e2e/full_validation_helpers.py` to distinguish API failures from missing `BackupSchedule`
+  objects and empty status (`Unknown`), enforce bounded 120s polling deadlines, require
+  `BackupSchedule` `Enabled` on primary before secondary cleanup, validate Restore inventory JSON
+  shapes before deleting failed `Restore` objects individually by name instead of `--all`, and fail
+  explicitly on delete errors ([#452](https://github.com/tomazb/rh-acm-switchover/issues/452)).
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
