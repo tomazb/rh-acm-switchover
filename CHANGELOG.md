@@ -339,6 +339,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python `KubeClient.scale_deployment` now patches `spec.replicas` directly on `apps` `deployments`
+  rather than `deployments/scale`, matching the Collection and shipped least-privilege RBAC
+  manifests ([#447](https://github.com/tomazb/rh-acm-switchover/issues/447)).
+
+- Python post-activation Observability pod verification and restart logging now read snake_case
+  `kubernetes` SDK `to_dict()` keys (`container_statuses`, `exit_code`, `start_time`), handle
+  `None` status fields, and format `datetime` pod start timestamps safely
+  ([#446](https://github.com/tomazb/rh-acm-switchover/issues/446)).
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

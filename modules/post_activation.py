@@ -593,9 +593,14 @@ class PostActivationVerification:
                     namespace=OBSERVABILITY_NAMESPACE,
                     label_selector="app.kubernetes.io/name=observatorium-api",
                 )
-                start_times = [
-                    pod.get("status", {}).get("startTime") for pod in pods if pod.get("status", {}).get("startTime")
-                ]
+                start_times: List[str] = []
+                for pod in pods:
+                    status = pod.get("status") or {}
+                    raw_start = status.get("start_time")
+                    if raw_start is None:
+                        raw_start = status.get("startTime")
+                    if raw_start:
+                        start_times.append(raw_start.isoformat() if hasattr(raw_start, "isoformat") else str(raw_start))
                 if start_times:
                     logger.info(
                         "observatorium-api pod start times: %s",
@@ -703,8 +708,10 @@ class PostActivationVerification:
         error_pods = []
 
         for pod in pods:
-            pod_name = pod.get("metadata", {}).get("name")
-            phase = pod.get("status", {}).get("phase", "unknown")
+            metadata = pod.get("metadata") or {}
+            status = pod.get("status") or {}
+            pod_name = metadata.get("name")
+            phase = status.get("phase") or "unknown"
             pod_errors = []
 
             if phase == "Running":
@@ -713,14 +720,17 @@ class PostActivationVerification:
                 pod_errors.append(f"phase={phase}")
 
             # Check ready condition
-            conditions = pod.get("status", {}).get("conditions", [])
+            conditions = status.get("conditions") or []
             for condition in conditions:
                 if condition.get("type") == "Ready" and condition.get("status") == "True":
                     ready_pods += 1
                     break
 
             # Inspect container states for crash loops or repeated failures
-            container_statuses = pod.get("status", {}).get("containerStatuses", [])
+            container_statuses = status.get("container_statuses")
+            if container_statuses is None:
+                container_statuses = status.get("containerStatuses")
+            container_statuses = container_statuses or []
             for container in container_statuses:
                 container_name = container.get("name", "container")
                 state = container.get("state") or {}
@@ -734,7 +744,9 @@ class PostActivationVerification:
                 terminated_state = state.get("terminated")
                 if terminated_state:
                     reason = terminated_state.get("reason", "terminated")
-                    exit_code = terminated_state.get("exitCode")
+                    exit_code = terminated_state.get("exit_code")
+                    if exit_code is None:
+                        exit_code = terminated_state.get("exitCode")
                     if reason in critical_terminated_reasons or (exit_code is not None and exit_code != 0):
                         pod_errors.append(f"{container_name} terminated ({reason}, exit={exit_code})")
 
