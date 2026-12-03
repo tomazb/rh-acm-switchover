@@ -363,6 +363,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Python finalization MultiClusterHub pod health parity (#460)**: `modules/finalization.py` (`_verify_multiclusterhub_health`) now requires a non-empty pod list, verifies `Ready=True` (while preserving the exemption for `Succeeded` job pods), and fails on critical container waiting reasons (`CrashLoopBackOff`, `ImagePullBackOff`, `ErrImagePull`, `CreateContainerConfigError`) in both `container_statuses` and `containerStatuses`.
+- **Python finalization non-journaled Restore deletion wait (#461)**: `modules/finalization.py` (`_cleanup_restore_resources`) now polls via strict GET until all deleted cleanup-candidate `Restore` resources confirm `OBJECT_ABSENT` before enabling `BackupSchedule`, failing closed on read errors or timeout.
+- **Python SDK `to_dict()` nullable field guards (#462)**: Normalized explicit `None` fields (`status.conditions`, `status.container_statuses`/`containerStatuses`, `ConfigMap.data`) in `lib/kube_client.py` (`wait_for_pods_ready`), `modules/post_activation.py` (`_verify_observability_pods`), and `modules/activation.py` (`_maybe_set_auto_import_strategy`).
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

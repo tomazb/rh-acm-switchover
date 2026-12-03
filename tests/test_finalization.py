@@ -11,6 +11,7 @@ import sys
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import ANY, Mock, call, patch
 
 import pytest
@@ -30,6 +31,21 @@ from lib.waiter import WaitConditionResult
 
 Finalization = finalization_module.Finalization
 ACM_BACKUP_LABEL = {"cluster.open-cluster-management.io/backup-schedule-type": "managedClusters"}
+
+
+def _healthy_mch_pod_reader(namespace=None, **_kwargs):
+    """Return one Ready ACM pod for ACM namespace and empty lists for other namespaces."""
+    if namespace == finalization_module.ACM_NAMESPACE:
+        return [
+            {
+                "metadata": {"name": "acm-operator"},
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{"type": "Ready", "status": "True"}],
+                },
+            }
+        ]
+    return []
 
 
 def create_mock_step_context(is_step_completed_func, mark_step_completed_func):
@@ -354,7 +370,7 @@ class TestFinalization:
             },  # verify_backup_integrity re-reads the recorded backup by name
             mch_response,  # MCH health check
         ]
-        mock_secondary_client.get_pods.return_value = []
+        mock_secondary_client.get_pods.side_effect = _healthy_mch_pod_reader
 
         result = finalization.finalize()
 
@@ -1843,7 +1859,13 @@ class TestFinalization:
             "status": {"phase": "Running"},
         }
         mock_secondary_client.get_pods.return_value = [
-            {"metadata": {"name": "acm-operator"}, "status": {"phase": "Running"}},
+            {
+                "metadata": {"name": "acm-operator"},
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{"type": "Ready", "status": "True"}],
+                },
+            },
             {"metadata": {"name": "mch-hook-job"}, "status": {"phase": "Succeeded"}},
         ]
 
@@ -1992,7 +2014,7 @@ class TestFinalization:
             },  # verify_backup_integrity re-reads the recorded backup by name
             {"metadata": {"name": "multiclusterhub"}, "status": {"phase": "Running"}},  # MCH health
         ]
-        mock_secondary_client.get_pods.return_value = []
+        mock_secondary_client.get_pods.side_effect = _healthy_mch_pod_reader
 
         # Ensure we track if _verify_old_hub_state was called
         with patch.object(fin, "_verify_old_hub_state") as mock_verify:
@@ -2075,7 +2097,7 @@ class TestFinalization:
             },  # verify_backup_integrity re-reads the recorded backup by name
             {"metadata": {"name": "multiclusterhub"}, "status": {"phase": "Running"}},  # MCH health
         ]
-        mock_secondary_client.get_pods.return_value = []
+        mock_secondary_client.get_pods.side_effect = _healthy_mch_pod_reader
 
         with patch.object(fin, "_disable_observability_on_old_hub") as mock_disable:
             with patch.object(fin, "_verify_old_hub_state") as mock_verify:
@@ -2350,6 +2372,7 @@ class TestFinalization:
             name="restore-acm-passive-sync",
             namespace=finalization_module.BACKUP_NAMESPACE,
             timeout_seconds=finalization_module.DELETE_REQUEST_TIMEOUT,
+            return_false_on_not_found=True,
         )
 
     @pytest.mark.parametrize(
@@ -3710,3 +3733,322 @@ class TestOldHubAdapterEntryGates:
                 fin._handle_old_hub()
 
         mutation.assert_not_called()
+
+
+@pytest.mark.unit
+class TestFinalizationMchHealthAndRestoreWait:
+    """Regression tests for #460 (MCH pod health parity) and #461 (Restore cleanup wait)."""
+
+    @patch("modules.finalization.time")
+    def test_verify_multiclusterhub_health_fails_on_empty_pod_list(
+        self, mock_time, finalization, mock_secondary_client
+    ):
+        """Empty ACM pod list must not pass MCH health verification silently."""
+        mock_time.time.side_effect = [0, 601, 602]
+        mock_secondary_client.get_custom_resource.return_value = {
+            "metadata": {"name": "multiclusterhub"},
+            "status": {"phase": "Running"},
+        }
+        mock_secondary_client.get_pods.return_value = []
+
+        with pytest.raises(SwitchoverError, match="no pods found"):
+            finalization._verify_multiclusterhub_health(timeout=600, interval=0)
+
+    @pytest.mark.parametrize(
+        ("pod", "expected_substr"),
+        [
+            (
+                {
+                    "metadata": {"name": "acm-pod-unready"},
+                    "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "False"}]},
+                },
+                "acm-pod-unready (not ready)",
+            ),
+            (
+                {
+                    "metadata": {"name": "acm-pod-none-fields"},
+                    "status": {"phase": "Running", "conditions": None, "container_statuses": None},
+                },
+                "acm-pod-none-fields (not ready)",
+            ),
+            (
+                {
+                    "metadata": {"name": "acm-pod-crash"},
+                    "status": {
+                        "phase": "Running",
+                        "conditions": [{"type": "Ready", "status": "True"}],
+                        "container_statuses": [{"name": "c", "state": {"waiting": {"reason": "CrashLoopBackOff"}}}],
+                    },
+                },
+                "CrashLoopBackOff",
+            ),
+            (
+                {
+                    "metadata": {"name": "acm-pod-pull"},
+                    "status": {
+                        "phase": "Pending",
+                        "conditions": [],
+                        "containerStatuses": [{"name": "c", "state": {"waiting": {"reason": "ImagePullBackOff"}}}],
+                    },
+                },
+                "ImagePullBackOff",
+            ),
+            (
+                {
+                    "metadata": {"name": "acm-pod-errimg"},
+                    "status": {
+                        "phase": "Pending",
+                        "conditions": [],
+                        "container_statuses": [{"name": "c", "state": {"waiting": {"reason": "ErrImagePull"}}}],
+                    },
+                },
+                "ErrImagePull",
+            ),
+            (
+                {
+                    "metadata": {"name": "acm-pod-cfg"},
+                    "status": {
+                        "phase": "Pending",
+                        "conditions": [],
+                        "containerStatuses": [
+                            {"name": "c", "state": {"waiting": {"reason": "CreateContainerConfigError"}}}
+                        ],
+                    },
+                },
+                "CreateContainerConfigError",
+            ),
+        ],
+        ids=["ready-false", "none-fields", "crashloop", "imagepull", "errimagepull", "createcontainercfg"],
+    )
+    @patch("modules.finalization.time")
+    def test_verify_multiclusterhub_health_rejects_unready_or_waiting_pods(
+        self, mock_time, finalization, mock_secondary_client, pod, expected_substr
+    ):
+        """Running/Pending pods that are not Ready or have critical waiting reasons must fail."""
+        mock_time.time.side_effect = [0, 601]
+        mock_secondary_client.get_custom_resource.return_value = {
+            "metadata": {"name": "multiclusterhub"},
+            "status": {"phase": "Running"},
+        }
+        mock_secondary_client.get_pods.return_value = [pod]
+
+        with pytest.raises(SwitchoverError, match="unhealthy pods=") as exc_info:
+            finalization._verify_multiclusterhub_health(timeout=600, interval=0)
+        assert expected_substr in str(exc_info.value)
+
+    @patch("modules.finalization.time")
+    def test_cleanup_restore_resources_waits_for_slow_non_journaled_restores(
+        self, mock_time, finalization, mock_secondary_client
+    ):
+        """#461: Cleanup must poll deleted non-journaled Restores and recheck the full set."""
+        now = {"t": 0.0}
+        sleeps = []
+        mock_time.monotonic.side_effect = lambda: now["t"]
+        mock_time.sleep.side_effect = lambda secs: (sleeps.append(secs), now.__setitem__("t", now["t"] + secs))
+
+        restores = [
+            {"metadata": {"name": "restore-acm-passive-sync"}, "spec": {}, "status": {"phase": "Finished"}},
+            {"metadata": {"name": "restore-acm-full"}, "spec": {}, "status": {"phase": "Finished"}},
+        ]
+        mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(restores)
+        mock_secondary_client.get_custom_resource_strict.side_effect = [
+            StrictReadOutcome.from_resource({"metadata": {"name": "restore-acm-passive-sync"}}),
+            StrictReadOutcome.object_absent("object_not_found"),
+            StrictReadOutcome.object_absent("object_not_found"),
+            StrictReadOutcome.object_absent("object_not_found"),
+        ]
+
+        finalization._cleanup_restore_resources(CLEANUP_DONE)
+
+        assert mock_secondary_client.get_custom_resource_strict.call_count == 4
+        assert sleeps == [finalization_module.RESTORE_CLEANUP_POLL_INTERVAL]
+
+    @patch("modules.finalization.time")
+    def test_cleanup_restore_resources_rechecks_all_candidates_when_absent_restore_reappears(
+        self, mock_time, finalization, mock_secondary_client
+    ):
+        """#461: If Restore A disappears then reappears while Restore B terminates, enablement must wait."""
+        now = {"t": 0.0}
+        mock_time.monotonic.side_effect = lambda: now["t"]
+        mock_time.sleep.side_effect = lambda secs: now.__setitem__("t", now["t"] + secs)
+
+        restores = [
+            {"metadata": {"name": "restore-acm-passive-sync"}, "spec": {}, "status": {"phase": "Finished"}},
+            {"metadata": {"name": "restore-acm-full"}, "spec": {}, "status": {"phase": "Finished"}},
+        ]
+        mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(restores)
+        # Pass 1: A absent, B still present -> wait.
+        # Pass 2: A reappeared, B absent -> still wait (do NOT return when only B becomes absent).
+        # Pass 3: A absent, B absent -> now safe to proceed.
+        mock_secondary_client.get_custom_resource_strict.side_effect = [
+            StrictReadOutcome.object_absent("object_not_found"),
+            StrictReadOutcome.from_resource({"metadata": {"name": "restore-acm-full"}}),
+            StrictReadOutcome.from_resource({"metadata": {"name": "restore-acm-passive-sync"}}),
+            StrictReadOutcome.object_absent("object_not_found"),
+            StrictReadOutcome.object_absent("object_not_found"),
+            StrictReadOutcome.object_absent("object_not_found"),
+        ]
+
+        finalization._cleanup_restore_resources(CLEANUP_DONE)
+
+        polled_names = [
+            call_obj.kwargs["name"] for call_obj in mock_secondary_client.get_custom_resource_strict.call_args_list
+        ]
+        assert polled_names == [
+            "restore-acm-passive-sync",
+            "restore-acm-full",
+            "restore-acm-passive-sync",
+            "restore-acm-full",
+            "restore-acm-passive-sync",
+            "restore-acm-full",
+        ]
+
+    @patch("modules.finalization.time")
+    def test_cleanup_restore_resources_fails_closed_on_unreadable_poll_or_timeout(
+        self, mock_time, finalization, mock_secondary_client
+    ):
+        """#461: Unreadable strict GET, expired deadline, or post-deadline completion raises SwitchoverError."""
+        restores = [{"metadata": {"name": "restore-acm-full"}, "spec": {}, "status": {"phase": "Finished"}}]
+        mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(restores)
+
+        # 1. Unreadable strict GET fails closed immediately while budget remains.
+        mock_secondary_client.get_custom_resource_strict.side_effect = [
+            StrictReadOutcome.error("read_failed"),
+        ]
+        mock_time.monotonic.side_effect = lambda: 0.0
+        with pytest.raises(SwitchoverError, match="Failed to verify deletion of restore 'restore-acm-full'"):
+            finalization._cleanup_restore_resources(CLEANUP_DONE)
+
+        # 2. Timeout when GET returns present and clock has passed deadline.
+        mock_secondary_client.get_custom_resource_strict.reset_mock()
+        mock_secondary_client.get_custom_resource_strict.side_effect = [
+            StrictReadOutcome.from_resource({"metadata": {"name": "restore-acm-full"}}),
+        ]
+        t_iter = iter([0.0, 10.0, 10.0, 301.0])
+        mock_time.monotonic.side_effect = lambda: next(t_iter, 301.0)
+        with pytest.raises(SwitchoverError, match="Timeout waiting for restore resource\\(s\\)"):
+            finalization._cleanup_restore_resources(CLEANUP_DONE)
+
+        # 3. Pre-deadline bounded GET that finishes after deadline with OBJECT_ABSENT still fails closed.
+        mock_secondary_client.get_custom_resource_strict.reset_mock()
+        clock = {"t": 0.0}
+
+        def slow_absent_get(**kwargs):
+            assert kwargs["request_timeout"] == 1
+            clock["t"] = 301.0
+            return StrictReadOutcome.object_absent("object_not_found")
+
+        mock_secondary_client.get_custom_resource_strict.side_effect = slow_absent_get
+        pre_post_iter = iter([0.0, 299.0, 299.0])
+        mock_time.monotonic.side_effect = lambda: next(pre_post_iter, clock["t"])
+        with pytest.raises(SwitchoverError, match="Timeout waiting for restore resource\\(s\\)"):
+            finalization._cleanup_restore_resources(CLEANUP_DONE)
+
+        # 4. When remaining budget is already 0 at poll entry, no GET is issued.
+        mock_secondary_client.get_custom_resource_strict.reset_mock()
+        no_budget_iter = iter([0.0, 300.0])
+        mock_time.monotonic.side_effect = lambda: next(no_budget_iter, 300.0)
+        with pytest.raises(SwitchoverError, match="Timeout waiting for restore resource\\(s\\)"):
+            finalization._cleanup_restore_resources(CLEANUP_DONE)
+        mock_secondary_client.get_custom_resource_strict.assert_not_called()
+
+    @pytest.mark.parametrize(("remaining", "expected_timeout"), [(2.4, 2), (0.999, None), (0.2, None)])
+    def test_poll_restore_names_once_floors_and_gates_remaining_budget(
+        self, finalization, mock_secondary_client, remaining, expected_timeout
+    ):
+        """#461: Remaining budget is floored (never ceiled above budget) and <1s refuses GET."""
+        mock_secondary_client.get_custom_resource_strict.return_value = StrictReadOutcome.object_absent(
+            "object_not_found"
+        )
+        deadline = 1000.0
+        with patch("modules.finalization.time.monotonic", return_value=deadline - remaining):
+            if expected_timeout is None:
+                with pytest.raises(SwitchoverError, match="Timeout waiting for restore resource\\(s\\)"):
+                    finalization._poll_restore_names_once(["restore-a"], deadline, 300, ["restore-a"])
+                mock_secondary_client.get_custom_resource_strict.assert_not_called()
+            else:
+                still_present = finalization._poll_restore_names_once(["restore-a"], deadline, 300, ["restore-a"])
+                assert still_present == []
+                assert (
+                    mock_secondary_client.get_custom_resource_strict.call_args.kwargs["request_timeout"]
+                    == expected_timeout
+                )
+
+    def test_poll_restore_names_once_stops_mid_pass_when_budget_drops_below_one_second(
+        self, finalization, mock_secondary_client
+    ):
+        """#461: Mid-pass budget exhaustion between restore-a and restore-b skips restore-b GET and times out."""
+        deadline = 100.0
+        now = {"t": 95.0}
+
+        def present_and_advance(**kwargs):
+            now["t"] = 99.5
+            return StrictReadOutcome.from_resource({"metadata": {"name": "restore-a"}})
+
+        mock_secondary_client.get_custom_resource_strict.side_effect = present_and_advance
+        with patch("modules.finalization.time.monotonic", side_effect=lambda: now["t"]):
+            with pytest.raises(SwitchoverError, match="restore-a"):
+                finalization._poll_restore_names_once(
+                    ["restore-a", "restore-b"], deadline, 100, ["restore-a", "restore-b"]
+                )
+
+        assert [
+            call_obj.kwargs["name"] for call_obj in mock_secondary_client.get_custom_resource_strict.call_args_list
+        ] == ["restore-a"]
+
+    def test_cleanup_restore_resources_skips_wait_in_dry_run_or_404(self, mock_secondary_client, mock_state_manager):
+        """#461: Dry-run and real-KubeClient SDK DELETE 404 do not poll for disappearance."""
+        from lib.kube_client import KubeClient
+
+        restores = [{"metadata": {"name": "restore-acm-full"}, "spec": {}, "status": {"phase": "Finished"}}]
+        mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(restores)
+        mock_secondary_client.get_custom_resource_strict.reset_mock()
+
+        dry_fin = Finalization(
+            secondary_client=mock_secondary_client,
+            state_manager=mock_state_manager,
+            acm_version="2.14.0",
+            dry_run=True,
+        )
+        dry_fin._cleanup_restore_resources(CLEANUP_DONE)
+        mock_secondary_client.get_custom_resource_strict.assert_not_called()
+
+        # Real KubeClient with stubbed APIs whose delete_namespaced_custom_object raises SDK 404.
+        api_client = SimpleNamespace(
+            configuration=SimpleNamespace(retries=0, timeout=30),
+            call_api=Mock(
+                return_value=SimpleNamespace(
+                    data=json.dumps(
+                        {
+                            "kind": "APIResourceList",
+                            "groupVersion": "cluster.open-cluster-management.io/v1beta1",
+                            "resources": [{"name": "restores", "kind": "Restore", "namespaced": True}],
+                        }
+                    ).encode("utf-8")
+                )
+            ),
+        )
+        custom_api = Mock()
+        custom_api.list_namespaced_custom_object.return_value = {
+            "metadata": {"resourceVersion": "1"},
+            "items": restores,
+        }
+        custom_api.delete_namespaced_custom_object.side_effect = ApiException(status=404, reason="Not Found")
+        custom_api.get_namespaced_custom_object.side_effect = ApiException(status=403, reason="Forbidden")
+
+        with (
+            patch("lib.kube_client.config.new_client_from_config", return_value=api_client),
+            patch("lib.kube_client.client.CoreV1Api"),
+            patch("lib.kube_client.client.AppsV1Api"),
+            patch("lib.kube_client.client.CustomObjectsApi", return_value=custom_api),
+        ):
+            real_client = KubeClient(context="secondary", dry_run=False)
+            live_fin = Finalization(
+                secondary_client=real_client,
+                state_manager=mock_state_manager,
+                acm_version="2.14.0",
+            )
+            live_fin._cleanup_restore_resources(CLEANUP_DONE)
+
+        custom_api.delete_namespaced_custom_object.assert_called_once()
+        custom_api.get_namespaced_custom_object.assert_not_called()

@@ -703,8 +703,9 @@ class PostActivationVerification:
         error_pods = []
 
         for pod in pods:
-            pod_name = pod.get("metadata", {}).get("name")
-            phase = pod.get("status", {}).get("phase", "unknown")
+            pod_name = (pod.get("metadata") or {}).get("name")
+            status = pod.get("status") or {}
+            phase = status.get("phase") or "unknown"
             pod_errors = []
 
             if phase == "Running":
@@ -713,28 +714,42 @@ class PostActivationVerification:
                 pod_errors.append(f"phase={phase}")
 
             # Check ready condition
-            conditions = pod.get("status", {}).get("conditions", [])
+            conditions = status.get("conditions") or []
             for condition in conditions:
-                if condition.get("type") == "Ready" and condition.get("status") == "True":
+                if (
+                    isinstance(condition, dict)
+                    and condition.get("type") == "Ready"
+                    and condition.get("status") == "True"
+                ):
                     ready_pods += 1
                     break
 
             # Inspect container states for crash loops or repeated failures
-            container_statuses = pod.get("status", {}).get("containerStatuses", [])
+            container_statuses = (
+                status.get("containerStatuses")
+                if status.get("containerStatuses") is not None
+                else (status.get("container_statuses") or [])
+            )
             for container in container_statuses:
-                container_name = container.get("name", "container")
+                if not isinstance(container, dict):
+                    continue
+                container_name = container.get("name") or "container"
                 state = container.get("state") or {}
 
                 waiting_state = state.get("waiting")
                 if waiting_state:
-                    reason = waiting_state.get("reason", "waiting")
+                    reason = waiting_state.get("reason") or "waiting"
                     if reason in critical_waiting_reasons:
                         pod_errors.append(f"{container_name} waiting ({reason})")
 
                 terminated_state = state.get("terminated")
                 if terminated_state:
-                    reason = terminated_state.get("reason", "terminated")
-                    exit_code = terminated_state.get("exitCode")
+                    reason = terminated_state.get("reason") or "terminated"
+                    exit_code = (
+                        terminated_state.get("exitCode")
+                        if "exitCode" in terminated_state
+                        else terminated_state.get("exit_code")
+                    )
                     if reason in critical_terminated_reasons or (exit_code is not None and exit_code != 0):
                         pod_errors.append(f"{container_name} terminated ({reason}, exit={exit_code})")
 

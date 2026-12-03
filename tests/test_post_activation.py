@@ -3322,3 +3322,70 @@ class TestPostActivationEvidenceReviewFindings:
             assert _evidence_verifier(state, secondary).verify() is True
 
         assert _stored_journal(tmp_path)["post_activation"]["completed_at"] is not None
+
+
+@pytest.mark.unit
+def test_verify_observability_pods_handles_sdk_to_dict_explicit_none_fields(mock_secondary_client, mock_state_manager):
+    """#462: Real V1PodStatus().to_dict() emits None conditions/container_statuses without TypeError."""
+    from kubernetes.client import V1ObjectMeta, V1Pod, V1PodStatus
+
+    pav = _make_pav(mock_secondary_client, mock_state_manager, obs=True)
+    pod_dict = V1Pod(
+        metadata=V1ObjectMeta(name="obs-pending"),
+        status=V1PodStatus(phase="Pending", conditions=None, container_statuses=None),
+    ).to_dict()
+    mock_secondary_client.get_pods.return_value = [pod_dict]
+
+    with pytest.raises(SwitchoverError, match="Only 0/1 Observability pods ready"):
+        pav._verify_observability_pods()
+
+
+@pytest.mark.unit
+def test_verify_observability_pods_detects_snake_case_waiting_and_terminated_containers(
+    mock_secondary_client, mock_state_manager
+):
+    """Real V1Pod().to_dict() emits snake_case container_statuses and exit_code that must trigger failure."""
+    from kubernetes.client import (
+        V1ContainerState,
+        V1ContainerStateTerminated,
+        V1ContainerStateWaiting,
+        V1ContainerStatus,
+        V1ObjectMeta,
+        V1Pod,
+        V1PodCondition,
+        V1PodStatus,
+    )
+
+    pav = _make_pav(mock_secondary_client, mock_state_manager, obs=True)
+    pod_dict = V1Pod(
+        metadata=V1ObjectMeta(name="obs-bad"),
+        status=V1PodStatus(
+            phase="Running",
+            conditions=[V1PodCondition(type="Ready", status="False")],
+            container_statuses=[
+                V1ContainerStatus(
+                    name="c-wait",
+                    ready=False,
+                    restart_count=0,
+                    image="img",
+                    image_id="id",
+                    state=V1ContainerState(waiting=V1ContainerStateWaiting(reason="CrashLoopBackOff")),
+                ),
+                V1ContainerStatus(
+                    name="c-term",
+                    ready=False,
+                    restart_count=1,
+                    image="img",
+                    image_id="id",
+                    state=V1ContainerState(terminated=V1ContainerStateTerminated(exit_code=1, reason="Error")),
+                ),
+            ],
+        ),
+    ).to_dict()
+    mock_secondary_client.get_pods.return_value = [pod_dict]
+
+    with pytest.raises(SwitchoverError) as exc_info:
+        pav._verify_observability_pods()
+    msg = str(exc_info.value)
+    assert "c-wait waiting (CrashLoopBackOff)" in msg
+    assert "c-term terminated (Error, exit=1)" in msg

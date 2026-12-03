@@ -1562,6 +1562,50 @@ class TestDeleteOperationsNormalMode:
 
         assert result is True
 
+    def test_delete_custom_resource_404_returns_false_when_requested(self, kube_client, mock_k8s_apis):
+        """#461: return_false_on_not_found=True distinguishes SDK 404 from an accepted delete."""
+        mock_k8s_apis["custom_api"].delete_namespaced_custom_object.side_effect = ApiException(status=404)
+
+        result = kube_client.delete_custom_resource(
+            "cluster.open-cluster-management.io",
+            "v1beta1",
+            "restores",
+            name="restore-acm-full",
+            namespace="open-cluster-management-backup",
+            return_false_on_not_found=True,
+        )
+
+        assert result is False
+
+    def test_delete_custom_resource_return_false_on_not_found_true_on_success_and_reraises_errors(
+        self, kube_client, mock_k8s_apis
+    ):
+        """#461: return_false_on_not_found=True returns True on 200 and still re-raises non-404 errors."""
+        mock_k8s_apis["custom_api"].delete_namespaced_custom_object.return_value = {}
+        assert (
+            kube_client.delete_custom_resource(
+                "cluster.open-cluster-management.io",
+                "v1beta1",
+                "restores",
+                name="restore-acm-full",
+                namespace="open-cluster-management-backup",
+                return_false_on_not_found=True,
+            )
+            is True
+        )
+
+        mock_k8s_apis["custom_api"].delete_namespaced_custom_object.side_effect = ApiException(status=403)
+        with pytest.raises(ApiException) as exc_info:
+            kube_client.delete_custom_resource(
+                "cluster.open-cluster-management.io",
+                "v1beta1",
+                "restores",
+                name="restore-acm-full",
+                namespace="open-cluster-management-backup",
+                return_false_on_not_found=True,
+            )
+        assert exc_info.value.status == 403
+
     def test_delete_custom_resource_other_error_reraises(self, kube_client, mock_k8s_apis):
         """Test non-404 ApiException is re-raised."""
         mock_k8s_apis["custom_api"].delete_namespaced_custom_object.side_effect = ApiException(status=403)
@@ -4759,3 +4803,126 @@ class TestApiErrorGuardrails:
         )
         violations, _ = _exception_name_violations(source)
         assert violations == ["f:7 formats exc beyond .status/type().__name__"]
+
+
+@pytest.mark.unit
+def test_wait_for_pods_ready_handles_sdk_to_dict_explicit_none_conditions(kube_client, mock_k8s_apis):
+    """#462: Real V1PodStatus().to_dict() emits conditions=None and must not crash readiness polling."""
+    from kubernetes.client import V1ObjectMeta, V1Pod, V1PodCondition, V1PodStatus
+
+    pending_pod = V1Pod(
+        metadata=V1ObjectMeta(name="obs-0"),
+        status=V1PodStatus(phase="Pending", conditions=None),
+    )
+    ready_pod = V1Pod(
+        metadata=V1ObjectMeta(name="obs-0"),
+        status=V1PodStatus(
+            phase="Running",
+            conditions=[V1PodCondition(type="Ready", status="True")],
+        ),
+    )
+    mock_k8s_apis["core_api"].list_namespaced_pod.side_effect = [
+        MagicMock(items=[pending_pod]),
+        MagicMock(items=[ready_pod]),
+    ]
+
+    with patch("lib.kube_client.time.sleep"):
+        assert kube_client.wait_for_pods_ready("test-ns", "app=test", timeout=10) is True
+
+
+@pytest.mark.unit
+class TestGetCustomResourceStrictDeadlineBudget:
+    """#461: get_custom_resource_strict bounds both discovery and object GET to remaining budget."""
+
+    @staticmethod
+    def _client(discovery_side_effect=None, get_error=None):
+        import json as _json
+
+        client = KubeClient.__new__(KubeClient)
+        client.request_timeout = 30
+        client.dry_run = False
+        discovery_payload = _json.dumps(
+            {
+                "kind": "APIResourceList",
+                "groupVersion": "g/v1",
+                "resources": [{"name": "widgets", "kind": "Widget"}],
+            }
+        ).encode("utf-8")
+        client._request_bytes = Mock(
+            side_effect=(
+                discovery_side_effect if discovery_side_effect is not None else lambda *a, **kw: discovery_payload
+            )
+        )
+        client.custom_api = Mock()
+        client.custom_api.get_cluster_custom_object = Mock(
+            side_effect=get_error if get_error is not None else [{"metadata": {"name": "mch", "resourceVersion": "7"}}]
+        )
+        client.custom_api.get_namespaced_custom_object = Mock(
+            side_effect=get_error if get_error is not None else [{"metadata": {"name": "mch", "resourceVersion": "7"}}]
+        )
+        return client
+
+    def test_discovery_and_object_get_are_bounded_by_request_timeout(self):
+        client = self._client()
+        outcome = client.get_custom_resource_strict("g", "v1", "widgets", "mch", namespace="ns", request_timeout=7)
+        assert outcome.status is StrictReadStatus.ITEMS
+        assert client._request_bytes.call_args.kwargs["timeout"] == 7
+        assert client.custom_api.get_namespaced_custom_object.call_args.kwargs["_request_timeout"] == 7
+
+    @pytest.mark.parametrize("bad_timeout", [0, -1])
+    def test_non_positive_request_timeout_aborts_before_discovery(self, bad_timeout):
+        client = self._client()
+        outcome = client.get_custom_resource_strict("g", "v1", "widgets", "mch", request_timeout=bad_timeout)
+        assert outcome.status is StrictReadStatus.ERROR
+        assert outcome.reason == STRICT_READ_REASON_READ_FAILED
+        client._request_bytes.assert_not_called()
+        client.custom_api.get_cluster_custom_object.assert_not_called()
+
+    @pytest.mark.parametrize("elapsed_in_discovery", [2.0, 4.5])
+    def test_discovery_exhausting_budget_aborts_before_object_get(self, elapsed_in_discovery):
+        import json as _json
+
+        clock = {"t": 100.0}
+
+        def slow_discovery(method, path, *, timeout):
+            assert timeout == (1 if elapsed_in_discovery == 2.0 else 5)
+            clock["t"] += elapsed_in_discovery
+            return _json.dumps(
+                {
+                    "kind": "APIResourceList",
+                    "groupVersion": "g/v1",
+                    "resources": [{"name": "widgets", "kind": "Widget"}],
+                }
+            ).encode("utf-8")
+
+        client = self._client(discovery_side_effect=slow_discovery)
+        budget = 1 if elapsed_in_discovery == 2.0 else 5
+        with patch("lib.kube_client.time.monotonic", side_effect=lambda: clock["t"]):
+            outcome = client.get_custom_resource_strict("g", "v1", "widgets", "mch", request_timeout=budget)
+
+        assert outcome.status is StrictReadStatus.ERROR
+        assert outcome.reason == STRICT_READ_REASON_READ_FAILED
+        client.custom_api.get_cluster_custom_object.assert_not_called()
+
+    def test_discovery_taking_multiple_seconds_caps_remaining_object_get_timeout(self):
+        import json as _json
+
+        clock = {"t": 100.0}
+
+        def slow_discovery(method, path, *, timeout):
+            assert timeout == 5
+            clock["t"] += 2.5
+            return _json.dumps(
+                {
+                    "kind": "APIResourceList",
+                    "groupVersion": "g/v1",
+                    "resources": [{"name": "widgets", "kind": "Widget"}],
+                }
+            ).encode("utf-8")
+
+        client = self._client(discovery_side_effect=slow_discovery)
+        with patch("lib.kube_client.time.monotonic", side_effect=lambda: clock["t"]):
+            outcome = client.get_custom_resource_strict("g", "v1", "widgets", "mch", request_timeout=5)
+
+        assert outcome.status is StrictReadStatus.ITEMS
+        assert client.custom_api.get_cluster_custom_object.call_args.kwargs["_request_timeout"] == 2
