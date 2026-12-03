@@ -39,7 +39,7 @@ LANES = {
 UNSUPPORTED_CORE_VERSIONS = ("2.15.13", "2.22.0")
 
 # The collection workflow must run pre-merge and on the integration branch.
-REQUIRED_PUSH_BRANCHES = {"main", "ansible"}
+REQUIRED_PUSH_BRANCHES = {"main", "ansible", "release-2.0"}
 
 # Unmaintained since 2022; its stable-2.15-latest tag never existed.
 ABANDONED_EE_BASE_IMAGE = "ansible/ansible-runner"
@@ -220,7 +220,7 @@ def test_compatibility_document_states_every_push_trigger_branch():
     text = COMPATIBILITY_DOC.read_text()
 
     incomplete = []
-    for fragment in re.split(r"[.|]", text):
+    for fragment in re.split(r"\.(?=\s|$)|\|", text):
         if "push to" not in fragment and "pushes to" not in fragment:
             continue
         missing = sorted(branch for branch in REQUIRED_PUSH_BRANCHES if f"`{branch}`" not in fragment)

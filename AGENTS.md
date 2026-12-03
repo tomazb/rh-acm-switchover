@@ -28,6 +28,18 @@ validation. They are independent codebases and cannot import from each other.
 - Open every PR with `--base ansible`; do not target `main`.
 - `main` receives no direct feature merges while this policy is in effect.
 
+**Exception: `release-2.0` is the 2.0 stabilization branch.** Feature and fix PRs still
+target `ansible`.
+
+- Before the freeze, `release-2.0` only moves by fast-forward to `origin/ansible`, pushed
+  by the release coordinator. Nobody else pushes to it.
+- The freeze is recorded in release tracker #419. After it, fix PRs still land on `ansible`
+  first through the normal governed PR. A small cherry-pick PR then brings each one to
+  `release-2.0`, opened with `--base release-2.0`.
+- Only the release PR itself (version bump, changelog promotion) targets `release-2.0`
+  directly. It is merged back into `ansible` once, at the end of the release.
+- Release tags `v2.0.x` are cut from `release-2.0`.
+
 ## Mandatory Start Gate
 
 Complete this gate before substantive analysis, implementation, validation, or PR-comment
@@ -848,6 +860,8 @@ release/version-bump work.
 
 ### Explicit Release Work
 
+- Release work for 2.0 targets `release-2.0`; its branch policy is the exception in
+  [Repository Identity and Primary Branch](#repository-identity-and-primary-branch).
 - Python and Bash released versions must match whenever a version bump is performed.
 - Synchronize **every** version surface in the same release commit. `lib/__init__.py`
   (`__version__`, `__version_date__`) is the source of truth; these surfaces must equal it:

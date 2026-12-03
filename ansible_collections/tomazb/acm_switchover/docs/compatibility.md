@@ -14,7 +14,7 @@ Support claims in this repository mean one of exactly three things.
 
 | Tier | Meaning |
 | --- | --- |
-| **Repository-tested** | A CI lane in `.github/workflows/ansible-collection-foundation.yml` runs the collection's unit, integration, scenario, playbook-syntax, and build checks against this exact combination on every pull request and on every push to `main` and `ansible`. |
+| **Repository-tested** | A CI lane in `.github/workflows/ansible-collection-foundation.yml` runs the collection's unit, integration, scenario, playbook-syntax, and build checks against this exact combination on every pull request and on every push to `main`, `ansible`, and `release-2.0`. |
 | **Upstream-compatible, not repository-tested** | Permitted by the collection's declared metadata and by upstream support statements, but not exercised by any lane here. Expected to work; not evidence. |
 | **Formally certified** | **Nothing. No certification claim is made.** See [Certification](#certification). |
 
@@ -201,7 +201,7 @@ of those steps has been taken here.
 
 ## CI lanes
 
-Both lanes run on every pull request and on every push to `main` and `ansible`.
+Both lanes run on every pull request and on every push to `main`, `ansible`, and `release-2.0`.
 Two lanes are sufficient because compatibility risk in a bounded range is
 concentrated at its endpoints: the floor is where dependency resolution fails,
 and the newest series is where upstream behaviour changes land.

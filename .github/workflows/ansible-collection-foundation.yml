@@ -8,7 +8,7 @@ name: ansible-collection-foundation
 on:
   pull_request:
   push:
-    branches: [main, ansible]
+    branches: [main, ansible, release-2.0]
 
 jobs:
   foundation:

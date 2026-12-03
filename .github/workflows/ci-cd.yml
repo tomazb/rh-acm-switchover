@@ -2,9 +2,9 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [ main, develop, ansible ]
+    branches: [ main, develop, ansible, release-2.0 ]
   pull_request:
-    branches: [ main, develop, ansible ]
+    branches: [ main, develop, ansible, release-2.0 ]
   schedule:
     # Run security scan weekly on Monday at 9 AM UTC
     - cron: '0 9 * * 1'
