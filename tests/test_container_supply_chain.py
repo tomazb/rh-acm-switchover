@@ -1,10 +1,16 @@
 """Static guardrails for the container bootstrap supply chain."""
 
+import os
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTAINERFILE = REPO_ROOT / "container-bootstrap" / "Containerfile"
+CONTAINER_BUILD_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "container-build.yml"
 
 
 def _containerfile() -> str:
@@ -98,3 +104,114 @@ def test_unsupported_architectures_fail_fast():
         )
         == 2
     )
+
+
+def test_containerfile_sets_acm_switchover_state_dir_for_volume(monkeypatch):
+    """Containerfile must configure ACM_SWITCHOVER_STATE_DIR on the persistent volume (#450)."""
+    from lib.path_safety import validate_safe_filesystem_path
+    from lib.runtime_bootstrap import resolve_state_file
+
+    content = _containerfile()
+    match = re.search(r"^\s*ACM_SWITCHOVER_STATE_DIR=([^\s\\]+)", content, re.MULTILINE)
+    assert match is not None, "Containerfile must set ACM_SWITCHOVER_STATE_DIR"
+    state_dir = match.group(1)
+    assert state_dir == "/var/lib/acm-switchover"
+    assert not re.search(r"^\s*STATE_DIR=", content, re.MULTILINE)
+    assert re.search(r'^\s*VOLUME\s+\[.*"/var/lib/acm-switchover"', content, re.MULTILINE)
+
+    validate_safe_filesystem_path(state_dir, "ACM_SWITCHOVER_STATE_DIR")
+    monkeypatch.setenv("ACM_SWITCHOVER_STATE_DIR", state_dir)
+    resolved = resolve_state_file(None, "primary-hub", "secondary-hub")
+    assert resolved == "/var/lib/acm-switchover/switchover-primary-hub__secondary-hub.json"
+
+
+def test_container_build_workflow_tag_resolution_and_sarif_permissions():
+    """container-build.yml must generate valid OCI tags, align release/scan refs, and allow SARIF uploads (#451)."""
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    build_job = workflow["jobs"]["build-and-push"]
+    test_job = workflow["jobs"]["test-container"]
+    release_job = workflow["jobs"]["publish-release"]
+
+    assert build_job["permissions"]["security-events"] == "write"
+    assert test_job["permissions"]["security-events"] == "write"
+    assert build_job["outputs"]["primary_tag"] == "${{ steps.resolve-primary-ref.outputs.primary_tag }}"
+    assert build_job["outputs"]["primary_image_ref"] == "${{ steps.resolve-primary-ref.outputs.primary_image_ref }}"
+
+    steps = {step.get("id", step.get("name")): step for step in build_job["steps"]}
+    meta_tags = steps["meta"]["with"]["tags"]
+    assert "prefix={{branch}}-" not in meta_tags
+    assert "type=sha,prefix=sha-,format=short" in meta_tags
+
+    trivy_step = steps["Run Trivy vulnerability scanner"]
+    sbom_step = steps["Generate SBOM"]
+    assert trivy_step["with"]["image-ref"] == "${{ steps.resolve-primary-ref.outputs.primary_image_ref }}"
+    assert sbom_step["with"]["image"] == "${{ steps.resolve-primary-ref.outputs.primary_image_ref }}"
+
+    release_steps = {step.get("id", step.get("name")): step for step in release_job["steps"]}
+    release_notes_step = release_steps["release-notes"]
+    assert release_notes_step["env"]["PRIMARY_TAG"] == "${{ needs.build-and-push.outputs.primary_tag }}"
+    assert "${GITHUB_REF_NAME}" not in release_notes_step["run"]
+    assert "${PRIMARY_TAG}" in release_notes_step["run"]
+
+
+@pytest.mark.parametrize(
+    ("ref_type", "ref_name", "primary_image", "meta_tags", "expected_tag", "expected_ref"),
+    [
+        (
+            "tag",
+            "v2.0.0",
+            "ghcr.io/tomazb/acm-switchover",
+            "ghcr.io/tomazb/acm-switchover:2.0.0\nghcr.io/tomazb/acm-switchover:2.0\nghcr.io/tomazb/acm-switchover:sha-abcdef1",
+            "2.0.0",
+            "ghcr.io/tomazb/acm-switchover:2.0.0",
+        ),
+        (
+            "tag",
+            "v2.0.0",
+            "quay.io/tomazborstnar/acm-switchover",
+            "quay.io/tomazborstnar/acm-switchover:2.0.0\nghcr.io/tomazb/acm-switchover:2.0.0\nquay.io/tomazborstnar/acm-switchover:sha-abcdef1",
+            "2.0.0",
+            "quay.io/tomazborstnar/acm-switchover:2.0.0",
+        ),
+        (
+            "branch",
+            "main",
+            "ghcr.io/tomazb/acm-switchover",
+            "ghcr.io/tomazb/acm-switchover:latest\nghcr.io/tomazb/acm-switchover:sha-abcdef1",
+            "latest",
+            "ghcr.io/tomazb/acm-switchover:latest",
+        ),
+        (
+            "branch",
+            "ansible",
+            "ghcr.io/tomazb/acm-switchover",
+            "ghcr.io/tomazb/acm-switchover:sha-abcdef1",
+            "sha-abcdef1",
+            "ghcr.io/tomazb/acm-switchover:sha-abcdef1",
+        ),
+    ],
+    ids=["semver-ghcr", "semver-quay", "main-latest", "branch-sha"],
+)
+def test_container_build_resolve_primary_ref_script_outputs_exact_tag(
+    tmp_path, ref_type, ref_name, primary_image, meta_tags, expected_tag, expected_ref
+):
+    """Execute the resolve-primary-ref shell logic from container-build.yml against simulated tag lists."""
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    steps = {step.get("id", step.get("name")): step for step in workflow["jobs"]["build-and-push"]["steps"]}
+    script = steps["resolve-primary-ref"]["run"]
+
+    gh_output = tmp_path / "github_output.txt"
+    gh_output.write_text("", encoding="utf-8")
+    env = dict(
+        os.environ,
+        GITHUB_OUTPUT=str(gh_output),
+        PRIMARY_IMAGE=primary_image,
+        META_TAGS=meta_tags,
+        REF_TYPE=ref_type,
+        REF_NAME=ref_name,
+    )
+    proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    parsed = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines() if "=" in line)
+    assert parsed["primary_tag"] == expected_tag
+    assert parsed["primary_image_ref"] == expected_ref

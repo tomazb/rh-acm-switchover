@@ -339,6 +339,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed `container-bootstrap/Containerfile` to set `ACM_SWITCHOVER_STATE_DIR=/var/lib/acm-switchover`
+  instead of unused `STATE_DIR` so persisted checkpoints survive `--rm` container runs when
+  mounting `/var/lib/acm-switchover` ([#450](https://github.com/tomazb/rh-acm-switchover/issues/450)).
+
+- Fixed `.github/workflows/container-build.yml` tag release failures by replacing `prefix={{branch}}-`
+  with `prefix=sha-`, resolving scan/SBOM/release-note tags from published metadata outputs, and
+  granting `security-events: write` for Trivy SARIF uploads
+  ([#451](https://github.com/tomazb/rh-acm-switchover/issues/451)).
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

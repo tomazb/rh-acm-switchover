@@ -577,6 +577,8 @@ jobs:
     - name: Test container
       run: |
         docker run --rm acm-switchover:test --help
+        docker run --rm --entrypoint python3.12 acm-switchover:test -c \
+          "from lib.runtime_bootstrap import resolve_state_file; path = resolve_state_file(None, 'primary', 'secondary'); assert path.startswith('/var/lib/acm-switchover/'), path; print('Default state file:', path)"
 
   notify:
     name: Notification
