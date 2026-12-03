@@ -694,15 +694,13 @@ def test_the_integrated_decommission_disposition_gates_through_handle_old_hub():
 def test_the_integrated_decommission_disposition_honours_the_acknowledgement():
     """old_hub_action=decommission is the ONLY path where the acknowledgement is valid.
 
-    Scope of the proof: the acknowledgement reaches the gate and converts a proven
-    absent destination on the real integrated path. It does NOT isolate
-    `handle_old_hub.yml`'s embedded-settings rebuild, because the harness supplies
-    `acm_switchover_decommission` as an extra var, which outranks the `vars:` on that
-    `include_role`. The rebuild itself is pinned statically by
-    test_embedded_finalization_decommission_passes_scoped_confirmation.
+    Drives the real integrated finalization path with `-e acm_switchover_decommission`
+    omitting `confirmed`, verifying both that the embedded confirmation survives extra-vars
+    precedence and that the acknowledgement reaches the gate.
     """
     result = run_decommission_role(
         integrated_finalization=True,
+        decommission_confirmed=None,
         destination_mco="absent",
         destination_namespace="absent",
         acknowledge_observability_not_migrated=True,

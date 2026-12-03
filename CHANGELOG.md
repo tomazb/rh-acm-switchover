@@ -363,6 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Integrated finalization decommission honors embedded confirmation even when `acm_switchover_decommission` is passed via `-e` (#457, Collection).** `handle_old_hub.yml` now passes embedded confirmation via internal role parameter `_acm_embedded_decommission_confirmed` instead of overriding `acm_switchover_decommission`, so operator `-e acm_switchover_decommission` extra-vars (such as `acknowledge_observability_not_migrated: true` without `confirmed: true` or with `confirmed: false`) no longer shadow integrated finalization confirmation, while `roles/decommission/tasks/main.yml` restricts `_acm_embedded_decommission_confirmed` strictly to invocations from `tomazb.acm_switchover.finalization` with `old_hub_action: decommission` (so standalone `playbooks/decommission.yml` and direct role calls ignore it).
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

@@ -98,7 +98,7 @@
   ansible.builtin.include_role:
     name: tomazb.acm_switchover.decommission
   vars:
-    acm_switchover_decommission: "{{ _acm_switchover_embedded_decommission }}"
+    _acm_embedded_decommission_confirmed: "{{ _acm_switchover_embedded_decommission.confirmed | default(false) | bool }}"
   register: _old_hub_decommission_role_result
   when:
     - (acm_switchover_operation.old_hub_action | default('secondary')) == 'decommission'
