@@ -333,7 +333,7 @@ python acm_switchover.py --restore-only \
 5. **Finalization**
    - Delete the journaled Restore through the durable Restore-cleanup transaction (recoverable; see [usage](docs/operations/usage.md#migration-evidence))
    - Enable BackupSchedule on new hub, after a fresh read proves the journaled Restore gone
-   - Fix BackupSchedule collision if detected
+   - Repair the BackupSchedule only if a fresh read shows `BackupCollision` (delete and re-create); a healthy schedule is left alone
    - Prove Backup creation after the retained enable boundary and clean completion from current strict reads
    - Re-prove historical finalization and completed-state Backup evidence before accepting old markers; see [the candidate contract and acceptance hold](docs/operations/usage.md#backup-continuity-and-historical-checkpoints)
    - Verify backup integrity (status, age, and Velero logs)

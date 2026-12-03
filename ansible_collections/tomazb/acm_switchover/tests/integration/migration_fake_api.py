@@ -137,6 +137,17 @@ def complete(hub: "FakeMigrationHub", name: str, *, kind: str, phase=None, child
     return children
 
 
+def _merge(target: dict, patch: dict) -> None:
+    """RFC 7386 JSON merge patch, in place."""
+    for key, value in patch.items():
+        if value is None:
+            target.pop(key, None)
+        elif isinstance(value, dict) and isinstance(target.get(key), dict):
+            _merge(target[key], value)
+        else:
+            target[key] = copy.deepcopy(value)
+
+
 def _resource(name: str, kind: str, namespaced: bool = True, verbs=("get", "list")) -> dict:
     return {"name": name, "singularName": "", "namespaced": namespaced, "kind": kind, "verbs": list(verbs)}
 
@@ -164,6 +175,13 @@ class FakeMigrationHub:
         self.velero = {item["metadata"]["name"]: copy.deepcopy(item) for item in (velero_restores or [])}
         # BackupSchedules served for finalization's strict enablement discovery.
         self.schedules: dict[str, dict] = {}
+        # #341 collision-repair faults: a DELETE of these names only marks them terminating; the
+        # first BackupSchedule POST answers 409 leaving the name "absent", holding a conflicting
+        # "replacement" or the "terminating" original, or making later named reads "unreadable".
+        self.terminating_schedules: set[str] = set()
+        self.schedule_create_conflict: str | None = None
+        self._schedule_posts = 0
+        self._schedule_reads_fail = False
         self.managed_clusters = list(managed_clusters if managed_clusters is not None else ["cluster-a"])
         # ManagedClusters served without the Available condition (all are Available and Joined otherwise).
         self.unavailable_clusters: set[str] = set()
@@ -245,7 +263,8 @@ class FakeMigrationHub:
             f"/apis/{ACM_GV}": {
                 "kind": "APIResourceList",
                 "groupVersion": ACM_GV,
-                "resources": restores + [_resource("backupschedules", "BackupSchedule")],
+                "resources": restores
+                + [_resource("backupschedules", "BackupSchedule", verbs=("get", "list", "create", "patch", "delete"))],
             },
             "/apis/cluster.open-cluster-management.io/v1": {
                 "kind": "APIResourceList",
@@ -342,6 +361,9 @@ class FakeMigrationHub:
             self._requests.append({"method": method, "path": path})
 
     def _failure(self, method: str, path: str) -> int | None:
+        target = self._collection(path)
+        if self._schedule_reads_fail and method == "GET" and target and target[0] is self.schedules and target[3]:
+            return 403
         for (failed_method, prefix), status in self.failures.items():
             if failed_method == method and path.startswith(prefix):
                 return status
@@ -351,6 +373,23 @@ class FakeMigrationHub:
         self.mutations.append((kind, name, copy.deepcopy(self.journal_probe())))
         if self.controller is not None:
             self.controller(self, kind, name)
+
+    def _conflict_on_create(self, name: str, body: dict, conflict: str) -> None:
+        if conflict == "replacement":
+            replacement = copy.deepcopy(body)
+            replacement["metadata"].update(uid="uid-replacement", resourceVersion=self.next_rv())
+            replacement["spec"] = dict(replacement.get("spec") or {}, veleroSchedule="0 */6 * * *")
+            replacement["status"] = {"phase": "Enabled"}
+            self.schedules[name] = replacement
+        elif conflict == "terminating":
+            original = copy.deepcopy(body)
+            original["metadata"].update(
+                uid="uid-bs", resourceVersion=self.next_rv(), deletionTimestamp="2024-01-02T00:00:00Z"
+            )
+            original["status"] = {"phase": "BackupCollision"}
+            self.schedules[name] = original
+        elif conflict == "unreadable":
+            self._schedule_reads_fail = True
 
     def _handler(self):  # noqa: C901 - one local handler keeps the fake API stateful and auditable
         hub = self
@@ -439,6 +478,16 @@ class FakeMigrationHub:
                 body = self._body()
                 with hub._lock:
                     target = hub._collection(path)
+                    if target is not None and target[0] is hub.schedules and target[3] in hub.schedules:
+                        # A BackupSchedule update (kubernetes.core.k8s state: present over an existing
+                        # object): a JSON merge patch only, as the API server serves custom resources.
+                        if "strategic-merge-patch" in (self.headers.get("Content-Type") or ""):
+                            self._status(415, "UnsupportedMediaType", "strategic merge patch is not supported")
+                            return
+                        _merge(hub.schedules[target[3]], body or {})
+                        hub.schedules[target[3]]["metadata"]["resourceVersion"] = hub.next_rv()
+                        self._json(copy.deepcopy(hub.schedules[target[3]]))
+                        return
                     if target is None or target[0] is not hub.acm or target[3] is None:
                         self._status(404, "NotFound")
                         return
@@ -474,7 +523,15 @@ class FakeMigrationHub:
                 with hub._lock:
                     target = hub._collection(path)
                     if target is not None and target[0] is hub.schedules and target[3] in hub.schedules:
-                        # A plain BackupSchedule delete (collision repair); no preconditions.
+                        # A BackupSchedule delete (collision repair); a UID precondition is honoured.
+                        expected = (body.get("preconditions") or {}).get("uid")
+                        if expected is not None and hub.schedules[target[3]]["metadata"].get("uid") != expected:
+                            self._status(409, "Conflict", "the delete preconditions failed")
+                            return
+                        if target[3] in hub.terminating_schedules:
+                            hub.schedules[target[3]]["metadata"]["deletionTimestamp"] = "2024-01-02T00:00:00Z"
+                            self._json(copy.deepcopy(hub.schedules[target[3]]))
+                            return
                         deleted = hub.schedules.pop(target[3])
                         self._json(deleted)
                         return
@@ -503,6 +560,12 @@ class FakeMigrationHub:
                     if target is not None and target[0] is hub.schedules and target[3] is None:
                         # A BackupSchedule create (collision repair re-create).
                         name = (body.get("metadata") or {}).get("name")
+                        hub._schedule_posts += 1
+                        conflict = hub.schedule_create_conflict if hub._schedule_posts == 1 else None
+                        if conflict:
+                            hub._conflict_on_create(name, body, conflict)
+                            self._status(409, "AlreadyExists", "the name is already taken")
+                            return
                         if name in hub.schedules:
                             self._status(409, "AlreadyExists", "the name is already taken")
                             return

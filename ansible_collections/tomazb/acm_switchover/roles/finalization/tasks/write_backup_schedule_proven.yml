@@ -1,0 +1,146 @@
+---
+# Issue #341: the create-only, read-back-proven BackupSchedule write used by the collision repair's
+# re-create and by its restoration. Mirrors Python's Finalization._create_backup_schedule_proven.
+# A strict read refuses any object already at the name (the deleted original still terminating,
+# or a replacement), and the write itself is one create-only POST whose 409 is a conflict.
+# Success is decided only by a fresh strict read afterwards: a UID other than the deleted
+# schedule's (_backup_schedule_collision_repair_uid), no deletionTimestamp, not in BackupCollision,
+# and every saved spec field unchanged (a create answered over a 409 proves nothing by itself).
+# Inputs: _backup_schedule_collision_repair_body and _backup_schedule_collision_repair_uid.
+
+- name: Mark the BackupSchedule write as started
+  ansible.builtin.set_fact:
+    _backup_schedule_write_started: true
+
+- name: Read the BackupSchedule name strictly before the write
+  ansible.builtin.include_tasks: "{{ role_path }}/../activation/tasks/strict_read.yml"
+  vars:
+    _acm_read:
+      key: "backupschedule/{{ _backup_schedule_collision_repair_body.metadata.name }}"
+      read_mode: get
+      api_version: cluster.open-cluster-management.io/v1beta1
+      kind: BackupSchedule
+      resource_name: backupschedules
+      namespace: "{{ _backup_schedule_collision_repair_body.metadata.namespace }}"
+      name: "{{ _backup_schedule_collision_repair_body.metadata.name }}"
+    _acm_read_fact: _backup_schedule_before_write
+
+- name: Refuse a BackupSchedule name that could not be read before the write
+  ansible.builtin.fail:
+    msg: >-
+      BackupSchedule {{ _backup_schedule_collision_repair_body.metadata.name }} could not be read
+      ({{ _backup_schedule_before_write.read_status | default('error') }})
+  when: (_backup_schedule_before_write.read_status | default('error')) not in ['ok', 'not_found']
+
+- name: Describe the BackupSchedule at the name
+  ansible.builtin.set_fact:
+    _backup_schedule_seen: "{{ _backup_schedule_before_write.resources | default([]) | first | default({}) }}"
+  when: (_backup_schedule_before_write.read_status | default('error')) == 'ok'
+
+- name: Describe the identity of the BackupSchedule at the name
+  ansible.builtin.set_fact:
+    _backup_schedule_seen_identity: >-
+      {%- set _m = (_backup_schedule_seen.get('metadata') or {}) if (_backup_schedule_seen is mapping) else {} -%}
+      {%- set _s = _backup_schedule_seen.get('status') if (_backup_schedule_seen is mapping) else none -%}
+      {%- set _p = _s.get('phase') if (_s is mapping) else none -%}
+      {%- if _backup_schedule_seen is not mapping -%}absent after the create{%- else -%}
+      uid {{ _m.get('uid') or 'unknown' }}{{ ', the deleted schedule' if _m.get('uid') == _backup_schedule_collision_repair_uid else '' }}{{ ', being deleted' if _m.get('deletionTimestamp') else '' }}{{ (', phase ' ~ _p) if (_p is string and _p) else '' }}
+      {%- endif -%}
+  when: (_backup_schedule_before_write.read_status | default('error')) == 'ok'
+
+- name: Refuse to overwrite a BackupSchedule still at the name
+  ansible.builtin.fail:
+    msg: >-
+      BackupSchedule {{ _backup_schedule_collision_repair_body.metadata.name }} is still at the name
+      ({{ _backup_schedule_seen_identity }});
+      it was not overwritten
+  when: (_backup_schedule_before_write.read_status | default('error')) == 'ok'
+
+# One POST through the guarded-create module, never kubernetes.core.k8s state: present (which
+# would update or patch a schedule that appeared after the pre-read). A 409 is a conflict, never an
+# update or an adoption, and fails into the caller's recovery path, as in Python.
+# The create task is no_log (its arguments carry the kubeconfig path), so its own failure would
+# carry a censored result; the rescue re-raises a refusal from the registered classification only.
+- name: Create the BackupSchedule and report a refusal by its classification
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - not (_acm_preview | bool)
+  block:
+    - name: Create the BackupSchedule with exactly one request
+      tomazb.acm_switchover.acm_restore_guarded_mutation:
+        kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
+        context: "{{ acm_switchover_hubs.secondary.context }}"
+        action: create
+        api_version: cluster.open-cluster-management.io/v1beta1
+        kind: BackupSchedule
+        namespace: "{{ _backup_schedule_collision_repair_body.metadata.namespace }}"
+        name: "{{ _backup_schedule_collision_repair_body.metadata.name }}"
+        body: "{{ _backup_schedule_collision_repair_body }}"
+      register: _backup_schedule_create
+      no_log: true
+  rescue:
+    - name: Refuse a BackupSchedule create that was not accepted
+      ansible.builtin.fail:
+        msg: >-
+          {% if _backup_schedule_create.conflict | default(false) | bool %}The create of
+          {{ _backup_schedule_collision_repair_body.metadata.name }} was refused: the name is already taken. It is
+          never adopted.{% else %}The create of {{ _backup_schedule_collision_repair_body.metadata.name }} did not
+          complete verifiably; it is not accepted.{% endif %}
+
+- name: Read the BackupSchedule back strictly after the write
+  ansible.builtin.include_tasks: "{{ role_path }}/../activation/tasks/strict_read.yml"
+  vars:
+    _acm_read:
+      key: "backupschedule/{{ _backup_schedule_collision_repair_body.metadata.name }}"
+      read_mode: get
+      api_version: cluster.open-cluster-management.io/v1beta1
+      kind: BackupSchedule
+      resource_name: backupschedules
+      namespace: "{{ _backup_schedule_collision_repair_body.metadata.namespace }}"
+      name: "{{ _backup_schedule_collision_repair_body.metadata.name }}"
+    _acm_read_fact: _backup_schedule_after_write
+
+- name: Refuse a BackupSchedule that could not be read back
+  ansible.builtin.fail:
+    msg: >-
+      BackupSchedule {{ _backup_schedule_collision_repair_body.metadata.name }} could not be read
+      ({{ _backup_schedule_after_write.read_status | default('error') }})
+  when: (_backup_schedule_after_write.read_status | default('error')) not in ['ok', 'not_found']
+
+- name: Publish the BackupSchedule read back
+  ansible.builtin.set_fact:
+    _backup_schedule_written: "{{ _backup_schedule_after_write.resources | default([]) | first | default({}) }}"
+
+- name: Compare the BackupSchedule read back with the saved spec
+  ansible.builtin.set_fact:
+    _backup_schedule_written_spec_matches: >-
+      {{
+        (_backup_schedule_written.get('spec') is mapping)
+        and ((_backup_schedule_written.get('spec') | combine(_backup_schedule_collision_repair_body.spec))
+             == _backup_schedule_written.get('spec'))
+      }}
+
+- name: Describe the identity of the BackupSchedule read back
+  ansible.builtin.set_fact:
+    _backup_schedule_written_identity: >-
+      {%- set _m = (_backup_schedule_written.get('metadata') or {}) if (_backup_schedule_written is mapping) else {} -%}
+      {%- set _s = _backup_schedule_written.get('status') if (_backup_schedule_written is mapping) else none -%}
+      {%- set _p = _s.get('phase') if (_s is mapping) else none -%}
+      {%- if not _backup_schedule_written -%}absent after the create{%- else -%}
+      uid {{ _m.get('uid') or 'unknown' }}{{ ', the deleted schedule' if _m.get('uid') == _backup_schedule_collision_repair_uid else '' }}{{ ', being deleted' if _m.get('deletionTimestamp') else '' }}{{ (', phase ' ~ _p) if (_p is string and _p) else '' }}
+      {%- endif -%}
+      {{- ', spec differs' if (_backup_schedule_written and not _backup_schedule_written_spec_matches) else '' -}}
+
+- name: Refuse an unproven BackupSchedule write
+  ansible.builtin.fail:
+    msg: >-
+      BackupSchedule {{ _backup_schedule_collision_repair_body.metadata.name }} is not proven re-created
+      ({{ _backup_schedule_written_identity }})
+  when: >-
+    not _backup_schedule_written
+    or not ((_backup_schedule_written.get('metadata') or {}).get('uid') or '')
+    or ((_backup_schedule_written.get('metadata') or {}).get('uid') == _backup_schedule_collision_repair_uid)
+    or ((_backup_schedule_written.get('metadata') or {}).get('deletionTimestamp') or '') != ''
+    or (((_backup_schedule_written.get('status')
+          if (_backup_schedule_written.get('status') is mapping) else {}) or {}).get('phase') == 'BackupCollision')
+    or not (_backup_schedule_written_spec_matches | bool)

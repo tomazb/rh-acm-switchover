@@ -2270,6 +2270,7 @@ _INV_DRIVES = {
     ),
     "delete_restore_guarded": (("r1",), _INV_GUARD, 1, 1, 1),
     "create_restore_guarded": ((_INV_RESTORE,), {"namespace": _INV_NS}, 1, 1, 1),
+    "create_custom_resource_guarded": ((_INV_RESTORE,), {"plural": "backupschedules", "namespace": _INV_NS}, 1, 1, 1),
     "api_resource_served": (_INV_CUSTOM, {}, 1, 1, 1),
     "create_custom_resource": ((*_INV_CUSTOM, _INV_BODY), {"namespace": _INV_NS}, 1, 5, 5),
     "delete_custom_resource_preconditioned": ((*_INV_CUSTOM, "t1"), {"uid": "uid-t1", "namespace": _INV_NS}, 1, 1, 1),
@@ -2397,6 +2398,7 @@ _INV_BRANCHES = [
     ("delete_restore_guarded", "412", "precondition", _answer_then_fail(_status(412)), None, None, 1),
     ("delete_restore_guarded", "404", "absent", _answer_then_fail(_status(404)), None, None, 1),
     ("create_restore_guarded", "409", "name-taken", _answer_then_fail(_status(409)), None, None, 1),
+    ("create_custom_resource_guarded", "409", "name-taken", _answer_then_fail(_status(409)), None, None, 1),
     ("create_custom_resource", "409", "409-then-reread", _answer_then_fail(_status(409)), None, None, 6),
     (
         "create_custom_resource",

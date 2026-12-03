@@ -8,7 +8,7 @@ import inspect
 import json
 import logging
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import ANY, Mock, call, patch
@@ -340,12 +340,10 @@ class TestFinalization:
         )
 
         mch_response = {"metadata": {"name": "multiclusterhub"}, "status": {"phase": "Running"}}
-        # _fix_backup_schedule_collision calls get_custom_resource twice (before-delete read + post-delete
-        # re-read), _verify_backup_integrity reads the recorded backup by name, then _verify_mch_health
+        # The healthy (Enabled) schedule needs no collision repair (#341), so no schedule GET:
+        # _verify_backup_integrity reads the recorded backup by name, then _verify_mch_health
         # calls it once for the MCH object.
         mock_secondary_client.get_custom_resource.side_effect = [
-            {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}},  # before deletion
-            None,  # after deletion — schedule gone, safe to create
             {
                 "metadata": {
                     "name": "backup-1",
@@ -1387,26 +1385,31 @@ class TestFinalization:
                 {
                     "metadata": {"name": "schedule", "uid": "uid-old"},
                     "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
+                    "status": {"phase": "BackupCollision"},
                 }
             ]
         )
+        replacement = {
+            "metadata": {"name": "schedule", "uid": "uid-new"},
+            "spec": {"veleroSchedule": "*/15 * * * *"},
+            "status": {"phase": "Enabled"},
+        }
         mock_secondary_client.get_custom_resource.side_effect = [
             {
                 "metadata": {"name": "schedule", "uid": "uid-old"},
                 "spec": {"veleroSchedule": "*/15 * * * *"},
             },
-            {
-                "metadata": {"name": "schedule", "uid": "uid-new"},
-                "status": {"phase": "Enabled"},
-            },
+            replacement,
         ]
+        # The restoration's strict pre-read sees the same replacement and refuses to overwrite it.
+        _strict_reads(mock_secondary_client, [ABSENT], schedules=[StrictReadOutcome.from_resource(replacement)])
 
-        with pytest.raises(SwitchoverError, match="reappeared with a different uid"):
+        with pytest.raises(SwitchoverError, match="reappeared with a different uid") as refused:
             finalization._fix_backup_schedule_collision()
 
-        mock_secondary_client.delete_custom_resource.assert_called_once()
-        mock_secondary_client.create_custom_resource.assert_not_called()
+        assert "is still at the name (uid uid-new, phase Enabled); it was not overwritten" in str(refused.value)
+        mock_secondary_client.delete_custom_resource_preconditioned.assert_called_once()
+        mock_secondary_client.create_custom_resource_guarded.assert_not_called()
 
     @patch("modules.finalization.wait_for_condition", return_value=True)
     @patch("modules.finalization.time.sleep")
@@ -1419,7 +1422,7 @@ class TestFinalization:
                 {
                     "metadata": {"name": "schedule", "uid": "uid-old"},
                     "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
+                    "status": {"phase": "BackupCollision"},
                 }
             ]
         )
@@ -1427,6 +1430,7 @@ class TestFinalization:
             "metadata": {"name": "schedule", "uid": "uid-old"},
             "spec": {"veleroSchedule": "*/15 * * * *"},
         }
+        _strict_reads(mock_secondary_client, [ABSENT])
 
         finalization._fix_backup_schedule_collision()
 
@@ -1435,7 +1439,7 @@ class TestFinalization:
         assert wait_kwargs["timeout"] > 0
         assert wait_kwargs["interval"] > 0
         mock_sleep.assert_not_called()
-        mock_secondary_client.create_custom_resource.assert_called_once()
+        mock_secondary_client.create_custom_resource_guarded.assert_called_once()
 
     @patch("modules.finalization.wait_for_condition", return_value=False)
     def test_wait_for_backup_schedule_deletion_accepts_absent_final_reread(
@@ -1517,106 +1521,43 @@ class TestFinalization:
         )
 
     @patch("modules.finalization.time.sleep")
-    def test_fix_backup_schedule_collision_treats_409_with_healthy_schedule_as_success(
+    def test_fix_backup_schedule_collision_never_accepts_a_read_back_still_in_collision(
         self, mock_sleep, terminal_cleanup, finalization, mock_secondary_client
     ):
-        """A 409 create conflict should be acceptable when schedule exists in a non-collision phase."""
-        mock_sleep.return_value = None
+        """The read-back proves a re-create only for a live object with a new UID that is not in
+        BackupCollision; the restoration then refuses to overwrite it. The 409 conflict cases run
+        through the real KubeClient in tests/test_finalization_collision_repair.py."""
         mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
             [
                 {
                     "metadata": {"name": "schedule", "uid": "uid-old"},
                     "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
+                    "status": {"phase": "BackupCollision"},
                 }
             ]
         )
         mock_secondary_client.get_custom_resource.side_effect = [
-            {
-                "metadata": {"name": "schedule", "uid": "uid-old"},
-                "spec": {"veleroSchedule": "*/15 * * * *"},
-            },
+            {"metadata": {"name": "schedule", "uid": "uid-old"}, "spec": {"veleroSchedule": "*/15 * * * *"}},
             None,
+        ]
+        collided = StrictReadOutcome.from_resource(
             {
                 "metadata": {"name": "schedule", "uid": "uid-new"},
-                "status": {"phase": "Enabled"},
-            },
-        ]
-        mock_secondary_client.create_custom_resource.side_effect = ApiException(status=409)
-
-        finalization._cached_schedules = [{"metadata": {"name": "cached"}}]
-        finalization._fix_backup_schedule_collision()
-
-        mock_secondary_client.delete_custom_resource.assert_called_once()
-        mock_secondary_client.create_custom_resource.assert_called_once()
-        assert finalization._cached_schedules is None
-
-    @patch("modules.finalization.time.sleep")
-    def test_fix_backup_schedule_collision_raises_when_409_reuses_original_uid(
-        self, mock_sleep, terminal_cleanup, finalization, mock_secondary_client
-    ):
-        """A 409 create conflict must fail when the original schedule object still exists."""
-        mock_sleep.return_value = None
-        mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
-            [
-                {
-                    "metadata": {"name": "schedule", "uid": "uid-old"},
-                    "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
-                }
-            ]
-        )
-        mock_secondary_client.get_custom_resource.side_effect = [
-            {
-                "metadata": {"name": "schedule", "uid": "uid-old"},
                 "spec": {"veleroSchedule": "*/15 * * * *"},
-            },
-            None,
-            {
-                "metadata": {"name": "schedule", "uid": "uid-old"},
-                "status": {"phase": "Enabled"},
-            },
-        ]
-        mock_secondary_client.create_custom_resource.side_effect = ApiException(status=409)
+                "status": {"phase": "BackupCollision"},
+            }
+        )
+        _strict_reads(mock_secondary_client, [ABSENT], schedules=[ABSENT, collided])
 
-        with pytest.raises(SwitchoverError, match="still has the original uid"):
+        with pytest.raises(SwitchoverError) as refused:
             finalization._fix_backup_schedule_collision()
 
-        assert finalization._cached_schedules is None
-
-    @patch("modules.finalization.time.sleep")
-    def test_fix_backup_schedule_collision_raises_when_409_schedule_is_in_collision(
-        self, mock_sleep, terminal_cleanup, finalization, mock_secondary_client, caplog
-    ):
-        """A 409 create conflict with BackupCollision phase must fail closed."""
-        mock_sleep.return_value = None
-        mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
-            [
-                {
-                    "metadata": {"name": "schedule", "uid": "uid-old"},
-                    "spec": {"veleroSchedule": "*/15 * * * *"},
-                    "status": {"phase": "Enabled"},
-                }
-            ]
-        )
-        mock_secondary_client.get_custom_resource.side_effect = [
-            {
-                "metadata": {"name": "schedule", "uid": "uid-old"},
-                "spec": {"veleroSchedule": "*/15 * * * *"},
-            },
-            None,
-            {
-                "metadata": {"name": "schedule", "uid": "uid-new"},
-                "status": {"phase": "BackupCollision"},
-            },
-        ]
-        mock_secondary_client.create_custom_resource.side_effect = ApiException(status=409)
-
-        with caplog.at_level(logging.WARNING, logger="acm_switchover"):
-            with pytest.raises(SwitchoverError, match="remains in BackupCollision"):
-                finalization._fix_backup_schedule_collision()
-
-        assert "already exists during recreation" in caplog.text
+        message = str(refused.value)
+        assert "is not proven re-created (uid uid-new, phase BackupCollision)" in message
+        assert "Restoring the saved BackupSchedule body also failed" in message
+        assert "is still at the name (uid uid-new, phase BackupCollision); it was not overwritten" in message
+        assert "may have no BackupSchedule" in message
+        mock_secondary_client.create_custom_resource_guarded.assert_called_once()
 
     def test_a_rejected_mco_delete_never_writes_a_raw_response_into_the_state_file(
         self, terminal_cleanup, mock_secondary_client, mock_backup_manager, tmp_path, caplog
@@ -2041,8 +1982,6 @@ class TestFinalization:
             ],
         )
         mock_secondary_client.get_custom_resource.side_effect = [
-            {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}},  # before deletion
-            None,  # after deletion
             {
                 "metadata": {
                     "name": "backup-1",
@@ -2126,8 +2065,6 @@ class TestFinalization:
             ],
         )
         mock_secondary_client.get_custom_resource.side_effect = [
-            {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}},  # before deletion
-            None,  # after deletion
             {
                 "metadata": {
                     "name": "backup-1",
@@ -3339,7 +3276,7 @@ def test_a_changed_controller_lane_refuses_before_the_barrier_or_a_resumed_delet
 def test_collision_recreation_requires_a_fresh_absent_locator(tmp_path, cleanup_secondary):
     """Finding 1: with the enablement marker complete, collision repair alone may still recreate the schedule."""
     cleanup_secondary.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
-        [{"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}, "status": {"phase": "Enabled"}}]
+        [{"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}, "status": {"phase": "BackupCollision"}}]
     )
     cleanup_secondary.get_custom_resource.return_value = {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {}}
     cleanup_secondary.get_custom_resource_strict.return_value = _live(uid="uid-new", rv="3003")
@@ -3351,13 +3288,17 @@ def test_collision_recreation_requires_a_fresh_absent_locator(tmp_path, cleanup_
     with pytest.raises(FatalError, match="locator_occupied"):
         fin._fix_backup_schedule_collision()
 
-    cleanup_secondary.delete_custom_resource.assert_not_called()
     cleanup_secondary.delete_custom_resource_preconditioned.assert_not_called()
-    cleanup_secondary.create_custom_resource.assert_not_called()
+    cleanup_secondary.delete_custom_resource_preconditioned.assert_not_called()
+    cleanup_secondary.create_custom_resource_guarded.assert_not_called()
 
 
 def _collision_fin(tmp_path, cleanup_secondary):
-    schedule = {"metadata": {"name": "schedule", "uid": "uid-1"}, "spec": {"paused": False}, "status": {}}
+    schedule = {
+        "metadata": {"name": "schedule", "uid": "uid-1"},
+        "spec": {"paused": False},
+        "status": {"phase": "BackupCollision"},
+    }
     cleanup_secondary.list_custom_resources_strict.return_value = StrictReadOutcome.from_items([schedule])
     cleanup_secondary.get_custom_resource.return_value = copy.deepcopy(schedule)
     state = _cleanup_state(tmp_path, CLEANUP_DONE)
@@ -3367,26 +3308,46 @@ def _collision_fin(tmp_path, cleanup_secondary):
     return fin
 
 
+def _strict_reads(secondary, locator, schedules=None):
+    """Serve strict GETs by kind: the journaled Restore locator, and the BackupSchedule name
+    (absent before the create, then a live object with a new UID read back)."""
+    by_plural = {"restores": list(locator), BACKUP_SCHEDULE_PLURAL: list(schedules or [ABSENT, "created"])}
+
+    def _get(**kwargs):
+        reads = by_plural[kwargs["plural"]]
+        read = reads.pop(0) if len(reads) > 1 else reads[0]
+        if read == "created":  # the object the create just wrote, read back with a new UID
+            spec = secondary.create_custom_resource_guarded.call_args.args[0]["spec"]
+            return StrictReadOutcome.from_resource({"metadata": {"name": "schedule", "uid": "uid-new"}, "spec": spec})
+        return read
+
+    secondary.get_custom_resource_strict.side_effect = _get
+
+
+def _locator_reads(secondary):
+    return [c for c in secondary.get_custom_resource_strict.call_args_list if c.kwargs["plural"] == "restores"]
+
+
 @pytest.mark.unit
 def test_collision_repair_never_reads_the_locator_between_the_delete_and_the_recreate(tmp_path, cleanup_secondary):
     """CodeRabbit 4274709915: the last locator proof precedes the BackupSchedule DELETE. A read
     failure that would have struck between the DELETE and the re-create can no longer leave
     the hub without a BackupSchedule."""
     fin = _collision_fin(tmp_path, cleanup_secondary)
-    cleanup_secondary.get_custom_resource_strict.side_effect = [ABSENT, StrictReadOutcome.error("Timeout")]
+    _strict_reads(cleanup_secondary, [ABSENT, StrictReadOutcome.error("Timeout")])
 
     with patch.object(fin, "_wait_for_backup_schedule_deletion"):
         fin._fix_backup_schedule_collision()
 
-    assert cleanup_secondary.get_custom_resource_strict.call_count == 1
-    cleanup_secondary.delete_custom_resource.assert_called_once()
-    cleanup_secondary.create_custom_resource.assert_called_once()
+    assert len(_locator_reads(cleanup_secondary)) == 1
+    cleanup_secondary.delete_custom_resource_preconditioned.assert_called_once()
+    cleanup_secondary.create_custom_resource_guarded.assert_called_once()
 
 
 @pytest.mark.unit
 def test_a_transient_locator_read_error_leaves_the_backup_schedule_intact_and_retryable(tmp_path, cleanup_secondary):
     fin = _collision_fin(tmp_path, cleanup_secondary)
-    cleanup_secondary.get_custom_resource_strict.side_effect = [StrictReadOutcome.error("Timeout")]
+    _strict_reads(cleanup_secondary, [StrictReadOutcome.error("Timeout")])
 
     with patch.object(fin, "_wait_for_backup_schedule_deletion"):
         with pytest.raises(FatalError, match="unreadable is never absent") as refused:
@@ -3394,16 +3355,18 @@ def test_a_transient_locator_read_error_leaves_the_backup_schedule_intact_and_re
 
     # Raised as the real cause, not wrapped as a recreate failure.
     assert "Failed to recreate" not in str(refused.value)
-    cleanup_secondary.delete_custom_resource.assert_not_called()
-    cleanup_secondary.create_custom_resource.assert_not_called()
+    cleanup_secondary.delete_custom_resource_preconditioned.assert_not_called()
+    cleanup_secondary.create_custom_resource_guarded.assert_not_called()
 
     # The BackupSchedule is still there, so a plain retry repairs it.
-    cleanup_secondary.get_custom_resource_strict.side_effect = None
-    cleanup_secondary.get_custom_resource_strict.return_value = ABSENT
+    _strict_reads(cleanup_secondary, [ABSENT])
     with patch.object(fin, "_wait_for_backup_schedule_deletion"):
         fin._fix_backup_schedule_collision()
-    cleanup_secondary.delete_custom_resource.assert_called_once()
-    cleanup_secondary.create_custom_resource.assert_called_once()
+    cleanup_secondary.delete_custom_resource_preconditioned.assert_called_once()
+    cleanup_secondary.create_custom_resource_guarded.assert_called_once()
+
+
+# -- #341 option B flow vectors run through the real KubeClient: tests/test_finalization_collision_repair.py --
 
 
 @pytest.mark.unit

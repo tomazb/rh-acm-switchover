@@ -37,6 +37,38 @@ def fail_on_multiple_backup_schedules(schedules: List[Dict[str, Any]], hub_label
     )
 
 
+BACKUP_COLLISION_PHASE = "BackupCollision"
+
+
+def classify_backup_schedule_collision(schedules: List[Dict[str, Any]]) -> str:
+    """Decide finalization's collision repair from one fresh, strictly complete inventory (#341).
+
+    Returns ``missing`` (no schedule; the caller decides), ``recreate`` (``status.phase`` is exactly
+    ``BackupCollision``) or ``none`` (any other phase, or none reported yet). A status that cannot
+    be read as a mapping with a string phase, or a paused schedule, fails closed: neither is
+    ever treated as "no collision". Mirrored by the collection's module_utils/backup_schedule.py.
+    """
+    fail_on_multiple_backup_schedules(schedules, "secondary hub")
+    if not schedules:
+        return "missing"
+    schedule = schedules[0]
+    name = (schedule.get("metadata") or {}).get("name") or "<unnamed>"
+    status = schedule.get("status", {})
+    spec = schedule.get("spec", {})
+    phase = status.get("phase", "") if isinstance(status, dict) else None
+    if not isinstance(status, dict) or not isinstance(phase, str) or not isinstance(spec, dict):
+        raise SwitchoverError(
+            f"BackupSchedule {name} has an unreadable status or spec; refusing to decide collision repair "
+            "(backup_schedule_status_malformed)"
+        )
+    if spec.get("paused") is True:
+        raise SwitchoverError(
+            f"BackupSchedule {name} is paused; finalization requires an enabled BackupSchedule. Unpause it "
+            "(spec.paused: false) and rerun finalization (backup_schedule_paused)"
+        )
+    return "recreate" if phase == BACKUP_COLLISION_PHASE else "none"
+
+
 def acm_supports_backup_schedule_pause(acm_version: str) -> bool:
     """Return whether ACM version supports BackupSchedule spec.paused.
 

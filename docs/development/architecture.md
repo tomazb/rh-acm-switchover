@@ -609,9 +609,19 @@ admits only two-hub and secondary-only shapes; supplying the identity explicitly
 that reader is never consulted and needs no relaxation, which is what keeps an
 established two-hub checkpoint from being silently downgraded.
 
-BackupSchedule collision repair deletes and recreates the schedule to refresh backup ownership. After delete, it polls
-for schedule absence with a 30-second timeout and 2-second interval before recreating the schedule, preserving UID
-change safety checks without relying on a fixed sleep.
+BackupSchedule collision repair (#341) deletes and re-creates the schedule only when a fresh strict read reports
+`status.phase == "BackupCollision"`; a healthy schedule is left alone. The DELETE is preconditioned on the classified
+UID (`delete_custom_resource_preconditioned`), so a replacement is never deleted. The decision is
+`modules/backup_schedule.classify_backup_schedule_collision`, mirrored by the collection's
+`module_utils/backup_schedule.py` and held equal by `tests/test_backup_schedule_collision_parity.py`. After delete, it
+polls for schedule absence with a 30-second timeout and 2-second interval before recreating the schedule (with its
+labels and annotations), preserving UID change safety checks without relying on a fixed sleep. The re-create and the
+restoration are one create-only write (`_create_backup_schedule_proven`, one guarded POST through
+`KubeClient.create_custom_resource_guarded` whose 409 is a conflict) that refuses any schedule at the name and
+succeeds only on a fresh strict read-back with a new UID, no `deletionTimestamp`, no `BackupCollision` and the saved
+spec. Every failure after the delete restores the saved body that way behind a fresh journaled-locator proof and
+reports the spec unless the restoration is proven.
+See [usage](../operations/usage.md#backupschedule-collision-repair).
 
 Important finalization-related flags:
 

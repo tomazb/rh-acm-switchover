@@ -133,7 +133,7 @@ implemented independently on each side with no new parity divergence:
 | --- | --- | --- |
 | Pure decisions | `lib/migration_evidence.py`, `migration_child_evidence.py`, `migration_journal.py`, `migration_post_activation.py`, `migration_cleanup.py` | the same-named `plugins/module_utils/` mirrors behind `acm_migration_evidence` |
 | Journal store | state file `config.migration_backups` through `RunRecord` | checkpoint `operational_data.migration_backups` through `checkpoint_phase` `status: update` |
-| Guarded Restore mutations | `KubeClient.json_patch_custom_resource_guarded`, `delete_restore_guarded`, `create_restore_guarded` | `acm_restore_guarded_mutation` (`patch`, `delete`, `create`) |
+| Guarded Restore mutations | `KubeClient.json_patch_custom_resource_guarded`, `delete_restore_guarded`, `create_restore_guarded`; `create_custom_resource_guarded` (also the #341 BackupSchedule create) | `acm_restore_guarded_mutation` (`patch`, `delete`, `create`; `kind: BackupSchedule` with `create` only) |
 | Expected-name waiver | `--skip-managed-cluster-expectations` and `--managed-cluster-expectation-waiver-*` | `skip_managed_cluster_expectations` and `managed_cluster_expectation_waiver` |
 | Cleanup repair | `--repair-migration-cleanup` and `--cleanup-repair-*` | `migration_cleanup_repair` |
 
@@ -169,7 +169,21 @@ Shared behavior:
   Restores through the generic cleanup, which runs only once the journaled cleanup is terminal;
   then a fresh locator-absence gate before BackupSchedule enablement; then the old-hub
   disposition behind the old-hub evidence gate. BackupSchedule inventory reads are strict in
-  execute mode. The gate sits inside each old-hub adapter (Python
+  execute mode. BackupSchedule collision repair (#341) deletes and re-creates the schedule only
+  when a fresh strict read reports `status.phase == "BackupCollision"`, fails closed on a paused
+  schedule or an unreadable status, deletes only under the classified UID (Python
+  `delete_custom_resource_preconditioned`, collection `acm_uid_guarded_delete`; a refusal deleted
+  nothing and is reported as left intact without a restoration), previews the same plan in
+  Python's dry-run and the collection's dry_run, validate and native check mode, and after a
+  failed delete, deletion wait or re-create restores the saved body behind a fresh locator
+  proof, in both form factors (shared vectors in
+  `tests/fixtures/backup_schedule_collision_vectors.json`). Both re-create and restore with one
+  create-only write that never overwrites a schedule at the name and succeeds only on a strict
+  read-back showing a new UID, no `deletionTimestamp`, no `BackupCollision` and the saved spec
+  (Python `_create_backup_schedule_proven` over `KubeClient.create_custom_resource_guarded`,
+  collection `write_backup_schedule_proven.yml` over `acm_restore_guarded_mutation`
+  `kind: BackupSchedule`); the POST's 409 is a conflict in both, never an update. The
+  deletion wait differs in length only (Python 30 seconds, Collection 150 seconds). The gate sits inside each old-hub adapter (Python
   `_disable_observability_on_old_hub` and `_handle_old_hub`; collection
   `disable_old_hub_observability.yml` and `handle_old_hub.yml`), so a direct collection
   `tasks_from` entry is gated too: without the validated journal and Restore-cleanup result of

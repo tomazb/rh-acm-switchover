@@ -339,6 +339,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
+  Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
+  executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
+  - **When it repairs.** Finalization now repairs the schedule only when a fresh strict read
+    reports `status.phase == "BackupCollision"`. It leaves every other phase alone. It fails
+    closed on a paused schedule (`backup_schedule_paused`) and on an unreadable or malformed
+    status (`backup_schedule_status_malformed`). Both form factors decide from the same declared
+    vectors.
+  - **Python, aligned with the Collection.** Python keeps the schedule's labels and annotations
+    when it re-creates the schedule. After a failed DELETE, deletion wait or re-create it restores
+    the saved body once it has proved the journaled Restore name absent again.
+  - **Proven writes, both form factors.** The re-create and the restoration are one create-only
+    write: a strict pre-read refuses a schedule at the name, and the create is one POST whose
+    409 is a conflict, never reconciled, adopted or turned into an update. Before, the
+    Collection's `state: present` would update a schedule at the name (including one that
+    appeared after the pre-read), and Python's create accepted a 409 whose re-read matched the
+    body, such as the deleted original still terminating. The write counts as done only when a
+    fresh strict read-back shows a new UID, no `deletionTimestamp`, no `BackupCollision` and the
+    saved spec. Python gains `KubeClient.create_custom_resource_guarded` (Restores and
+    BackupSchedules; `create_restore_guarded` delegates to it); the Collection's
+    `acm_restore_guarded_mutation` accepts `kind: BackupSchedule` for `action: create` only.
+  - **UID-guarded DELETE, both form factors.** The DELETE carries the classified schedule's UID as
+    a precondition (Python `delete_custom_resource_preconditioned`, the Collection
+    `acm_uid_guarded_delete`). Before, both deleted by name, and the Collection could delete a
+    replacement and restore the older saved spec. A refusal deleted nothing and fails as "left
+    intact", without a restoration.
+  - **Preview.** Native check mode under `execute` is a preview in the Collection, as `dry_run`
+    and `validate` are: it publishes `planned_action` (`recreate` or `none`) and runs no delete,
+    wait or write. Before, it simulated the delete, waited out its retries and failed with the
+    stranded-hub warning. Python's dry-run now reads the schedule and logs the same plan.
+  - **Failure messages.** Every failure once the DELETE may have deleted, except a proven
+    restoration, says the hub may have no BackupSchedule and gives the spec to re-create it. This
+    closes parity-audit divergence H4.
+  - **Why the proactive re-create was removed.** Enablement by create, and on ACM 2.12–2.14 by
+    unpause, already initialises the Velero schedules for this hub. Upstream holds a collided
+    schedule until it is re-created.
+  - **Residual risks.** On ACM 2.15/2.16 the tool no longer resets a healthy schedule. A collision
+    the controller raises after finalization has finished is not repaired by any run (a
+    completed run does not re-enter finalization) and is reported only by
+    `scripts/postflight-check.sh`; recover by deleting and re-creating the schedule. A process
+    death between the DELETE and the re-create during a real collision still loses the body; #437
+    tracks that. See `docs/operations/usage.md` (BackupSchedule collision repair).
+
 - Collection preflight now uses fresh resource discovery in execute mode, including
   native check mode. Seeded discovery fixtures apply only in explicit preview modes (#346).
 

@@ -77,14 +77,31 @@ def test_repair_backup_schedule_collision_deletes_and_recreates_schedule():
     delete_tasks = [
         task
         for task in tasks
-        if task.get("kubernetes.core.k8s", {}).get("kind") == "BackupSchedule"
-        and task.get("kubernetes.core.k8s", {}).get("state") == "absent"
+        if task.get("tomazb.acm_switchover.acm_uid_guarded_delete", {}).get("kind") == "BackupSchedule"
+        and task["tomazb.acm_switchover.acm_uid_guarded_delete"].get("expected_uid")
     ]
-    create_tasks = [
+    # Never a name-only delete of a BackupSchedule (CodeRabbit r4771278162).
+    assert not [
         task
         for task in tasks
         if task.get("kubernetes.core.k8s", {}).get("kind") == "BackupSchedule"
-        and task.get("kubernetes.core.k8s", {}).get("state") == "present"
+        and task.get("kubernetes.core.k8s", {}).get("state") == "absent"
+    ]
+    # #341: the re-create is the create-only, read-back-proven write the restoration also uses.
+    write_tasks = _flatten_tasks(yaml.safe_load((FINALIZATION_TASKS / "write_backup_schedule_proven.yml").read_text()))
+    assert "write_backup_schedule_proven.yml" in text
+    create_tasks = [
+        task
+        for task in write_tasks
+        if task.get("tomazb.acm_switchover.acm_restore_guarded_mutation", {}).get("kind") == "BackupSchedule"
+        and task["tomazb.acm_switchover.acm_restore_guarded_mutation"].get("action") == "create"
+    ]
+    # Create-only at the API boundary: no task may create-or-update a BackupSchedule (Astra 9818b022).
+    assert not [
+        task
+        for task in tasks + write_tasks
+        if task.get("kubernetes.core.k8s", {}).get("kind") == "BackupSchedule"
+        and task.get("kubernetes.core.k8s", {}).get("state") in ("present", "patched")
     ]
 
     assert delete_tasks, "collision repair must delete the current BackupSchedule"
