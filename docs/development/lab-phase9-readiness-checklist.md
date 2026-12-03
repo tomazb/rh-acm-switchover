@@ -89,7 +89,7 @@ mutation or handoff.
 Use these for tool RBAC and switchover validation after the lab exists. They do not provision
 OpenShift, ACM, OADP, managed-cluster import, or object storage:
 
-- Collection `rbac_bootstrap` playbook and `deploy/rbac` / Helm / Kustomize RBAC assets
+- Collection `rbac_bootstrap` playbook and `deploy/rbac` / Helm RBAC assets
 - Live RBAC SAR certification path (`rbac-bootstrap-live`, opt-in)
 - Existing e2e / preflight / postflight / discover-hub operator tooling
 - Static `tests/release/kustomize/` fixtures as shape references only; do not apply hostile GitOps

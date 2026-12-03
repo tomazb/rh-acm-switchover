@@ -26,7 +26,6 @@ Choose the deployment method that best fits your environment:
 | Method | Best For | Complexity |
 |--------|----------|------------|
 | **kubectl apply** | Quick testing, simple deployments | Low |
-| **Kustomize** | GitOps, environment-specific configs | Medium |
 | **Helm** | Template-based deployments, version management | Medium |
 | **ACM Policy** | Multi-cluster governance, automated compliance | High |
 
@@ -141,20 +140,7 @@ kubectl apply -f deploy/rbac/rolebinding.yaml
 kubectl get sa,clusterrole,role -n acm-switchover
 ```
 
-### Option 2: Kustomize
-
-```bash
-# Apply base configuration
-kubectl apply -k deploy/kustomize/base/
-
-# OR apply production overlay
-kubectl apply -k deploy/kustomize/overlays/production/
-
-# Verify
-kubectl get all -n acm-switchover
-```
-
-### Option 3: Helm
+### Option 2: Helm
 
 ```bash
 # Install Helm chart
@@ -243,59 +229,7 @@ kubectl get clusterrole | grep acm-switchover
 kubectl get role -n open-cluster-management-backup
 ```
 
-### Method 2: Kustomize
-
-#### Base Configuration
-
-```bash
-# Apply all resources at once
-kubectl apply -k deploy/kustomize/base/
-
-# View what would be applied (dry-run)
-kubectl apply -k deploy/kustomize/base/ --dry-run=client -o yaml
-```
-
-#### Production Environment
-
-```bash
-# Apply production overlay
-kubectl apply -k deploy/kustomize/overlays/production/
-
-# Customize with your own overlay
-cp -r deploy/kustomize/overlays/production deploy/kustomize/overlays/my-env
-# Edit deploy/kustomize/overlays/my-env/kustomization.yaml
-kubectl apply -k deploy/kustomize/overlays/my-env/
-```
-
-#### Custom Namespaces
-
-If your ACM installation uses custom namespaces:
-
-```bash
-# Create custom kustomization
-cat > /tmp/kustomization.yaml <<EOF
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-
-bases:
-  - ../../base
-
-patches:
-  - patch: |-
-      apiVersion: rbac.authorization.k8s.io/v1
-      kind: Role
-      metadata:
-        name: acm-switchover-operator
-        namespace: my-custom-backup-namespace
-    target:
-      kind: Role
-      namespace: open-cluster-management-backup
-EOF
-
-kubectl apply -k /tmp/
-```
-
-### Method 3: Helm
+### Method 2: Helm
 
 #### Basic Installation
 
@@ -350,7 +284,7 @@ helm upgrade acm-switchover-rbac deploy/helm/acm-switchover-rbac/ \
 helm history acm-switchover-rbac
 ```
 
-### Method 4: ACM Policy Governance
+### Method 3: ACM Policy Governance
 
 Deploy RBAC resources via ACM Policy for multi-cluster enforcement:
 
@@ -690,9 +624,6 @@ helm lint deploy/helm/acm-switchover-rbac/
 # With kubectl
 kubectl delete -f deploy/rbac/
 
-# With Kustomize
-kubectl delete -k deploy/kustomize/base/
-
 # With Helm
 helm uninstall acm-switchover-rbac
 
@@ -716,7 +647,7 @@ kubectl delete namespace acm-switchover
 ## Best Practices
 
 1. **Use GitOps**: Store RBAC manifests in Git and deploy via ArgoCD/Flux
-2. **Separate Environments**: Use Kustomize overlays for dev/staging/prod
+2. **Separate Environments**: Use environment-specific Helm values files for dev/staging/prod
 3. **Regular Audits**: Review RBAC permissions quarterly
 4. **Least Privilege**: Use validator service account for read-only operations
 5. **Token Rotation**: Regenerate service account tokens regularly
@@ -726,7 +657,6 @@ kubectl delete namespace acm-switchover
 ## Next Steps
 
 - Review [RBAC Requirements](rbac-requirements.md)
-- Check [Kustomize README](../../deploy/kustomize/README.md)
 - Check [Helm Chart README](../../deploy/helm/acm-switchover-rbac/README.md)
 - Check [ACM Policy README](../../deploy/acm-policies/README.md)
 - Run [RBAC validation](../../check_rbac.py)

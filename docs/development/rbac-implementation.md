@@ -27,17 +27,7 @@ This document summarizes the comprehensive RBAC (Role-Based Access Control) impl
   - `multicluster-engine`
 - **Bindings**: ClusterRoleBindings and RoleBindings to link roles to service accounts
 
-### 3. Kustomize Integration (deploy/kustomize/)
-- **Base configuration**: Common RBAC resources for all environments
-- **Overlays**:
-  - Production: Production-specific labels and annotations
-  - Development: Development-specific customizations
-- **Features**:
-  - Easy environment-specific customization
-  - GitOps-ready structure
-  - Comprehensive README with examples
-
-### 4. Helm Chart (deploy/helm/acm-switchover-rbac/)
+### 3. Helm Chart (deploy/helm/acm-switchover-rbac/)
 - **Chart structure**: Full-featured Helm chart for RBAC deployment
 - **Templates**: Templated Kubernetes manifests for all RBAC resources
 - **Values**: Configurable parameters for customization:
@@ -47,7 +37,7 @@ This document summarizes the comprehensive RBAC (Role-Based Access Control) impl
   - Additional namespaces support
 - **Documentation**: Detailed README with usage examples
 
-### 5. ACM Policy Governance (deploy/acm-policies/)
+### 4. ACM Policy Governance (deploy/acm-policies/)
 - **Policy**: Validates and enforces the baseline `deploy/rbac/` resources across managed clusters
 - **PlacementRule**: Determines which clusters receive the policy
 - **PlacementBinding**: Binds policy to placement rule
@@ -58,7 +48,7 @@ This document summarizes the comprehensive RBAC (Role-Based Access Control) impl
   - NIST CSF compliance annotations
   - Baseline least-privilege alignment; optional decommission extension remains separate
 
-### 6. RBAC Validation Module (lib/rbac_validator.py)
+### 5. RBAC Validation Module (lib/rbac_validator.py)
 - **RBACValidator class**: Programmatic RBAC permission validation
 - **Methods**:
   - `check_permission()` - Check individual permissions
@@ -69,7 +59,7 @@ This document summarizes the comprehensive RBAC (Role-Based Access Control) impl
 - **Integration**: Integrated into pre-flight validation workflow
 - **Subresource handling**: Access reviews split resources such as `statefulsets/scale` into Kubernetes `resource` and `subresource` fields.
 
-### 7. Standalone RBAC Checker (check_rbac.py)
+### 6. Standalone RBAC Checker (check_rbac.py)
 - **Purpose**: Validate RBAC permissions without running full switchover
 - **Features**:
   - Check single or both hubs
@@ -78,13 +68,13 @@ This document summarizes the comprehensive RBAC (Role-Based Access Control) impl
   - Detailed error reporting
   - Exit codes for CI/CD integration
 
-### 8. Script Integration
+### 7. Script Integration
 - **Pre-flight validation**: Automatic RBAC validation before switchover
 - **CLI flag**: `--skip-rbac-validation` to bypass checks if needed
 - **Error handling**: Clear error messages with remediation guidance
 - **Logging**: Comprehensive logging of permission checks
 
-### 9. Unit Tests (tests/test_rbac_validator.py)
+### 8. Unit Tests (tests/test_rbac_validator.py)
 - **Coverage**: Tests for all RBACValidator methods
 - **Test cases**:
   - Permission checking (allowed/denied)
@@ -94,10 +84,9 @@ This document summarizes the comprehensive RBAC (Role-Based Access Control) impl
   - Report generation
   - Edge cases (missing namespaces, etc.)
 
-### 10. Documentation
+### 9. Documentation
 - **RBAC Requirements**: `docs/deployment/rbac-requirements.md`
 - **RBAC Deployment Guide**: `docs/deployment/rbac-deployment.md`
-- **Kustomize README**: `deploy/kustomize/README.md`
 - **Helm Chart README**: `deploy/helm/acm-switchover-rbac/README.md`
 - **ACM Policy README**: `deploy/acm-policies/README.md`
 - **Updated main README**: Added RBAC section and prerequisites
@@ -110,7 +99,6 @@ Users can choose from multiple deployment methods based on their requirements:
 | Method | Use Case | Complexity | Best For |
 |--------|----------|------------|----------|
 | **kubectl apply** | Quick testing | Low | Development, POC |
-| **Kustomize** | GitOps workflows | Medium | Multiple environments |
 | **Helm** | Template-based | Medium | Package management |
 | **ACM Policy** | Multi-cluster | High | Enterprise governance |
 
@@ -164,10 +152,7 @@ python acm_switchover.py --primary-context primary-hub --secondary-context secon
 
 ### Production Deployment
 ```bash
-# Deploy with Kustomize (production overlay)
-kubectl apply -k deploy/kustomize/overlays/production/
-
-# Or deploy with Helm
+# Deploy with Helm
 helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/ -f custom-values.yaml
 
 # Validate
@@ -231,7 +216,7 @@ The RBAC implementation addresses:
 
 ## Files Added/Modified
 
-### New Files (32 total)
+### New Files (28 total)
 ```
 deploy/rbac/namespace.yaml
 deploy/rbac/serviceaccount.yaml
@@ -239,11 +224,6 @@ deploy/rbac/clusterrole.yaml
 deploy/rbac/clusterrolebinding.yaml
 deploy/rbac/role.yaml
 deploy/rbac/rolebinding.yaml
-
-deploy/kustomize/base/kustomization.yaml
-deploy/kustomize/overlays/production/kustomization.yaml
-deploy/kustomize/overlays/development/kustomization.yaml
-deploy/kustomize/README.md
 
 deploy/helm/acm-switchover-rbac/Chart.yaml
 deploy/helm/acm-switchover-rbac/values.yaml

@@ -64,7 +64,7 @@ dual-supported and must remain aligned. The Bash scripts are a mixture of:
 | `ansible_collections/tomazb/acm_switchover/roles/` | Ansible phase and support roles |
 | `ansible_collections/tomazb/acm_switchover/plugins/` | Custom modules, action plugins, and reusable collection utilities |
 | `scripts/` | Bash discovery, validation, RBAC, Argo CD, and kubeconfig helpers |
-| `deploy/` | RBAC manifests, Kustomize overlays, Helm chart, ACM policies |
+| `deploy/` | RBAC manifests, Helm chart, ACM policies |
 | `docs/` | Operator, deployer, developer, parity, and reference documentation |
 | `tests/` | Python tests, parity tests, E2E-oriented tests, and release validation tests |
 | `ansible_collections/.../tests/` | Collection unit, integration, and scenario tests |
@@ -87,7 +87,7 @@ flowchart TD
     Shared --> Roles[collection roles]
     Shared --> Plugins[collection plugins]
 
-    Packaging --> Deploy[deploy/rbac, helm, kustomize, ACM policies]
+    Packaging --> Deploy[deploy/rbac, helm, ACM policies]
     Packaging --> Container[container-bootstrap/Containerfile]
 
     Quality --> Docs[docs/]

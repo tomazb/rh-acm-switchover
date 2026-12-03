@@ -989,10 +989,8 @@ class RBACValidator:
                 report.append(
                     "  3. Or use Helm with --set rbac.includeDecommissionClusterRole=true for operator teardown access"
                 )
-                report.append("  4. Or use Kustomize for the baseline and add the decommission manifests separately")
             else:
-                report.append("  2. Use Kustomize: kubectl apply -k deploy/kustomize/base/")
-                report.append("  3. Use Helm: helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/")
+                report.append("  2. Use Helm: helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/")
             report.append("")
             report.append("For more information, see docs/deployment/rbac-requirements.md")
 
@@ -1177,7 +1175,6 @@ def validate_decommission_permissions(
         report.append(
             "  2. Or use Helm with --set rbac.includeDecommissionClusterRole=true for operator teardown access"
         )
-        report.append("  3. Or use Kustomize for the baseline and add the decommission manifests separately")
         report.append("")
         report.append("For more information, see docs/deployment/rbac-requirements.md")
         report.append("=" * 80)

@@ -931,6 +931,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Removed unsupported `deploy/kustomize/` manifests and `quick-start.sh` wizard (#467, #474).**
+  `deploy/kustomize/` failed Kustomize load-restrictor and multi-namespace Role ID validation and
+  `quick-start.sh` predated required 2.0 CLI flags; both and their active documentation/remediation
+  references have been removed. Use `deploy/rbac/`, the Helm chart (`deploy/helm/acm-switchover-rbac/`),
+  ACM Policies (`deploy/acm-policies/`), or the collection `rbac_bootstrap` playbook for RBAC deployment,
+  and invoke `acm_switchover.py` or collection playbooks directly.
+
 - The collection operator variable `acm_switchover_operation.allow_conventional_passive_restore_fallback`
   is no longer read anywhere: preflight and activation require a sync-enabled passive Restore, as
   the Python CLI does. The `acm_restore_info` module option `allow_conventional_name_fallback` is

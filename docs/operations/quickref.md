@@ -11,9 +11,6 @@ cd rh-acm-switchover
 # Install dependencies
 pip install -r requirements.txt
 
-# OR use interactive quick-start
-./quick-start.sh
-
 ```
 
 ### Bash Completions (oc/kubectl)
@@ -337,7 +334,6 @@ For `--setup`, `--include-decommission` requires `--role operator` or `--role bo
 | File | Purpose |
 |------|---------|
 | `acm_switchover.py` | Main script |
-| `quick-start.sh` | Interactive setup wizard |
 | `.state/switchover-<primary>__<secondary>.json` | State tracking (auto-created) |
 | `requirements.txt` | Python dependencies |
 | `README.md` | Project overview |
@@ -369,23 +365,6 @@ For issues or questions:
 - Check [../development/architecture.md](../development/architecture.md) for design details
 - Inspect `.state/switchover-<primary>__<secondary>.json` for progress
 - Enable `--verbose` for detailed logging
-
-## Quick Start (New Users)
-
-```bash
-
-# Interactive setup and execution
-./quick-start.sh
-```
-
-This guides you through:
-
-1. Dependency installation
-2. Context selection
-3. Method selection
-4. Validation
-5. Dry-run
-6. Execution (optional)
 
 ---
 

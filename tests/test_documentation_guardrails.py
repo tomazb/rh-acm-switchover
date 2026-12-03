@@ -193,13 +193,24 @@ def test_contributing_names_primary_branch_and_start_gate():
     ), "CONTRIBUTING.md must identify `ansible` as the primary development branch"
 
 
-def test_kustomize_readme_mentions_optional_decommission_extension():
-    """Kustomize deployment docs should mention the split decommission RBAC extension."""
-    content = _read("deploy/kustomize/README.md")
+def test_removed_kustomize_and_quick_start_are_absent_and_unreferenced():
+    """Removed deploy/kustomize and quick-start.sh entrypoints must not stay or drift back into docs."""
+    assert not (REPO_ROOT / "deploy" / "kustomize").exists(), "deploy/kustomize must remain removed (#467)"
+    assert not (REPO_ROOT / "quick-start.sh").exists(), "quick-start.sh must remain removed (#474)"
 
-    assert "decommission extension" in content.lower()
-    assert "deploy/rbac/extensions/decommission/clusterrole.yaml" in content
-    assert "deploy/rbac/extensions/decommission/clusterrolebinding.yaml" in content
+    for path in (
+        "README.md",
+        "docs/deployment/rbac-deployment.md",
+        "docs/development/rbac-implementation.md",
+        "docs/getting-started/install.md",
+        "docs/operations/quickref.md",
+        ARCHITECTURE_DOC,
+        "docs/development/code-walkthrough.md",
+        "lib/rbac_validator.py",
+    ):
+        content = _read(path)
+        assert "deploy/kustomize" not in content, f"{path} still references removed deploy/kustomize (#467)"
+        assert "quick-start.sh" not in content, f"{path} still references removed quick-start.sh (#474)"
 
 
 def test_argocd_guardrail_matches_script_without_dot_slash_prefix():

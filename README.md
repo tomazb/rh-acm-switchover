@@ -20,7 +20,7 @@ Automated, idempotent tool for switching over Red Hat Advanced Cluster Managemen
 - ✅ **State tracking** - JSON state file for resume capability
 - ✅ **Two methods supported** - Continuous passive restore (Method 1) or one-time full restore (Method 2)
 - ✅ **Restore-only mode** - Restore managed clusters from S3 backups onto a new hub when the old hub is gone
-- ✅ **Multi-deployment support** - RBAC via Kustomize, Helm, or ACM Policies
+- ✅ **Multi-deployment support** - RBAC via direct manifests, Helm, ACM Policies, or Ansible bootstrap
 
 ## Production Resilience Hardening In 1.7.10
 
