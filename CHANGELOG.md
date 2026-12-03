@@ -363,6 +363,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Python report writer protects active checkpoint files from overwrite across all modes (#453)**: Extending dry-run collision protection (`#407`), CLI validation (`InputValidator.validate_all_cli_args` and default `--state-file` resolution in `acm_switchover.py`) and `write_python_report` now reject and block same-path, symlink, hardlink, and ancestor-directory collisions between `--state-file` and `--report-dir` in execute, `--validate-only`, `--restore-only`, `--decommission`, and `--dry-run` modes.
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

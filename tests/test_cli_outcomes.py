@@ -1,8 +1,11 @@
+import itertools
+import json
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
 
+from lib import path_safety
 from lib.cli_outcomes import (
     CliOperationHooks,
     phase_report_from_state,
@@ -42,6 +45,37 @@ def test_report_target_maps_cli_modes():
         REPORT_TYPE_SWITCHOVER,
         REPORT_FILENAME_SWITCHOVER,
     )
+
+
+def test_selected_report_filename_matches_report_target_and_skips_setup():
+    """Keep selected_report_filename and report_target aligned across all flags and skip setup."""
+    for validate_only, decommission, restore_only, dry_run in itertools.product((False, True), repeat=4):
+        args = SimpleNamespace(
+            setup=False,
+            validate_only=validate_only,
+            decommission=decommission,
+            restore_only=restore_only,
+            dry_run=dry_run,
+        )
+        assert path_safety.selected_report_filename(args) == report_target(args)[1]
+
+    setup_args = SimpleNamespace(
+        setup=True,
+        validate_only=False,
+        decommission=False,
+        restore_only=False,
+        dry_run=False,
+        report_dir="/tmp/reports",
+    )
+    assert path_safety.selected_report_filename(setup_args) is None
+    with pytest.raises(ValueError, match="does not produce a report artifact"):
+        report_target(setup_args)
+
+    logger = Mock()
+    with patch("lib.cli_outcomes.write_json_report_artifact") as write_artifact:
+        write_python_report(setup_args, Mock(state_file="/tmp/state.json"), "pass", logger)
+    write_artifact.assert_not_called()
+    logger.error.assert_not_called()
 
 
 def test_phase_report_from_state_marks_completed_and_failed_phases():
@@ -191,6 +225,7 @@ def test_write_python_report_builds_and_writes_artifact():
         restore_only=False,
     )
     state = Mock()
+    state.state_file = "/tmp/state.json"
     state.capture_state_snapshot.return_value = {
         "completed_steps": [{"name": "preflight_cluster_access"}],
         "current_phase": Phase.COMPLETED.value,
@@ -207,29 +242,71 @@ def test_write_python_report_builds_and_writes_artifact():
         write_python_report(args, state, "pass", logger)
 
     build_report.assert_called_once()
-    write_artifact.assert_called_once_with({"schema_version": "1.0"}, "/tmp/reports/switchover-report.json")
+    write_artifact.assert_called_once_with(
+        {"schema_version": "1.0"},
+        "/tmp/reports/switchover-report.json",
+        protected_path="/tmp/state.json",
+    )
     logger.info.assert_called_once_with("Wrote report artifact: %s", "/tmp/reports/switchover-report.json")
 
 
-@pytest.mark.parametrize("alias", ["same-path", "hardlink", "absent", "ancestor"])
-def test_dry_run_report_cannot_overwrite_checkpoint(tmp_path, alias):
-    destination = tmp_path / "switchover-report.json"
-    path = tmp_path / "state.json" if alias == "hardlink" else destination
-    contents = b'{ "current_phase": "init" }\n'
+@pytest.mark.parametrize(
+    ("mode_kwargs", "filename"),
+    [
+        (
+            {"dry_run": False, "validate_only": False, "decommission": False, "restore_only": False},
+            "switchover-report.json",
+        ),
+        (
+            {"dry_run": False, "validate_only": True, "decommission": False, "restore_only": False},
+            "preflight-report.json",
+        ),
+        (
+            {"dry_run": False, "validate_only": False, "decommission": True, "restore_only": False},
+            "decommission-report.json",
+        ),
+        (
+            {"dry_run": False, "validate_only": False, "decommission": False, "restore_only": True},
+            "restore-only-report.json",
+        ),
+        (
+            {"dry_run": True, "validate_only": False, "decommission": False, "restore_only": False},
+            "switchover-report.json",
+        ),
+    ],
+    ids=["execute", "validate-only", "decommission", "restore-only", "dry-run"],
+)
+@pytest.mark.parametrize("alias", ["same-path", "hardlink", "symlink", "absent", "ancestor"])
+def test_report_cannot_overwrite_checkpoint_in_any_mode(tmp_path, mode_kwargs, filename, alias):
+    destination = tmp_path / filename
+    path = tmp_path / "state.json" if alias in ("hardlink", "symlink") else destination
+    contents = (
+        json.dumps(
+            {
+                "current_phase": Phase.PRIMARY_PREP.value,
+                "completed_steps": [{"name": "pause_argocd"}],
+            }
+        ).encode("utf-8")
+        + b"\n"
+    )
     if alias == "ancestor":
         destination = path / "reports" / destination.name
-    if alias in ("same-path", "hardlink"):
+    if alias in ("same-path", "hardlink", "symlink"):
         path.write_bytes(contents)
     if alias == "hardlink":
         destination.hardlink_to(path)
+    if alias == "symlink":
+        destination.symlink_to(path)
     state = StateManager(str(path), persist_state=False)
 
-    write_python_report(SimpleNamespace(report_dir=str(destination.parent), dry_run=True), state, "pass", Mock())
+    write_python_report(SimpleNamespace(report_dir=str(destination.parent), **mode_kwargs), state, "pass", Mock())
 
     if alias in ("absent", "ancestor"):
         assert not path.exists()
     else:
         assert path.read_bytes() == contents
+        reloaded = StateManager(str(path), persist_state=False)
+        assert reloaded.get_current_phase() == Phase.PRIMARY_PREP
 
 
 def test_write_python_report_logs_error_without_raising():
@@ -240,6 +317,7 @@ def test_write_python_report_logs_error_without_raising():
         restore_only=False,
     )
     state = Mock()
+    state.state_file = "/tmp/state.json"
     failure = RuntimeError("snapshot failed")
     state.capture_state_snapshot.side_effect = failure
     logger = Mock()
@@ -247,6 +325,64 @@ def test_write_python_report_logs_error_without_raising():
     write_python_report(args, state, "pass", logger)
 
     logger.error.assert_called_once_with("Failed to write report artifact: %s", failure)
+
+
+@pytest.mark.parametrize("state_factory", [Mock, MagicMock], ids=["mock", "magic-mock"])
+def test_write_python_report_uses_args_state_file_fallback_when_state_attr_non_path(tmp_path, state_factory):
+    """When state.state_file is non-path (Mock/MagicMock), args.state_file must still protect it."""
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
+    checkpoint = report_dir / "switchover-report.json"
+    checkpoint.write_text('{"current_phase": "activation"}\n', encoding="utf-8")
+
+    args = SimpleNamespace(
+        report_dir=str(report_dir),
+        state_file=str(checkpoint),
+        validate_only=False,
+        decommission=False,
+        restore_only=False,
+    )
+    state = state_factory()
+    state.capture_state_snapshot.return_value = {
+        "completed_steps": [{"name": "preflight_cluster_access"}],
+        "current_phase": Phase.ACTIVATION.value,
+        "errors": [],
+    }
+    logger = Mock()
+
+    write_python_report(args, state, "pass", logger)
+
+    assert checkpoint.read_text(encoding="utf-8") == '{"current_phase": "activation"}\n'
+    logger.error.assert_called_once()
+    assert path_safety.REPORT_STATE_CONFLICT_MESSAGE in str(logger.error.call_args[0][1])
+
+
+@pytest.mark.parametrize("state_factory", [Mock, MagicMock], ids=["mock", "magic-mock"])
+def test_write_python_report_refuses_when_no_valid_state_file_available(tmp_path, state_factory):
+    """Without any valid state_file path, write_python_report must fail closed instead of calling O_TRUNC."""
+    args = SimpleNamespace(
+        report_dir=str(tmp_path),
+        validate_only=False,
+        decommission=False,
+        restore_only=False,
+    )
+    state = state_factory()
+    state.capture_state_snapshot.return_value = {
+        "completed_steps": [{"name": "preflight_cluster_access"}],
+        "current_phase": Phase.ACTIVATION.value,
+        "errors": [],
+    }
+    logger = Mock()
+
+    with patch("lib.cli_outcomes.write_json_report_artifact") as write_artifact:
+        write_python_report(args, state, "pass", logger)
+
+    write_artifact.assert_not_called()
+    logger.error.assert_called_once()
+    assert "Cannot safely write report artifact without a valid state file path to protect." in str(
+        logger.error.call_args[0][1]
+    )
+    assert not (tmp_path / "switchover-report.json").exists()
 
 
 def test_run_setup_mode_returns_success_exit_code_and_logs_success():
