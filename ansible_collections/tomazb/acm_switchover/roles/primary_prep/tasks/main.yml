@@ -23,9 +23,6 @@
 - name: Run primary_prep phase
   when: not ((_checkpoint_enter | default({})).skipped_phase | default(false))
   block:
-    - name: Discover primary hub resources
-      ansible.builtin.include_tasks: discover_resources.yml
-
     - name: Rehydrate Argo CD run_id from checkpoint before pause
       ansible.builtin.set_fact:
         acm_switchover_argocd: >-
@@ -81,6 +78,22 @@
         - (acm_switchover_argocd_discovery_namespaces | default({}) | length) == 0
         - (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_discovery_namespaces')) is mapping
         - (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_discovery_namespaces', {}) | length) > 0
+
+    # #418: decided at every primary_prep entry, before any discovery, Argo CD pause or
+    # BackupSchedule change, whatever preflight recorded: both hubs, the secondary because
+    # activation will require it, the primary because this phase changes it. It runs after the
+    # read-only checkpoint rehydration above, so a refusal still leaves the play rescue the
+    # recorded Argo CD run_id and per-hub scope it needs to resume what an earlier attempt paused.
+    - name: Require a pinned controller contract on both hubs
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/require_controller_contract.yml"
+      vars:
+        _acm_contract_phase: primary_prep
+        _acm_contract_hubs:
+          - primary
+          - secondary
+
+    - name: Discover primary hub resources
+      ansible.builtin.include_tasks: discover_resources.yml
 
     - name: Pause Argo CD auto-sync on primary hub when enabled
       ansible.builtin.include_role:
@@ -140,7 +153,11 @@
         error: "{{ ansible_failed_result.msg | default('unknown failure') }}"
         operational_data:
           argocd_run_id: "{{ acm_switchover_argocd.run_id | default('') }}"
-          argocd_discovery_namespaces: "{{ acm_switchover_argocd_discovery_namespaces | default({}) }}"
+          # An empty map means this run neither loaded nor discovered one (a refusal ahead of the
+          # rehydration, for example); '' is dropped by checkpoint_phase, so the recorded map stays.
+          argocd_discovery_namespaces: >-
+            {{ acm_switchover_argocd_discovery_namespaces
+               if (acm_switchover_argocd_discovery_namespaces | default({}) | length) > 0 else '' }}
           saved_backup_schedule: "{{ acm_switchover_saved_backup_schedule | default('') }}"
       when: acm_switchover_execution.checkpoint.enabled | default(false)
 
@@ -156,7 +173,10 @@
     status: pass
     operational_data:
       argocd_run_id: "{{ acm_switchover_argocd.run_id | default('') }}"
-      argocd_discovery_namespaces: "{{ acm_switchover_argocd_discovery_namespaces | default({}) }}"
+      # Same rule as the failure write: never replace a recorded map with an empty one.
+      argocd_discovery_namespaces: >-
+        {{ acm_switchover_argocd_discovery_namespaces
+           if (acm_switchover_argocd_discovery_namespaces | default({}) | length) > 0 else '' }}
       saved_backup_schedule: "{{ acm_switchover_saved_backup_schedule | default('') }}"
   when:
     - acm_switchover_execution.checkpoint.enabled | default(false)

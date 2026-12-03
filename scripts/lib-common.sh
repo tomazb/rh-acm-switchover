@@ -288,6 +288,29 @@ is_acm_214_or_higher() {
     fi
 }
 
+# Print the ACM minor (major.minor) of a version string, mirroring the Python CLI's
+# parse_acm_version (e.g. "2.14.3-rc1" -> "2.14"). Returns 1 when it does not parse.
+# Usage: acm_minor_of_version "$VERSION"
+acm_minor_of_version() {
+    local version="$1"
+    local pattern='^[[:space:]]*([0-9]+)\.([0-9]+)(\.[0-9]+)?([-+][A-Za-z0-9][A-Za-z0-9.+-]*)?[[:space:]]*$'
+    if [[ "$version" =~ $pattern ]]; then
+        echo "$((10#${BASH_REMATCH[1]})).$((10#${BASH_REMATCH[2]}))"
+        return 0
+    fi
+    return 1
+}
+
+# Check whether an ACM version's minor has a pinned controller contract, i.e. is listed in
+# ACM_CONTRACT_MINORS (constants.sh). An unparseable version has none.
+# Usage: acm_version_has_contract "$VERSION"
+# Returns 0 (true) when the minor is accepted, 1 (false) otherwise
+acm_version_has_contract() {
+    local minor
+    minor=$(acm_minor_of_version "$1") || return 1
+    [[ " $ACM_CONTRACT_MINORS " == *" $minor "* ]]
+}
+
 # =============================================================================
 # Managed Cluster Helpers
 # =============================================================================

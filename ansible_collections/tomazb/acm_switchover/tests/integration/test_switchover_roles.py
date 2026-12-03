@@ -1,17 +1,23 @@
 """Integration tests for switchover execution roles."""
 
 
-def test_execute_mode_primary_prep_reaches_backup_schedule_plan_without_live_cluster(
+def test_execute_mode_primary_prep_without_a_live_cluster_refuses_before_its_plan(
     run_role_fixture,
 ):
+    """Execute mode never takes pre-seeded fixtures for the #418 entry gate: without a live
+    hub the MultiClusterHub read is unreadable and the role refuses before planning the pause.
+    That a reachable hub on a pinned minor reaches the BackupSchedule PATCH is shown against a
+    fake API in test_acm_minor_contract_gate_runtime.py."""
     completed = run_role_fixture(
         "primary_prep",
         "execute_primary_prep_mutation_plan.yml",
     )
 
     assert completed.returncode != 0
-    assert "Plan BackupSchedule pause operation" in completed.stdout
-    assert "Patch BackupSchedule to paused state" in completed.stdout
+    assert "primary_prep refused before any further change" in completed.stdout
+    assert "multiclusterhub_unreadable" in completed.stdout
+    assert "Plan BackupSchedule pause operation" not in completed.stdout
+    assert "Patch BackupSchedule to paused state" not in completed.stdout
 
 
 def test_primary_prep_and_activation_fixture_pass(run_switchover_fixture):

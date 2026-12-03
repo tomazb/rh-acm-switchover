@@ -128,6 +128,13 @@ recorded completion re-runs the proof and never rewrites it.
 - ACM 2.11 BackupSchedule delete semantics
 - ACM 2.12+ BackupSchedule pause semantics
 - ACM 2.14+ `autoImportStrategy`
+- Pinned controller contract: one hub's decision from a unique MultiClusterHub LIST
+  (Python `lib/acm_minor_contract.acm_minor_contract` → collection
+  `module_utils/migration_activation.acm_minor_contract`, operation `acm_minor_contract`).
+  Preflight records it (`VersionValidator._detect_version` → `validate_versions.yml`);
+  primary preparation refuses on it at entry (`PrimaryPreparation._require_pinned_controller_contract`
+  → `roles/common/tasks/require_controller_contract.yml` from `primary_prep`, and before the
+  restore-only Argo CD pause in `playbooks/restore_only.yml`, where Python reruns preflight)
 
 Roles must not hard-code scattered version comparisons. Current boundaries document normalized facts only:
 

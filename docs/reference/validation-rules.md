@@ -13,6 +13,7 @@ This document describes the comprehensive input validation implemented in the AC
 - [CLI Argument Validation](#cli-argument-validation)
 - [Filesystem Path Validation](#filesystem-path-validation)
 - [String Validation](#string-validation)
+- [ACM Minor Controller Contract](#8-acm-minor-controller-contract)
 - [Error Handling](#error-handling)
 - [Security Considerations](#security-considerations)
 - [Testing Strategy](#testing-strategy)
@@ -246,6 +247,50 @@ expansion is intentionally not performed; pass a shell-expanded absolute path in
 - Rejects empty strings
 - Rejects whitespace-only strings
 - Provides clear error messages indicating which field failed validation
+
+### 8. ACM Minor Controller Contract
+
+This is a live preflight check, not an input check. It is listed here because it decides
+which ACM releases the tool accepts at all.
+
+**Source of truth**: the `ACM_MINOR_CONTRACTS` table in
+[`lib/migration_evidence.py`](../../lib/migration_evidence.py) and its collection mirror in
+`ansible_collections/tomazb/acm_switchover/plugins/module_utils/migration_evidence.py`. A minor is
+accepted only when it is a key of that table. At this release the keys are `2.12`, `2.13`, `2.14`,
+`2.15`, `2.16` and `2.17`; the table, not this list, is authoritative.
+
+**Rules**:
+- The decision reads the hub's `MultiClusterHub` inventory in `open-cluster-management`. It must be
+  a complete LIST with exactly one `MultiClusterHub`, as ACTIVATION requires; the `major.minor` of
+  its `status.currentVersion` is then mapped to the pinned controller contract. Refusal codes:
+  - `multiclusterhub_unreadable`: the inventory could not be read completely;
+  - `multiclusterhub_not_unique`: none, or more than one, `MultiClusterHub`;
+  - `unknown_acm_minor`: the minor is not in the table (for example ACM `2.11.x`, `5.0.x` or any
+    newer release) or the version does not parse.
+- **Preflight** decides it on every hub it validates (both hubs for a switchover, the secondary only
+  for restore-only) as a **critical** check. On a fresh run the refusal stops the run at preflight,
+  before PRIMARY_PREP pauses the BackupSchedule or changes anything else. `--validate-only` and the
+  collection's validate mode report the same failure. Python reports it as
+  `ACM controller contract (primary|secondary)`; the collection as
+  `preflight-acm-controller-contract-primary|secondary` with `details.code`.
+- **PRIMARY_PREP** decides it again for both hubs from fresh reads at every entry, before its Argo
+  CD pause and BackupSchedule change, because a resumed run does not repeat a completed preflight,
+  a hub can be upgraded after preflight, and the collection role can be entered directly. The
+  collection's restore-only playbook decides the secondary again before its Argo CD pause; the
+  Python CLI reruns preflight at every restore-only resume before that pause. **ACTIVATION** then
+  decides the destination again before its first write (the temporary `autoImportStrategy` change
+  and the Restore mutation), because a run resumed at `SECONDARY_VERIFY` or `ACTIVATION`, including
+  a failure recovery, skips both earlier phases; the collection's activation resolves the live minor
+  in its discovery before the same writes. A refusal at any of these entries stops the run before
+  that phase's own writes, but does not undo steps an earlier attempt already completed; use the
+  rollback procedure for those.
+- Not gated: when a failure rescue resumed Argo CD Applications, a retry re-pauses them before any
+  phase work (Python `repause_argocd_after_rescue`, collection `argocd_manage` `repause_recovery`).
+  That re-pause restores a pause the earlier attempt had made, and it runs before these gates.
+- `scripts/preflight-check.sh` reports the same condition as a warning only, and only from the
+  first MultiClusterHub's `status.currentVersion`: unlike preflight, it does not refuse an
+  inventory with none or several MultiClusterHubs. It reads the accepted minors from
+  `ACM_CONTRACT_MINORS` in `scripts/constants.sh`, which a parity test holds equal to the table.
 
 ## Error Handling
 

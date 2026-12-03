@@ -182,6 +182,8 @@ class FakeMigrationHub:
         self.schedule_create_conflict: str | None = None
         self._schedule_posts = 0
         self._schedule_reads_fail = False
+        # Versions of further MultiClusterHubs served beside the one at ``version`` (#418).
+        self.extra_multiclusterhub_versions: list[str] = []
         self.managed_clusters = list(managed_clusters if managed_clusters is not None else ["cluster-a"])
         # ManagedClusters served without the Available condition (all are Available and Joined otherwise).
         self.unavailable_clusters: set[str] = set()
@@ -309,17 +311,24 @@ class FakeMigrationHub:
 
     def _list_payload(self, path: str):
         if path == "/apis/operator.open-cluster-management.io/v1/namespaces/open-cluster-management/multiclusterhubs":
-            hub = {
-                "apiVersion": "operator.open-cluster-management.io/v1",
-                "kind": "MultiClusterHub",
-                "metadata": {"name": "multiclusterhub", "namespace": "open-cluster-management", "resourceVersion": "5"},
-                "status": {"currentVersion": self.version},
-            }
+            versions = [("multiclusterhub", self.version)] + [
+                (f"multiclusterhub-{index}", version)
+                for index, version in enumerate(self.extra_multiclusterhub_versions, start=2)
+            ]
+            hubs = [
+                {
+                    "apiVersion": "operator.open-cluster-management.io/v1",
+                    "kind": "MultiClusterHub",
+                    "metadata": {"name": name, "namespace": "open-cluster-management", "resourceVersion": "5"},
+                    "status": {"currentVersion": version},
+                }
+                for name, version in versions
+            ]
             return {
                 "kind": "MultiClusterHubList",
                 "apiVersion": "operator.open-cluster-management.io/v1",
                 "metadata": {"resourceVersion": "5"},
-                "items": [hub],
+                "items": hubs,
             }
         if path == "/apis/cluster.open-cluster-management.io/v1/managedclusters":
             names = self.managed_cluster_reads.pop(0) if self.managed_cluster_reads else self.managed_clusters

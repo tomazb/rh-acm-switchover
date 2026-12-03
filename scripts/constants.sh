@@ -67,6 +67,12 @@ export RES_BACKUP="backup.velero.io"
 # Hive Resources
 export RES_CLUSTER_DEPLOYMENT="clusterdeployment.hive.openshift.io"
 
+# ACM minors with a pinned controller contract, in table order. Mirrors the keys of
+# ACM_MINOR_CONTRACTS in lib/migration_evidence.py (and the collection's copy); the
+# Python CLI and the collection refuse any other minor at preflight with unknown_acm_minor.
+# tests/test_preflight_acm_minor_parity.py fails when this list and the table drift.
+export ACM_CONTRACT_MINORS="2.12 2.13 2.14 2.15 2.16 2.17"
+
 # Auto-Import Strategy (ACM 2.14+)
 export MCE_NAMESPACE="multicluster-engine"
 export IMPORT_CONTROLLER_CONFIGMAP="import-controller-config"

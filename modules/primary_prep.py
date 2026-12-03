@@ -9,6 +9,7 @@ from typing import Optional
 
 from kubernetes.client.rest import ApiException
 
+from lib.acm_minor_contract import acm_minor_contract, read_multiclusterhubs
 from lib.argocd_register import ArgocdPauseRegister
 from lib.constants import (
     BACKUP_NAMESPACE,
@@ -70,6 +71,10 @@ class PrimaryPreparation:
         logger.info("Starting primary hub preparation...")
 
         try:
+            # #418: decided again at every entry, before any step, whatever preflight or
+            # earlier attempts recorded; a resumed run does not rerun preflight.
+            self._require_pinned_controller_contract()
+
             # Optional: Pause Argo CD auto-sync for ACM-touching Applications (both hubs)
             if self.argocd_manage:
                 if self.dry_run:
@@ -114,6 +119,29 @@ class PrimaryPreparation:
             logger.error("Unexpected error during primary preparation: %s", e)
             self.state.add_error(f"Unexpected: {str(e)}", Phase.PRIMARY_PREP.value)
             return False
+
+    def _require_pinned_controller_contract(self) -> None:
+        """Refuse when either hub's live ACM minor has no pinned controller contract (#418).
+
+        Activation refuses the destination hub on the same decision, but only after this
+        phase has changed the primary hub. Preflight records it too, yet a run resumed at
+        PRIMARY_PREP does not rerun preflight and a hub can be upgraded in between, so the
+        decision is taken here from fresh strict reads of both hubs: the secondary is what
+        activation will require, the primary is the hub this phase changes, and preflight
+        requires the two to be on the same version. A missing client is unreadable, never skipped.
+        """
+        for hub_role, client in ((HUB_ROLE_PRIMARY, self.primary), (HUB_ROLE_SECONDARY, self.secondary)):
+            if client is None:
+                decision = acm_minor_contract(None)
+            else:
+                decision = acm_minor_contract(read_multiclusterhubs(client))
+            if not decision["supported"]:
+                raise SwitchoverError(
+                    f"Primary hub preparation refused before any further change: the {hub_role} hub "
+                    f"{decision['message']}. Steps an earlier attempt completed are not undone; "
+                    "see the rollback procedure if any were."
+                )
+            logger.info("%s hub: %s", hub_role.capitalize(), decision["message"])
 
     def _pause_argocd_acm_apps(self) -> None:
         """Pause auto-sync for ACM-touching Argo CD Applications on primary and optionally secondary hub."""

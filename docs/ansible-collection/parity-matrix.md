@@ -86,7 +86,7 @@ One constant name is defined in both `lib/constants.py` and `plugins/module_util
 | Capability | Python Status | Collection Status | Phase | Notes |
 | --- | --- | --- | --- | --- |
 | Kubeconfig validation | implemented | dual-supported | 2 | Connectivity and safe-path coverage landed in Phase 2 |
-| ACM version validation | implemented | dual-supported | 2 | Collection preflight enforces exact ACM version equality like Python |
+| ACM version validation | implemented | dual-supported | 2 | Collection preflight enforces exact ACM version equality like Python, and both refuse an ACM minor with no pinned controller contract (`unknown_acm_minor`) or a hub without exactly one MultiClusterHub, at preflight and again at the primary-preparation entry (#418) |
 | Namespace validation | implemented | dual-supported | 2 | Backup namespaces validated on both hubs |
 | Observability detection | implemented | dual-supported | 2 | Collection preflight records observability presence or skip state |
 | Backup validation | implemented | dual-supported | 2 | Backup, BackupSchedule, BSL, latest Completed backup, and in-progress wait checks are aligned |

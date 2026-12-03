@@ -24,6 +24,12 @@ For `--setup`, `--include-decommission` is only valid with `--role operator` or 
   `kube-system` Namespace UIDs prove they are different physical clusters
 - ✓ Required namespaces exist on both hubs
 - ✓ ACM versions match between hubs
+- ✓ Each hub's ACM minor has a pinned controller contract; any other minor (for example 2.11 or
+  5.0), or a hub without exactly one MultiClusterHub, fails preflight before any change; primary
+  preparation and activation decide it again at every entry, so a resumed run is refused before
+  their own writes. A retry's Argo CD re-pause after a failure rescue is not gated and runs first.
+  See
+  [accepted ACM minors](../reference/validation-rules.md#8-acm-minor-controller-contract)
 - ✓ OADP operator installed on both hubs
 - ✓ DataProtectionApplication configured correctly
 - ✓ Latest backup completed successfully
@@ -1088,6 +1094,12 @@ python acm_switchover.py \
 - If the MCO is managed by GitOps (ArgoCD/Flux), coordinate deletion to avoid drift.
 
 ### Scenario 4: Different ACM Versions (2.11 vs 2.12+)
+
+Preflight refuses an ACM minor that has no pinned controller contract, including 2.11, with
+`unknown_acm_minor` at preflight, and primary preparation refuses it again at its entry before
+pausing anything (see
+[accepted ACM minors](../reference/validation-rules.md#8-acm-minor-controller-contract)). The 2.11
+BackupSchedule path below therefore cannot complete a switchover any more; it remains in the code.
 
 The script auto-detects ACM version and adjusts BackupSchedule handling:
 

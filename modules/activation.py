@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Tuple
 
 from kubernetes.client.rest import ApiException
 
+from lib.acm_minor_contract import acm_minor_contract, read_multiclusterhubs
 from lib.constants import (
     ACM_NAMESPACE,
     AUTO_IMPORT_STRATEGY_DEFAULT,
@@ -223,6 +224,12 @@ class SecondaryActivation:
         logger.info("Starting secondary hub activation (method: %s)...", self.method)
 
         try:
+            # #418: decided from a fresh strict read before any activation write, on a fresh
+            # run, a resume or a failure recovery alike: preflight and primary preparation do
+            # not rerun from SECONDARY_VERIFY or ACTIVATION, and the destination can be upgraded
+            # after them. The journal keeps its own minor read (_live_acm_minor).
+            self._require_pinned_controller_contract()
+
             if self.method == "passive":
                 # Method 1: Continuous Passive Restore
                 with self.state.step("verify_passive_sync", logger) as should_run:
@@ -273,6 +280,17 @@ class SecondaryActivation:
             # Log programming errors but re-raise so they're not hidden
             logger.error("Programming error during activation: %s: %s", type(e).__name__, e)
             raise
+
+    def _require_pinned_controller_contract(self) -> None:
+        """Refuse a destination without exactly one MultiClusterHub on a pinned-contract minor (#418)."""
+        decision = acm_minor_contract(read_multiclusterhubs(self.secondary))
+        if not decision["supported"]:
+            raise FatalError(
+                f"Secondary hub activation refused before any further change: the secondary hub "
+                f"{decision['message']}. Steps an earlier attempt completed are not undone; "
+                "see the rollback procedure if any were."
+            )
+        logger.info("Secondary hub: %s", decision["message"])
 
     def _verify_passive_sync(self):
         """Verify passive sync restore is up-to-date."""

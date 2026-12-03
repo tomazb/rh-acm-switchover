@@ -101,7 +101,7 @@ Standalone validation scripts ensure safe and successful switchovers:
 ./scripts/preflight-check.sh --primary-context primary-hub --secondary-context secondary-hub
 ```
 
-**Validates:** ACM versions match, backups complete, OADP healthy, passive sync ready, ClusterDeployments protected, ManagedClusters in backup
+**Validates:** ACM versions match, each hub's ACM minor has a pinned controller contract (warning only in this script), backups complete, OADP healthy, passive sync ready, ClusterDeployments protected, ManagedClusters in backup
 
 ### Post-flight Checks (After Switchover)
 
@@ -307,13 +307,14 @@ python acm_switchover.py --restore-only \
 1. **Pre-flight Validation**
    - Verify backup completion and status
    - Check ACM version matching between hubs
+   - Refuse an ACM minor with no pinned controller contract (`unknown_acm_minor`), for example 2.11 or 5.0, or a hub without exactly one MultiClusterHub; primary preparation and activation decide this again at every entry, so a resumed run is refused before their own writes (a retry's Argo CD re-pause after a failure rescue is not gated); see [accepted ACM minors](docs/reference/validation-rules.md#8-acm-minor-controller-contract)
    - Validate OADP operator and DataProtectionApplication
    - **Verify all ClusterDeployments have `spec.preserveOnDelete=true`**
    - **Verify all ManagedClusters are included in latest backup**
    - Check passive sync status (Method 1 only)
 
 2. **Primary Hub Preparation**
-   - Pause BackupSchedule (version-aware: ACM 2.11 vs 2.12+)
+   - Pause BackupSchedule (version-aware: ACM 2.11 vs 2.12+; the 2.11 delete-and-recreate path cannot complete a switchover because preflight refuses 2.11)
    - Add disable-auto-import annotations to ManagedClusters
    - Scale down Thanos compactor (if Observability detected; failures block unless `--skip-observability-checks` is set)
 

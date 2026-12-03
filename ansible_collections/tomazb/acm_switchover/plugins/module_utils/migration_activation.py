@@ -45,6 +45,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_ch
     predict_passive_patch_credential_variants,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_evidence import (
+    ACM_MINOR_CONTRACTS,
     MigrationEvidenceError,
     controller_contract_for_acm_minor,
     go_normalize,
@@ -161,12 +162,74 @@ def acm_minor(mch_read: Any) -> Dict[str, str]:
     if len(items) != 1:
         raise ActivationRefused(f"Expected exactly one MultiClusterHub in open-cluster-management, found {len(items)}")
     status = items[0].get("status")
-    version = status.get("currentVersion") if isinstance(status, dict) else None
-    match = _ACM_VERSION.match(version) if isinstance(version, str) else None
-    if match is None:
+    minor = _minor_of(status.get("currentVersion") if isinstance(status, dict) else None)
+    if minor is None:
         raise ActivationRefused("The MultiClusterHub reports no parseable status.currentVersion")
-    minor = f"{int(match.group(1))}.{int(match.group(2))}"
     return {"acm_minor": minor, "controller_contract": _evidence(controller_contract_for_acm_minor, minor)}
+
+
+def acm_minor_contract(mch_read: Any) -> Dict[str, Any]:
+    """One hub's controller-contract decision from its MultiClusterHub LIST (#418).
+
+    Mirror of lib/acm_minor_contract.acm_minor_contract. The read must be positively
+    complete (``read_status`` ok) with exactly one MultiClusterHub, as acm_minor requires at
+    activation; its minor must be a key of ACM_MINOR_CONTRACTS. The refusal is returned, not
+    raised: preflight records it as a critical result and primary_prep fails on it before any
+    further change. Codes: multiclusterhub_unreadable, multiclusterhub_not_unique, unknown_acm_minor.
+    """
+    version: Any = None
+    minor: Optional[str] = None
+    try:
+        if not _read_ok(mch_read):
+            raise MigrationEvidenceError(
+                "multiclusterhub_unreadable",
+                f"the MultiClusterHub inventory in open-cluster-management is not positively complete "
+                f"({_status(mch_read)})",
+            )
+        items = mch_read["resources"]
+        if len(items) != 1:
+            raise MigrationEvidenceError(
+                "multiclusterhub_not_unique",
+                f"expected exactly one MultiClusterHub in open-cluster-management, found {len(items)}",
+            )
+        status = items[0].get("status") if isinstance(items[0], dict) else None
+        version = status.get("currentVersion") if isinstance(status, dict) else None
+        minor = _minor_of(version)
+        contract = controller_contract_for_acm_minor(minor)
+    except MigrationEvidenceError as exc:
+        return {
+            "supported": False,
+            "code": exc.code,
+            "version": version,
+            "acm_minor": minor,
+            "controller_contract": None,
+            "message": _contract_refusal(exc, version, minor),
+        }
+    return {
+        "supported": True,
+        "code": None,
+        "version": version,
+        "acm_minor": minor,
+        "controller_contract": contract,
+        "message": f"ACM {version} (minor {minor}) maps to the pinned controller contract {contract}",
+    }
+
+
+def _contract_refusal(exc: MigrationEvidenceError, version: Any, minor: Optional[str]) -> str:
+    if exc.code != "unknown_acm_minor":
+        return str(exc)
+    detail = (
+        f"ACM version {version!r} is not parseable"
+        if minor is None
+        else f"ACM {version} (minor {minor}) has no pinned controller contract"
+    )
+    return f"{exc.code}: {detail}; accepted minors: {', '.join(ACM_MINOR_CONTRACTS)}"
+
+
+def _minor_of(version: Any) -> Optional[str]:
+    """The ``major.minor`` of an ACM version string, or None when it does not parse."""
+    match = _ACM_VERSION.match(version) if isinstance(version, str) else None
+    return None if match is None else f"{int(match.group(1))}.{int(match.group(2))}"
 
 
 def require_status_subresource(discovery_read: Any) -> None:

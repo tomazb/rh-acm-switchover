@@ -353,6 +353,7 @@ For `--setup`, `--include-decommission` requires `--role operator` or `--role bo
 - [ ] All ManagedClusters included in latest backup
 - [ ] Latest backup completed successfully
 - [ ] ACM versions match between hubs
+- [ ] Both hubs run an [accepted ACM minor](../reference/validation-rules.md#8-acm-minor-controller-contract) (preflight refuses any other with `unknown_acm_minor`)
 - [ ] (ACM 2.14+) Verified `autoImportStrategy` configuration
 - [ ] Do not re-enable Thanos/Observatorium on the old hub unless switching back
 - [ ] Decided on `--old-hub-action` (secondary/decommission/none)

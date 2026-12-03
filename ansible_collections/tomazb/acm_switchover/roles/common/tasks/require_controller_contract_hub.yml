@@ -1,0 +1,31 @@
+---
+# One hub of require_controller_contract.yml. The secondary read shares activation's
+# strict-read key, the primary read has its own.
+
+- name: Read the {{ _acm_contract_hub }} hub's MultiClusterHubs strictly
+  ansible.builtin.include_tasks: "{{ role_path }}/../activation/tasks/strict_read.yml"
+  vars:
+    _acm_read:
+      key: "{{ 'multiclusterhubs' if _acm_contract_hub == 'secondary' else _acm_contract_hub ~ '_multiclusterhubs' }}"
+      hub: "{{ _acm_contract_hub }}"
+      read_mode: list
+      api_version: operator.open-cluster-management.io/v1
+      kind: MultiClusterHub
+      resource_name: multiclusterhubs
+      namespace: open-cluster-management
+    _acm_read_fact: _acm_contract_mch_read
+
+- name: Decide the {{ _acm_contract_hub }} hub's controller contract
+  tomazb.acm_switchover.acm_migration_evidence:
+    operation: acm_minor_contract
+    inputs:
+      mch_read: "{{ _acm_contract_mch_read }}"
+  register: _acm_contract_decision
+
+- name: Refuse the {{ _acm_contract_phase }} phase before any further change
+  ansible.builtin.fail:
+    msg: >-
+      {{ _acm_contract_phase }} refused before any further change: the {{ _acm_contract_hub }} hub
+      {{ _acm_contract_decision.message }}. Steps an earlier attempt completed are not undone;
+      see the rollback procedure if any were.
+  when: not (_acm_contract_decision.supported | bool)

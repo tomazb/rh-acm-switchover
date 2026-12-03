@@ -58,13 +58,17 @@ class TestActivationDiscoverResources:
 
     def test_every_strict_read_targets_the_destination_hub_except_the_preflight_primary_read(self):
         """The shared seam reads the hub its caller names (default: the secondary, the destination).
-        Parsed over every role: only preflight's expected-ManagedCluster read names the primary."""
+        Parsed over every role: only preflight's expected-ManagedCluster read names the primary, and
+        the #418 controller-contract gate reads the hub its caller lists (primary_prep: both)."""
         includes = _strict_read_includes()
         assert len(includes) >= 10, "the strict-read seam should be found across the roles"
         for path, task in includes:
             hub = ((task.get("vars") or {}).get("_acm_read") or {}).get("hub")
             if path == ROLES_DIR / "preflight" / "tasks" / "discover_resources.yml":
                 assert hub == "primary", path
+            elif path == ROLES_DIR / "common" / "tasks" / "require_controller_contract_hub.yml":
+                assert hub == "{{ _acm_contract_hub }}", path
+                assert task["vars"]["_acm_read"]["kind"] == "MultiClusterHub", path
             else:
                 assert hub in (None, "secondary"), f"{path}: {task.get('name')} names hub {hub!r}"
 

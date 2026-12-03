@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from lib.constants import ACM_BACKUP_SCHEDULE_TYPE_LABEL
+from lib.strict_read import StrictReadOutcome
 from modules.preflight.backup_validators import (
     BackupScheduleValidator,
     BackupStorageLocationValidator,
@@ -1419,33 +1420,41 @@ class TestManagedClusterBackupValidator:
 class TestVersionValidator:
     """Tests for VersionValidator."""
 
+    @staticmethod
+    def _serve(client, *versions):
+        """Serve the strict MultiClusterHub LIST preflight reads (#418 review round 1)."""
+        client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
+            [{"metadata": {"name": f"hub-{i}"}, "status": {"currentVersion": v}} for i, v in enumerate(versions)]
+        )
+        return client
+
     def test_version_detection_success(self, reporter, mock_kube_client):
         """Test successful ACM version detection."""
         validator = VersionValidator(reporter)
-        mock_kube_client.get_custom_resource.return_value = {"status": {"currentVersion": "2.12.0"}}
-        mock_kube_client.list_custom_resources.return_value = []
+        self._serve(mock_kube_client, "2.14.2")
 
         version = validator._detect_version(mock_kube_client, "primary")
 
-        assert version == "2.12.0"
-        results = reporter.results
-        assert len(results) == 1
-        assert results[0]["passed"] is True
-        assert "2.12.0" in results[0]["message"]
+        assert version == "2.14.2"
+        detected = [r for r in reporter.results if r["check"] == "ACM version (primary)"]
+        assert len(detected) == 1
+        assert detected[0]["passed"] is True
+        assert "2.14.2" in detected[0]["message"]
+        mock_kube_client.get_custom_resource.assert_not_called()
 
     def test_multiclusterhub_not_found(self, reporter, mock_kube_client):
         """Test critical failure when MultiClusterHub not found."""
         validator = VersionValidator(reporter)
-        mock_kube_client.get_custom_resource.return_value = None
-        mock_kube_client.list_custom_resources.return_value = []
+        self._serve(mock_kube_client)
 
         version = validator._detect_version(mock_kube_client, "primary")
 
         assert version == "unknown"
-        results = reporter.results
-        assert len(results) == 1
-        assert results[0]["passed"] is False
-        assert "MultiClusterHub not found" in results[0]["message"]
+        detected = [r for r in reporter.results if r["check"] == "ACM version (primary)"]
+        assert len(detected) == 1
+        assert detected[0]["passed"] is False
+        assert "multiclusterhub_not_unique" in detected[0]["message"]
+        assert "found 0" in detected[0]["message"]
 
     def test_version_match_validation(self, reporter, mock_kube_client):
         """Test version matching between hubs."""
@@ -1492,54 +1501,38 @@ class TestVersionValidator:
     def test_full_run_both_versions_detected_and_matched(self, reporter, mock_kube_client):
         """Test full run() with matching versions on both hubs."""
         validator = VersionValidator(reporter)
-        mock_kube_client.get_custom_resource.return_value = {
-            "metadata": {"name": "multiclusterhub"},
-            "status": {"currentVersion": "2.12.0"},
-        }
+        self._serve(mock_kube_client, "2.14.2")
 
         primary_ver, secondary_ver = validator.run(mock_kube_client, mock_kube_client)
 
-        assert primary_ver == "2.12.0"
-        assert secondary_ver == "2.12.0"
+        assert primary_ver == "2.14.2"
+        assert secondary_ver == "2.14.2"
         match_results = [r for r in reporter.results if "matching" in r["check"]]
         assert match_results[0]["passed"] is True
 
     def test_full_run_with_version_mismatch(self, reporter):
         """Test full run() with mismatched versions."""
         validator = VersionValidator(reporter)
-        primary_client = Mock()
-        secondary_client = Mock()
-        primary_client.get_custom_resource.return_value = {
-            "metadata": {"name": "multiclusterhub"},
-            "status": {"currentVersion": "2.12.0"},
-        }
-        secondary_client.get_custom_resource.return_value = {
-            "metadata": {"name": "multiclusterhub"},
-            "status": {"currentVersion": "2.11.0"},
-        }
+        primary_client = self._serve(Mock(), "2.14.2")
+        secondary_client = self._serve(Mock(), "2.15.0")
 
         primary_ver, secondary_ver = validator.run(primary_client, secondary_client)
 
-        assert primary_ver == "2.12.0"
-        assert secondary_ver == "2.11.0"
+        assert primary_ver == "2.14.2"
+        assert secondary_ver == "2.15.0"
         match_results = [r for r in reporter.results if "matching" in r["check"]]
         assert match_results[0]["passed"] is False
 
-    def test_detect_version_via_list_fallback(self, reporter, mock_kube_client):
-        """Test version detection via list_custom_resources when get returns None."""
+    def test_several_multiclusterhubs_are_never_reduced_to_one(self, reporter, mock_kube_client):
+        """Replaces the old named-GET/first-of-LIST fallback: several MultiClusterHubs fail closed."""
         validator = VersionValidator(reporter)
-        mock_kube_client.get_custom_resource.return_value = None
-        mock_kube_client.list_custom_resources.return_value = [
-            {
-                "metadata": {"name": "multiclusterhub"},
-                "status": {"currentVersion": "2.13.0"},
-            }
-        ]
+        self._serve(mock_kube_client, "2.14.2", "2.14.2")
 
         version = validator._detect_version(mock_kube_client, "secondary")
 
-        assert version == "2.13.0"
-        assert reporter.results[0]["passed"] is True
+        assert version == "unknown"
+        detected = [r for r in reporter.results if r["check"] == "ACM version (secondary)"]
+        assert detected[0]["passed"] is False and "found 2" in detected[0]["message"]
 
 
 class TestHubComponentValidatorExtended:

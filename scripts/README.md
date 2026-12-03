@@ -218,6 +218,10 @@ Automates all prerequisite checks before starting an ACM switchover to catch con
 2. **Kubernetes Contexts** - Confirms contexts exist and are accessible
 3. **Namespace Access** - Validates required namespaces on both hubs
 4. **ACM Versions** - Ensures versions match between hubs
+   - **Warns** when a hub's ACM minor has no pinned controller contract (`unknown_acm_minor`).
+     The Python CLI and the Ansible collection refuse such a minor at preflight; this script only
+     warns. The accepted minors are `ACM_CONTRACT_MINORS` in `constants.sh`, held equal to the
+     Python table by a parity test
    - Also gathers managed cluster counts and displays a **Hub Summary**
 5. **OADP Operator** - Checks OADP is installed and Velero pods running
 6. **DataProtectionApplication** - Verifies DPA is configured and reconciled
@@ -268,9 +272,11 @@ Method:         passive
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 4. Checking ACM Versions
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-✓ Primary hub ACM version: 2.11.0
-✓ Secondary hub ACM version: 2.11.0
+✓ Primary hub ACM version: 2.14.2
+✓ Secondary hub ACM version: 2.14.2
 ✓ ACM versions match between hubs
+✓ Primary hub ACM 2.14.2 has a pinned controller contract
+✓ Secondary hub ACM 2.14.2 has a pinned controller contract
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Hub Summary
@@ -278,13 +284,13 @@ Hub Summary
 
   ● primary-hub
     Role:     primary
-    Version:  2.11.0
+    Version:  2.14.2
     Clusters: 5/5 (available/total)
     State:    Active primary hub (BackupSchedule running)
 
   ● secondary-hub
     Role:     secondary
-    Version:  2.11.0
+    Version:  2.14.2
     Clusters: 0/0 (available/total)
     State:    Secondary hub (clean, ready for restore)
 
@@ -294,8 +300,8 @@ Hub Summary
 ║   Validation Summary                                       ║
 ╚════════════════════════════════════════════════════════════╝
 
-Total Checks:    30
-Passed:          30
+Total Checks:    32
+Passed:          32
 Failed:          0
 Warnings:        0
 
@@ -305,6 +311,11 @@ Warnings:        0
 
 You are ready to proceed with the switchover.
 ```
+
+On a minor without a pinned controller contract (for example 2.11.0 or 5.0.1) the two contract
+lines are warnings instead, `Warnings:` counts them and lists them in the summary, and the exit
+code stays `0`. Do not proceed in that case: the Python CLI and the Ansible collection refuse that
+minor at preflight with `unknown_acm_minor`.
 
 ### Exit Codes
 
@@ -1076,6 +1087,8 @@ Provides shared helper functions and utilities used by both `preflight-check.sh`
 | **`detect_cluster_cli`** | Detect `oc`/`kubectl` and `jq`, set up aliases |
 | **`get_auto_import_strategy`** | Get autoImportStrategy value from a hub (returns "default" if not configured) |
 | **`is_acm_214_or_higher`** | Check if ACM version is 2.14+ (returns 0/1) |
+| **`acm_minor_of_version`** | Print the `major.minor` of an ACM version (returns 1 when it does not parse) |
+| **`acm_version_has_contract`** | Check if an ACM version's minor is in `ACM_CONTRACT_MINORS` (returns 0/1) |
 | **`get_total_mc_count`** | Get total managed cluster count (excluding local-cluster) |
 | **`get_available_mc_count`** | Get count of available/connected managed clusters |
 | **`get_backup_schedule_state`** | Get BackupSchedule state (running/paused/none) |
