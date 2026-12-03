@@ -621,12 +621,22 @@ def test_standalone_argocd_resume_uses_swapped_mapping_for_effective_hubs():
     # collected and the other hub still resumed; vars live on the inner task.
     secondary_include = next(bt for bt in secondary_resume["block"] if "ansible.builtin.include_role" in bt)
     primary_include = next(bt for bt in primary_resume["block"] if "ansible.builtin.include_role" in bt)
-    assert "_argocd_resume_effective_hubs" in str(secondary_include.get("vars", {}))
-    assert "_argocd_resume_effective_hubs" in str(primary_include.get("vars", {}))
+    secondary_vars = secondary_include.get("vars", {})
+    primary_vars = primary_include.get("vars", {})
+    assert secondary_vars.get("_acm_effective_hubs") == "{{ _argocd_resume_effective_hubs }}"
+    assert primary_vars.get("_acm_effective_hubs") == "{{ _argocd_resume_effective_hubs }}"
+    assert "acm_switchover_hubs" not in secondary_vars
+    assert "acm_switchover_hubs" not in primary_vars
     assert "_argocd_resume_effective_hubs.primary" in " ".join(str(item) for item in primary_resume.get("when", []))
     assert (
         "rescue" in secondary_resume and "rescue" in primary_resume
     ), "Each hub resume must collect its failure so the other hub is still attempted"
+
+    for task_file in ("discover.yml", "pause.yml", "resume.yml"):
+        assert "_acm_effective_hubs | default(acm_switchover_hubs" in (ROLE_DIR / task_file).read_text(), (
+            f"argocd_manage/tasks/{task_file} must consume _acm_effective_hubs before falling back to "
+            "acm_switchover_hubs"
+        )
 
 
 def test_discover_run_id_gated_by_resume_mode():

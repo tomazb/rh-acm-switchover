@@ -259,7 +259,7 @@
           ansible.builtin.include_role:
             name: tomazb.acm_switchover.argocd_manage
           vars:
-            acm_switchover_hubs: "{{ _argocd_resume_effective_hubs }}"
+            _acm_effective_hubs: "{{ _argocd_resume_effective_hubs }}"
             acm_switchover_argocd_mode_override: resume
             _argocd_discover_hub: secondary
       rescue:
@@ -281,7 +281,7 @@
           ansible.builtin.include_role:
             name: tomazb.acm_switchover.argocd_manage
           vars:
-            acm_switchover_hubs: "{{ _argocd_resume_effective_hubs }}"
+            _acm_effective_hubs: "{{ _argocd_resume_effective_hubs }}"
             acm_switchover_argocd_mode_override: resume
             _argocd_discover_hub: primary
       rescue:

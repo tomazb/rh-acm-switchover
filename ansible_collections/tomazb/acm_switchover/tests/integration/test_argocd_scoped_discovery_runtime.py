@@ -934,6 +934,89 @@ def test_standalone_resume_discovers_both_hubs_and_reports_each_changed_patch_on
         secondary.close()
 
 
+def test_standalone_resume_swapped_hubs_honors_remap_under_extra_vars(tmp_path):
+    """Extra vars (-e) for acm_switchover_hubs must not defeat swapped-hub routing in argocd_resume.yml (#449)."""
+    run_id = "swapped-resume-run"
+    orig_primary = FakeArgoCDHub(
+        cluster_uid="primary-uid",
+        applications=[
+            application("ns-orig-primary", "orig-primary-app", automated=False, run_id=run_id),
+        ],
+    )
+    orig_secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid",
+        applications=[
+            application("ns-orig-secondary", "orig-secondary-app", automated=False, run_id=run_id),
+        ],
+    )
+    try:
+        orig_hubs = _write_hub_inputs(tmp_path, orig_primary, orig_secondary)
+        checkpoint_data = _checkpoint(run_id, orig_hubs)
+        checkpoint_data["operational_data"]["argocd_discovery_namespaces"] = {
+            "primary": ["ns-orig-primary"],
+            "secondary": ["ns-orig-secondary"],
+        }
+        checkpoint_path = tmp_path / "swapped-resume-checkpoint.json"
+        checkpoint_path.write_text(json.dumps(checkpoint_data), encoding="utf-8")
+
+        swapped_hubs = {
+            "primary": orig_hubs["secondary"],
+            "secondary": orig_hubs["primary"],
+        }
+        variables = {
+            "acm_switchover_hubs": swapped_hubs,
+            "acm_switchover_operation": {
+                "method": "passive",
+                "activation_method": "patch",
+                "restore_only": False,
+                "old_hub_action": "secondary",
+            },
+            "acm_switchover_execution": {
+                "mode": "execute",
+                "checkpoint": {
+                    "enabled": True,
+                    "backend": "file",
+                    "path": str(checkpoint_path),
+                },
+            },
+        }
+
+        completed = _run_playbook(
+            tmp_path,
+            "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
+            variables,
+        )
+        output = completed.stdout + completed.stderr
+        assert completed.returncode == 0, output
+        assert "Argo CD standalone resume summary: restored=2 primary=1 secondary=1" in output
+        assert [(entry["namespace"], entry["name"]) for entry in orig_primary.patches] == [
+            ("ns-orig-primary", "orig-primary-app")
+        ]
+        assert [(entry["namespace"], entry["name"]) for entry in orig_secondary.patches] == [
+            ("ns-orig-secondary", "orig-secondary-app")
+        ]
+        assert "automated" in orig_primary.get_application("ns-orig-primary", "orig-primary-app")["spec"]["syncPolicy"]
+        assert (
+            "automated"
+            in orig_secondary.get_application("ns-orig-secondary", "orig-secondary-app")["spec"]["syncPolicy"]
+        )
+        orig_primary_list_req = {
+            "method": "GET",
+            "path": "/apis/argoproj.io/v1alpha1/namespaces/ns-orig-primary/applications",
+        }
+        orig_secondary_list_req = {
+            "method": "GET",
+            "path": "/apis/argoproj.io/v1alpha1/namespaces/ns-orig-secondary/applications",
+        }
+        assert orig_primary_list_req in orig_primary.requests
+        assert orig_secondary_list_req not in orig_primary.requests
+        assert orig_secondary_list_req in orig_secondary.requests
+        assert orig_primary_list_req not in orig_secondary.requests
+    finally:
+        orig_primary.close()
+        orig_secondary.close()
+
+
 def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
     primary = FakeArgoCDHub(
         cluster_uid="primary-uid",
