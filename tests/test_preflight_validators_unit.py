@@ -737,6 +737,176 @@ class TestKubeconfigValidator:
         assert token_results[0]["passed"] is False
         assert "error checking token" in token_results[0]["message"]
 
+    @pytest.mark.parametrize(
+        ("delta_seconds", "expected_passed", "expected_substr"),
+        [
+            (86400, True, "valid for"),
+            (7200, True, "soon"),
+            (-3600, False, "expired"),
+        ],
+        ids=["valid", "soon", "expired"],
+    )
+    def test_check_token_expiration_supports_bearer_token_key_ge_36(
+        self, reporter, mock_kube_client, delta_seconds, expected_passed, expected_substr
+    ):
+        """kubernetes >= 36.x stores kubeconfig tokens under api_key['BearerToken']."""
+        import base64
+        import json
+        import time
+
+        validator = KubeconfigValidator(reporter)
+        mock_kube_client.context = "test-ctx"
+
+        payload = {"exp": int(time.time()) + delta_seconds}
+        payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        fake_jwt = f"header.{payload_b64}.signature"
+
+        with patch("kubernetes.config.load_kube_config"), patch(
+            "kubernetes.client.Configuration.get_default_copy"
+        ) as mock_config:
+            cfg = Mock()
+            cfg.api_key = {"BearerToken": f"Bearer {fake_jwt}"}
+            mock_config.return_value = cfg
+
+            validator._check_token_expiration(mock_kube_client, "primary")
+
+        token_results = [r for r in reporter.results if "Token" in r["check"]]
+        assert len(token_results) == 1
+        assert token_results[0]["passed"] is expected_passed
+        assert expected_substr in token_results[0]["message"].lower()
+
+    def test_check_token_expiration_uses_auth_settings_bearer_token(self, reporter, mock_kube_client):
+        """Extract BearerToken from Configuration.auth_settings() when populated."""
+        import base64
+        import json
+        import time
+
+        validator = KubeconfigValidator(reporter)
+        mock_kube_client.context = "test-ctx"
+
+        payload = {"exp": int(time.time()) + 86400}
+        payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        fake_jwt = f"header.{payload_b64}.signature"
+
+        with patch("kubernetes.config.load_kube_config"), patch(
+            "kubernetes.client.Configuration.get_default_copy"
+        ) as mock_config:
+            cfg = Mock()
+            cfg.auth_settings.return_value = {"BearerToken": {"value": f"Bearer {fake_jwt}"}}
+            cfg.api_key = {}
+            mock_config.return_value = cfg
+
+            validator._check_token_expiration(mock_kube_client, "primary")
+
+        token_results = [r for r in reporter.results if "Token" in r["check"]]
+        assert token_results[0]["passed"] is True
+        assert "valid for" in token_results[0]["message"]
+
+    def test_check_token_expiration_supports_api_key_prefix_for_bearer_token(self, reporter, mock_kube_client):
+        """Compose api_key_prefix + api_key when prefix is separated from raw token."""
+        import base64
+        import json
+        import time
+
+        validator = KubeconfigValidator(reporter)
+        mock_kube_client.context = "test-ctx"
+
+        payload = {"exp": int(time.time()) - 300}
+        payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        fake_jwt = f"header.{payload_b64}.signature"
+
+        with patch("kubernetes.config.load_kube_config"), patch(
+            "kubernetes.client.Configuration.get_default_copy"
+        ) as mock_config:
+            cfg = Mock()
+            cfg.api_key = {"BearerToken": fake_jwt}
+            cfg.api_key_prefix = {"BearerToken": "Bearer"}
+            mock_config.return_value = cfg
+
+            validator._check_token_expiration(mock_kube_client, "primary")
+
+        token_results = [r for r in reporter.results if "Token" in r["check"]]
+        assert token_results[0]["passed"] is False
+        assert "expired" in token_results[0]["message"].lower()
+
+    @pytest.mark.parametrize(
+        ("delta_seconds", "expected_passed", "expected_substr"),
+        [(86400, True, "valid for"), (-3600, False, "expired")],
+        ids=["real-valid", "real-expired"],
+    )
+    def test_check_token_expiration_real_kubeconfig_loader_without_mocked_config(
+        self, tmp_path, monkeypatch, reporter, mock_kube_client, delta_seconds, expected_passed, expected_substr
+    ):
+        """Exercise real kubernetes.config.load_kube_config against a temp kubeconfig."""
+        import base64
+        import json
+        import time
+
+        import yaml
+        from kubernetes import client as k8s_client
+
+        payload = {"exp": int(time.time()) + delta_seconds}
+        payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        jwt_token = f"header.{payload_b64}.signature"
+
+        kubeconfig_path = tmp_path / "kubeconfig"
+        kubeconfig_path.write_text(
+            yaml.safe_dump(
+                {
+                    "apiVersion": "v1",
+                    "kind": "Config",
+                    "clusters": [{"name": "c1", "cluster": {"server": "https://127.0.0.1:6443"}}],
+                    "contexts": [{"name": "ctx-real", "context": {"cluster": "c1", "user": "u1"}}],
+                    "users": [{"name": "u1", "user": {"token": jwt_token}}],
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("KUBECONFIG", str(kubeconfig_path))
+        monkeypatch.setattr("kubernetes.config.kube_config.KUBE_CONFIG_DEFAULT_LOCATION", str(kubeconfig_path))
+        previous_default = getattr(k8s_client.Configuration, "_default", None)
+        k8s_client.Configuration.set_default(None)
+        try:
+            validator = KubeconfigValidator(reporter)
+            mock_kube_client.context = "ctx-real"
+            validator._check_token_expiration(mock_kube_client, "primary")
+        finally:
+            k8s_client.Configuration.set_default(previous_default)
+
+        token_results = [r for r in reporter.results if "Token" in r["check"]]
+        assert len(token_results) == 1
+        assert token_results[0]["passed"] is expected_passed
+        assert expected_substr in token_results[0]["message"].lower()
+
+    def test_check_token_expiration_out_of_range_exp_preserves_legacy_warning(self, reporter, mock_kube_client):
+        """Out-of-range exp timestamps (e.g. year 10000) preserve the legacy decode warning."""
+        import base64
+        import json
+
+        validator = KubeconfigValidator(reporter)
+        mock_kube_client.context = "test-ctx"
+
+        payload = {"exp": 253402300800}
+        payload_b64 = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        fake_jwt = f"header.{payload_b64}.signature"
+
+        with patch("kubernetes.config.load_kube_config"), patch(
+            "kubernetes.client.Configuration.get_default_copy"
+        ) as mock_config:
+            cfg = Mock()
+            cfg.api_key = {"BearerToken": f"Bearer {fake_jwt}"}
+            cfg.api_key_prefix = {}
+            mock_config.return_value = cfg
+
+            validator._check_token_expiration(mock_kube_client, "primary")
+
+        token_results = [r for r in reporter.results if "Token" in r["check"]]
+        assert len(token_results) == 1
+        assert token_results[0]["passed"] is True
+        assert token_results[0]["critical"] is False
+        assert "Cannot decode token expiration" in token_results[0]["message"]
+
 
 class TestHubComponentValidator:
     """Tests for HubComponentValidator."""

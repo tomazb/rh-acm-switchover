@@ -363,6 +363,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Python preflight token-expiration check now supports newer `kubernetes` `BearerToken`
+  auth layout (#459).** `KubeconfigValidator._check_token_expiration` previously read only
+  `current_config.api_key.get("authorization", "")`, which returned empty on newer `kubernetes`
+  releases (observed by `36.0.3` and `37.0.3`) where kubeconfig bearer tokens are stored under
+  `"BearerToken"` rather than `"authorization"`. It now extracts bearer tokens via
+  `auth_settings().get("BearerToken")` with fallback to `api_key` (`"BearerToken"`, then
+  `"authorization"`) and `api_key_prefix`, verified against both legacy and current `kubernetes`
+  client releases.
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
