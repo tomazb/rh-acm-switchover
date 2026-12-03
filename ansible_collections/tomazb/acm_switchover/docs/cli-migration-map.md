@@ -22,8 +22,8 @@
 | `--manage-auto-import-strategy` | `acm_switchover_features.manage_auto_import_strategy` |
 | `--validate-only` | `acm_switchover_execution.mode=validate`. Non-mutating in every role. As in Python, it cannot be combined with RBAC setup or standalone Argo CD resume: `playbooks/rbac_bootstrap.yml` and `playbooks/argocd_resume.yml` refuse it before any read |
 | `--dry-run` | `acm_switchover_execution.mode=dry_run`. Results report what was planned, not applied (see the variable reference, Preview results) |
-| `--verbose` / `-v` | `acm_switchover_execution.verbose` |
-| `--force` | `acm_switchover_execution.force` |
+| `--verbose` / `-v` | No Collection equivalent. `acm_switchover_execution.verbose` is declared in role defaults, but no role task, playbook or plugin reads it; use Ansible's own `-v` verbosity |
+| `--force` | No Collection equivalent (not implemented). `acm_switchover_execution.force` is declared in role defaults, but no role task, playbook or plugin reads it, so setting it changes nothing. In Python, `--force` resets a failed state whose retry phase cannot be determined, binds legacy state that lacks hub identities to the current hubs, and lets Argo CD resume proceed with contexts that differ from the recorded state. This does not establish whether other Collection controls cover those cases |
 | `--log-format` | No direct collection variable; Ansible output formatting is controlled by the selected callback/output plugin |
 | `--state-file` | `acm_switchover_execution.checkpoint.path` |
 | `--reset-state` | `acm_switchover_execution.checkpoint.reset` |
@@ -43,7 +43,7 @@
 | `--admin-kubeconfig` | `acm_switchover_hubs.primary.kubeconfig` for the admin bootstrap target |
 | `--role {operator,validator,both}` | `acm_switchover_rbac_bootstrap.role` |
 | `--include-decommission` | `acm_switchover_rbac_bootstrap.include_decommission` |
-| `--skip-kubeconfig-generation` | `acm_switchover_rbac_bootstrap.generate_kubeconfigs=false` |
+| `--skip-kubeconfig-generation` | `acm_switchover_rbac_bootstrap.generate_kubeconfigs=false`, which is already the Collection default. The defaults are inverted: Python `--setup` generates kubeconfigs (and then validates them with `check_rbac.py`) unless this flag is given, while the Collection generates none unless `generate_kubeconfigs: true` and runs no permission validation unless `validate_permissions: true` |
 | `--token-duration` | `acm_switchover_rbac_bootstrap.token_duration` |
 | `--output-dir` | `acm_switchover_rbac_bootstrap.output_dir` |
 
