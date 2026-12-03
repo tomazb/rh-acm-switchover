@@ -10,8 +10,9 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Callable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from lib.constants import (
@@ -36,6 +37,7 @@ from tests.release.checks.lab_readiness import assert_lab_readiness
 from tests.release.checks.metadata import validate_release_metadata
 from tests.release.checks.rbac_certification import CertificationResult, certify_rbac_permissions
 from tests.release.checks.static_gates import (
+    COLLECTION_BUILD_GATE_ID,
     GateCommand,
     GateResult,
     build_default_gate_commands,
@@ -319,19 +321,20 @@ def _run_static_gates(
     selected_streams: tuple[str, ...],
     gate_runner: GateRunner,
 ) -> tuple[str, list[dict]]:
-    commands = build_default_gate_commands(enabled_streams=selected_streams, repo_root=repo_root)
+    gate_artifact_dir = artifacts.run_dir / "static-gates"
     optional = set(release_profile.profile.baseline.static_gates.optional_gate_ids)
     results = []
-    for command in commands:
-        gate = GateCommand(
-            gate_id=command.gate_id,
-            label=command.label,
-            command=command.command,
-            cwd=command.cwd,
-            required=command.gate_id not in optional,
+    build_scratch = TemporaryDirectory(prefix="acm-release-build-")
+    with build_scratch as build_dir:
+        commands = build_default_gate_commands(
+            enabled_streams=selected_streams, repo_root=repo_root, build_output_dir=Path(build_dir)
         )
-        result = gate_runner(gate, artifacts.run_dir / "static-gates")
-        results.append(asdict(result))
+        for command in commands:
+            gate = replace(command, required=command.gate_id not in optional)
+            result = gate_runner(gate, gate_artifact_dir)
+            if command.gate_id == COLLECTION_BUILD_GATE_ID:
+                build_scratch.cleanup()
+            results.append(asdict(result))
     status = "passed" if all(item["status"] == "passed" or not item["required"] for item in results) else "failed"
     artifacts.write_json("static-gates.json", {"schema_version": 1, "status": status, "results": results})
     return status, results

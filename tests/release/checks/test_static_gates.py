@@ -1,5 +1,9 @@
+import os
+import shlex
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from tests.release.checks.static_gates import GateCommand, build_default_gate_commands, run_gate_command
 from tests.release.reporting.artifacts import ReleaseArtifacts
@@ -51,8 +55,23 @@ def test_run_gate_command_records_timeout_as_failed_result(tmp_path: Path, monke
     assert "partial stderr" in stderr_text
 
 
-def test_python_and_ansible_streams_enable_expected_gate_ids() -> None:
-    gates = build_default_gate_commands(enabled_streams=("python", "ansible"), repo_root=Path("/repo"))
+def test_run_full_suite_allows_more_than_the_smoke_check_timeout(tmp_path: Path, monkeypatch) -> None:
+    def fake_run(command, **kwargs):
+        assert kwargs["timeout"] > 300
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    root_gate = build_default_gate_commands(enabled_streams=("python",), repo_root=tmp_path, build_output_dir=tmp_path)[
+        0
+    ]
+
+    assert run_gate_command(root_gate, tmp_path).status == "passed"
+
+
+def test_python_and_ansible_streams_enable_expected_gate_ids(tmp_path: Path) -> None:
+    gates = build_default_gate_commands(
+        enabled_streams=("python", "ansible"), repo_root=Path("/repo"), build_output_dir=tmp_path
+    )
     gate_ids = {gate.gate_id for gate in gates}
 
     assert "root-non-e2e-tests" in gate_ids
@@ -64,15 +83,44 @@ def test_python_and_ansible_streams_enable_expected_gate_ids() -> None:
     assert "collection-scenario-tests" in gate_ids
 
 
-def test_root_non_e2e_gate_excludes_release_framework() -> None:
-    gates = build_default_gate_commands(enabled_streams=("python",), repo_root=Path("/repo"))
+def test_root_non_e2e_gate_matches_documented_root_lane(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    testing_guide = (repo_root / "docs/development/testing.md").read_text(encoding="utf-8")
+    documented_command = next(
+        line for line in testing_guide.splitlines() if line.startswith("python -m pytest tests/ --ignore=")
+    )
+    gates = build_default_gate_commands(enabled_streams=("python",), repo_root=repo_root, build_output_dir=tmp_path)
     root_gate = next(gate for gate in gates if gate.gate_id == "root-non-e2e-tests")
 
-    assert "--ignore=tests/release" in root_gate.command
+    assert root_gate.command == shlex.split(documented_command)
 
 
-def test_ansible_stream_includes_restore_only_syntax_gate() -> None:
-    gates = build_default_gate_commands(enabled_streams=("ansible",), repo_root=Path("/repo"))
+@pytest.mark.parametrize(
+    ("lane", "parallel", "needs_collection_path"),
+    [("unit", True, False), ("integration", True, True), ("scenario", False, True)],
+)
+def test_collection_pytest_gate_uses_ci_execution_settings(
+    lane: str, parallel: bool, needs_collection_path: bool, tmp_path: Path
+) -> None:
+    repo_root = Path("/repo")
+    gates = build_default_gate_commands(enabled_streams=("ansible",), repo_root=repo_root, build_output_dir=tmp_path)
+    command = next(gate.command for gate in gates if gate.gate_id == f"collection-{lane}-tests")
+    path_assignment = "ANSIBLE_COLLECTIONS_PATH=" + os.pathsep.join(
+        (str(repo_root), str(Path.home() / ".ansible/collections"))
+    )
+    pytest_args = command[command.index("pytest") + 1 :]
+
+    assert Path(pytest_args[0]) == Path(f"ansible_collections/tomazb/acm_switchover/tests/{lane}")
+    assert "PYTHONPATH=." in command
+    assert pytest_args[1] == "-q"
+    assert pytest_args[2:] == (["-n", "auto", "--dist", "worksteal"] if parallel else [])
+    assert (path_assignment in command) is needs_collection_path
+
+
+def test_ansible_stream_includes_restore_only_syntax_gate(tmp_path: Path) -> None:
+    gates = build_default_gate_commands(
+        enabled_streams=("ansible",), repo_root=Path("/repo"), build_output_dir=tmp_path
+    )
     restore_only_gates = [
         gate
         for gate in gates
@@ -82,8 +130,8 @@ def test_ansible_stream_includes_restore_only_syntax_gate() -> None:
     assert restore_only_gates
 
 
-def test_bash_only_profile_still_runs_local_root_gate() -> None:
-    gates = build_default_gate_commands(enabled_streams=("bash",), repo_root=Path("/repo"))
+def test_bash_only_profile_still_runs_local_root_gate(tmp_path: Path) -> None:
+    gates = build_default_gate_commands(enabled_streams=("bash",), repo_root=Path("/repo"), build_output_dir=tmp_path)
     assert [gate.gate_id for gate in gates] == ["root-non-e2e-tests"]
 
 

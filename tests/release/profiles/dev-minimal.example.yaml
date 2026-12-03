@@ -22,8 +22,6 @@ argocd:
   mandatory: false
 baseline:
   initial_primary: primary
-  static_gates:
-    required: false
 limits: {}
 recovery: {}
 artifacts:
