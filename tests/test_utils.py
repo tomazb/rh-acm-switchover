@@ -544,6 +544,103 @@ class TestStateManager:
         assert reloaded._get_config("primary_version") == "2.14.0"
         assert reloaded.state["last_updated"] == original_timestamp
 
+    @pytest.mark.parametrize("raise_exc", [False, True], ids=["normal-exit", "exception"])
+    def test_validate_only_guard_leaves_persistent_state_file_untouched(self, tmp_path, raise_exc):
+        """validate_only_guard must never write to disk or alter durable checkpoint fields."""
+        state_path = tmp_path / "validate-only-guard.json"
+        sm = StateManager(str(state_path))
+        sm.set_phase(Phase.POST_ACTIVATION)
+        sm.mark_step_completed("activate_managed_clusters")
+        sm._set_config("primary_has_observability", True)
+        sm._set_config("expected_managed_clusters", ["spoke-1", "spoke-2"])
+        sm.add_error("prior activation error", Phase.POST_ACTIVATION.value)
+        before_bytes = state_path.read_bytes()
+        before_stat = os.stat(state_path)
+
+        if raise_exc:
+            with pytest.raises(RuntimeError, match="boom"):
+                with sm.validate_only_guard():
+                    assert sm._persist_state is False
+                    sm.set_phase(Phase.PREFLIGHT)
+                    sm.mark_step_completed("preflight_step")
+                    sm._set_config("primary_has_observability", False)
+                    sm._set_config("expected_managed_clusters", [])
+                    sm._set_config("preflight_results", [{"check": "c1", "passed": False}])
+                    sm._set_config("preflight_summary", {"passed": False, "critical_failures": 1, "total": 1})
+                    sm.add_error("transient error", Phase.PREFLIGHT.value)
+                    raise RuntimeError("boom")
+        else:
+            with sm.validate_only_guard():
+                assert sm._persist_state is False
+                sm.set_phase(Phase.PREFLIGHT)
+                sm.mark_step_completed("preflight_step")
+                sm._set_config("primary_has_observability", False)
+                sm._set_config("expected_managed_clusters", [])
+                sm._set_config("preflight_results", [{"check": "c1", "passed": True}])
+                sm._set_config("preflight_summary", {"passed": True, "critical_failures": 0, "total": 1})
+                sm.add_error("transient error", Phase.PREFLIGHT.value)
+
+        assert state_path.read_bytes() == before_bytes
+        after_stat = os.stat(state_path)
+        assert (after_stat.st_ino, after_stat.st_mtime_ns) == (before_stat.st_ino, before_stat.st_mtime_ns)
+        assert sm.get_current_phase() == Phase.POST_ACTIVATION
+        assert [step["name"] for step in sm.state["completed_steps"]] == ["activate_managed_clusters"]
+        assert sm._get_config("primary_has_observability") is True
+        assert sm._get_config("expected_managed_clusters") == ["spoke-1", "spoke-2"]
+        assert sm._get_config("preflight_results") == [{"check": "c1", "passed": not raise_exc}]
+        assert sm._get_config("preflight_summary") == {
+            "passed": not raise_exc,
+            "critical_failures": 1 if raise_exc else 0,
+            "total": 1,
+        }
+        assert sm.get_errors() == [
+            {
+                "error": "prior activation error",
+                "phase": Phase.POST_ACTIVATION.value,
+                "timestamp": sm.get_errors()[0]["timestamp"],
+            }
+        ]
+        assert sm._dirty is False
+        assert sm._persist_state is True
+
+    def test_validate_only_guard_drops_stale_preflight_results_when_validation_aborts(self, tmp_path):
+        """#445: validate_only_guard must not leak prior checkpoint preflight results on early abort."""
+        state_path = tmp_path / "validate-only-stale-results.json"
+        sm = StateManager(str(state_path))
+        sm.set_phase(Phase.FAILED)
+        sm.mark_step_completed("activate_managed_clusters")
+        sm._set_config("primary_has_observability", True)
+        sm._set_config("preflight_results", [{"check": "historical-only", "passed": True}])
+        sm._set_config("preflight_summary", {"passed": True, "critical_failures": 0, "total": 1})
+        sm.add_error("prior failure", Phase.POST_ACTIVATION.value)
+        before_bytes = state_path.read_bytes()
+        before_stat = os.stat(state_path)
+
+        with pytest.raises(RuntimeError, match="early abort"):
+            with sm.validate_only_guard():
+                raise RuntimeError("early abort")
+
+        assert state_path.read_bytes() == before_bytes
+        after_stat = os.stat(state_path)
+        assert (after_stat.st_ino, after_stat.st_mtime_ns) == (before_stat.st_ino, before_stat.st_mtime_ns)
+        assert sm.get_current_phase() == Phase.FAILED
+        assert [step["name"] for step in sm.state["completed_steps"]] == ["activate_managed_clusters"]
+        assert sm._get_config("primary_has_observability") is True
+        assert sm._get_config("preflight_results") is None
+        assert sm._get_config("preflight_summary") is None
+
+        with sm.validate_only_guard():
+            assert sm._get_config("preflight_results") is None
+            assert sm._get_config("preflight_summary") is None
+            sm._set_config("preflight_results", [{"check": "fresh-only", "passed": True}])
+            sm._set_config("preflight_summary", {"passed": True, "critical_failures": 0, "total": 1})
+
+        assert state_path.read_bytes() == before_bytes
+        assert sm._get_config("preflight_results") == [{"check": "fresh-only", "passed": True}]
+        assert sm._get_config("preflight_summary") == {"passed": True, "critical_failures": 0, "total": 1}
+        reloaded = StateManager(str(state_path))
+        assert reloaded._get_config("preflight_results") == [{"check": "historical-only", "passed": True}]
+
     def test_restore_state_snapshot_leaves_an_untouched_state_file_unwritten(self, tmp_path):
         """A state file that already holds the snapshot is not rewritten."""
         state_path = tmp_path / "untouched-snapshot.json"

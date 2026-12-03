@@ -162,7 +162,7 @@ def build_operation_report(
     return report
 
 
-_DRY_RUN_REPORT_CONFLICT = "Dry-run report destination conflicts with the state file. Choose a different --report-dir."
+_PROTECTED_REPORT_CONFLICT = "Report destination conflicts with the state file. Choose a different --report-dir."
 
 
 def _open_protected_report(path: Path, flags: int, checkpoint: Path) -> int:
@@ -181,7 +181,7 @@ def _open_protected_report(path: Path, flags: int, checkpoint: Path) -> int:
         except FileNotFoundError:
             return
         if os.path.samestat(os.fstat(directory_fd), checkpoint_parent):
-            raise ValueError(_DRY_RUN_REPORT_CONFLICT)
+            raise ValueError(_PROTECTED_REPORT_CONFLICT)
 
     directory_fd = os.open(parent.anchor, directory_flags)
     try:
@@ -223,7 +223,7 @@ def write_json_report_artifact(report: dict[str, Any], destination: str, *, prot
             except FileNotFoundError:
                 checkpoint_info = None
             if checkpoint_info is not None and os.path.samestat(os.fstat(handle.fileno()), checkpoint_info):
-                raise ValueError(_DRY_RUN_REPORT_CONFLICT)
+                raise ValueError(_PROTECTED_REPORT_CONFLICT)
             handle.truncate(0)
         handle.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
     return str(path)

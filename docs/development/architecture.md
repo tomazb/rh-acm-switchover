@@ -250,7 +250,9 @@ Provides the operational scaffolding:
 Critical checkpoints call `flush_state()`. Non-critical changes call `save_state()`.
 Dry-run suppresses checkpoint writes from state initialization through shutdown. Direct calls to the switchover
 and restore-only wrappers also discard rehearsal changes from the caller's in-memory state. Validate-only
-runtime checkpoints preserve discovered run facts while restoring phase and error state. Completed Backup
+runs suppress checkpoint persistence (unless `--reset-state` is explicitly requested), skip recording hub facts
+and ManagedCluster expectations, and restore durable phase, error, completed-step, and config state in memory
+while keeping fresh preflight results available for report output. Completed Backup
 assessment reads retained state without writing checkpoints, including on interruption or unexpected failure.
 
 The main switchover and restore-only phase loops assert the expected durable phase

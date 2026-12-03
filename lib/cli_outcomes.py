@@ -136,15 +136,18 @@ def write_python_report(
         report_type, filename = report_target(args)
         destination = os.path.join(report_dir, filename)
         dry_run = getattr(args, "dry_run", False)
-        if dry_run:
+        validate_only = getattr(args, "validate_only", False)
+        protect_checkpoint = bool(dry_run or validate_only)
+        if protect_checkpoint:
             state_file = state.state_file
             checkpoint_path = os.path.realpath(state_file)
             report_path = os.path.realpath(destination)
             if os.path.commonpath((report_path, checkpoint_path)) == checkpoint_path or (
                 os.path.exists(destination) and os.path.exists(state_file) and os.path.samefile(destination, state_file)
             ):
+                mode_label = "Dry-run" if dry_run else "Validate-only"
                 raise ValueError(
-                    "Dry-run report destination conflicts with the state file. Choose a different --report-dir."
+                    f"{mode_label} report destination conflicts with the state file. Choose a different --report-dir."
                 )
         state_snapshot = state.capture_state_snapshot()
         report = build_operation_report(
@@ -157,7 +160,7 @@ def write_python_report(
             refusal_message=refusal_message,
             redact_identity_inputs=redact_identity_inputs,
         )
-        if dry_run:
+        if protect_checkpoint:
             written_path = write_json_report_artifact(report, destination, protected_path=state.state_file)
         else:
             written_path = write_json_report_artifact(report, destination)
@@ -254,6 +257,8 @@ def run_operation_outcome(
     completed_assessment = completed_backup_assessment(args, state)
     refusal_report_message: Optional[str] = None
     try:
+        if getattr(args, "validate_only", False) and isinstance(state, StateManager):
+            state.clear_ephemeral_preflight_results()
         if should_bind_state:
             hooks.bind_runtime_hub_identities(args, state, primary, secondary)
         if getattr(args, "argocd_resume_only", False):
@@ -262,7 +267,11 @@ def run_operation_outcome(
             success = hooks.execute_operation(args, state, primary, secondary, logger)
     except KeyboardInterrupt:
         logger.warning("\n\nOperation interrupted by user")
-        if not completed_assessment and not getattr(args, "dry_run", False):
+        if (
+            not completed_assessment
+            and not getattr(args, "dry_run", False)
+            and not getattr(args, "validate_only", False)
+        ):
             _report_interrupted_state(args, state, logger)
         exit_code = exit_interrupt
     except MigrationJournalResetRefused as exc:
@@ -280,12 +289,12 @@ def run_operation_outcome(
         exit_code = exit_failure
     except SwitchoverError as exc:
         logger.error("\n✗ %s", exc)
-        if should_record_state_errors and not completed_assessment:
+        if should_record_state_errors and not completed_assessment and not getattr(args, "validate_only", False):
             state.add_error(str(exc))
         exit_code = exit_failure
     except Exception as exc:
         logger.error("\n✗ Unexpected error: %s", exc, exc_info=getattr(args, "verbose", False))
-        if should_record_state_errors and not completed_assessment:
+        if should_record_state_errors and not completed_assessment and not getattr(args, "validate_only", False):
             state.add_error(str(exc))
         exit_code = exit_failure
     else:

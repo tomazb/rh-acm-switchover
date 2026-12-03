@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Iterator, Literal, Optional, Set, Tuple, TypeVar
+from typing import Any, Callable, Dict, Iterable, Iterator, Literal, Optional, Set, Tuple, TypeVar
 
 from lib.exceptions import StateLoadError, StateLockError
 
@@ -565,7 +565,7 @@ class StateManager:
         return dict(self._retry_error_baseline) if self._retry_error_baseline is not None else None
 
     def capture_runtime_checkpoint(self) -> Dict[str, Any]:
-        """Capture the durable state fields that validate-only must preserve."""
+        """Capture runtime phase, error, and timestamp fields."""
         return {
             "current_phase": self.state.get("current_phase", Phase.INIT.value),
             "errors": copy.deepcopy(self.state.get("errors", [])),
@@ -587,6 +587,58 @@ class StateManager:
         # original last_updated timestamp instead of stamping a new one.
         self._dirty = False
         self._write_state(self.state)
+
+    def clear_ephemeral_preflight_results(
+        self,
+        *,
+        keys: Iterable[str] = ("preflight_results", "preflight_summary"),
+    ) -> None:
+        """Clear in-memory preflight report keys without marking state dirty or writing to disk."""
+        config = self.state.get("config")
+        if isinstance(config, dict):
+            for key in keys:
+                config.pop(key, None)
+
+    @contextmanager
+    def validate_only_guard(
+        self,
+        *,
+        preserve_config_keys: Iterable[str] = ("preflight_results", "preflight_summary"),
+    ) -> Iterator[None]:
+        """Run validate-only preflight without persisting or clobbering durable state.
+
+        Suppresses disk writes during the block and restores durable state
+        (phase, errors, completed_steps, last_updated, and config) in memory
+        while keeping specified ephemeral preflight keys available for report
+        output.
+        """
+        snapshot = self.capture_state_snapshot()
+        retry_error_baseline = self._retry_error_baseline
+        was_dirty = self._dirty
+        was_persistent = self._persist_state
+        self._persist_state = False
+        self.clear_ephemeral_preflight_results(keys=preserve_config_keys)
+        try:
+            yield
+        finally:
+            preserved: Dict[str, Any] = {}
+            current_config = self.state.get("config")
+            if isinstance(current_config, dict):
+                for key in preserve_config_keys:
+                    if key in current_config:
+                        preserved[key] = copy.deepcopy(current_config[key])
+            self.state = snapshot
+            snapshot_config = self.state.get("config")
+            if isinstance(snapshot_config, dict):
+                for key in preserve_config_keys:
+                    snapshot_config.pop(key, None)
+                if preserved:
+                    snapshot_config.update(preserved)
+            elif preserved:
+                self.state["config"] = preserved
+            self._retry_error_baseline = retry_error_baseline
+            self._dirty = was_dirty
+            self._persist_state = was_persistent
 
     @contextmanager
     def rehearse(self) -> Iterator[None]:
