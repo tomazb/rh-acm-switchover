@@ -54,6 +54,68 @@ The run's `static-gates/` artifact directory retains the sanitized gate logs.
 To mark individual static gates optional, list their IDs in
 `baseline.static_gates.optional_gate_ids`. Required gate failures block the scenario.
 
+## Non-live static gate entry point
+
+`scripts/release/run_static_gates.py` runs the static gate set on a checkout without contacting any
+cluster. It reuses `build_default_gate_commands` and `run_gate_command`, so it runs exactly the gates of
+step 4 above. It needs no kubeconfig and no profile lab section, makes no discovery call, and never
+invokes `oc` or `kubectl`. A guard test (`tests/release/test_static_gate_entrypoint.py`) fails if the
+path reaches a cluster CLI, discovery, or Kubernetes client construction.
+
+```bash
+python scripts/release/run_static_gates.py --output-dir "$ARTIFACT_ROOT"
+# optional: --stream python|ansible (repeatable), --gate GATE_ID (repeatable), --optional-gate GATE_ID,
+#           --profile PROFILE.yaml, --list-gates
+```
+
+The command exits non-zero when any required gate fails or release metadata validation fails. A profile
+is optional. When given, it supplies `release.metadata_files`/`expected_version` for metadata validation
+(otherwise reported as `not_run`) and `baseline.static_gates.optional_gate_ids`.
+
+The output is non-live evidence and is never certification evidence. `summary.json` and
+`static-gates.json` carry `non_live: true`, `certification_eligible: false`, and a status from this
+vocabulary, which deliberately excludes `passed` and `failed`:
+
+| Status | Meaning |
+| --- | --- |
+| `non_live_passed` | Every gate for the selected streams ran and every required gate passed |
+| `non_live_partial` | Selected gates passed but `--gate` skipped others (`skipped_gate_ids` lists them) |
+| `non_live_failed` | A required gate or release metadata validation failed, or a gate ID was unknown |
+
+The summary also records the resolved Python, `ansible-core`, and `kubernetes.core` versions under
+`toolchain` (including the `python` the gates resolve, as `gate_python`), per-gate results, and git state recorded before and after the gates (`git.before`, `git.after`,
+`git.new_paths_after_gates`; paths only), so a gate that dirties the checkout is visible. The run directory holds only
+`summary.json`, `static-gates.json`, `redaction.json` and `static-gates/`; it has none of the certification-run files. When the sanitizer rejects a gate's
+captured output, the artifact is still withheld, but the gate result keeps `diagnostics`: the rejection
+class and pytest summary counts (integers only). Test IDs, assertion messages and other free text are never copied.
+Gates run in a controlled child environment: `KUBECONFIG=/dev/null`; `KUBERNETES_*`, `K8S_AUTH_*`, `OC_*`, `ACM_*`,
+`E2E_*`, `PYTEST_*`, `HYPOTHESIS_*`, `PYTHONPATH`, `PYTHONSTARTUP` and all inherited `ANSIBLE_*` variables are removed
+(so `PYTEST_ADDOPTS` or `ACM_RELEASE_PROFILE` cannot pull in live release tests); `ANSIBLE_HOME`, every Ansible plugin, module and role path, and the
+inventory are private (an empty directory, a localhost-only inventory, `ansible.builtin.ini` only), so an operator's
+dynamic inventory or `~/.ansible/plugins` cannot run. `PATH`, `HOME` and the gates' own collections path are kept.
+That collections path (the checkout and `~/.ansible/collections`) is trusted input: Ansible can execute Python
+from a collection it resolves, so it must hold only the collection under test and its pinned dependencies.
+The runner neutralizes the environment variables and user-directory locations that can select a cluster, an inventory,
+plugins or a release mode (`PYTHONUSERBASE` and `PYTHONHOME` are removed and `PYTHONNOUSERSITE=1` is set). Trusted inputs
+are not isolated: the interpreter found on `PATH`, its own site-packages and installed pytest plugins, the container
+runtime, the gates' collections path, and the checkout with its local Git metadata (repo-local config such as filter or
+clean drivers, and tracked `.gitattributes`, can still run during `git status`). Run the entry point from a dedicated, controlled toolchain. The entry point's own probes (git, `ansible`, `python`)
+run in the same controlled environment, from the repository root: every `GIT_*` variable is removed,
+`GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null` are set, and git runs read-only with `core.fsmonitor`,
+`core.hooksPath` and `core.untrackedCache` overridden, so inherited git configuration (system, global and
+environment) and hooks cannot run code; the checkout's own repo-local configuration is trusted input, as stated above.
+A test enforces that
+the module starts subprocesses only through one helper that requires an explicit environment and working directory.
+
+The toolchain probes (`ansible --version`, `ansible-galaxy collection list`) run in the same controlled environment and
+are recorded as `not_probed` when no collection gate ran. Each gate runs in its own process group, and a timeout sends
+SIGTERM and then SIGKILL to the whole group, so pytest-xdist workers cannot outlive the gate. This timeout cleanup is in
+the shared `run_gate_command`, so live certification gets it too.
+
+A gate whose executable cannot be launched is recorded as failed with `launch_failed: <ExceptionClass>: <basename>`
+and the remaining gates still run.
+Live certification still runs only under an explicit profile.
+
 ## Profiles
 
 Profiles describe the lab, enabled streams, required scenarios, release metadata, recovery expectations, and artifact policy. Checked-in examples live under:

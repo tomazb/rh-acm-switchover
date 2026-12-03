@@ -1,10 +1,12 @@
 import os
 import shlex
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
+from tests.release.checks import static_gates
 from tests.release.checks.static_gates import GateCommand, build_default_gate_commands, run_gate_command
 from tests.release.reporting.artifacts import ReleaseArtifacts
 
@@ -40,7 +42,7 @@ def test_run_gate_command_records_timeout_as_failed_result(tmp_path: Path, monke
             stderr="partial stderr\n",
         )
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(static_gates, "_run_captured", fake_run)
 
     result = run_gate_command(
         GateCommand(gate_id="sample", label="timeout", command=["python", "-c", "print('slow')"], cwd=Path.cwd()),
@@ -60,7 +62,7 @@ def test_run_full_suite_allows_more_than_the_smoke_check_timeout(tmp_path: Path,
         assert kwargs["timeout"] > 300
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(static_gates, "_run_captured", fake_run)
     root_gate = build_default_gate_commands(enabled_streams=("python",), repo_root=tmp_path, build_output_dir=tmp_path)[
         0
     ]
@@ -149,3 +151,132 @@ def test_run_gate_command_rejects_unredacted_secret_output(tmp_path: Path) -> No
     assert Path(result.stdout_path).read_text(encoding="utf-8") == ""
     assert "rejected by the sanitizer" in Path(result.stderr_path).read_text(encoding="utf-8")
     assert "static-gates/sample-secret.stdout" in (artifacts.run_dir / "redaction.json").read_text(encoding="utf-8")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return False
+    return state != "Z"
+
+
+def test_timeout_kills_whole_process_group(tmp_path: Path) -> None:
+    pidfile = tmp_path / "child.pid"
+    script = (
+        "import subprocess,sys,time;"
+        f"c=subprocess.Popen([sys.executable,'-c','import time;time.sleep(120)']);"
+        f"open({str(pidfile)!r},'w').write(str(c.pid));time.sleep(120)"
+    )
+    result = run_gate_command(
+        GateCommand("grp", "timeout", ["python", "-c", script], Path.cwd(), timeout_seconds=2), tmp_path / "gates"
+    )
+    assert result.status == "failed" and result.returncode == -1
+    child = int(pidfile.read_text())
+    deadline = time.monotonic() + 3
+    while _alive(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(child), "descendant of the timed-out gate survived"
+
+
+def test_term_grace_period_is_honoured_when_leader_exits_immediately(tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    clean = tmp_path / "child-exited-cleanly"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import signal, sys, time, pathlib\n"
+        f"ready = pathlib.Path({str(ready)!r})\n"
+        f"clean = pathlib.Path({str(clean)!r})\n"
+        "def handler(*args):\n    time.sleep(1)\n    clean.write_text('ok')\n    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, handler)\n"
+        "ready.write_text('1')\n"
+        "time.sleep(120)\n"
+    )
+    leader = (
+        "import signal, subprocess, sys, time, pathlib\n"
+        f"p = subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
+        f"while not pathlib.Path({str(ready)!r}).exists():\n    time.sleep(0.05)\n"
+        "signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n"
+        "time.sleep(120)\n"
+    )
+    result = run_gate_command(
+        GateCommand("grace", "term", ["python", "-c", leader], Path.cwd(), timeout_seconds=3), tmp_path / "gates"
+    )
+    assert result.returncode == -1
+    assert clean.exists(), "child was SIGKILLed before its SIGTERM grace period elapsed"
+
+
+def test_split_utf8_sequence_then_timeout_does_not_crash(tmp_path: Path) -> None:
+    script = "import os,time;os.write(1, b'ok \\xe2\\x82');time.sleep(30)"
+    result = run_gate_command(
+        GateCommand("utf8", "split", ["python", "-c", script], Path.cwd(), timeout_seconds=1), tmp_path / "gates"
+    )
+    assert result.status == "failed" and result.returncode == -1
+    assert Path(result.stdout_path).read_text(encoding="utf-8").startswith("ok ")
+
+
+def test_pipe_holder_outside_the_group_cannot_stall_the_runner(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(static_gates, "POST_KILL_DRAIN_SECONDS", 1)
+    pidfile = tmp_path / "holder.pid"
+    script = (
+        "import os,time\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    os.setsid()\n"
+        f"    open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+        "    time.sleep(30)\n"
+        "else:\n"
+        "    time.sleep(30)\n"
+    )
+    started = time.monotonic()
+    try:
+        result = run_gate_command(
+            GateCommand("hold", "pipe", ["python", "-c", script], Path.cwd(), timeout_seconds=2), tmp_path / "gates"
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), 9)
+            except (OSError, ValueError):
+                pass
+    assert result.status == "failed" and result.returncode == -1
+    assert elapsed < 15, "runner stalled on a pipe held outside the process group"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr-only"])
+@pytest.mark.parametrize("diagnostics", [False, True], ids=["diag-off", "diag-on"])
+def test_secret_with_any_line_ending_is_withheld(tmp_path: Path, newline: str, diagnostics: bool) -> None:
+    (tmp_path / "redaction.json").write_text(
+        '{"schema_version": 1, "status": "not_applicable", "scanned_artifacts": [], "rejected_artifacts": []}'
+    )
+    script = (
+        "import sys;"
+        f"nl={newline!r};"
+        "sys.stdout.buffer.write(('apiVersion: v1'+nl+'kind: Secret'+nl+'data:'+nl+'  password: hunter2-clear'+nl).encode())"
+    )
+    result = run_gate_command(
+        GateCommand("sec", "nl", ["python", "-c", script], Path.cwd()),
+        tmp_path / "static-gates",
+        rejection_diagnostics=diagnostics,
+    )
+    assert result.status == "failed"
+    stored = Path(result.stdout_path).read_text() + Path(result.stderr_path).read_text()
+    assert "hunter2-clear" not in stored
+    assert "hunter2-clear" not in str(getattr(result, "diagnostics", ""))
+
+
+def test_cr_only_secret_is_withheld_on_the_timeout_path_too(tmp_path: Path) -> None:
+    (tmp_path / "redaction.json").write_text(
+        '{"schema_version": 1, "status": "not_applicable", "scanned_artifacts": [], "rejected_artifacts": []}'
+    )
+    script = (
+        "import sys,time;"
+        "sys.stdout.buffer.write(b'kind: Secret\\rdata:\\r  password: hunter2-clear\\r');sys.stdout.flush();time.sleep(30)"
+    )
+    result = run_gate_command(
+        GateCommand("sec", "cr-timeout", ["python", "-c", script], Path.cwd(), timeout_seconds=1),
+        tmp_path / "static-gates",
+    )
+    assert result.status == "failed" and result.returncode == -1
+    assert "hunter2-clear" not in Path(result.stdout_path).read_text() + Path(result.stderr_path).read_text()

@@ -77,6 +77,11 @@ python -m pytest tests/ansible_engine -q -rs
 # Non-live only when no profile is resolved. Inspect ACM_RELEASE_PROFILE and PYTEST_ADDOPTS first.
 python -m pytest tests/release -q
 
+# 2b. Non-live release static gates (no cluster, no kubeconfig, never certification evidence)
+# Writes static-gates.json and summary.json (non_live, certification_eligible=false) under --output-dir.
+# Exits non-zero when a required gate fails. See the Release Validation Framework document.
+python scripts/release/run_static_gates.py --output-dir "$ARTIFACT_ROOT"
+
 # 3. Collection unit tests
 # CI precedes this with a separate compatibility-contract step under an exported
 # ANSIBLE_COLLECTIONS_PATH — see "Folded into surface 3" below.

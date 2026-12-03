@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import os
+import re
+import signal
 import subprocess
-from dataclasses import dataclass
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from tests.release.reporting.artifacts import write_capture_artifact
+from tests.release.reporting.redaction import RedactionError, sanitize_text
 
 GATE_COMMAND_TIMEOUT_SECONDS = 300
 FULL_SUITE_TIMEOUT_SECONDS = 3600
@@ -36,29 +41,144 @@ class GateResult:
     required: bool
 
 
-def _text_output(value: str | bytes | None) -> str:
+@dataclass(frozen=True)
+class DiagnosedGateResult(GateResult):
+    """Gate result that also carries a redacted failure summary for sanitizer-rejected output."""
+
+    diagnostics: list[str] = field(default_factory=list)
+
+
+_PYTEST_SUMMARY = re.compile(r"^=*\s*((?:\d+ (?:failed|passed|errors?|skipped|warnings?|deselected)(?:, )?)+)\s+in\b")
+_COUNT = re.compile(r"(\d+) (failed|passed|errors?|skipped|warnings?|deselected)")
+_MAX_DIAGNOSTIC_LINES = 50
+
+
+def summarize_rejected_output(*streams: tuple[str, str]) -> list[str]:
+    """Return a redacted failure summary for captured output the sanitizer refused to persist.
+
+    Only the rejection class and pytest summary counts (parsed as integers) are kept; test IDs are never kept. Free-form
+    lines (assertion messages, tracebacks, command output) are never copied, so nothing the
+    sanitizer protects can leak. Every kept line is re-checked by the sanitizer.
+    """
+    lines: list[str] = []
+    for name, text in streams:
+        try:
+            sanitize_text(text)
+        except RedactionError as exc:
+            lines.append(f"{name}: output withheld by sanitizer (class: {exc.rejected_class})")
+        for raw in text.splitlines():
+            match = _PYTEST_SUMMARY.match(raw.strip())
+            if not match:
+                continue
+            counts = ", ".join(f"{int(n)} {word}" for n, word in _COUNT.findall(match.group(1)))
+            candidate = f"{name}: pytest summary: {counts}"
+            if candidate not in lines:
+                lines.append(candidate)
+            if len(lines) >= _MAX_DIAGNOSTIC_LINES:
+                return lines
+    return lines
+
+
+GROUP_TERM_GRACE_SECONDS = 5
+POST_KILL_DRAIN_SECONDS = 10
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _kill_process_group(process: subprocess.Popen) -> None:
+    """SIGTERM the gate's whole process group, give it a real grace period, then SIGKILL it and reap the leader."""
+    pgid = process.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + GROUP_TERM_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        process.poll()  # reap the leader as soon as it exits so only live descendants keep the group alive
+        if not _group_alive(pgid):
+            break
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+    # SIGKILL is asynchronous: give the group a moment to disappear before the next gate starts.
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and _group_alive(pgid):
+        time.sleep(0.05)
+
+
+def _decode(value: bytes | str | None) -> str:
+    """The single path from captured process output to text: decode with replacement, then apply the universal-newline
+    translation text mode used to do (CRLF and bare CR become LF), so the sanitizer sees line-anchored text."""
     if value is None:
         return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value
+    text = value if isinstance(value, str) else value.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def run_gate_command(command: GateCommand, artifact_dir: Path) -> GateResult:
+def _run_captured(
+    argv: list[str], *, cwd: Path, env: Mapping[str, str] | None, timeout: int
+) -> subprocess.CompletedProcess:
+    """Run a gate in its own process group so a timeout also stops worker descendants (for example xdist).
+
+    Output is captured as bytes and decoded with errors="replace", so a split UTF-8 sequence cannot crash the run.
+    After a timeout the final drain is bounded: a process outside the group that still holds a pipe cannot stall us.
+    """
+    kwargs = {} if env is None else {"env": env}
+    with subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        **kwargs,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as first:
+            _kill_process_group(process)
+            try:
+                stdout, stderr = process.communicate(timeout=POST_KILL_DRAIN_SECONDS)
+            except subprocess.TimeoutExpired as second:
+                stdout, stderr = second.output or first.output, second.stderr or first.stderr
+                for pipe in (process.stdout, process.stderr):
+                    if pipe is not None:
+                        pipe.close()
+            raise subprocess.TimeoutExpired(argv, timeout, output=_decode(stdout), stderr=_decode(stderr)) from None
+        except BaseException:
+            _kill_process_group(process)
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, _decode(stdout), _decode(stderr))
+
+
+def _text_output(value: str | bytes | None) -> str:
+    return _decode(value)
+
+
+def run_gate_command(
+    command: GateCommand,
+    artifact_dir: Path,
+    *,
+    rejection_diagnostics: bool = False,
+    env: Mapping[str, str] | None = None,
+) -> GateResult:
     artifact_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = artifact_dir / f"{command.gate_id}-{command.label}.stdout"
     stderr_path = artifact_dir / f"{command.gate_id}-{command.label}.stderr"
     run_dir = artifact_dir.parent if (artifact_dir.parent / "redaction.json").exists() else artifact_dir
 
     try:
-        completed = subprocess.run(
-            command.command,
-            cwd=command.cwd,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=command.timeout_seconds,
-        )
+        completed = _run_captured(command.command, cwd=command.cwd, env=env, timeout=command.timeout_seconds)
         stdout_text = completed.stdout
         stderr_text = completed.stderr
         returncode = completed.returncode
@@ -83,10 +203,27 @@ def run_gate_command(command: GateCommand, artifact_dir: Path) -> GateResult:
         rejected_placeholder="Captured output was rejected by the sanitizer\n",
     )
     status = "passed" if returncode == 0 else "failed"
+    diagnostics: list[str] = []
     if not stdout_written or not stderr_written:
         status = "failed"
         stdout_path.write_text("", encoding="utf-8")
-        stderr_path.write_text("Captured output was rejected by the sanitizer\n", encoding="utf-8")
+        stderr_text_out = "Captured output was rejected by the sanitizer\n"
+        if rejection_diagnostics:
+            diagnostics = summarize_rejected_output(("stdout", stdout_text), ("stderr", stderr_text))
+            stderr_text_out += "".join(f"{line}\n" for line in diagnostics)
+        stderr_path.write_text(stderr_text_out, encoding="utf-8")
+    if rejection_diagnostics:
+        return DiagnosedGateResult(
+            gate_id=command.gate_id,
+            label=command.label,
+            command=command.command,
+            returncode=returncode,
+            status=status,
+            stdout_path=str(stdout_path),
+            stderr_path=str(stderr_path),
+            required=command.required,
+            diagnostics=diagnostics,
+        )
     return GateResult(
         gate_id=command.gate_id,
         label=command.label,
