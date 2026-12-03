@@ -1,7 +1,12 @@
 """Regression guardrails for local-runner and GitHub Actions hardening."""
 
+import os
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUN_TESTS = REPO_ROOT / "run_tests.sh"
@@ -139,3 +144,99 @@ def test_documented_while_verification_loops_aggregate_failures():
                     f"{TESTING_DOC.relative_to(REPO_ROOT)} documents a piped while-loop command "
                     "without `set -o pipefail` earlier in the same bash block"
                 )
+
+
+@pytest.mark.parametrize(
+    ("json_rc", "txt_rc", "expected_rc"),
+    [
+        (0, 0, 0),
+        (1, 0, 1),
+        (1, 1, 1),
+        (0, 2, 2),
+    ],
+)
+def test_security_workflow_bandit_always_writes_summary_and_preserves_exit_code(
+    tmp_path: Path, json_rc: int, txt_rc: int, expected_rc: int
+):
+    """Bandit step must still emit bandit-summary.txt when findings exit non-zero."""
+    workflow = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["code-security"]["steps"]
+
+    bandit_step = next(step for step in steps if step.get("name") == "Run Bandit")
+    upload_step = next(step for step in steps if step.get("name") == "Upload security reports")
+    summary_step = next(step for step in steps if step.get("name") == "Create summary")
+
+    assert "bandit-summary.txt" in upload_step["with"]["path"]
+    assert "bandit-summary.txt" in summary_step["run"]
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_bandit = bin_dir / "bandit"
+    fake_bandit.write_text(
+        """#!/usr/bin/env bash
+out=""
+fmt=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o)
+      out="$2"
+      shift 2
+      ;;
+    -f)
+      fmt="$2"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [ "$fmt" = "json" ]; then
+  printf 'json-report\\n' > "$out"
+  exit "$FAKE_JSON_RC"
+fi
+if [ "$fmt" = "txt" ]; then
+  printf 'txt-summary\\n' > "$out"
+  exit "$FAKE_TXT_RC"
+fi
+exit 99
+""",
+        encoding="utf-8",
+    )
+    fake_bandit.chmod(0o755)
+
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["FAKE_JSON_RC"] = str(json_rc)
+    env["FAKE_TXT_RC"] = str(txt_rc)
+
+    proc = subprocess.run(
+        ["bash", "-e", "-c", bandit_step["run"]],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert proc.returncode == expected_rc
+    assert (work_dir / "bandit-report.json").read_text(encoding="utf-8") == "json-report\n"
+    assert (work_dir / "bandit-summary.txt").read_text(encoding="utf-8") == "txt-summary\n"
+
+
+def test_security_workflow_trufflehog_uses_event_aware_scan_without_static_base_head():
+    """TruffleHog must not hardcode base/head that collide (main == HEAD) on schedule/main."""
+    workflow = yaml.safe_load(SECURITY_WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["secrets-scan"]["steps"]
+
+    checkout_step = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
+    assert checkout_step["with"]["fetch-depth"] == 0
+
+    trufflehog_step = next(
+        step for step in steps if str(step.get("uses", "")).startswith("trufflesecurity/trufflehog@")
+    )
+    inputs = trufflehog_step.get("with") or {}
+    assert "base" not in inputs
+    assert "head" not in inputs

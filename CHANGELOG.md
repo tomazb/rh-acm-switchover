@@ -363,6 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Security scan workflow produces `bandit-summary.txt` on findings and avoids TruffleHog `base == head` failures on `main`/schedule (#471, CI).** Captured the Bandit JSON exit code in `.github/workflows/security.yml` so `bandit-summary.txt` is always generated while still surfacing failures, and removed the hardcoded `base`/`head` TruffleHog inputs so scheduled, `workflow_dispatch`, and push runs use event-aware git range resolution.
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
