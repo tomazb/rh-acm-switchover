@@ -1059,6 +1059,7 @@ def validate_rbac_permissions(
     argocd_mode: str = "none",
     argocd_install_type: str = "unknown",
     secondary_argocd_install_type: Optional[str] = None,
+    secondary_skip_observability: Optional[bool] = None,
 ) -> None:
     """
     Validate RBAC permissions on primary and/or secondary hub.
@@ -1073,11 +1074,14 @@ def validate_rbac_permissions(
         include_decommission: Whether to check decommission permissions (requires primary_client)
         include_old_hub_finalization: Whether to check old-hub finalization
             permissions used when normal finalization deletes MCO on the primary hub
-        skip_observability: Whether to skip observability checks
+        skip_observability: Whether to skip observability checks on the primary hub
+            (and on the secondary hub when secondary_skip_observability is None)
         argocd_mode: Argo CD RBAC mode ('none', 'check', or 'manage')
         argocd_install_type: 'vanilla', 'operator', or 'unknown'
         secondary_argocd_install_type: Secondary hub install type override.
             Falls back to argocd_install_type when not provided.
+        secondary_skip_observability: Secondary hub observability skip override.
+            Falls back to skip_observability when not provided.
 
     Raises:
         ValidationError: If RBAC validation fails
@@ -1091,9 +1095,14 @@ def validate_rbac_permissions(
     logger.info("Starting RBAC permission validation...")
     _validate_argocd_mode(argocd_mode)
 
+    effective_secondary_skip_observability = (
+        skip_observability if secondary_skip_observability is None else secondary_skip_observability
+    )
+
     # Per-hub validation table. Asymmetries are explicit data:
     # - decommission/old-hub-finalization checks apply to the primary hub only;
-    # - the secondary hub honors secondary_argocd_install_type when provided;
+    # - the secondary hub honors secondary_skip_observability and
+    #   secondary_argocd_install_type when provided;
     # - only the secondary failure message includes the error count.
     hub_validations = (
         (
@@ -1101,6 +1110,7 @@ def validate_rbac_permissions(
             primary_client,
             include_decommission,
             include_old_hub_finalization,
+            skip_observability,
             argocd_install_type,
             False,
         ),
@@ -1109,6 +1119,7 @@ def validate_rbac_permissions(
             secondary_client,
             False,
             False,
+            effective_secondary_skip_observability,
             secondary_argocd_install_type or argocd_install_type,
             True,
         ),
@@ -1119,6 +1130,7 @@ def validate_rbac_permissions(
         client,
         hub_include_decommission,
         hub_include_old_hub_finalization,
+        hub_skip_observability,
         hub_argocd_install_type,
         include_error_count,
     ) in hub_validations:
@@ -1133,7 +1145,7 @@ def validate_rbac_permissions(
             client,
             include_decommission=hub_include_decommission,
             include_old_hub_finalization=hub_include_old_hub_finalization,
-            skip_observability=skip_observability,
+            skip_observability=hub_skip_observability,
             argocd_mode=argocd_mode,
             argocd_install_type=hub_argocd_install_type,
             include_error_count=include_error_count,

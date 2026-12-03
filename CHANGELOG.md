@@ -363,6 +363,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Per-hub asymmetric Observability RBAC preflight across Python CLI and Ansible Collection
+  (#455).** Both form factors now evaluate Observability RBAC skip flags independently per hub
+  (`secondary_skip_observability` in Python `lib/rbac_validator.py:validate_rbac_permissions`
+  and `modules/preflight_coordinator.py`, and `_rbac_skip_observability_primary` /
+  `_rbac_skip_observability_secondary` in Collection
+  `roles/preflight/tasks/validate_rbac.yml` and `validate_rbac_hub.yml`) instead of sharing one
+  OR-ed flag across both hubs. Previously, hubs where only one side ran Observability failed
+  preflight with missing namespace or denied Observability SelfSubjectAccessReview errors on
+  the hub without Observability.
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

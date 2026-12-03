@@ -1,11 +1,13 @@
 """Unit tests for preflight coordinator wiring."""
 
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 from kubernetes.client.rest import ApiException
 
 from lib import argocd as argocd_lib
+from lib.constants import OBSERVABILITY_API_GROUP, OBSERVABILITY_NAMESPACE
 from lib.exceptions import ValidationError
 from lib.strict_read import StrictReadOutcome
 from modules.preflight import ManagedClusterBackupValidator
@@ -164,6 +166,7 @@ def test_validate_all_passes_expected_argocd_rbac_mode(argocd_manage, skip_gitop
         argocd_mode=expected_mode,
         argocd_install_type="vanilla" if expected_mode != "none" else "unknown",
         secondary_argocd_install_type="vanilla" if expected_mode != "none" else "unknown",
+        secondary_skip_observability=False,
     )
 
 
@@ -197,6 +200,7 @@ def test_validate_all_skips_argocd_rbac_when_applications_crd_missing():
         argocd_mode="none",
         argocd_install_type="unknown",
         secondary_argocd_install_type="unknown",
+        secondary_skip_observability=False,
     )
 
 
@@ -230,6 +234,7 @@ def test_validate_all_includes_decommission_permissions_when_requested():
         argocd_mode="none",
         argocd_install_type="unknown",
         secondary_argocd_install_type="unknown",
+        secondary_skip_observability=False,
     )
 
 
@@ -285,6 +290,7 @@ def test_validate_all_uses_requested_argocd_mode_when_discovery_is_forbidden():
         argocd_mode="check",
         argocd_install_type="unknown",
         secondary_argocd_install_type="unknown",
+        secondary_skip_observability=False,
     )
 
 
@@ -397,6 +403,7 @@ def test_validate_all_skips_argocd_when_skip_gitops_check_set():
         argocd_mode="none",
         argocd_install_type="unknown",
         secondary_argocd_install_type="unknown",
+        secondary_skip_observability=False,
     )
 
 
@@ -437,6 +444,7 @@ def test_validate_all_passes_per_hub_argocd_install_types():
         argocd_mode="check",
         argocd_install_type="operator",
         secondary_argocd_install_type="vanilla",
+        secondary_skip_observability=False,
     )
 
 
@@ -495,11 +503,156 @@ def test_restore_only_validates_secondary_rbac():
         secondary_client=validator.secondary,
         include_decommission=False,
         include_old_hub_finalization=False,
-        skip_observability=False,
+        skip_observability=True,
         argocd_mode="none",
         argocd_install_type="unknown",
         secondary_argocd_install_type="unknown",
+        secondary_skip_observability=False,
     )
+
+
+@pytest.mark.unit
+def test_restore_only_skips_observability_rbac_when_secondary_lacks_observability():
+    """Restore-only mode must skip secondary observability RBAC checks when secondary lacks MCO."""
+    validator = _build_restore_only_validator()
+    validator.secondary.namespace_exists.return_value = False
+
+    with patch("modules.preflight_coordinator.validate_rbac_permissions") as validate_rbac, patch(
+        "modules.preflight_coordinator.AutoImportStrategyValidator"
+    ) as auto_import_validator, patch(
+        "modules.preflight_coordinator.argocd_lib.detect_argocd_installation",
+        return_value=argocd_lib.ArgocdDiscoveryResult(
+            has_applications_crd=False,
+            has_argocds_crd=False,
+            install_type="none",
+        ),
+    ):
+        auto_import_validator.return_value.run = Mock()
+        passed, _config = validator.validate_all()
+
+    assert passed is True
+    validate_rbac.assert_called_once_with(
+        primary_client=None,
+        secondary_client=validator.secondary,
+        include_decommission=False,
+        include_old_hub_finalization=False,
+        skip_observability=True,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+        secondary_argocd_install_type="unknown",
+        secondary_skip_observability=True,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("primary_has_obs", "secondary_has_obs", "include_decommission", "include_old_hub_finalization"),
+    [
+        (True, True, False, True),
+        (True, False, False, True),
+        (True, False, True, True),
+        (False, True, False, True),
+        (False, False, False, True),
+    ],
+)
+def test_validate_all_passes_per_hub_observability_skip_flags(
+    primary_has_obs,
+    secondary_has_obs,
+    include_decommission,
+    include_old_hub_finalization,
+):
+    """Preflight must forward per-hub Observability RBAC skip flags independently."""
+    validator = _build_validator(
+        include_decommission=include_decommission,
+        skip_gitops_check=True,
+    )
+    validator.include_old_hub_finalization = include_old_hub_finalization
+    validator.primary.namespace_exists.side_effect = lambda ns: (
+        primary_has_obs if ns == OBSERVABILITY_NAMESPACE else True
+    )
+    validator.secondary.namespace_exists.side_effect = lambda ns: (
+        secondary_has_obs if ns == OBSERVABILITY_NAMESPACE else True
+    )
+
+    with patch("modules.preflight_coordinator.validate_rbac_permissions") as validate_rbac, patch(
+        "modules.preflight_coordinator.AutoImportStrategyValidator"
+    ) as auto_import_validator:
+        auto_import_validator.return_value.run = Mock()
+        passed, _config = validator.validate_all()
+
+    assert passed is True
+    validate_rbac.assert_called_once_with(
+        primary_client=validator.primary,
+        secondary_client=validator.secondary,
+        include_decommission=include_decommission,
+        include_old_hub_finalization=(include_old_hub_finalization and primary_has_obs and not include_decommission),
+        skip_observability=not primary_has_obs,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+        secondary_argocd_install_type="unknown",
+        secondary_skip_observability=not secondary_has_obs,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("obs_hub", "deny_obs_hub", "expect_pass"),
+    [
+        ("primary", False, True),
+        ("secondary", False, True),
+        ("primary", True, False),
+        ("secondary", True, False),
+    ],
+)
+def test_validate_all_asymmetric_observability_end_to_end_rbac(obs_hub, deny_obs_hub, expect_pass):
+    """Unmocked validate_rbac_permissions must pass asymmetric Observability without namespace errors."""
+    validator = _build_validator(
+        include_decommission=(obs_hub == "primary"),
+        skip_gitops_check=True,
+    )
+    validator.primary.context = "primary-hub"
+    validator.primary.core_v1.api_client = "primary-api"
+    validator.primary.namespace_exists.side_effect = lambda ns: (ns != OBSERVABILITY_NAMESPACE) or (
+        obs_hub == "primary"
+    )
+
+    validator.secondary.context = "secondary-hub"
+    validator.secondary.core_v1.api_client = "secondary-api"
+    validator.secondary.namespace_exists.side_effect = lambda ns: (ns != OBSERVABILITY_NAMESPACE) or (
+        obs_hub == "secondary"
+    )
+
+    def _make_auth_api(api_client):
+        api = Mock()
+
+        def _create_ssar(body):
+            attrs = body.spec.resource_attributes
+            is_obs_perm = attrs.namespace == OBSERVABILITY_NAMESPACE or attrs.group == OBSERVABILITY_API_GROUP
+            if deny_obs_hub and api_client == f"{obs_hub}-api" and is_obs_perm:
+                return SimpleNamespace(status=SimpleNamespace(allowed=False, reason="denied on obs hub"))
+            if api_client != f"{obs_hub}-api" and is_obs_perm:
+                return SimpleNamespace(status=SimpleNamespace(allowed=False, reason="unexpected obs check"))
+            return SimpleNamespace(status=SimpleNamespace(allowed=True, reason=None))
+
+        api.create_self_subject_access_review.side_effect = _create_ssar
+        return api
+
+    with patch("kubernetes.client") as mock_k8s_client, patch(
+        "modules.preflight_coordinator.AutoImportStrategyValidator"
+    ) as auto_import_validator:
+        mock_k8s_client.V1ResourceAttributes.side_effect = lambda **kw: SimpleNamespace(**kw)
+        mock_k8s_client.V1SelfSubjectAccessReviewSpec.side_effect = lambda **kw: SimpleNamespace(**kw)
+        mock_k8s_client.V1SelfSubjectAccessReview.side_effect = lambda **kw: SimpleNamespace(**kw)
+        mock_k8s_client.AuthorizationV1Api.side_effect = _make_auth_api
+        auto_import_validator.return_value.run = Mock()
+
+        passed, _config = validator.validate_all()
+
+    assert passed is expect_pass
+    (rbac_result,) = [r for r in validator.reporter.results if r["check"] == "RBAC Permissions"]
+    assert rbac_result["passed"] is expect_pass
+    if not expect_pass:
+        assert f"{obs_hub} hub" in rbac_result["message"]
 
 
 @pytest.mark.unit

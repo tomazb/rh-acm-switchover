@@ -1418,6 +1418,130 @@ class TestValidateHubLoop:
             validate_rbac_permissions(mock_primary_client)
         assert str(exc_info.value) == "RBAC permission validation failed on primary hub. See report above for details."
 
+    @pytest.mark.parametrize(
+        ("primary_skip", "secondary_skip", "expected_secondary"),
+        [
+            (False, True, True),
+            (True, False, False),
+            (False, None, False),
+            (True, None, True),
+        ],
+    )
+    def test_secondary_skip_observability_overrides_or_falls_back(
+        self,
+        mock_primary_client,
+        mock_secondary_client,
+        monkeypatch,
+        primary_skip,
+        secondary_skip,
+        expected_secondary,
+    ):
+        calls = []
+        monkeypatch.setattr(
+            rbac_validator,
+            "_validate_hub",
+            lambda hub_role, client, **kwargs: calls.append((hub_role, kwargs)),
+        )
+        kwargs = {"skip_observability": primary_skip}
+        if secondary_skip is not None:
+            kwargs["secondary_skip_observability"] = secondary_skip
+        validate_rbac_permissions(mock_primary_client, mock_secondary_client, **kwargs)
+        assert [c[0] for c in calls] == ["primary", "secondary"]
+        assert calls[0][1]["skip_observability"] is primary_skip
+        assert calls[1][1]["skip_observability"] is expected_secondary
+
+    @pytest.mark.parametrize("obs_hub", ["primary", "secondary"])
+    def test_asymmetric_observability_passes_and_skips_missing_hub_ssars(self, obs_hub):
+        """When only one hub has Observability, RBAC validation succeeds and checks Observability only there."""
+        primary = MagicMock()
+        primary.context = "primary-hub"
+        primary.core_v1.api_client = "primary-api"
+        primary.namespace_exists.side_effect = lambda ns: (ns != OBSERVABILITY_NAMESPACE) or (obs_hub == "primary")
+
+        secondary = MagicMock()
+        secondary.context = "secondary-hub"
+        secondary.core_v1.api_client = "secondary-api"
+        secondary.namespace_exists.side_effect = lambda ns: (ns != OBSERVABILITY_NAMESPACE) or (obs_hub == "secondary")
+
+        recorded = {"primary-api": [], "secondary-api": []}
+
+        def _make_auth_api(api_client):
+            api = MagicMock()
+
+            def _create_ssar(body):
+                attrs = body.spec.resource_attributes
+                recorded[api_client].append((attrs.group, attrs.resource, attrs.verb, attrs.namespace))
+                if api_client != f"{obs_hub}-api" and (
+                    attrs.namespace == OBSERVABILITY_NAMESPACE or attrs.group == OBSERVABILITY_API_GROUP
+                ):
+                    return SimpleNamespace(status=SimpleNamespace(allowed=False, reason="least privilege"))
+                return SimpleNamespace(status=SimpleNamespace(allowed=True, reason=None))
+
+            api.create_self_subject_access_review.side_effect = _create_ssar
+            return api
+
+        with patch("kubernetes.client") as mock_k8s_client:
+            mock_k8s_client.V1ResourceAttributes.side_effect = lambda **kw: SimpleNamespace(**kw)
+            mock_k8s_client.V1SelfSubjectAccessReviewSpec.side_effect = lambda **kw: SimpleNamespace(**kw)
+            mock_k8s_client.V1SelfSubjectAccessReview.side_effect = lambda **kw: SimpleNamespace(**kw)
+            mock_k8s_client.AuthorizationV1Api.side_effect = _make_auth_api
+
+            validate_rbac_permissions(
+                primary,
+                secondary,
+                include_decommission=(obs_hub == "primary"),
+                skip_observability=(obs_hub != "primary"),
+                secondary_skip_observability=(obs_hub != "secondary"),
+            )
+
+        non_obs_api = "secondary-api" if obs_hub == "primary" else "primary-api"
+        obs_api = f"{obs_hub}-api"
+        assert not [
+            r for r in recorded[non_obs_api] if r[3] == OBSERVABILITY_NAMESPACE or r[0] == OBSERVABILITY_API_GROUP
+        ]
+        assert any(r[3] == OBSERVABILITY_NAMESPACE for r in recorded[obs_api])
+
+    @pytest.mark.parametrize("obs_hub", ["primary", "secondary"])
+    def test_asymmetric_observability_fails_when_obs_hub_denies_observability_grant(self, obs_hub):
+        """Observability grants remain enforced on whichever hub has Observability installed."""
+        primary = MagicMock()
+        primary.context = "primary-hub"
+        primary.core_v1.api_client = "primary-api"
+        primary.namespace_exists.side_effect = lambda ns: (ns != OBSERVABILITY_NAMESPACE) or (obs_hub == "primary")
+
+        secondary = MagicMock()
+        secondary.context = "secondary-hub"
+        secondary.core_v1.api_client = "secondary-api"
+        secondary.namespace_exists.side_effect = lambda ns: (ns != OBSERVABILITY_NAMESPACE) or (obs_hub == "secondary")
+
+        def _make_auth_api(api_client):
+            api = MagicMock()
+
+            def _create_ssar(body):
+                attrs = body.spec.resource_attributes
+                if api_client == f"{obs_hub}-api" and (
+                    attrs.namespace == OBSERVABILITY_NAMESPACE or attrs.group == OBSERVABILITY_API_GROUP
+                ):
+                    return SimpleNamespace(status=SimpleNamespace(allowed=False, reason="Missing obs permission"))
+                return SimpleNamespace(status=SimpleNamespace(allowed=True, reason=None))
+
+            api.create_self_subject_access_review.side_effect = _create_ssar
+            return api
+
+        with patch("kubernetes.client") as mock_k8s_client:
+            mock_k8s_client.V1ResourceAttributes.side_effect = lambda **kw: SimpleNamespace(**kw)
+            mock_k8s_client.V1SelfSubjectAccessReviewSpec.side_effect = lambda **kw: SimpleNamespace(**kw)
+            mock_k8s_client.V1SelfSubjectAccessReview.side_effect = lambda **kw: SimpleNamespace(**kw)
+            mock_k8s_client.AuthorizationV1Api.side_effect = _make_auth_api
+
+            with pytest.raises(ValidationError, match=f"{obs_hub} hub"):
+                validate_rbac_permissions(
+                    primary,
+                    secondary,
+                    skip_observability=(obs_hub != "primary"),
+                    secondary_skip_observability=(obs_hub != "secondary"),
+                )
+
 
 class TestValidateDecommissionPermissions:
     """Tests for standalone decommission RBAC validation."""

@@ -6,6 +6,7 @@ import pathlib
 import pytest
 import yaml
 from jinja2 import Environment
+from jinja2.nativetypes import NativeEnvironment
 from preflight_task_text import validate_backups_text
 from yaml_contract_helpers import _flatten_tasks
 
@@ -413,14 +414,60 @@ def test_preflight_persists_observability_detection_for_later_phases():
 
 
 def test_preflight_rbac_skips_observability_permissions_when_observability_absent():
-    """Collection RBAC checks must mirror Python's automatic Observability absence handling."""
+    """Collection RBAC checks must mirror Python's per-hub automatic Observability absence handling."""
+    tasks = _load_yaml("validate_rbac.yml")
     text = (PREFLIGHT_TASKS / "validate_rbac.yml").read_text()
-    hub_text = (PREFLIGHT_TASKS / "validate_rbac_hub.yml").read_text()
+    hub_tasks = _load_yaml("validate_rbac_hub.yml")
 
-    assert "_rbac_skip_observability" in text
+    assert "_rbac_skip_observability_primary" in text
+    assert "_rbac_skip_observability_secondary" in text
     assert "not (acm_switchover_primary_has_observability | default(false) | bool)" in text
     assert "not (acm_switchover_secondary_has_observability | default(false) | bool)" in text
-    assert 'skip_observability: "{{ _rbac_skip_observability }}"' in hub_text
+
+    table_task = next(t for t in tasks if "_rbac_hub_validations" in t.get("ansible.builtin.set_fact", {}))
+    primary, secondary = table_task["ansible.builtin.set_fact"]["_rbac_hub_validations"]
+    assert primary["skip_observability"] == "{{ _rbac_skip_observability_primary | bool }}"
+    assert secondary["skip_observability"] == "{{ _rbac_skip_observability_secondary | bool }}"
+
+    module_tasks = [t for t in hub_tasks if "tomazb.acm_switchover.acm_rbac_validate" in t]
+    assert len(module_tasks) == 2
+    for module_task in module_tasks:
+        assert module_task["tomazb.acm_switchover.acm_rbac_validate"]["skip_observability"] == (
+            "{{ rbac_hub.skip_observability | bool }}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("primary_has_obs", "secondary_has_obs", "skip_checks", "expected_primary_skip", "expected_secondary_skip"),
+    [
+        (True, True, False, False, False),
+        (True, False, False, False, True),
+        (False, True, False, True, False),
+        (False, False, False, True, True),
+        (True, True, True, True, True),
+    ],
+)
+def test_preflight_rbac_skip_observability_evaluates_independently_per_hub(
+    primary_has_obs,
+    secondary_has_obs,
+    skip_checks,
+    expected_primary_skip,
+    expected_secondary_skip,
+):
+    tasks = _load_yaml("validate_rbac.yml")
+    skip_task = next(t for t in tasks if t.get("name") == "Determine Observability RBAC skip state per hub")
+    facts = skip_task["ansible.builtin.set_fact"]
+    env = NativeEnvironment()
+    env.filters["bool"] = lambda v: v.lower() in ("true", "yes", "1") if isinstance(v, str) else bool(v)
+    context = {
+        "acm_switchover_features": {"skip_observability_checks": skip_checks},
+        "acm_switchover_primary_has_observability": primary_has_obs,
+        "acm_switchover_secondary_has_observability": secondary_has_obs,
+    }
+    assert bool(env.from_string(facts["_rbac_skip_observability_primary"]).render(**context)) is expected_primary_skip
+    assert (
+        bool(env.from_string(facts["_rbac_skip_observability_secondary"]).render(**context)) is expected_secondary_skip
+    )
 
 
 def test_preflight_rbac_validates_hubs_through_shared_hub_loop():
