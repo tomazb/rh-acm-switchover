@@ -34,6 +34,15 @@ else
     exit 1
 fi
 
+IN_PROGRESS_ERR_FILE=""
+CD_ERR_FILE=""
+cleanup_temp_files() {
+    rm -f "${IN_PROGRESS_ERR_FILE:-}" "${CD_ERR_FILE:-}"
+}
+trap cleanup_temp_files EXIT
+trap 'cleanup_temp_files; trap - INT; kill -INT $$' INT
+trap 'cleanup_temp_files; trap - TERM; kill -TERM $$' TERM
+
 # Parse arguments
 PRIMARY_CONTEXT=""
 SECONDARY_CONTEXT=""
@@ -298,7 +307,6 @@ if [[ $BACKUPS -gt 0 ]]; then
     IN_PROGRESS=""
     IN_PROGRESS_ERROR=""
     IN_PROGRESS_ERR_FILE=$(mktemp)
-    trap 'rm -f "${IN_PROGRESS_ERR_FILE:-}"' EXIT
     if IN_PROGRESS=$(oc --context="$PRIMARY_CONTEXT" get $RES_BACKUP -n "$BACKUP_NAMESPACE" -o jsonpath='{.items[?(@.status.phase=="InProgress")].metadata.name}' 2>"$IN_PROGRESS_ERR_FILE"); then
         if [[ -z "$IN_PROGRESS" ]]; then
             check_pass "Primary hub: No backups in progress"
@@ -488,31 +496,54 @@ fi
 # Check 11: Verify ClusterDeployment preserveOnDelete (CRITICAL)
 section_header "11. Checking ClusterDeployment preserveOnDelete (CRITICAL)"
 
-CDS_JSON=$(oc --context="$PRIMARY_CONTEXT" get $RES_CLUSTER_DEPLOYMENT --all-namespaces -o json 2>/dev/null || echo '{"items":[]}')
-CDS=$(echo "$CDS_JSON" | jq '.items | length')
-if [[ $CDS -eq 0 ]]; then
-    check_pass "No ClusterDeployments found (no Hive-managed clusters)"
-else
-    # Detect GitOps markers on each ClusterDeployment
-    while read -r CD_JSON; do
-        CD_NAMESPACE=$(echo "$CD_JSON" | jq -r '.metadata.namespace')
-        CD_NAME=$(echo "$CD_JSON" | jq -r '.metadata.name')
-        GITOPS_MARKERS=$(detect_gitops_markers "$CD_JSON")
-        if [[ -n "$GITOPS_MARKERS" ]]; then
-            collect_gitops_markers "primary" "$CD_NAMESPACE" "ClusterDeployment" "$CD_NAME" "$GITOPS_MARKERS"
-        fi
-    done < <(echo "$CDS_JSON" | jq -c '.items[]' 2>/dev/null)
+CD_ERR_FILE=$(mktemp)
+CD_RC=0
+CDS_JSON=$(oc --context="$PRIMARY_CONTEXT" get $RES_CLUSTER_DEPLOYMENT --all-namespaces -o json 2>"$CD_ERR_FILE") || CD_RC=$?
+CD_ERR_NONEMPTY_LINES=$(awk 'NF { count++ } END { print count + 0 }' "$CD_ERR_FILE")
+CD_ERR_SINGLE_LINE=$(awk 'NF { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print; exit }' "$CD_ERR_FILE")
+CD_ERR=$(tr '\n' ' ' < "$CD_ERR_FILE" | sed 's/[[:space:]]*$//')
+rm -f "$CD_ERR_FILE"
+CD_ERR_FILE=""
 
-    MISSING_PRESERVE=$(echo "$CDS_JSON" | \
-        jq -r '.items[] | select(.spec.preserveOnDelete != true) | "\(.metadata.namespace)/\(.metadata.name)"' | wc -l)
-    
-    if [[ $MISSING_PRESERVE -eq 0 ]]; then
-        check_pass "All $CDS ClusterDeployment(s) have preserveOnDelete=true"
+if [[ $CD_RC -ne 0 ]]; then
+    CD_ERR_LOWER=$(printf '%s' "$CD_ERR_SINGLE_LINE" | tr '[:upper:]' '[:lower:]')
+    HIVE_CRD_MISSING_REGEX="^(error:[[:space:]]+)?(the server doesn't have a resource type \"clusterdeployments?(\\.hive\\.openshift\\.io)?\"|no matches for kind \"clusterdeployment\" in (version \"hive\\.openshift\\.io/[^\"[:space:]]+\"|group \"hive\\.openshift\\.io\"))\$"
+    if [[ $CD_ERR_NONEMPTY_LINES -eq 1 ]] && [[ "$CD_ERR_LOWER" =~ $HIVE_CRD_MISSING_REGEX ]]; then
+        check_pass "Hive ClusterDeployment CRD not found (no Hive-managed clusters)"
     else
-        MISSING_LIST=$(echo "$CDS_JSON" | \
-            jq -r '.items[] | select(.spec.preserveOnDelete != true) | "\(.metadata.namespace)/\(.metadata.name)"')
-        check_fail "ClusterDeployments missing preserveOnDelete=true: $MISSING_LIST"
-        echo -e "${RED}       THIS IS CRITICAL! Without preserveOnDelete=true, deleting ManagedClusters will DESTROY infrastructure!${NC}"
+        check_fail "Primary hub: Failed to query ClusterDeployments (${CD_ERR:-oc exited with status $CD_RC})"
+        echo -e "${RED}       Could not verify Hive preserveOnDelete safety on primary hub; resolve API/RBAC error before continuing.${NC}"
+    fi
+elif [[ -z "${CDS_JSON//[[:space:]]/}" ]] || ! printf '%s\n' "$CDS_JSON" | jq -e '(.items | type == "array") and all(.items[]; type == "object")' >/dev/null 2>&1; then
+    check_fail "Primary hub: Failed to parse ClusterDeployments JSON response"
+else
+    CDS=$(printf '%s\n' "$CDS_JSON" | jq '.items | length')
+    if [[ ! "$CDS" =~ ^[0-9]+$ ]]; then
+        check_fail "Primary hub: Failed to parse ClusterDeployments JSON response"
+    elif [[ $CDS -eq 0 ]]; then
+        check_pass "No ClusterDeployments found (no Hive-managed clusters)"
+    else
+        # Detect GitOps markers on each ClusterDeployment
+        while read -r CD_JSON; do
+            CD_NAMESPACE=$(printf '%s\n' "$CD_JSON" | jq -r '.metadata.namespace')
+            CD_NAME=$(printf '%s\n' "$CD_JSON" | jq -r '.metadata.name')
+            GITOPS_MARKERS=$(detect_gitops_markers "$CD_JSON")
+            if [[ -n "$GITOPS_MARKERS" ]]; then
+                collect_gitops_markers "primary" "$CD_NAMESPACE" "ClusterDeployment" "$CD_NAME" "$GITOPS_MARKERS"
+            fi
+        done < <(printf '%s\n' "$CDS_JSON" | jq -c '.items[]' 2>/dev/null)
+
+        MISSING_PRESERVE=$(printf '%s\n' "$CDS_JSON" | \
+            jq -r '.items[] | select(.spec.preserveOnDelete != true) | "\(.metadata.namespace)/\(.metadata.name)"' | wc -l)
+
+        if [[ $MISSING_PRESERVE -eq 0 ]]; then
+            check_pass "All $CDS ClusterDeployment(s) have preserveOnDelete=true"
+        else
+            MISSING_LIST=$(printf '%s\n' "$CDS_JSON" | \
+                jq -r '.items[] | select(.spec.preserveOnDelete != true) | "\(.metadata.namespace)/\(.metadata.name)"')
+            check_fail "ClusterDeployments missing preserveOnDelete=true: $MISSING_LIST"
+            echo -e "${RED}       THIS IS CRITICAL! Without preserveOnDelete=true, deleting ManagedClusters will DESTROY infrastructure!${NC}"
+        fi
     fi
 fi
 

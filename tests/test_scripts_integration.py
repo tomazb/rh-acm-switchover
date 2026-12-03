@@ -139,6 +139,7 @@ ALL_ARGS=("$@")
 
 # Get the jq expression (first non-flag argument) without shifting args
 EXPR=""
+EXIT_STATUS=0
 skip_next=0
 for ((i=0; i<${#ALL_ARGS[@]}; i++)); do
     arg="${ALL_ARGS[$i]}"
@@ -147,7 +148,10 @@ for ((i=0; i<${#ALL_ARGS[@]}; i++)); do
         continue
     fi
     case "$arg" in
-        -r|--raw-output) ;;
+        -e|--exit-status)
+            EXIT_STATUS=1
+            ;;
+        -r|--raw-output|-c|--compact-output) ;;
         --arg)
             skip_next=2
             ;;
@@ -237,8 +241,60 @@ for item in d.get("items", []):
 print(c)' 2>/dev/null || echo "0"
         fi
         ;;
+    ".items | type == \"array\""|"(.items | type == \"array\") and all(.items[]; type == \"object\")"|"if (.items[0] | type == \"object\") and (.items[0].spec | type == \"object\") then if (.items[0].spec | has(\"paused\") | not) or (.items[0].spec.paused == false) then \"false\" elif .items[0].spec.paused == true then \"true\" else \"invalid\" end else \"invalid\" end")
+        if [[ -n "${REAL_JQ:-}" ]]; then
+            printf "%s" "$INPUT" | "$REAL_JQ" "${ALL_ARGS[@]}" 2>/dev/null
+            exit $?
+        elif [[ "$EXPR" == '.items | type == "array"' ]]; then
+            printf "%s" "$INPUT" | python3 -c 'import json,sys
+raw=sys.stdin.read()
+if not raw.strip():
+    sys.exit(4)
+try:
+    d=json.loads(raw)
+except json.JSONDecodeError:
+    sys.exit(5)
+ok=isinstance(d, dict) and isinstance(d.get("items"), list)
+print("true" if ok else "false")
+sys.exit(0 if ok else 1)' 2>/dev/null
+            exit $?
+        elif [[ "$EXPR" == '(.items | type == "array") and all(.items[]; type == "object")' ]]; then
+            printf "%s" "$INPUT" | python3 -c 'import json,sys
+raw=sys.stdin.read()
+if not raw.strip():
+    sys.exit(4)
+try:
+    d=json.loads(raw)
+except json.JSONDecodeError:
+    sys.exit(5)
+items=d.get("items") if isinstance(d, dict) else None
+ok=isinstance(items, list) and all(isinstance(x, dict) for x in items)
+print("true" if ok else "false")
+sys.exit(0 if ok else 1)' 2>/dev/null
+            exit $?
+        else
+            printf "%s" "$INPUT" | python3 -c 'import json,sys
+d=json.loads(sys.stdin.read() or "{}")
+items=d.get("items", []) if isinstance(d, dict) else []
+first=items[0] if isinstance(items, list) and items else None
+spec=first.get("spec") if isinstance(first, dict) else None
+if not isinstance(first, dict) or not isinstance(spec, dict):
+    print("invalid")
+elif "paused" not in spec or spec["paused"] is False:
+    print("false")
+elif spec["paused"] is True:
+    print("true")
+else:
+    print("invalid")' 2>/dev/null || echo "invalid"
+            exit 0
+        fi
+        ;;
     *)
         if [[ -n "${REAL_JQ:-}" ]]; then
+            if [[ "$EXIT_STATUS" -eq 1 ]]; then
+                printf "%s" "$INPUT" | "$REAL_JQ" "${ALL_ARGS[@]}" 2>/dev/null
+                exit $?
+            fi
             printf "%s" "$INPUT" | "$REAL_JQ" "${ALL_ARGS[@]}" 2>/dev/null || echo ""
         else
             if [[ "$EXPR" == *".status.phase"* ]]; then
@@ -263,6 +319,18 @@ print(c)' 2>/dev/null || echo "0"
                 printf "%s" "$INPUT" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read() or "{}"); i=d.get("items", []); print(len(i) if isinstance(i, list) else 0)' 2>/dev/null || echo "0"
             elif [[ "$EXPR" == ".items[0].metadata.name" ]]; then
                 printf "%s" "$INPUT" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read() or "{}"); i=d.get("items", []); print(i[0].get("metadata", {}).get("name","") if isinstance(i, list) and i else "")' 2>/dev/null || echo ""
+            elif [[ "$EXPR" == '.metadata.name // ""' ]]; then
+                printf "%s" "$INPUT" | python3 -c 'import json,sys
+d=json.loads(sys.stdin.read() or "{}")
+m=d.get("metadata") if isinstance(d, dict) else None
+n=m.get("name") if isinstance(m, dict) else None
+print(n if isinstance(n, str) else "")' 2>/dev/null || echo ""
+            elif [[ "$EXPR" == '.spec.paused // false' ]]; then
+                printf "%s" "$INPUT" | python3 -c 'import json,sys
+d=json.loads(sys.stdin.read() or "{}")
+s=d.get("spec") if isinstance(d, dict) else None
+p=s.get("paused") if isinstance(s, dict) else None
+print("false" if p in (None, False) else ("true" if p is True else str(p)))' 2>/dev/null || echo ""
             elif [[ "$EXPR" == ".items[0].spec.useManagedServiceAccount // false" ]]; then
                 printf "%s" "$INPUT" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read() or "{}"); i=d.get("items", []); print("true" if isinstance(i, list) and i and i[0].get("spec", {}).get("useManagedServiceAccount") is True else "false")' 2>/dev/null || echo "false"
             else
@@ -321,6 +389,82 @@ class TestSharedJqMock:
 
         assert proc.returncode == 0
         assert proc.stdout.strip() == "null"
+
+    @pytest.mark.parametrize(
+        ("expr", "payload", "expected_rc", "expected_out"),
+        [
+            ('.items | type == "array"', '{"items":[]}', 0, "true"),
+            ('.items | type == "array"', '{"items":"bad"}', 1, "false"),
+            ('.items | type == "array"', "not-json", 5, ""),
+            ('.items | type == "array"', "", 4, ""),
+            ('(.items | type == "array") and all(.items[]; type == "object")', '{"items":[]}', 0, "true"),
+            ('(.items | type == "array") and all(.items[]; type == "object")', '{"items":[{}]}', 0, "true"),
+            ('(.items | type == "array") and all(.items[]; type == "object")', '{"items":["x"]}', 1, "false"),
+            ('(.items | type == "array") and all(.items[]; type == "object")', '{"items":"bad"}', 1, "false"),
+            ('(.items | type == "array") and all(.items[]; type == "object")', "not-json", 5, ""),
+        ],
+    )
+    def test_items_is_array_exit_status_without_real_jq(self, tmp_path, expr, payload, expected_rc, expected_out):
+        mock_bin = tmp_path / "bin"
+        mock_bin.mkdir()
+        write_shared_jq_mock(mock_bin)
+
+        env = os.environ.copy()
+        env.pop("REAL_JQ", None)
+
+        proc = subprocess.run(
+            [str(mock_bin / "jq"), "-e", expr],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            check=False,
+        )
+
+        assert proc.returncode == expected_rc
+        assert proc.stdout.strip() == expected_out
+
+    @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            ('{"items":[{"spec":{"paused":false}}]}', "false"),
+            ('{"items":[{"spec":{}}]}', "false"),
+            ('{"items":[{"spec":{"paused":true}}]}', "true"),
+            ('{"items":[{}]}', "invalid"),
+            ('{"items":[{"spec":null}]}', "invalid"),
+            ('{"items":[{"spec":{"paused":null}}]}', "invalid"),
+            ('{"items":[{"spec":{"paused":"false"}}]}', "invalid"),
+            ('{"items":[{"spec":{"paused":"yes"}}]}', "invalid"),
+            ('{"items":[null]}', "invalid"),
+            ('{"items":[{"spec":"bad"}]}', "invalid"),
+        ],
+    )
+    def test_paused_state_guard_without_real_jq(self, tmp_path, payload, expected):
+        mock_bin = tmp_path / "bin"
+        mock_bin.mkdir()
+        write_shared_jq_mock(mock_bin)
+
+        env = os.environ.copy()
+        env.pop("REAL_JQ", None)
+
+        expr = (
+            'if (.items[0] | type == "object") and (.items[0].spec | type == "object") '
+            'then if (.items[0].spec | has("paused") | not) or (.items[0].spec.paused == false) then "false" '
+            'elif .items[0].spec.paused == true then "true" else "invalid" end else "invalid" end'
+        )
+        proc = subprocess.run(
+            [str(mock_bin / "jq"), "-r", expr],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            check=False,
+        )
+
+        assert proc.returncode == 0
+        assert proc.stdout.strip() == expected
 
 
 @pytest.fixture
@@ -555,6 +699,11 @@ BACKUPSCHEDULE_JSON
         ;;
     
     # ClusterDeployment checks
+    *"get "*"clusterdeployment"*"--all-namespaces -o json"*)
+        # No Hive clusters
+        echo '{"items":[]}'
+        exit 0
+        ;;
     "--context=primary-ok get clusterdeployment --all-namespaces --no-headers")
         # No Hive clusters
         exit 0
@@ -877,6 +1026,7 @@ case "$*" in
     *"get restore"*"-o json"*) echo '{"items":[]}'; exit 0 ;;
     *"get restore restore-acm-passive-sync"*) exit 1 ;;
     # ClusterDeployment
+    *"get "*"clusterdeployment"*"--all-namespaces -o json"*) echo '{"items":[]}'; exit 0 ;;
     *"get "*"clusterdeployment"*"--all-namespaces --no-headers"*) exit 0 ;;
     # Mocks needed for Check 11 (Auto-Import Strategy)
     *"get configmap import-controller-config"*)
@@ -947,6 +1097,7 @@ case "$*" in
         exit 0
         ;;
     # ClusterDeployment
+    *"get "*"clusterdeployment"*"--all-namespaces -o json"*) echo '{"items":[]}'; exit 0 ;;
     *"get "*"clusterdeployment"*"--all-namespaces --no-headers"*) exit 0 ;;
     # Passive restore checks (for method=passive tests)
     *"get restore"*"-o json"*) echo '{"items":[{"metadata":{"name":"restore-acm-passive-sync"},"spec":{"syncRestoreWithNewBackups":true},"status":{"phase":"Enabled"}}]}'; exit 0 ;;
@@ -1529,3 +1680,472 @@ class TestSetupRbacSanitization:
         """setup-rbac.sh must still use raw CONTEXT for kubectl --context."""
         content = (SCRIPTS_DIR / "setup-rbac.sh").read_text(encoding="utf-8")
         assert '--context="$CONTEXT"' in content or "--context=$CONTEXT" in content
+
+
+def _env_with_oc_override(tmp_path: Path, base_env: dict, override_case: str) -> dict:
+    """Wrap the mock_oc_success binary to override specific oc calls in a test."""
+    orig_oc = tmp_path / "bin" / "oc"
+    override_bin = tmp_path / "override_bin"
+    override_bin.mkdir(exist_ok=True)
+    wrapper = override_bin / "oc"
+    wrapper.write_text(
+        f"""#!/bin/bash
+case "$*" in
+{override_case}
+esac
+exec "{orig_oc}" "$@"
+""",
+        encoding="utf-8",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    env = dict(base_env)
+    env["PATH"] = f"{override_bin}:{env['PATH']}"
+    return env
+
+
+@pytest.mark.integration
+class TestValidationFailClosedAndMergedContexts:
+    """Regression tests for #472 (fail-closed script checks) and #473 (:6443 contexts)."""
+
+    def test_preflight_check11_fails_closed_on_clusterdeployment_api_error(self, tmp_path, mock_oc_success):
+        """Preflight Check 11 must fail on API/RBAC errors instead of reporting no ClusterDeployments."""
+        env = _env_with_oc_override(
+            tmp_path,
+            mock_oc_success,
+            """    "--context=primary-ok get clusterdeployment.hive.openshift.io --all-namespaces -o json")
+        echo "Error from server (Forbidden): clusterdeployments.hive.openshift.io is forbidden" >&2
+        exit 1
+        ;;""",
+        )
+        code, out = run_script(
+            "preflight-check.sh",
+            "--primary-context",
+            "primary-ok",
+            "--secondary-context",
+            "secondary-ok",
+            "--method",
+            "passive",
+            env=env,
+        )
+        assert code == 1, f"Expected preflight failure on Check 11 error, got {code}. Output:\n{out}"
+        assert "Failed to query ClusterDeployments" in out
+        assert "Forbidden" in out
+        assert "No ClusterDeployments found" not in out
+
+    def test_preflight_check11_fails_closed_on_malformed_json(self, tmp_path, mock_oc_success):
+        """Preflight Check 11 must fail when ClusterDeployment query returns malformed JSON."""
+        env = _env_with_oc_override(
+            tmp_path,
+            mock_oc_success,
+            """    "--context=primary-ok get clusterdeployment.hive.openshift.io --all-namespaces -o json")
+        echo "not-valid-json"
+        exit 0
+        ;;""",
+        )
+        code, out = run_script(
+            "preflight-check.sh",
+            "--primary-context",
+            "primary-ok",
+            "--secondary-context",
+            "secondary-ok",
+            "--method",
+            "passive",
+            env=env,
+        )
+        assert code == 1, f"Expected preflight failure on malformed JSON, got {code}. Output:\n{out}"
+        assert "Failed to parse ClusterDeployments JSON response" in out
+
+    @pytest.mark.parametrize(
+        "err_lines",
+        [
+            "echo 'error: the server doesn'\\''t have a resource type \"clusterdeployment\"' >&2",
+            'echo \'error: no matches for kind "ClusterDeployment" in version "hive.openshift.io/v1"\' >&2',
+        ],
+        ids=["resource-type-absent", "no-matches-hive-v1"],
+    )
+    def test_preflight_check11_passes_when_hive_crd_absent(self, tmp_path, mock_oc_success, err_lines):
+        """Preflight Check 11 passes only when oc reports the Hive ClusterDeployment CRD is absent."""
+        env = _env_with_oc_override(
+            tmp_path,
+            mock_oc_success,
+            f"""    "--context=primary-ok get clusterdeployment.hive.openshift.io --all-namespaces -o json")
+        {err_lines}
+        exit 1
+        ;;""",
+        )
+        code, out = run_script(
+            "preflight-check.sh",
+            "--primary-context",
+            "primary-ok",
+            "--secondary-context",
+            "secondary-ok",
+            "--method",
+            "passive",
+            env=env,
+        )
+        assert code == 0, f"Expected preflight pass when Hive CRD absent, got {code}. Output:\n{out}"
+        assert "Hive ClusterDeployment CRD not found" in out
+
+    @pytest.mark.parametrize(
+        "err_lines",
+        [
+            (
+                'echo "Error from server (Forbidden): clusterdeployments.hive.openshift.io is forbidden" >&2\n'
+                "        echo 'error: the server doesn'\\''t have a resource type \"clusterdeployment\"' >&2"
+            ),
+            'echo \'error: no matches for kind "Other" in version "example.com/v1"\' >&2',
+        ],
+        ids=["mixed-forbidden-and-missing", "unrelated-kind"],
+    )
+    def test_preflight_check11_fails_closed_on_ambiguous_or_unrelated_errors(
+        self, tmp_path, mock_oc_success, err_lines
+    ):
+        """Preflight Check 11 must reject mixed RBAC/missing stderr and unrelated kind errors."""
+        env = _env_with_oc_override(
+            tmp_path,
+            mock_oc_success,
+            f"""    "--context=primary-ok get clusterdeployment.hive.openshift.io --all-namespaces -o json")
+        {err_lines}
+        exit 1
+        ;;""",
+        )
+        code, out = run_script(
+            "preflight-check.sh",
+            "--primary-context",
+            "primary-ok",
+            "--secondary-context",
+            "secondary-ok",
+            "--method",
+            "passive",
+            env=env,
+        )
+        assert code == 1, f"Expected preflight failure on Check 11 error, got {code}. Output:\n{out}"
+        assert "Failed to query ClusterDeployments" in out
+        assert "Hive ClusterDeployment CRD not found" not in out
+
+    def test_preflight_check11_fails_closed_on_non_object_items(self, tmp_path, mock_oc_success):
+        """Preflight Check 11 must fail cleanly to summary when .items contains non-objects."""
+        env = _env_with_oc_override(
+            tmp_path,
+            mock_oc_success,
+            """    "--context=primary-ok get clusterdeployment.hive.openshift.io --all-namespaces -o json")
+        echo '{"items":["x"]}'
+        exit 0
+        ;;""",
+        )
+        code, out = run_script(
+            "preflight-check.sh",
+            "--primary-context",
+            "primary-ok",
+            "--secondary-context",
+            "secondary-ok",
+            "--method",
+            "passive",
+            env=env,
+        )
+        assert code == 1, f"Expected preflight failure on non-object .items[], got {code}. Output:\n{out}"
+        assert "Failed to parse ClusterDeployments JSON response" in out
+        assert "Total Checks:" in out
+
+    @staticmethod
+    def _with_jq16_empty_exit0(tmp_path, env):
+        """Wrap mock jq to mirror jq 1.6 exiting 0 with empty stdout on empty/whitespace input."""
+        inner_jq = shutil.which("jq", path=env["PATH"])
+        assert inner_jq, "Expected jq binary on test PATH"
+        jq16_bin = tmp_path / "jq16_bin"
+        jq16_bin.mkdir()
+        jq16_wrapper = jq16_bin / "jq"
+        jq16_wrapper.write_text(
+            f"""#!/bin/bash
+INPUT=$(cat)
+if [[ -z "${{INPUT//[[:space:]]/}}" ]]; then
+    exit 0
+fi
+printf '%s' "$INPUT" | "{inner_jq}" "$@"
+""",
+            encoding="utf-8",
+        )
+        jq16_wrapper.chmod(0o755)
+        env["PATH"] = f"{jq16_bin}:{env['PATH']}"
+        return env
+
+    @pytest.mark.parametrize("payload_cmd", [":", "printf '   \\n'"], ids=["empty", "whitespace"])
+    @pytest.mark.parametrize("emulate_jq16", [False, True], ids=["default-jq", "jq16-empty-exit-0"])
+    def test_preflight_check11_fails_closed_on_empty_stdout(self, tmp_path, mock_oc_success, payload_cmd, emulate_jq16):
+        """Preflight Check 11 must fail closed on empty/whitespace oc stdout even with jq 1.6 exit-0 behavior."""
+        env = _env_with_oc_override(
+            tmp_path,
+            mock_oc_success,
+            f"""    "--context=primary-ok get clusterdeployment.hive.openshift.io --all-namespaces -o json")
+        {payload_cmd}
+        exit 0
+        ;;""",
+        )
+        if emulate_jq16:
+            self._with_jq16_empty_exit0(tmp_path, env)
+
+        code, out = run_script(
+            "preflight-check.sh",
+            "--primary-context",
+            "primary-ok",
+            "--secondary-context",
+            "secondary-ok",
+            "--method",
+            "passive",
+            env=env,
+        )
+        assert code == 1, f"Expected preflight failure on empty ClusterDeployments stdout, got {code}. Output:\n{out}"
+        assert "Failed to parse ClusterDeployments JSON response" in out
+        assert "No ClusterDeployments found" not in out
+
+    @pytest.mark.parametrize("payload_cmd", [":", "printf '   \\n'"], ids=["empty", "whitespace"])
+    @pytest.mark.parametrize("emulate_jq16", [False, True], ids=["default-jq", "jq16-empty-exit-0"])
+    def test_postflight_check1_fails_closed_on_empty_backupschedule_stdout(
+        self, tmp_path, mock_oc_success, payload_cmd, emulate_jq16
+    ):
+        """Postflight Check 1 must fail closed on empty/whitespace BackupSchedule stdout even with jq 1.6."""
+        env = _env_with_oc_override(
+            tmp_path,
+            mock_oc_success,
+            f"""    "--context=new-hub get restore.cluster.open-cluster-management.io"*"-o json")
+        echo '{{"items":[]}}'
+        exit 0
+        ;;
+    "--context=new-hub get restore.cluster.open-cluster-management.io"*)
+        exit 0
+        ;;
+    "--context=new-hub get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup -o json")
+        {payload_cmd}
+        exit 0
+        ;;""",
+        )
+        if emulate_jq16:
+            self._with_jq16_empty_exit0(tmp_path, env)
+
+        code, out = run_script(
+            "postflight-check.sh",
+            "--new-hub-context",
+            "new-hub",
+            env=env,
+        )
+        assert code == 1, f"Expected postflight failure on empty BackupSchedule stdout, got {code}. Output:\n{out}"
+        assert "invalid JSON response" in out
+        assert "BackupSchedule is enabled and cleaned up Restore resources" not in out
+
+    @pytest.mark.parametrize(
+        ("bs_branch", "expected_msg"),
+        [
+            (
+                'echo "Error from server (Forbidden): backupschedules is forbidden" >&2; exit 1',
+                "failed to query BackupSchedule",
+            ),
+            (
+                "echo '{\"items\":[]}'; exit 0",
+                "No restore resources or BackupSchedule found on new hub",
+            ),
+            (
+                'echo \'{"items":[{"metadata":{"name":"schedule-acm"},"spec":{"paused":true}}]}\'; exit 0',
+                "BackupSchedule is paused",
+            ),
+            (
+                "echo '{\"items\":[{}]}'; exit 0",
+                "invalid BackupSchedule spec or spec.paused value",
+            ),
+            (
+                'echo \'{"items":[{"spec":null}]}\'; exit 0',
+                "invalid BackupSchedule spec or spec.paused value",
+            ),
+            (
+                'echo \'{"items":[{"spec":{"paused":null}}]}\'; exit 0',
+                "invalid BackupSchedule spec or spec.paused value",
+            ),
+            (
+                'echo \'{"items":[{"metadata":{"name":"schedule-acm"},"spec":{"paused":"false"}}]}\'; exit 0',
+                "invalid BackupSchedule spec or spec.paused value",
+            ),
+            (
+                'echo \'{"items":[{"metadata":{"name":"schedule-acm"},"spec":{"paused":"yes"}}]}\'; exit 0',
+                "invalid BackupSchedule spec or spec.paused value",
+            ),
+            (
+                "echo '{\"items\":[null]}'; exit 0",
+                "invalid BackupSchedule spec or spec.paused value",
+            ),
+        ],
+        ids=[
+            "api-error",
+            "missing-schedule",
+            "paused-schedule",
+            "missing-spec",
+            "null-spec",
+            "null-paused",
+            "string-false-paused",
+            "invalid-paused",
+            "null-item",
+        ],
+    )
+    def test_postflight_check1_fails_closed_when_no_restores_and_backupschedule_unhealthy(
+        self, tmp_path, mock_oc_success, bs_branch, expected_msg
+    ):
+        """Postflight Check 1 must fail closed instead of false-PASS when restores are absent."""
+        env = _env_with_oc_override(
+            tmp_path,
+            mock_oc_success,
+            f"""    "--context=new-hub get restore.cluster.open-cluster-management.io"*"-o json")
+        echo '{{"items":[]}}'
+        exit 0
+        ;;
+    "--context=new-hub get restore.cluster.open-cluster-management.io"*)
+        exit 0
+        ;;
+    "--context=new-hub get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup -o json")
+        {bs_branch}
+        ;;""",
+        )
+        code, out = run_script(
+            "postflight-check.sh",
+            "--new-hub-context",
+            "new-hub",
+            env=env,
+        )
+        assert code == 1, f"Expected postflight failure ({expected_msg}), got {code}. Output:\n{out}"
+        assert expected_msg in out
+        assert "BackupSchedule is enabled and cleaned up Restore resources" not in out
+
+    @pytest.mark.parametrize(
+        "bs_json",
+        [
+            '{"items":[{"metadata":{"name":"schedule-acm"},"spec":{"paused":false,"veleroSchedule":"0 */4 * * *"}}]}',
+            '{"items":[{"metadata":{"name":"schedule-acm"},"spec":{"veleroSchedule":"0 */4 * * *"}}]}',
+        ],
+        ids=["paused-false", "paused-omitted"],
+    )
+    def test_postflight_check1_passes_when_no_restores_and_backupschedule_active(
+        self, tmp_path, mock_oc_success, bs_json
+    ):
+        """Postflight Check 1 reports expected cleanup PASS when BackupSchedule is active."""
+        env = _env_with_oc_override(
+            tmp_path,
+            mock_oc_success,
+            f"""    "--context=new-hub get restore.cluster.open-cluster-management.io"*"-o json")
+        echo '{{"items":[]}}'
+        exit 0
+        ;;
+    "--context=new-hub get restore.cluster.open-cluster-management.io"*)
+        exit 0
+        ;;
+    "--context=new-hub get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup -o json")
+        echo '{bs_json}'
+        exit 0
+        ;;
+    "--context=new-hub get backupschedule.cluster.open-cluster-management.io --no-headers")
+        echo ""
+        exit 0
+        ;;""",
+        )
+        code, out = run_script(
+            "postflight-check.sh",
+            "--new-hub-context",
+            "new-hub",
+            env=env,
+        )
+        assert code == 0, f"Expected postflight pass, got {code}. Output:\n{out}"
+        assert "Failed:          0" in out
+        assert "No restore objects found (expected: BackupSchedule is enabled" in out
+
+    def test_generate_merged_kubeconfig_preserves_openshift_port_colons(self, tmp_path):
+        """#473: OpenShift contexts with :6443 and :admin must not be truncated by %%:*."""
+        mock_bin = tmp_path / "bin"
+        mock_bin.mkdir()
+        call_log = tmp_path / "kubectl_calls.log"
+        out_file = tmp_path / "merged.yaml"
+        ctx = "default/api-cluster:6443/kube:admin"
+
+        kubectl_script = mock_bin / "kubectl"
+        kubectl_script.write_text(
+            f"""#!/bin/bash
+printf '%s\\n' "$*" >> "{call_log}"
+case "$*" in
+    *"get serviceaccount"*)
+        exit 0
+        ;;
+    *"--minify"*".clusters[0].name"*)
+        echo "api-cluster"
+        exit 0
+        ;;
+    *"config view"*".contexts[?(@.name=="*)
+        if [[ "$*" == *"@.name=='{ctx}'"* ]]; then
+            echo "api-cluster"
+            exit 0
+        fi
+        exit 1
+        ;;
+    *"config view"*".clusters[?(@.name=='api-cluster')].cluster.server"*)
+        echo "https://api.example.com:6443"
+        exit 0
+        ;;
+    *"config view"*".clusters[?(@.name=='api-cluster')].cluster.certificate-authority-data"*)
+        echo "Y2EtZGF0YQ=="
+        exit 0
+        ;;
+    *"create token"*)
+        echo "fake-sa-token"
+        exit 0
+        ;;
+    *"config view -o jsonpath="*".clusters[0].name"*)
+        echo "api-cluster"
+        exit 0
+        ;;
+    *"config view --merge --flatten"*)
+        printf 'apiVersion: v1\\nkind: Config\\ncontexts:\\n- name: %s\\n' "{ctx}"
+        exit 0
+        ;;
+    *"config get-contexts -o name"*)
+        echo "{ctx}"
+        exit 0
+        ;;
+esac
+echo "Unexpected kubectl call: $*" >&2
+exit 1
+""",
+            encoding="utf-8",
+        )
+        kubectl_script.chmod(kubectl_script.stat().st_mode | stat.S_IEXEC)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{mock_bin}:{env.get('PATH', '')}"
+
+        code, out = run_script(
+            "generate-merged-kubeconfig.sh",
+            "--output",
+            str(out_file),
+            f"{ctx}:operator",
+            env=env,
+        )
+
+        assert code == 0, f"Expected exit 0 for OpenShift context with colons, got {code}. Output:\n{out}"
+        assert out_file.exists()
+        logged_calls = call_log.read_text(encoding="utf-8")
+        assert f"--context={ctx} get serviceaccount" in logged_calls
+        assert f"--context={ctx} create token" in logged_calls
+        assert f"@.name=='{ctx}'" in logged_calls
+        assert "--context=default/api-cluster " not in logged_calls
+
+    def test_generate_merged_kubeconfig_rejects_empty_context_with_colon_role(self, tmp_path):
+        """Empty context before :role (e.g. ':operator') must be rejected."""
+        mock_bin = tmp_path / "bin"
+        mock_bin.mkdir()
+        (mock_bin / "kubectl").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+        (mock_bin / "kubectl").chmod(0o755)
+        env = os.environ.copy()
+        env["PATH"] = f"{mock_bin}:{env.get('PATH', '')}"
+
+        code, out = run_script(
+            "generate-merged-kubeconfig.sh",
+            "--output",
+            str(tmp_path / "merged.yaml"),
+            ":operator",
+            env=env,
+        )
+        assert code == 1
+        assert "context name cannot be empty" in out

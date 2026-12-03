@@ -363,6 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Bash preflight and postflight validation scripts fail closed on API/read errors (#472)**: `scripts/preflight-check.sh` Check 11 now captures `oc` stderr/exit status under `set -euo pipefail`, permits only explicit Hive CRD-absent responses, and fails on API/RBAC errors or invalid JSON; `scripts/postflight-check.sh` Check 1 now distinguishes active, missing, paused, and errored/malformed `BackupSchedule` states instead of reporting a false PASS when restores are absent.
+- **Merged kubeconfig generator preserves colons in OpenShift context names (#473)**: `scripts/generate-merged-kubeconfig.sh` now splits `<context>:<role>` with `${entry%:*}` so contexts like `default/api-cluster:6443/kube:admin` are not truncated, and explicitly rejects empty contexts before `:role`.
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

@@ -210,13 +210,20 @@ for entry in "${CONTEXTS[@]}"; do
     # Trim whitespace
     entry=$(echo "$entry" | xargs)
     
-    # Split by colon
+    # Split by colon (use %:* so OpenShift context names containing ':' / ':6443' are preserved)
     if [[ "$entry" == *":"* ]]; then
-        context="${entry%%:*}"
+        context="${entry%:*}"
         role="${entry##*:}"
     else
         echo "Error: Invalid format '$entry' - expected 'context:role'" >&2
         echo "  Valid roles: operator, validator" >&2
+        ((FAILED_COUNT++)) || true
+        continue
+    fi
+
+    if [[ -z "$context" ]]; then
+        echo "Error: Invalid format '$entry' - context name cannot be empty" >&2
+        echo "  Expected format: 'context:role'" >&2
         ((FAILED_COUNT++)) || true
         continue
     fi
