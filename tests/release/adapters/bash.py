@@ -27,6 +27,11 @@ class BashAdapter:
     artifact_dir: Path
     method: str = "passive"
 
+    def __post_init__(self) -> None:
+        primary = self.primary_context.strip()
+        if primary and primary == self.secondary_context.strip():
+            raise ValueError(f"primary_context and secondary_context must be distinct (got {primary!r})")
+
     @property
     def supported_scenario_ids(self) -> frozenset[str]:
         return SUPPORTED_SCENARIO_IDS

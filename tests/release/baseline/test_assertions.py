@@ -140,6 +140,7 @@ def test_baseline_matches_expected_names_regardless_of_order() -> None:
         (["cluster-a", "cluster-c"], ["cluster-a", "cluster-b"]),
         (["cluster-a", "cluster-a"], ["cluster-a"]),
         (["cluster-a"], ["cluster-a", "cluster-a"]),
+        (["cluster-a", "cluster-b", "cluster-a"], ["cluster-a", "cluster-a", "cluster-b"]),
         ("cluster-a", ["cluster-a"]),
         (["cluster-a", 1], ["cluster-a", "1"]),
         (None, ["cluster-a"]),

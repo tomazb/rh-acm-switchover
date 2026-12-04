@@ -241,3 +241,15 @@ def test_execute_bash_scenarios_runs_only_bash_supported_ids() -> None:
     )
 
     assert [item["scenario_id"] for item in results] == ["preflight"]
+
+
+def test_bash_adapter_rejects_identical_primary_and_secondary_context(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="distinct"):
+        BashAdapter(
+            Path("/repo"),
+            "shared-ctx",
+            "shared-ctx",
+            "/kube/primary",
+            "/kube/secondary",
+            tmp_path,
+        )

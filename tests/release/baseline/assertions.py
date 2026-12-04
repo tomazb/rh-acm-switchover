@@ -32,6 +32,8 @@ def _valid_int(value: object) -> bool:
 def _sorted_string_list(value: object) -> list[str] | None:
     if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
         return None
+    if len(set(value)) != len(value):
+        return None
     return sorted(value)
 
 

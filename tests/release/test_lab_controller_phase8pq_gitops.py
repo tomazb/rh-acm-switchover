@@ -351,6 +351,33 @@ metadata:
     assert decision.interference_mode is ArgoCDInterferenceMode.OWNED_AUTOSYNC_OFF
 
 
+def test_cluster_scoped_tracking_id_without_loaded_application_blocks(tmp_path: Path) -> None:
+    fixture = tmp_path / "kustomize" / "overlays" / "scenarios" / "cluster-scoped-unresolved"
+    fixture.mkdir(parents=True)
+    (fixture / "kustomization.yaml").write_text("resources:\n  - mc.yaml\n", encoding="utf-8")
+    (fixture / "mc.yaml").write_text(
+        """
+apiVersion: cluster.open-cluster-management.io/v1
+kind: ManagedCluster
+metadata:
+  name: spoke-1
+  labels:
+    acm-switchover.redhat-lab/acm-object: "true"
+  annotations:
+    argocd.argoproj.io/tracking-id: cluster-owner:cluster.open-cluster-management.io/ManagedCluster:/spoke-1
+""",
+        encoding="utf-8",
+    )
+
+    evidence = load_gitops_ownership_from_fixture(fixture)
+    decision = classify_gitops_ownership(evidence)
+
+    assert evidence.unknown_reason is not None
+    assert "cluster-owner" in evidence.unknown_reason
+    assert decision.decision is SegmentDecision.NO_GO
+    assert decision.interference_mode is ArgoCDInterferenceMode.UNKNOWN
+
+
 def test_fixture_without_tracked_acm_resource_remains_observe_only(tmp_path: Path) -> None:
     fixture = _write_gitops_fixture(
         tmp_path / "kustomize" / "overlays" / "scenarios" / "no-tracked-acm",

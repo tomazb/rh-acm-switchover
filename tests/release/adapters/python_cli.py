@@ -47,6 +47,11 @@ class PythonCliAdapter:
     method: str = "passive"
     old_hub_action: str = "secondary"
 
+    def __post_init__(self) -> None:
+        primary = self.primary_context.strip()
+        if primary and primary == self.secondary_context.strip():
+            raise ValueError(f"primary_context and secondary_context must be distinct (got {primary!r})")
+
     @property
     def supported_scenario_ids(self) -> frozenset[str]:
         return SUPPORTED_SCENARIO_IDS
