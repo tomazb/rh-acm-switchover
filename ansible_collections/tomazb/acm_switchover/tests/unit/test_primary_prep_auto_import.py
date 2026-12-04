@@ -119,3 +119,23 @@ def test_scale_observability_blocks_when_thanos_pods_remain():
     assert ".failed" not in decision_text
     assert "is failed" not in decision_text
     assert "acm_primary_compactor_pods_after_scale.resources | default([])" not in decision_text
+
+
+def test_primary_prep_rehydrates_primary_observability_and_respects_skip_flag():
+    """#456: direct primary_prep entry restores primary_has_observability unless skipped or overridden."""
+    tasks = list(_walk_tasks(_load_yaml("main.yml")))
+    rehydrate_tasks = [
+        task
+        for task in tasks
+        if task.get("name") == "Rehydrate primary Observability fact from checkpoint on direct role entry"
+    ]
+    assert rehydrate_tasks, "primary_prep/main.yml must restore primary_has_observability from checkpoint"
+    rehydrate_when = str(rehydrate_tasks[0].get("when", ""))
+    assert "acm_switchover_primary_has_observability is not defined" in rehydrate_when
+    assert "primary_has_observability" in rehydrate_when
+
+    scale_tasks = [task for task in tasks if task.get("ansible.builtin.include_tasks") == "scale_observability.yml"]
+    assert scale_tasks
+    scale_when = str(scale_tasks[0].get("when", ""))
+    assert "acm_switchover_primary_has_observability" in scale_when
+    assert "skip_observability_checks" in scale_when

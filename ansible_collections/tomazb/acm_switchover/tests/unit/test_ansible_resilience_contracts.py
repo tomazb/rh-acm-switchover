@@ -866,3 +866,25 @@ def test_preflight_validate_rbac_fails_closed_on_argocd_401():
     unexpected_indices = [i for i, t in enumerate(hub_tasks) if t in unexpected_fail_tasks]
     assert auth_indices and unexpected_indices
     assert auth_indices[0] < unexpected_indices[0], "401 fail task must precede the unexpected-error fail task"
+
+
+def test_primary_prep_discovery_refreshes_mch_and_schedules_in_execute_mode():
+    """#454: execute mode must ignore pre-seeded MCH and BackupSchedule facts."""
+    discover_tasks = _load_yaml(PRIMARY_PREP_TASKS / "discover_resources.yml")
+    mch_read = next(
+        task for task in discover_tasks if task.get("kubernetes.core.k8s_info", {}).get("kind") == "MultiClusterHub"
+    )
+    bs_read = next(
+        task for task in discover_tasks if task.get("kubernetes.core.k8s_info", {}).get("kind") == "BackupSchedule"
+    )
+    for task in (mch_read, bs_read):
+        when = _when_text(task)
+        assert "acm_switchover_execution.mode | default('dry_run') == 'execute'" in when
+
+    pause_tasks = _load_yaml(PRIMARY_PREP_TASKS / "pause_backups.yml")
+    selector = next(
+        task for task in pause_tasks if task.get("name") == "Select effective primary_prep discovery inputs"
+    )
+    facts = selector["ansible.builtin.set_fact"]
+    assert "_acm_primary_prep_mch_live_info" in facts["_acm_pause_mch_info"]
+    assert "_acm_primary_prep_backup_schedules_live_info" in facts["_acm_pause_backup_schedules_info"]

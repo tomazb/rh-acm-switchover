@@ -222,12 +222,24 @@ def test_the_entry_guard_validates_inputs_waiver_names_and_the_activation_checkp
     # Review finding 3: a direct entry restores the recorded expectation, never defaults it away.
     restore = _named(tasks, "Restore the recorded ManagedCluster expectation at a direct role entry")
     assert "acm_switchover_expected_managed_cluster_names is not defined" in _when(restore)
+    restore_primary_obs = _named(tasks, "Restore the recorded primary Observability fact at a direct role entry")
+    assert "acm_switchover_primary_has_observability is not defined" in _when(restore_primary_obs)
+    assert "_acm_recorded_facts.get('primary_has_observability') is not none" in _when(restore_primary_obs)
+    restore_secondary_obs = _named(tasks, "Restore the recorded secondary Observability fact at a direct role entry")
+    assert "acm_switchover_secondary_has_observability is not defined" in _when(restore_secondary_obs)
+    assert "_acm_recorded_facts.get('secondary_has_observability') is not none" in _when(restore_secondary_obs)
     refuse = _named(tasks, "Refuse a direct role entry without a recorded ManagedCluster expectation")
     assert "['activation', 'post_activation']" in _when(refuse)
     assert "min_managed_clusters" in _when(refuse)
     assert "not ansible_check_mode" in _when(refuse)  # a preview performs no ManagedCluster check
     names = [task.get("name") for task in tasks]
-    assert names.index(restore["name"]) < names.index(refuse["name"]) < names.index(waiver["name"])
+    assert (
+        names.index(restore["name"])
+        < names.index(restore_primary_obs["name"])
+        < names.index(restore_secondary_obs["name"])
+        < names.index(refuse["name"])
+        < names.index(waiver["name"])
+    )
     checkpoint = _named(tasks, "Require the checkpoint that stores the migration journal")
     assert "_acm_role_entry_phase == 'activation'" in _when(checkpoint)
     assert "not ansible_check_mode" in _when(checkpoint)
