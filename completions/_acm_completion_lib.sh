@@ -85,14 +85,35 @@ _acm_get_contexts() {
 
 # Complete from a whitespace-separated list.
 _acm_complete_from_list() {
-    local list="$1" cur
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    COMPREPLY=( $(compgen -W "$list" -- "$cur") )
+    local list="$1" cur prefix
+    cur="${2-${COMP_WORDS[COMP_CWORD]}}"
+    prefix="${3-}"
+    mapfile -t COMPREPLY < <(compgen -W "$list" -- "$cur")
+    if [[ -n "$prefix" && ${#COMPREPLY[@]} -gt 0 ]]; then
+        COMPREPLY=( "${COMPREPLY[@]/#/${prefix}}" )
+    fi
 }
 
 # Complete file paths (for state files, etc.).
 _acm_complete_files() {
-    local cur
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    COMPREPLY=( $(compgen -f -- "$cur") )
+    local cur prefix
+    cur="${1-${COMP_WORDS[COMP_CWORD]}}"
+    prefix="${2-}"
+    compopt -o filenames 2>/dev/null || true
+    mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+    if [[ -n "$prefix" && ${#COMPREPLY[@]} -gt 0 ]]; then
+        COMPREPLY=( "${COMPREPLY[@]/#/${prefix}}" )
+    fi
+}
+
+# Complete directory paths (for report and output directories).
+_acm_complete_dirs() {
+    local cur prefix
+    cur="${1-${COMP_WORDS[COMP_CWORD]}}"
+    prefix="${2-}"
+    compopt -o filenames 2>/dev/null || true
+    mapfile -t COMPREPLY < <(compgen -d -- "$cur")
+    if [[ -n "$prefix" && ${#COMPREPLY[@]} -gt 0 ]]; then
+        COMPREPLY=( "${COMPREPLY[@]/#/${prefix}}" )
+    fi
 }

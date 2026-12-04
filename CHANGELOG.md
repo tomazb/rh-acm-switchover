@@ -363,6 +363,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Synced the 13 missing long CLI options into `completions/acm_switchover.py` (including `--report-dir`, `--acknowledge-observability-not-migrated`, `--skip-managed-cluster-expectations` with `--managed-cluster-expectation-waiver-*`, and `--repair-migration-cleanup` with `--cleanup-repair-*`), handled Bash's default `=` word-splitting and space-safe path completion in `completions/_acm_completion_lib.sh` / `completions/acm_switchover.py`, and added parser-parity and interactive bash runtime tests in `tests/test_completions.py` (#479).
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
