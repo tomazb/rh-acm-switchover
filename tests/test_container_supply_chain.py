@@ -189,8 +189,31 @@ def test_container_build_workflow_tag_resolution_and_sarif_permissions():
             "sha-abcdef1",
             "ghcr.io/tomazb/acm-switchover:sha-abcdef1",
         ),
+        (
+            "tag",
+            "v2.0.0-RC1",
+            "ghcr.io/ExampleOwner/acm-switchover",
+            "ghcr.io/exampleowner/acm-switchover:2.0.0-RC1\nghcr.io/exampleowner/acm-switchover:sha-abcdef1",
+            "2.0.0-RC1",
+            "ghcr.io/exampleowner/acm-switchover:2.0.0-RC1",
+        ),
+        (
+            "branch",
+            "ansible",
+            "ghcr.io/ExampleOwner/acm-switchover",
+            "ghcr.io/exampleowner/acm-switchover:sha-ABCDEF1",
+            "sha-ABCDEF1",
+            "ghcr.io/exampleowner/acm-switchover:sha-ABCDEF1",
+        ),
     ],
-    ids=["semver-ghcr", "semver-quay", "main-latest", "branch-sha"],
+    ids=[
+        "semver-ghcr",
+        "semver-quay",
+        "main-latest",
+        "branch-sha",
+        "mixed-case-owner-semver",
+        "mixed-case-owner-fallback",
+    ],
 )
 def test_container_build_resolve_primary_ref_script_outputs_exact_tag(
     tmp_path, ref_type, ref_name, primary_image, meta_tags, expected_tag, expected_ref
@@ -215,3 +238,29 @@ def test_container_build_resolve_primary_ref_script_outputs_exact_tag(
     parsed = dict(line.split("=", 1) for line in gh_output.read_text(encoding="utf-8").splitlines() if "=" in line)
     assert parsed["primary_tag"] == expected_tag
     assert parsed["primary_image_ref"] == expected_ref
+
+
+def test_container_build_registry_targets_lowercases_mixed_case_owner(tmp_path):
+    """registry-targets must lowercase mixed-case owners to align with docker/metadata-action."""
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    steps = {step.get("id", step.get("name")): step for step in workflow["jobs"]["build-and-push"]["steps"]}
+    script = steps["registry-targets"]["run"]
+
+    gh_output = tmp_path / "github_output.txt"
+    gh_output.write_text("", encoding="utf-8")
+    env = dict(
+        os.environ,
+        GITHUB_OUTPUT=str(gh_output),
+        GITHUB_EVENT_NAME="push",
+        GHCR_REGISTRY="ghcr.io",
+        GHCR_IMAGE_NAME="ExampleOwner/acm-switchover",
+        QUAY_REGISTRY="quay.io",
+        QUAY_IMAGE_NAME="TomazBorstnar/acm-switchover",
+        QUAY_USERNAME="",
+        QUAY_PASSWORD="",
+    )
+    proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    output = gh_output.read_text(encoding="utf-8")
+    assert "primary_image=ghcr.io/exampleowner/acm-switchover\n" in output
+    assert "ghcr.io/exampleowner/acm-switchover\n" in output

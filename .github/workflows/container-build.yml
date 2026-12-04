@@ -55,14 +55,19 @@ jobs:
         run: |
           set -euo pipefail
 
+          ghcr_image="${GHCR_REGISTRY}/${GHCR_IMAGE_NAME}"
+          ghcr_image="${ghcr_image,,}"
+          quay_image="${QUAY_REGISTRY}/${QUAY_IMAGE_NAME}"
+          quay_image="${quay_image,,}"
+
           publish_quay=false
-          images="${GHCR_REGISTRY}/${GHCR_IMAGE_NAME}"
-          primary_image="${GHCR_REGISTRY}/${GHCR_IMAGE_NAME}"
+          images="${ghcr_image}"
+          primary_image="${ghcr_image}"
 
           if [[ -n "${QUAY_USERNAME}" && -n "${QUAY_PASSWORD}" ]]; then
             publish_quay=true
-            images="${QUAY_REGISTRY}/${QUAY_IMAGE_NAME}"$'\n'"${GHCR_REGISTRY}/${GHCR_IMAGE_NAME}"
-            primary_image="${QUAY_REGISTRY}/${QUAY_IMAGE_NAME}"
+            images="${quay_image}"$'\n'"${ghcr_image}"
+            primary_image="${quay_image}"
           elif [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
             echo "::warning::QUAY_USERNAME/QUAY_PASSWORD are not set; skipping Quay publish and continuing with GHCR only."
           fi
@@ -124,6 +129,8 @@ jobs:
         run: |
           set -euo pipefail
 
+          primary_image="${PRIMARY_IMAGE,,}"
+
           if [[ "${REF_TYPE}" == "tag" ]]; then
             preferred_tag="${REF_NAME#v}"
           else
@@ -134,11 +141,11 @@ jobs:
           first_matching_ref=""
           while IFS= read -r tag; do
             [[ -z "${tag}" ]] && continue
-            if [[ "${tag}" == "${PRIMARY_IMAGE}:${preferred_tag}" ]]; then
+            if [[ "${tag}" == "${primary_image}:${preferred_tag}" ]]; then
               primary_image_ref="${tag}"
               break
             fi
-            if [[ -z "${first_matching_ref}" && "${tag}" == "${PRIMARY_IMAGE}:"* ]]; then
+            if [[ -z "${first_matching_ref}" && "${tag}" == "${primary_image}:"* ]]; then
               first_matching_ref="${tag}"
             fi
           done <<< "${META_TAGS}"
@@ -147,7 +154,7 @@ jobs:
             primary_image_ref="${first_matching_ref}"
           fi
           if [[ -z "${primary_image_ref}" ]]; then
-            echo "::error::No metadata tag matched primary image '${PRIMARY_IMAGE}'" >&2
+            echo "::error::No metadata tag matched primary image '${primary_image}'" >&2
             exit 1
           fi
 
