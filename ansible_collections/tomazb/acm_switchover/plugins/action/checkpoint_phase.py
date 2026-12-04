@@ -286,6 +286,17 @@ class ActionModule(ActionBase):
                 }
         return {"changed": changed, "checkpoint": checkpoint_data}
 
+    @staticmethod
+    def _coerce_checkpoint_flag(checkpoint_config: Mapping, key: str) -> tuple[bool | None, dict | None]:
+        raw = checkpoint_config.get(key, False)
+        coerced = coerce_bool(raw)
+        if coerced is None:
+            return None, {
+                "failed": True,
+                "msg": f"Invalid checkpoint.{key} value {raw!r}. Expected a boolean.",
+            }
+        return coerced, None
+
     def _run_teardown_record_data(self, *, task_vars: dict) -> dict:
         """Read checkpoint facts or persist one validated teardown record.
 
@@ -309,7 +320,9 @@ class ActionModule(ActionBase):
         checkpoint_config = args.get("checkpoint")
         if not isinstance(checkpoint_config, Mapping):
             checkpoint_config = {}
-        enabled = bool(checkpoint_config.get("enabled", False))
+        enabled, enabled_error = self._coerce_checkpoint_flag(checkpoint_config, "enabled")
+        if enabled_error is not None:
+            return enabled_error
         execution = task_vars.get("acm_switchover_execution") or {}
         execution_mode = execution.get("mode", "dry_run") if isinstance(execution, Mapping) else "dry_run"
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
@@ -486,7 +499,10 @@ class ActionModule(ActionBase):
             trusted_uids=trusted_uids,
         )
         identity_summary = {role: {"cluster_uid": trusted_uids[role]} for role in required_roles}
-        if not bool(checkpoint_config.get("enabled", False)):
+        enabled, enabled_error = self._coerce_checkpoint_flag(checkpoint_config, "enabled")
+        if enabled_error is not None:
+            return enabled_error
+        if not enabled:
             return {
                 "changed": False,
                 "skipped_phase": False,
@@ -552,6 +568,13 @@ class ActionModule(ActionBase):
         if not isinstance(checkpoint_config, Mapping):
             checkpoint_config = {}
 
+        enabled, enabled_error = self._coerce_checkpoint_flag(checkpoint_config, "enabled")
+        if enabled_error is not None:
+            return enabled_error
+        reset, reset_error = self._coerce_checkpoint_flag(checkpoint_config, "reset")
+        if reset_error is not None:
+            return reset_error
+
         # Refused BEFORE _run_checkpoint_transition, which is where reset is
         # processed. The reset configuration bypasses identity validation:
         # _build_reset_from_checkpoint overwrites operation_identity unconditionally
@@ -561,7 +584,7 @@ class ActionModule(ActionBase):
         # without this a standalone transition could silently overwrite an
         # established TWO-HUB identity with the primary-only one, raising no
         # CheckpointIdentityMismatch.
-        if bool(checkpoint_config.get("reset", False)) or bool(checkpoint_config.get("reset_from")):
+        if reset or bool(checkpoint_config.get("reset_from")):
             return {
                 "failed": True,
                 "msg": (
@@ -809,23 +832,6 @@ class ActionModule(ActionBase):
             checkpoint_config = {}
         is_non_mutating = is_check_mode or execution_mode in {"dry_run", "validate"}
 
-        backend = checkpoint_config.get("backend", CHECKPOINT_BACKEND_FILE)
-        path = checkpoint_config.get("path", CHECKPOINT_DEFAULT_PATH)
-        reset_from = checkpoint_config.get("reset_from")
-        # #332: an operator rewind rides along in the checkpoint config of every task of
-        # the run, but it is applied once per invocation. After the first enter carrying it
-        # has been applied and persisted, later enters of the same process treat it as
-        # absent, so a phase this run completed is never pruned again. A preview persists
-        # neither the fence nor the resume sentinel, so it never needs the identity.
-        try:
-            invocation = invocation_id() if status == "enter" and not is_non_mutating else None
-        except RuntimeError as exc:
-            return {"failed": True, "msg": str(exc)}
-        rewind_fence = f"{invocation}:{path}:{reset_from}" if invocation and reset_from else None
-        if rewind_fence and task_vars.get(REWIND_FENCE_FACT) == rewind_fence:
-            reset_from = None
-            rewind_fence = None
-
         if status not in CHECKPOINT_VALID_STATUSES:
             return {
                 "failed": True,
@@ -844,6 +850,66 @@ class ActionModule(ActionBase):
                 "failed": True,
                 "msg": f"Invalid checkpoint phase '{phase}'. Expected one of: {valid_phases}.",
             }
+
+        enabled, enabled_error = self._coerce_checkpoint_flag(checkpoint_config, "enabled")
+        if enabled_error is not None:
+            return enabled_error
+        reset, reset_error = self._coerce_checkpoint_flag(checkpoint_config, "reset")
+        if reset_error is not None:
+            return reset_error
+
+        backend = checkpoint_config.get("backend", CHECKPOINT_BACKEND_FILE)
+        path = checkpoint_config.get("path", CHECKPOINT_DEFAULT_PATH)
+        reset_from = checkpoint_config.get("reset_from")
+
+        if not enabled:
+            if status == "update":
+                return self._update_argument_failure(
+                    checkpoint_config=checkpoint_config,
+                    path=path,
+                    error=error,
+                    report_ref=report_ref,
+                    operational_data=operational_data,
+                )
+            if isinstance(operational_data, Mapping) and KEY_MIGRATION_BACKUPS in operational_data:
+                return {
+                    "failed": True,
+                    "msg": (
+                        f"Checkpoint status '{status}' cannot carry the migration journal: it is written only by "
+                        "status: update, which validates it as one complete transition."
+                    ),
+                }
+            if status == "enter":
+                result = {
+                    "changed": False,
+                    "checkpoint": {},
+                    "skipped_phase": False,
+                    "facts": checkpoint_facts({}),
+                }
+                if hub_identities is not None:
+                    result["hub_identities"] = hub_identities
+                return result
+            result = {
+                "changed": False,
+                "checkpoint": {},
+            }
+            if argocd_repause:
+                result["argocd_repause_recorded"] = False
+            return result
+
+        # #332: an operator rewind rides along in the checkpoint config of every task of
+        # the run, but it is applied once per invocation. After the first enter carrying it
+        # has been applied and persisted, later enters of the same process treat it as
+        # absent, so a phase this run completed is never pruned again. A preview persists
+        # neither the fence nor the resume sentinel, so it never needs the identity.
+        try:
+            invocation = invocation_id() if status == "enter" and not is_non_mutating else None
+        except RuntimeError as exc:
+            return {"failed": True, "msg": str(exc)}
+        rewind_fence = f"{invocation}:{path}:{reset_from}" if invocation and reset_from else None
+        if rewind_fence and task_vars.get(REWIND_FENCE_FACT) == rewind_fence:
+            reset_from = None
+            rewind_fence = None
 
         if backend not in {CHECKPOINT_BACKEND_FILE}:
             return {
@@ -885,7 +951,6 @@ class ActionModule(ActionBase):
                 ),
             }
 
-        reset = bool(checkpoint_config.get("reset", False))
         has_explicit_reset = reset or bool(reset_from)
         should_reset = reset and status == "enter" and phase == self.INITIAL_PHASE
         if expected_operation_identity is None and has_explicit_reset:
@@ -920,7 +985,7 @@ class ActionModule(ActionBase):
                 # refusal in _normalize_checkpoint_data.
                 expected_operation_identity = {}
             elif established_identity is None:
-                if bool(checkpoint_config.get("enabled", False)) and execution_mode == "execute" and not is_check_mode:
+                if enabled and execution_mode == "execute" and not is_check_mode:
                     return self._missing_operation_identity_failure()
                 expected_operation_identity = {}
             else:
@@ -1133,15 +1198,20 @@ class ActionModule(ActionBase):
             result["argocd_repause_recorded"] = repause_recorded
         return result
 
-    @staticmethod
-    def _update_argument_failure(*, checkpoint_config, path: str, error, report_ref, operational_data) -> dict | None:
+    @classmethod
+    def _update_argument_failure(
+        cls, *, checkpoint_config, path: str, error, report_ref, operational_data
+    ) -> dict | None:
         """Refuse a status: update that is not a pure journal write, before any file access."""
         if error is not None or report_ref is not None:
             return {
                 "failed": True,
                 "msg": "status: update accepts operational_data only; error and report_ref belong to phase transitions.",
             }
-        if not bool(checkpoint_config.get("enabled", False)):
+        enabled, enabled_error = cls._coerce_checkpoint_flag(checkpoint_config, "enabled")
+        if enabled_error is not None:
+            return enabled_error
+        if not enabled:
             # Never a silent no-op: the checkpoint is the only durable store the journal has.
             return {
                 "failed": True,

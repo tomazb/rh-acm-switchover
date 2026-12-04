@@ -2262,6 +2262,7 @@ def run_decommission_role(
     destination_mco: Optional[str] = None,
     destination_namespace: Optional[str] = None,
     acknowledge_observability_not_migrated: bool = False,
+    skip_rbac_validation: Union[bool, str] = True,
     skip_gitops_check: bool = False,
     primary_cluster_uid: Optional[str] = "harness-standalone-primary-uid",
     seeded_operation_identity: Optional[dict] = None,
@@ -2619,7 +2620,7 @@ def run_decommission_role(
             "acm_switchover_hubs": {"primary": {"context": "primary-hub", "kubeconfig": str(kubeconfig)}},
             "acm_switchover_execution": execution,
             "acm_switchover_features": {
-                "skip_rbac_validation": True,
+                "skip_rbac_validation": skip_rbac_validation,
                 "skip_gitops_check": skip_gitops_check,
             },
             "acm_switchover_decommission": {
@@ -5483,3 +5484,16 @@ class TestDeleteMultiClusterHubDeniedReads:
         assert _mch_record_of(result) is None
         assert result["facts"].get("_acm_mch_changed") is not True
         assert result["returncode"] != 0
+
+    def test_stringified_false_skip_rbac_validation_still_runs_rbac_validation(self):
+        """#463: Passing skip_rbac_validation='false' must not skip RBAC validation."""
+        result = run_decommission_role(skip_rbac_validation="false")
+
+        expand_task = next(
+            (task for task in result["tasks"] if task["name"] == "Expand required RBAC permissions for decommission"),
+            None,
+        )
+        assert expand_task is not None
+        assert expand_task["skipped"] is False
+        assert result["returncode"] != 0
+        assert result["delete_calls"] == []

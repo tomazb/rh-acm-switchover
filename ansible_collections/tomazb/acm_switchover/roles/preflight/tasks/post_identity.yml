@@ -166,7 +166,7 @@
       ansible.builtin.include_tasks: validate_rbac.yml
       when:
         - acm_switchover_preflight_summary.passed
-        - not (acm_switchover_features.skip_rbac_validation | default(false))
+        - not (acm_switchover_features.skip_rbac_validation | default(false) | bool)
 
     - name: Validate backup, restore, and cluster backup prerequisites
       ansible.builtin.include_tasks: validate_backups.yml
