@@ -33,7 +33,7 @@ from tests.release.adapters.python_cli import PythonCliAdapter
 from tests.release.baseline.assertions import assert_baseline
 from tests.release.baseline.discovery import HubDiscoveryClient, discover_hub_facts
 from tests.release.baseline.fingerprint import build_environment_fingerprint
-from tests.release.checks.lab_readiness import assert_lab_readiness
+from tests.release.checks.lab_readiness import ReadinessResult, assert_lab_readiness
 from tests.release.checks.metadata import validate_release_metadata
 from tests.release.checks.rbac_certification import CertificationResult, certify_rbac_permissions
 from tests.release.checks.static_gates import (
@@ -283,6 +283,17 @@ def _aggregate_status(scenario: ScenarioDefinition, results: list[dict]) -> dict
         "required": scenario.required,
         "streams": list(scenario.streams),
     }
+
+
+def _mandatory_argocd_status(*, argocd_mandatory: bool, lab_readiness: ReadinessResult) -> dict[str, str]:
+    """Derive summary mandatory Argo CD status from evaluated Argo CD readiness checks."""
+    if not argocd_mandatory:
+        return {"status": "passed"}
+    expected_assertions = {"primary-argocd-present", "secondary-argocd-present"}
+    argocd_assertions = [item for item in lab_readiness.assertions if item.get("name") in expected_assertions]
+    observed_names = {item.get("name") for item in argocd_assertions}
+    passed = observed_names == expected_assertions and all(item.get("status") == "passed" for item in argocd_assertions)
+    return {"status": "passed" if passed else "failed"}
 
 
 def _discover_fingerprint(
@@ -1036,11 +1047,7 @@ def _run_release_certification(
         require_argocd=profile.baseline.lab_readiness.argocd_fixture.required,
         require_backup_storage=profile.baseline.lab_readiness.backup_storage_location.required,
     )
-    initial_fingerprint = _discover_fingerprint(
-        release_profile=release_profile,
-        discovery_clients=discovery_clients,
-        lab_readiness_status=lab_readiness.status,
-    )
+    initial_fingerprint["lab_readiness"]["status"] = lab_readiness.status
     artifacts.write_json("environment-fingerprint-initial.json", initial_fingerprint)
 
     if "lab-readiness" in scenarios_by_id:
@@ -1067,6 +1074,10 @@ def _run_release_certification(
             )
         )
 
+    mandatory_argocd = _mandatory_argocd_status(
+        argocd_mandatory=profile.argocd.mandatory,
+        lab_readiness=lab_readiness,
+    )
     if _stop_before_mutation(
         scenarios_by_id=scenarios_by_id,
         lab_readiness_status=lab_readiness.status,
@@ -1080,7 +1091,7 @@ def _run_release_certification(
             certification_eligible=certification_eligible,
             results=results,
             recovery=recovery,
-            mandatory_argocd={"status": "passed" if not profile.argocd.mandatory else lab_readiness.status},
+            mandatory_argocd=mandatory_argocd,
             release_metadata=release_metadata,
             matrix_validation=matrix_validation,
         )
@@ -1168,7 +1179,7 @@ def _run_release_certification(
         runtime_parity=runtime_parity,
         final_baseline=final_baseline,
         recovery=recovery,
-        mandatory_argocd={"status": "passed" if not profile.argocd.mandatory else lab_readiness.status},
+        mandatory_argocd=mandatory_argocd,
         release_metadata=release_metadata,
         matrix_validation=matrix_validation,
     )

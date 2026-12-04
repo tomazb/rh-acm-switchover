@@ -363,6 +363,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed live-hub release-validation defects across `tests/release/` (#477): baseline discovery now queries `BackupSchedule`, `Restore`, and `BackupStorageLocation` in `open-cluster-management-backup`; spoke name assertions compare order-independently while rejecting duplicates/malformed entries; `BashAdapter` emits per-script CLI flags (`--method` for preflight, `--contexts` for discovery, `--new-hub-context`/`--old-hub-context` for postflight) and always constructs `KUBECONFIG`; `PythonCliAdapter` supplies required `--method` and `--old-hub-action none` for `decommission`; `orchestrator.py` evaluates initial fingerprint discovery once and derives `mandatory_argocd` directly from evaluated Argo CD readiness checks; and `lab_controller/gitops.py` accepts cluster-scoped Argo CD tracking IDs with an empty namespace segment.
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

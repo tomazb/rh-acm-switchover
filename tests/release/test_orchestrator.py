@@ -1589,3 +1589,130 @@ def test_certify_hub_rbac_prefixes_assertions_and_scopes_artifact_dir(tmp_path: 
             "message": "ok",
         }
     ]
+
+
+def test_orchestrator_discovers_initial_fingerprint_once_with_backup_namespace(tmp_path: Path) -> None:
+    profile = load_profile("tests/release/profiles/dev-minimal.example.yaml")
+    artifacts = ReleaseArtifacts.create(root=tmp_path, run_id="run-1")
+    primary = MissingBackupStorageDiscoveryClient(primary=True)
+    secondary = MissingBackupStorageDiscoveryClient(primary=False)
+
+    run_release_certification(
+        release_options=_release_options(tmp_path),
+        release_profile=profile,
+        artifacts=artifacts,
+        repo_root=Path.cwd(),
+        discovery_clients={"primary": primary, "secondary": secondary},
+        adapters={"python": FakeAdapter("python"), "ansible": FakeAdapter("ansible")},
+        gate_runner=_passing_gate,
+    )
+
+    assert primary.calls.count(("multiclusterhubs", "open-cluster-management")) == 1
+    assert secondary.calls.count(("multiclusterhubs", "open-cluster-management")) == 1
+    assert ("backupschedules", "open-cluster-management-backup") in primary.calls
+    assert ("restores", "open-cluster-management-backup") in secondary.calls
+    initial_fp = json.loads((artifacts.run_dir / "environment-fingerprint-initial.json").read_text(encoding="utf-8"))
+    assert initial_fp["lab_readiness"]["status"] == "failed"
+
+    full_artifacts = ReleaseArtifacts.create(root=tmp_path / "full", run_id="run-2")
+    full_primary = FakeDiscoveryClient(primary=True)
+    full_secondary = FakeDiscoveryClient(primary=False)
+    run_release_certification(
+        release_options=_release_options(tmp_path / "full"),
+        release_profile=profile,
+        artifacts=full_artifacts,
+        repo_root=Path.cwd(),
+        discovery_clients={"primary": full_primary, "secondary": full_secondary},
+        adapters={"python": FakeAdapter("python"), "ansible": FakeAdapter("ansible")},
+        gate_runner=_passing_gate,
+    )
+    assert full_primary.calls.count(("multiclusterhubs", "open-cluster-management")) == 2
+    assert ("backupstoragelocations", "open-cluster-management-backup") in full_primary.calls
+    assert ("backupstoragelocations", "open-cluster-management-backup") in full_secondary.calls
+
+
+def _argocd_profile(
+    *,
+    argocd_mandatory: bool,
+    fixture_required: bool,
+):
+    loaded = load_profile("tests/release/profiles/dev-minimal.example.yaml")
+    argocd = replace(
+        loaded.profile.argocd,
+        mandatory=argocd_mandatory,
+        namespaces=("openshift-gitops",) if argocd_mandatory else (),
+    )
+    lab_readiness = replace(
+        loaded.profile.baseline.lab_readiness,
+        argocd_fixture=replace(loaded.profile.baseline.lab_readiness.argocd_fixture, required=fixture_required),
+    )
+    baseline = replace(loaded.profile.baseline, lab_readiness=lab_readiness)
+    return replace(loaded, profile=replace(loaded.profile, argocd=argocd, baseline=baseline))
+
+
+def test_orchestrator_marks_mandatory_argocd_failed_when_fixture_check_disabled(tmp_path: Path) -> None:
+    release_profile = _argocd_profile(argocd_mandatory=True, fixture_required=False)
+    artifacts = ReleaseArtifacts.create(root=tmp_path, run_id="run-1")
+
+    summary = run_release_certification(
+        release_options=_release_options(tmp_path),
+        release_profile=release_profile,
+        artifacts=artifacts,
+        repo_root=Path.cwd(),
+        discovery_clients={
+            "primary": FakeDiscoveryClient(primary=True),
+            "secondary": FakeDiscoveryClient(primary=False),
+        },
+        adapters={"python": FakeAdapter("python"), "ansible": FakeAdapter("ansible")},
+        gate_runner=_passing_gate,
+    )
+
+    assert summary["mandatory_argocd"] == {"status": "failed"}
+    assert "mandatory Argo CD failed" in summary["failure_reasons"]
+
+
+def test_orchestrator_keeps_mandatory_argocd_passed_when_backup_storage_fails(tmp_path: Path) -> None:
+    release_profile = _argocd_profile(argocd_mandatory=True, fixture_required=True)
+    artifacts = ReleaseArtifacts.create(root=tmp_path, run_id="run-1")
+    apps = {"openshift-gitops": [{"metadata": {"name": "acm-app"}}]}
+
+    summary = run_release_certification(
+        release_options=_release_options(tmp_path),
+        release_profile=release_profile,
+        artifacts=artifacts,
+        repo_root=Path.cwd(),
+        discovery_clients={
+            "primary": MissingBackupStorageDiscoveryClient(primary=True, applications_by_namespace=apps),
+            "secondary": MissingBackupStorageDiscoveryClient(primary=False, applications_by_namespace=apps),
+        },
+        adapters={"python": FakeAdapter("python"), "ansible": FakeAdapter("ansible")},
+        gate_runner=_passing_gate,
+    )
+
+    assert summary["mandatory_argocd"] == {"status": "passed"}
+    assert "required scenario failed: lab-readiness" in summary["failure_reasons"]
+    assert "mandatory Argo CD failed" not in summary["failure_reasons"]
+
+
+def test_orchestrator_marks_mandatory_argocd_failed_when_secondary_argocd_missing(tmp_path: Path) -> None:
+    release_profile = _argocd_profile(argocd_mandatory=True, fixture_required=True)
+    artifacts = ReleaseArtifacts.create(root=tmp_path, run_id="run-1")
+
+    summary = run_release_certification(
+        release_options=_release_options(tmp_path),
+        release_profile=release_profile,
+        artifacts=artifacts,
+        repo_root=Path.cwd(),
+        discovery_clients={
+            "primary": FakeDiscoveryClient(
+                primary=True,
+                applications_by_namespace={"openshift-gitops": [{"metadata": {"name": "acm-app"}}]},
+            ),
+            "secondary": FakeDiscoveryClient(primary=False, applications_by_namespace={}),
+        },
+        adapters={"python": FakeAdapter("python"), "ansible": FakeAdapter("ansible")},
+        gate_runner=_passing_gate,
+    )
+
+    assert summary["mandatory_argocd"] == {"status": "failed"}
+    assert "mandatory Argo CD failed" in summary["failure_reasons"]

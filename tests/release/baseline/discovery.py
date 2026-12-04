@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from lib.constants import BACKUP_STORAGE_LOCATION_RESOURCE, OADP_NAMESPACE, STATUS_UNKNOWN
+from lib.constants import BACKUP_NAMESPACE, BACKUP_STORAGE_LOCATION_RESOURCE, STATUS_UNKNOWN
 
 
 class HubDiscoveryClient(Protocol):
@@ -53,12 +53,12 @@ def discover_hub_facts(
     context: str,
     acm_namespace: str,
     argocd_namespaces: tuple[str, ...],
-    backup_namespace: str = OADP_NAMESPACE,
+    backup_namespace: str = BACKUP_NAMESPACE,
 ) -> HubFacts:
     mch = _first(client.list_resources("multiclusterhubs", acm_namespace)) or {}
-    backup = _first(client.list_resources("backupschedules", acm_namespace))
+    backup = _first(client.list_resources("backupschedules", backup_namespace))
     backup_storage_location = _first(client.list_resources(BACKUP_STORAGE_LOCATION_RESOURCE, backup_namespace))
-    restore = _first(client.list_resources("restores", acm_namespace))
+    restore = _first(client.list_resources("restores", backup_namespace))
     managed_clusters = client.list_resources("managedclusters")
 
     applications: list[dict] = []

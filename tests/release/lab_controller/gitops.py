@@ -57,7 +57,7 @@ def _resource_key(group: str, kind: str, namespace: str | None, name: str) -> tu
     return group, kind, namespace, name
 
 
-def _tracking_application(tracking_id: str | None) -> str | None:
+def _tracking_application(tracking_id: str | None, *, resource_namespace: str | None = None) -> str | None:
     if not tracking_id:
         return None
     parts = tuple(part.strip() for part in tracking_id.split(":"))
@@ -68,7 +68,12 @@ def _tracking_application(tracking_id: str | None) -> str | None:
         return None
     _, kind = resource_ref.rsplit("/", 1)
     namespace, name = object_ref.rsplit("/", 1)
-    if not kind or not namespace or not name:
+    kind = kind.strip()
+    namespace = namespace.strip()
+    name = name.strip()
+    if not kind or not name:
+        return None
+    if resource_namespace and resource_namespace.strip() and not namespace:
         return None
     return app_name or None
 
@@ -91,7 +96,7 @@ def _doc_resource(doc: Mapping[str, Any]) -> GitOpsTrackedResource | None:
         namespace=namespace_text,
         name=name,
         tracking_id=tracking_text,
-        owning_application=_tracking_application(tracking_text),
+        owning_application=_tracking_application(tracking_text, resource_namespace=namespace_text),
         acm_object=acm_object,
     )
 
