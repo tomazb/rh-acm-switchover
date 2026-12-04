@@ -27,7 +27,7 @@ from lib.constants import (
     BACKUP_VERIFY_TIMEOUT,
 )
 
-from .failure_injection import FailureInjector, InjectionResult
+from .failure_injection import FailureInjector, FailureScenario, InjectionPhase, InjectionResult
 from .phase_handlers import CycleResult, PhaseHandlers, PhaseResult
 
 if TYPE_CHECKING:
@@ -64,14 +64,19 @@ class RunConfig:
     resume: bool = False
     # Failure injection controls (Phase 3 resilience testing)
     inject_failure: Optional[str] = None
-    inject_at_phase: str = "activation"
+    inject_at_phase: Optional[str] = None
 
     def __post_init__(self):
-        """Convert string paths to Path objects if needed."""
+        """Convert string paths to Path objects and resolve default injection phase."""
         if isinstance(self.output_dir, str):
             self.output_dir = Path(self.output_dir)
         if isinstance(self.state_dir, str):
             self.state_dir = Path(self.state_dir)
+        if self.inject_at_phase is None:
+            if self.inject_failure == FailureScenario.PAUSE_BACKUP.value:
+                self.inject_at_phase = InjectionPhase.PRIMARY_PREP.value
+            elif self.inject_failure != FailureScenario.RANDOM.value:
+                self.inject_at_phase = InjectionPhase.ACTIVATION.value
 
 
 @dataclass
@@ -492,6 +497,23 @@ class E2EOrchestrator:
         return False
 
     @staticmethod
+    def _switchover_completed(cycle_result: "CycleResult") -> bool:
+        """Check whether activation and finalization completed cleanly without switchover-phase failures."""
+        if cycle_result.success:
+            return True
+        switchover_phases = {"preflight", "primary_prep", "activation", "post_activation", "finalization", "exception"}
+        activation_ok = False
+        finalization_ok = False
+        for pr in cycle_result.phase_results:
+            if pr.phase_name in switchover_phases and not pr.success:
+                return False
+            if pr.phase_name == "activation" and pr.success:
+                activation_ok = True
+            elif pr.phase_name == "finalization" and pr.success:
+                finalization_ok = True
+        return activation_ok and finalization_ok
+
+    @staticmethod
     def _get_acm_backup_schedule_type(backup: Dict[str, Any]) -> Optional[str]:
         """Return the ACM backup schedule type for a Velero backup, when recognized."""
         labels = backup.get("metadata", {}).get("labels", {}) or {}
@@ -713,6 +735,12 @@ class E2EOrchestrator:
             phase_callback = None
 
         try:
+            if failure_injector:
+                compat_error = failure_injector.validate_phase_compatibility()
+                if compat_error:
+                    self.logger.error("%s", compat_error)
+                    raise FailureInjectionError(compat_error)
+
             returned_results = self.phase_handlers.run_all_phases(
                 primary_client=primary_client,
                 secondary_client=secondary_client,
@@ -1029,7 +1057,12 @@ class E2EOrchestrator:
 
             # Apply context swap for next cycle
             if cycle_num < self.config.cycles:
-                if self.config.method == "full" and cycle_result.success and hubs_changed and not self.config.dry_run:
+                if (
+                    self.config.method == "full"
+                    and hubs_changed
+                    and self._switchover_completed(cycle_result)
+                    and not self.config.dry_run
+                ):
                     self._wait_for_full_backup_stability(next_primary)
 
                 current_primary, current_secondary = next_primary, next_secondary

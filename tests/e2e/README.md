@@ -225,7 +225,7 @@ pytest -m e2e tests/e2e/test_e2e_resilience.py \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-inject-failure=pause-backup \
-  --e2e-inject-at-phase=activation
+  --e2e-inject-at-phase=primary_prep
 ```
 
 **Kill observability pod during activation:**

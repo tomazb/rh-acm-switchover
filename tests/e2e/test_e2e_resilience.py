@@ -320,6 +320,18 @@ class TestRunConfigWithInjection:
         assert config.inject_failure is None
         assert config.inject_at_phase == "activation"
 
+    def test_config_defaults_pause_backup_to_primary_prep(self, tmp_path):
+        """pause-backup defaults inject_at_phase to primary_prep when omitted."""
+        config = RunConfig(
+            primary_context="hub1",
+            secondary_context="hub2",
+            inject_failure="pause-backup",
+            dry_run=True,
+            output_dir=tmp_path,
+        )
+
+        assert config.inject_at_phase == "primary_prep"
+
 
 @pytest.mark.e2e
 class TestOrchestratorWithInjection:
@@ -356,7 +368,7 @@ class TestOrchestratorWithInjection:
             primary_context="hub1",
             secondary_context="hub2",
             inject_failure="pause-backup",
-            inject_at_phase="activation",
+            inject_at_phase="primary_prep",
             dry_run=True,
             cycles=1,
             output_dir=tmp_path,
@@ -385,7 +397,7 @@ class TestOrchestratorWithInjection:
             orchestrator._run_cycle(1, "hub1", "hub2")
 
         # Verify phases were called
-        assert "activation" in injection_phases
+        assert "primary_prep" in injection_phases
 
     @patch("tests.e2e.orchestrator.E2EOrchestrator._create_clients")
     @patch("tests.e2e.orchestrator.E2EOrchestrator._create_state_manager")
@@ -403,7 +415,7 @@ class TestOrchestratorWithInjection:
             primary_context="hub1",
             secondary_context="hub2",
             inject_failure="pause-backup",
-            inject_at_phase="activation",
+            inject_at_phase="primary_prep",
             dry_run=False,
             cycles=1,
             output_dir=tmp_path,
@@ -414,8 +426,8 @@ class TestOrchestratorWithInjection:
         def mock_run_all_phases(*args, **kwargs):
             phase_callback = kwargs.get("phase_callback")
             if phase_callback:
-                phase_callback("activation", "before")
-                phase_callback("activation", "after")
+                phase_callback("primary_prep", "before")
+                phase_callback("primary_prep", "after")
             return []
 
         orchestrator.phase_handlers.run_all_phases = mock_run_all_phases
@@ -442,7 +454,7 @@ class TestOrchestratorWithInjection:
             primary_context="hub1",
             secondary_context="hub2",
             inject_failure="pause-backup",
-            inject_at_phase="activation",
+            inject_at_phase="primary_prep",
             dry_run=False,
             cycles=1,
             output_dir=tmp_path,
@@ -455,7 +467,7 @@ class TestOrchestratorWithInjection:
             nonlocal activation_called
             phase_callback = kwargs.get("phase_callback")
             if phase_callback:
-                phase_callback("activation", "before")
+                phase_callback("primary_prep", "before")
             activation_called = True
             return []
 
@@ -497,7 +509,7 @@ class TestResilienceScenarios:
         config = replace(
             resilience_config,
             inject_failure="pause-backup",
-            inject_at_phase="activation",
+            inject_at_phase="primary_prep",
             dry_run=True,
             output_dir=tmp_path,
         )
@@ -596,7 +608,7 @@ class TestRealClusterResilience:
         config = replace(
             e2e_config,
             inject_failure="pause-backup",
-            inject_at_phase="activation",
+            inject_at_phase="primary_prep",
             cycles=2,  # Run 2 cycles to test recovery
             stop_on_failure=False,
             output_dir=cycle_output_dir,

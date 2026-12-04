@@ -144,6 +144,23 @@ class E2ETestAnalyzer:
                 return (0.0, "")
         return (0.0, "")
 
+    @classmethod
+    def _select_latest_restore(cls, restores: List[Any]) -> Optional[Dict[str, Any]]:
+        """Select the restore entry with the latest valid started timestamp."""
+        dict_restores = [restore for restore in restores if isinstance(restore, dict)]
+        if not dict_restores:
+            return None
+
+        best_restore: Optional[Dict[str, Any]] = None
+        best_epoch = 0.0
+        for restore in dict_restores:
+            started_epoch, _ = cls._parse_timestamp(restore.get("started"))
+            if started_epoch > 0 and (best_restore is None or started_epoch >= best_epoch):
+                best_epoch = started_epoch
+                best_restore = restore
+
+        return best_restore if best_restore is not None else dict_restores[-1]
+
     @staticmethod
     def _parse_cycle_number(cycle_value: Any) -> int:
         """Convert cycle identifier (e.g. 'cycle_001' or 1) to integer."""
@@ -463,7 +480,8 @@ class E2ETestAnalyzer:
             }
 
         # Overall metrics
-        total_cycles = len(performance["cycle_performance"])
+        measured_cycles = len(performance["cycle_performance"])
+        total_cycles = measured_cycles
         successful_cycles = sum(1 for perf in performance["cycle_performance"].values() if perf["success"])
         if isinstance(self.summary_data, dict) and not summary_cycles:
             summary_total = self.summary_data.get("total_cycles")
@@ -474,8 +492,8 @@ class E2ETestAnalyzer:
                     successful_cycles = min(summary_success, total_cycles)
 
         avg_cycle_duration = (
-            sum(perf["total_duration"] for perf in performance["cycle_performance"].values()) / total_cycles
-            if total_cycles > 0
+            sum(perf["total_duration"] for perf in performance["cycle_performance"].values()) / measured_cycles
+            if measured_cycles > 0
             else 0
         )
 
@@ -621,9 +639,8 @@ class E2ETestAnalyzer:
                 restores = secondary_data.get("restores")
                 if isinstance(restores, list):
                     restore_count = len(restores)
-                    restore_phase = (
-                        restores[-1].get("phase", "unknown") if restores and isinstance(restores[-1], dict) else "none"
-                    )
+                    latest_restore = self._select_latest_restore(restores)
+                    restore_phase = latest_restore.get("phase", "unknown") if latest_restore is not None else "none"
                 else:
                     restore_count = secondary_data.get("restore_count", 0)
                     restore_phase = secondary_data.get("latest_restore_phase", "unknown")

@@ -704,14 +704,14 @@ class TestFailureInjectionContracts:
             primary_context="hub1",
             secondary_context="hub2",
             inject_failure="pause-backup",
-            inject_at_phase="activation",
+            inject_at_phase="primary_prep",
             dry_run=False,
             cycles=1,
             output_dir=Path(tmp_path),
         )
         orchestrator = E2EOrchestrator(config)
 
-        # Case 1: injection never triggers (phases succeed without invoking callback at activation)
+        # Case 1: injection never triggers (phases succeed without invoking callback at primary_prep)
         with (
             patch.object(orchestrator, "_create_clients", return_value=(primary, secondary)),
             patch.object(orchestrator, "_create_state_manager", return_value=MagicMock()),
@@ -728,8 +728,8 @@ class TestFailureInjectionContracts:
         def run_phases_with_callback(*args, **kwargs):
             cb = kwargs.get("phase_callback")
             if cb:
-                cb("activation", "before")
-                cb("activation", "after")
+                cb("primary_prep", "before")
+                cb("primary_prep", "after")
             return []
 
         with (
@@ -820,12 +820,8 @@ class TestFailureInjectionContracts:
         assert primary.patch_custom_resource.call_count == 2
         assert primary.patch_custom_resource.call_args.kwargs["patch"] == {"spec": {"paused": False}}
 
-    def test_pause_backup_at_activation_fails_when_primary_prep_already_paused_schedule(self, tmp_path):
+    def test_pause_backup_at_activation_fails_before_primary_prep_runs(self, tmp_path):
         primary = MagicMock()
-        # Simulate primary_prep having paused the primary BackupSchedule before activation starts
-        primary.list_custom_resources.return_value = [
-            {"metadata": {"name": "acm-hub-backup"}, "spec": {"paused": True}}
-        ]
         secondary = MagicMock()
         orchestrator = E2EOrchestrator(
             RunConfig(
@@ -839,32 +835,112 @@ class TestFailureInjectionContracts:
             )
         )
 
-        def run_until_activation(*args, **kwargs):
+        with (
+            patch.object(orchestrator, "_create_clients", return_value=(primary, secondary)),
+            patch.object(orchestrator, "_create_state_manager", return_value=MagicMock()),
+            patch.object(orchestrator, "_write_cycle_metrics"),
+            patch.object(orchestrator.phase_handlers, "run_all_phases") as mock_run_all_phases,
+        ):
+            res = orchestrator._run_cycle(1, "hub1", "hub2")
+
+        assert res.success is False
+        mock_run_all_phases.assert_not_called()
+        primary.patch_custom_resource.assert_not_called()
+        assert any(
+            pr.phase_name == "failure_injection" and not pr.success and "primary_prep" in (pr.error or "")
+            for pr in res.phase_results
+        )
+
+    def test_pause_backup_at_primary_prep_fails_when_all_schedules_already_paused(self, tmp_path):
+        primary = MagicMock()
+        primary.list_custom_resources.return_value = [
+            {"metadata": {"name": "acm-hub-backup"}, "spec": {"paused": True}}
+        ]
+        secondary = MagicMock()
+        orchestrator = E2EOrchestrator(
+            RunConfig(
+                primary_context="hub1",
+                secondary_context="hub2",
+                inject_failure="pause-backup",
+                inject_at_phase="primary_prep",
+                dry_run=False,
+                cycles=1,
+                output_dir=Path(tmp_path),
+            )
+        )
+
+        def run_until_primary_prep_injection(*args, **kwargs):
             cb = kwargs.get("phase_callback")
             results = kwargs["results"]
             results.append(
                 PhaseResult(
-                    phase_name="primary_prep",
+                    phase_name="preflight",
                     success=True,
                     start_time=datetime.now(timezone.utc),
                     end_time=datetime.now(timezone.utc),
                 )
             )
             if cb:
-                cb("activation", "before")
+                cb("primary_prep", "before")
             return results
 
         with (
             patch.object(orchestrator, "_create_clients", return_value=(primary, secondary)),
             patch.object(orchestrator, "_create_state_manager", return_value=MagicMock()),
             patch.object(orchestrator, "_write_cycle_metrics"),
-            patch.object(orchestrator.phase_handlers, "run_all_phases", side_effect=run_until_activation),
+            patch.object(orchestrator.phase_handlers, "run_all_phases", side_effect=run_until_primary_prep_injection),
         ):
             res = orchestrator._run_cycle(1, "hub1", "hub2")
 
         assert res.success is False
         assert primary.patch_custom_resource.call_count == 0
-        assert any(pr.phase_name == "failure_injection" and not pr.success for pr in res.phase_results)
+        assert any(
+            pr.phase_name == "failure_injection"
+            and not pr.success
+            and "No active (unpaused) BackupSchedule found to pause" in (pr.error or "")
+            for pr in res.phase_results
+        )
+
+    def test_random_scenario_phase_defaults_and_compatibility_filtering(self):
+        primary = MagicMock()
+        secondary = MagicMock()
+
+        with patch("tests.e2e.failure_injection.random.choice", return_value=FailureScenario.PAUSE_BACKUP):
+            inj_pause = FailureInjector(
+                scenario=FailureScenario.RANDOM.value,
+                primary_client=primary,
+                secondary_client=secondary,
+            )
+        assert inj_pause.scenario == FailureScenario.PAUSE_BACKUP
+        assert inj_pause.inject_at_phase.value == "primary_prep"
+        assert inj_pause.validate_phase_compatibility() is None
+
+        with patch("tests.e2e.failure_injection.random.choice", return_value=FailureScenario.DELAY_RESTORE):
+            inj_delay = FailureInjector(
+                scenario=FailureScenario.RANDOM.value,
+                primary_client=primary,
+                secondary_client=secondary,
+            )
+        assert inj_delay.scenario == FailureScenario.DELAY_RESTORE
+        assert inj_delay.inject_at_phase.value == "activation"
+        assert inj_delay.validate_phase_compatibility() is None
+
+        captured_candidates: list[list[FailureScenario]] = []
+
+        def fake_choice(seq):
+            captured_candidates.append(list(seq))
+            return seq[0]
+
+        with patch("tests.e2e.failure_injection.random.choice", side_effect=fake_choice):
+            inj_activation = FailureInjector(
+                scenario=FailureScenario.RANDOM.value,
+                inject_at_phase="activation",
+                primary_client=primary,
+                secondary_client=secondary,
+            )
+        assert captured_candidates == [[FailureScenario.DELAY_RESTORE, FailureScenario.KILL_OBSERVABILITY_POD]]
+        assert inj_activation.scenario != FailureScenario.PAUSE_BACKUP
+        assert inj_activation.validate_phase_compatibility() is None
 
     def test_early_pause_backup_cleanup_preserves_checkpointed_pause_when_primary_prep_fails_later(self, tmp_path):
         """If pause_backup_schedule succeeds inside PrimaryPreparation before a later step fails, cleanup preserves pause."""
@@ -1099,3 +1175,154 @@ class TestFailureInjectionContracts:
         assert "50.0%" in html
         assert "<td>2</td>" in html
         assert "<td>FAILED</td>" in html
+
+    def test_analyzer_averages_only_measured_cycles_for_aggregate_summary(self, tmp_path):
+        results_dir = tmp_path / "run_agg_avg"
+        metrics_dir = results_dir / "metrics"
+        results_dir.mkdir(parents=True)
+        metrics_dir.mkdir(parents=True)
+
+        summary_payload = {
+            "run_id": "run_agg_avg",
+            "total_cycles": 2,
+            "success_count": 2,
+            "failure_count": 0,
+        }
+        (results_dir / "summary.json").write_text(json.dumps(summary_payload), encoding="utf-8")
+
+        (results_dir / "cycle_results.csv").write_text(
+            "cycle,phase,status,start_time,end_time,duration_seconds,exit_code\n"
+            "cycle_001,preflight,SUCCESS,2026-01-01T00:00:00+00:00,2026-01-01T00:01:00+00:00,60.0,0\n",
+            encoding="utf-8",
+        )
+
+        analyzer = E2ETestAnalyzer(str(results_dir))
+        assert analyzer.load_test_data() is True
+        perf = analyzer.analyze_performance()
+        assert perf["overall_metrics"]["total_cycles"] == 2
+        assert perf["overall_metrics"]["avg_cycle_duration"] == pytest.approx(60.0)
+
+    def test_analyzer_selects_latest_restore_by_started_timestamp(self, tmp_path):
+        results_dir = tmp_path / "run_restore_order"
+        metrics_dir = results_dir / "metrics"
+        results_dir.mkdir(parents=True)
+        metrics_dir.mkdir(parents=True)
+
+        out_of_order_snapshot = {
+            "timestamp": "2026-01-01T00:03:00+00:00",
+            "metric_type": "resource_snapshot",
+            "primary": {"managed_clusters": [], "backup_schedules": []},
+            "secondary": {
+                "managed_clusters": [],
+                "restores": [
+                    {"name": "restore-new", "phase": "Started", "started": "2026-01-01T00:02:00+00:00"},
+                    {"name": "restore-old", "phase": "Finished", "started": "2026-01-01T00:01:00+00:00"},
+                ],
+            },
+        }
+        empty_snapshot = {
+            "timestamp": "2026-01-01T00:04:00+00:00",
+            "metric_type": "resource_snapshot",
+            "primary": {"managed_clusters": [], "backup_schedules": []},
+            "secondary": {"managed_clusters": [], "restores": ["not-a-dict"]},
+        }
+        (metrics_dir / "metrics.jsonl").write_text(
+            json.dumps(out_of_order_snapshot) + "\n" + json.dumps(empty_snapshot) + "\n",
+            encoding="utf-8",
+        )
+
+        analyzer = E2ETestAnalyzer(str(results_dir))
+        assert analyzer.load_test_data() is True
+        trends = analyzer.analyze_resource_trends()
+        assert trends["backup_restore_status"][0]["restore_phase"] == "Started"
+        assert trends["backup_restore_status"][1]["restore_phase"] == "none"
+
+    def test_full_mode_waits_for_backup_stability_when_only_injection_cleanup_fails(self, tmp_path):
+        now = datetime.now(timezone.utc)
+        preflight_config: PreflightConfig = {
+            "primary_version": "2.14.2",
+            "secondary_version": "2.14.2",
+            "primary_observability_detected": False,
+            "secondary_observability_detected": False,
+            "has_observability": False,
+            "expected_managed_cluster_names": ["spoke-1"],
+            "expected_managed_cluster_count": 1,
+        }
+
+        cycle1_secondary = MagicMock()
+        cycle1_secondary.get_deployment.return_value = {"spec": {"replicas": 1}}
+        # First scale_deployment call scales Velero to 0 on injection; cleanup scale-up raises RuntimeError.
+        cycle1_secondary.scale_deployment.side_effect = [None, RuntimeError("Cleanup API failure")]
+
+        cycle2_secondary = MagicMock()
+        cycle2_secondary.get_deployment.return_value = {"spec": {"replicas": 1}}
+        cycle2_secondary.scale_deployment.return_value = {}
+
+        client_pairs = [
+            (MagicMock(), cycle1_secondary),
+            (MagicMock(), cycle2_secondary),
+        ]
+
+        config = RunConfig(
+            primary_context="hub1",
+            secondary_context="hub2",
+            method="full",
+            inject_failure="delay-restore",
+            inject_at_phase="activation",
+            dry_run=False,
+            cycles=2,
+            cooldown_seconds=0,
+            stop_on_failure=False,
+            output_dir=Path(tmp_path / "out"),
+            state_dir=Path(tmp_path / "state"),
+        )
+        orchestrator = E2EOrchestrator(config)
+        handlers = orchestrator.phase_handlers
+        recorded_contexts: list[tuple[int, str, str]] = []
+        orig_run_cycle = orchestrator._run_cycle
+
+        def spy_run_cycle(cycle_num: int, primary_context: str, secondary_context: str):
+            recorded_contexts.append((cycle_num, primary_context, secondary_context))
+            return orig_run_cycle(cycle_num, primary_context, secondary_context)
+
+        def fake_run_all_phases(*args, **kwargs):
+            cb = kwargs.get("phase_callback")
+            results = kwargs["results"]
+            if cb:
+                cb("preflight", "before")
+            results.append(PhaseResult("preflight", True, now, now, config=preflight_config))
+            if cb:
+                cb("primary_prep", "before")
+            results.append(PhaseResult("primary_prep", True, now, now))
+            if cb:
+                cb("activation", "before")
+            for phase_name in ("activation", "post_activation", "finalization"):
+                results.append(PhaseResult(phase_name, True, now, now))
+            return results
+
+        wait_calls: list[str] = []
+
+        with (
+            patch.object(orchestrator, "_init_metrics_logger", return_value=None),
+            patch.object(orchestrator, "_create_clients", side_effect=lambda p, s: client_pairs.pop(0)),
+            patch.object(
+                orchestrator,
+                "_create_state_manager",
+                side_effect=lambda cid, p, s: StateManager(str(tmp_path / f"{cid}_state.json")),
+            ),
+            patch.object(orchestrator, "_run_cycle", side_effect=spy_run_cycle),
+            patch.object(handlers, "run_all_phases", side_effect=fake_run_all_phases),
+            patch.object(
+                orchestrator,
+                "_wait_for_full_backup_stability",
+                side_effect=lambda ctx: wait_calls.append(ctx),
+            ),
+        ):
+            run_result = orchestrator.run_all_cycles()
+
+        assert recorded_contexts == [(1, "hub1", "hub2"), (2, "hub2", "hub1")]
+        assert run_result.cycles[0].success is False
+        assert any(
+            pr.phase_name == "failure_injection_cleanup" and not pr.success for pr in run_result.cycles[0].phase_results
+        )
+        assert wait_calls == ["hub2"]

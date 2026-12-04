@@ -7,7 +7,7 @@ recovery behavior.
 
 Supported failure scenarios:
 - pause-backup: Pause the BackupSchedule mid-cycle
-- delay-restore: Scale down Velero to delay restore completion
+- delay-restore: Scale down Velero for the phase duration until post-phase cleanup to test restore stall/timeout handling
 - kill-observability-pod: Delete the observability MCO pod
 
 Usage:
@@ -112,11 +112,19 @@ class FailureInjector:
         FailureScenario.KILL_OBSERVABILITY_POD: "secondary",
     }
 
+    # Default injection phase per scenario (pause-backup must run before primary_prep pauses schedules)
+    SCENARIO_DEFAULT_PHASE: Dict[FailureScenario, InjectionPhase] = {
+        FailureScenario.PAUSE_BACKUP: InjectionPhase.PRIMARY_PREP,
+        FailureScenario.DELAY_RESTORE: InjectionPhase.ACTIVATION,
+        FailureScenario.KILL_OBSERVABILITY_POD: InjectionPhase.ACTIVATION,
+    }
+    PAUSE_BACKUP_VALID_PHASES = frozenset({InjectionPhase.PREFLIGHT, InjectionPhase.PRIMARY_PREP})
+
     def __init__(
         self,
         client: Optional["KubeClient"] = None,
         scenario: str = FailureScenario.PAUSE_BACKUP.value,
-        inject_at_phase: str = "activation",
+        inject_at_phase: Optional[str] = None,
         dry_run: bool = False,
         primary_client: Optional["KubeClient"] = None,
         secondary_client: Optional["KubeClient"] = None,
@@ -127,7 +135,7 @@ class FailureInjector:
         Args:
             client: Fallback KubeClient instance when hub-specific clients are omitted
             scenario: Failure scenario to inject (from FailureScenario)
-            inject_at_phase: Phase at which to inject (from InjectionPhase)
+            inject_at_phase: Phase at which to inject (from InjectionPhase); defaults per scenario when None
             dry_run: If True, only log what would happen
             primary_client: KubeClient for primary hub scenarios (e.g., pause-backup)
             secondary_client: KubeClient for secondary hub scenarios (delay-restore, kill-observability-pod)
@@ -138,9 +146,14 @@ class FailureInjector:
         self._original_schedule_paused: Optional[bool] = None
         self._injected = False
 
-        # Resolve 'random' scenario to an actual injectable scenario
+        explicit_phase = InjectionPhase(inject_at_phase) if inject_at_phase is not None else None
+
+        # Resolve 'random' scenario to an actual injectable scenario compatible with explicit_phase
         if scenario == FailureScenario.RANDOM.value:
-            self.scenario = random.choice(FailureScenario.injectable_scenarios())
+            candidates = FailureScenario.injectable_scenarios()
+            if explicit_phase is not None and explicit_phase not in self.PAUSE_BACKUP_VALID_PHASES:
+                candidates = [s for s in candidates if s != FailureScenario.PAUSE_BACKUP]
+            self.scenario = random.choice(candidates)
             logger.info("Random scenario selected: %s", self.scenario.value)
         else:
             self.scenario = FailureScenario(scenario)
@@ -154,7 +167,19 @@ class FailureInjector:
             )
         self.client: "KubeClient" = resolved_client
 
-        self.inject_at_phase = InjectionPhase(inject_at_phase)
+        self.inject_at_phase = (
+            explicit_phase if explicit_phase is not None else self.SCENARIO_DEFAULT_PHASE[self.scenario]
+        )
+
+    def validate_phase_compatibility(self) -> Optional[str]:
+        """Return an error message if scenario and phase are incompatible."""
+        if self.scenario == FailureScenario.PAUSE_BACKUP and self.inject_at_phase not in self.PAUSE_BACKUP_VALID_PHASES:
+            return (
+                f"Scenario '{FailureScenario.PAUSE_BACKUP.value}' cannot inject at phase "
+                f"'{self.inject_at_phase.value}' because primary_prep already pauses the primary BackupSchedule; "
+                "use 'preflight' or 'primary_prep'"
+            )
+        return None
 
     def should_inject_at(self, current_phase: str) -> bool:
         """
@@ -420,7 +445,7 @@ class FailureInjector:
         )
 
     def _inject_delay_restore(self) -> InjectionResult:
-        """Scale down Velero to delay restore completion."""
+        """Scale Velero to 0 for the phase duration (until post-phase cleanup) to test restore stall/timeout handling."""
         if self.dry_run:
             logger.info("[DRY-RUN] Would scale down Velero deployment")
             self._injected = True
