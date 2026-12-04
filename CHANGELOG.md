@@ -363,6 +363,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Bundle container RBAC tools, fix CI smoke-test entrypoints, and align container operator docs (#468, #469, #470):**
+  - Updated `container-bootstrap/Containerfile` to copy `check_rbac.py`, `show_state.py`, and `deploy/rbac/` into `/app`, make helper scripts executable, and symlink `/usr/local/bin/python3 -> /usr/bin/python3.12` so in-container `--setup` / `scripts/setup-rbac.sh` finds manifests and runs `check_rbac.py`; added a Python `PyYAML` role-filtering fallback in `scripts/setup-rbac.sh` so default `--role operator` setup works without `yq` and reaches RBAC validation.
+  - Updated `.github/workflows/container-build.yml` `test-container` smoke checks to pass explicit `--entrypoint` overrides when invoking `python3.12`, `sh`, or `id`, and added smoke checks for `/app/check_rbac.py`, `/app/show_state.py`, `/app/deploy/rbac`, and default role-filtered `--setup --dry-run`.
+  - Updated `docs/getting-started/container.md`, `docs/operations/quickref.md`, `docs/development/ci.md`, `docs/getting-started/install.md`, and the release-notes snippet in `.github/workflows/container-build.yml` to use allowed state paths (`/var/lib/acm-switchover`), explicit `--entrypoint` for diagnostic shell commands, kubeconfig volume mount examples, and required `--method` and `--old-hub-action` CLI flags.
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

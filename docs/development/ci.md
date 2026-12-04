@@ -151,7 +151,7 @@ podman pull ghcr.io/tomazb/acm-switchover:latest
 podman run --rm ghcr.io/tomazb/acm-switchover:latest --help
 
 # Verify prerequisites
-podman run --rm ghcr.io/tomazb/acm-switchover:latest sh -c "oc version --client && jq --version"
+podman run --rm --entrypoint sh ghcr.io/tomazb/acm-switchover:latest -c "oc version --client && jq --version"
 ```
 
 ## Security Configuration

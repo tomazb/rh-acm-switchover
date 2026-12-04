@@ -215,19 +215,36 @@ jobs:
 
       - name: Test - Python dependencies
         run: |
-          docker run --rm acm-switchover:test python3 -c "import kubernetes, yaml, rich; print('Dependencies OK')"
+          docker run --rm --entrypoint python3.12 acm-switchover:test -c "import kubernetes, yaml, rich, tenacity; print('Dependencies OK')"
 
       - name: Test - CLI tools availability
         run: |
-          docker run --rm acm-switchover:test sh -c "oc version --client && jq --version"
+          docker run --rm --entrypoint sh acm-switchover:test -c "oc version --client && jq --version && python3 --version"
 
       - name: Test - Non-root user
         run: |
-          docker run --rm acm-switchover:test sh -c "id && test \$(id -u) -eq 1001"
+          docker run --rm --entrypoint sh acm-switchover:test -c 'id && test $(id -u) -eq 1001'
 
       - name: Test - Permissions
         run: |
-          docker run --rm acm-switchover:test sh -c "ls -la /var/lib/acm-switchover && touch /var/lib/acm-switchover/test.txt"
+          docker run --rm --entrypoint sh acm-switchover:test -c "ls -la /var/lib/acm-switchover && touch /var/lib/acm-switchover/test.txt"
+
+      - name: Test - Bundled scripts and RBAC manifests
+        run: |
+          docker run --rm --entrypoint sh acm-switchover:test -c \
+            "test -x /app/check_rbac.py && test -x /app/show_state.py && test -d /app/deploy/rbac && ls /app/deploy/rbac/*.yaml >/dev/null && test -d /app/deploy/rbac/extensions/decommission && ls /app/deploy/rbac/extensions/decommission/*.yaml >/dev/null && python3.12 /app/check_rbac.py --help >/dev/null && python3.12 /app/show_state.py --help >/dev/null"
+
+      - name: Test - Default setup role-filtered apply
+        run: |
+          docker run --rm --network=none --entrypoint sh acm-switchover:test -c '
+            set -eu
+            mkdir -p /tmp/bin
+            printf "#!/bin/sh\necho \"\$*\" >> /tmp/kubectl.log\nexit 0\n" >/tmp/bin/kubectl
+            chmod +x /tmp/bin/kubectl
+            touch /tmp/admin.kubeconfig
+            PATH="/tmp/bin:$PATH" python3.12 /app/acm_switchover.py --setup --admin-kubeconfig /tmp/admin.kubeconfig --primary-context primary-hub --skip-kubeconfig-generation
+            test "$(grep -c "apply -f " /tmp/kubectl.log)" -eq 6
+          '
 
       - name: Run Trivy vulnerability scanner on test image
         uses: aquasecurity/trivy-action@master
@@ -315,7 +332,9 @@ jobs:
             ghcr.io/${GHCR_IMAGE_NAME}:${GITHUB_REF_NAME} \\
             --validate-only \\
             --primary-context primary-hub \\
-            --secondary-context secondary-hub
+            --secondary-context secondary-hub \\
+            --method passive \\
+            --old-hub-action secondary
           \`\`\`
           EOF
 
