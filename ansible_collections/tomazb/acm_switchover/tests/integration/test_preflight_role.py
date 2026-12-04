@@ -726,6 +726,76 @@ def test_preflight_refuses_a_second_multiclusterhub_instead_of_reading_the_first
     assert contract["preflight-acm-controller-contract-primary"]["status"] == "pass"
 
 
+def test_preflight_rejects_multiple_backup_schedules_even_when_msa_enabled(
+    run_preflight_fixture,
+    fixture_kubernetes_api_server,
+):
+    """#478: Collection preflight must fail closed when >1 BackupSchedule exists."""
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_test_overrides": {"fixture_kubeconfig_server": fixture_kubernetes_api_server},
+            "acm_primary_backup_schedules_info": {
+                "resources": [
+                    {"metadata": {"name": "schedule-b"}, "spec": {"useManagedServiceAccount": True}},
+                    {"metadata": {"name": "schedule-a"}, "spec": {"useManagedServiceAccount": True}},
+                ]
+            },
+        },
+    )
+
+    assert completed.returncode != 0
+    assert report["status"] == "fail"
+    by_id = {item["id"]: item for item in report["results"]}
+    presence = by_id["preflight-backup-schedule"]
+    msa = by_id["preflight-backup-schedule-use-managed-service-account"]
+
+    assert presence["severity"] == "critical"
+    assert presence["status"] == "fail"
+    assert "schedule-a, schedule-b" in presence["message"]
+    assert "refusing to choose one automatically" in presence["message"]
+    assert presence["details"]["schedule_count"] == 2
+    assert presence["details"]["schedule_names"] == ["schedule-a", "schedule-b"]
+
+    assert msa["severity"] == "critical"
+    assert msa["status"] == "fail"
+    assert "multiple BackupSchedule resources found" in msa["message"]
+    assert msa["details"]["schedule_count"] == 2
+    assert msa["details"]["useManagedServiceAccount"] is None
+
+
+def test_preflight_missing_backup_schedule_preserves_false_msa_detail(
+    run_preflight_fixture,
+    fixture_kubernetes_api_server,
+):
+    """#478: Zero BackupSchedules must preserve useManagedServiceAccount=False (None is only for >1)."""
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_test_overrides": {"fixture_kubeconfig_server": fixture_kubernetes_api_server},
+            "acm_primary_backup_schedules_info": {"resources": []},
+        },
+    )
+
+    assert completed.returncode != 0
+    assert report["status"] == "fail"
+    by_id = {item["id"]: item for item in report["results"]}
+    presence = by_id["preflight-backup-schedule"]
+    msa = by_id["preflight-backup-schedule-use-managed-service-account"]
+
+    assert presence["severity"] == "critical"
+    assert presence["status"] == "fail"
+    assert "missing" in presence["message"]
+    assert presence["details"]["schedule_count"] == 0
+    assert presence["details"]["schedule_names"] == []
+
+    assert msa["severity"] == "critical"
+    assert msa["status"] == "fail"
+    assert "not enabled" in msa["message"]
+    assert msa["details"]["schedule_count"] == 0
+    assert msa["details"]["useManagedServiceAccount"] is False
+
+
 def test_preflight_accepts_an_acm_minor_with_a_pinned_controller_contract(
     run_preflight_fixture,
     fixture_kubernetes_api_server,

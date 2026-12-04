@@ -363,6 +363,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Preflight fails closed when multiple BackupSchedules exist (#478, Python + Collection).**
+  Both `BackupScheduleValidator` in `modules/preflight/backup_validators.py` and the collection's
+  `preflight` role (`roles/preflight/tasks/validate_backups/schedule_storage.yml`) now require
+  `len(schedules) == 1` and report critical failures listing the discovered schedule names when more
+  than one `BackupSchedule` exists in `open-cluster-management-backup`, matching primary preparation's
+  ambiguity refusal contract.
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
