@@ -201,7 +201,7 @@ class TestFailureInjector:
         assert call_args.kwargs["patch"] == {"spec": {"paused": True}}
 
     def test_pause_backup_cleanup_real(self):
-        """Test pause-backup cleanup with mocked API calls."""
+        """Test pause-backup cleanup restores the exact recorded schedule without re-listing."""
         mock_client = MagicMock()
         mock_client.list_custom_resources.return_value = [{"metadata": {"name": "acm-backup-schedule"}}]
         mock_client.patch_custom_resource.return_value = {}
@@ -216,16 +216,26 @@ class TestFailureInjector:
         # Inject first
         injector.inject()
 
+        # Simulate BackupSchedule disappearing or changing order on subsequent list calls:
+        # cleanup must still target the recorded schedule directly without re-listing.
+        mock_client.list_custom_resources.return_value = []
+
         # Then cleanup
         result = injector.cleanup()
 
         assert result.success is True
         assert "Unpaused BackupSchedule" in result.message
+        mock_client.list_custom_resources.assert_called_once()
         # Should have been called twice (inject + cleanup)
         assert mock_client.patch_custom_resource.call_count == 2
+        cleanup_kwargs = mock_client.patch_custom_resource.call_args.kwargs
+        assert cleanup_kwargs["name"] == "acm-backup-schedule"
+        assert cleanup_kwargs["patch"] == {"spec": {"paused": False}}
 
     def test_delay_restore_injection_real(self):
-        """Test delay-restore injection with mocked API calls."""
+        """Test delay-restore injection with mocked API calls uses BACKUP_NAMESPACE."""
+        from lib.constants import BACKUP_NAMESPACE
+
         mock_client = MagicMock()
         mock_client.get_deployment.return_value = {"spec": {"replicas": 2}}
         mock_client.scale_deployment.return_value = {}
@@ -242,10 +252,22 @@ class TestFailureInjector:
         assert result.success is True
         assert "Velero" in result.message
         assert result.details.get("original_replicas") == 2
+        mock_client.get_deployment.assert_called_once_with(
+            name="velero",
+            namespace=BACKUP_NAMESPACE,
+        )
         mock_client.scale_deployment.assert_called_once_with(
             name="velero",
-            namespace="velero",
+            namespace=BACKUP_NAMESPACE,
             replicas=0,
+        )
+
+        cleanup_result = injector.cleanup()
+        assert cleanup_result.success is True
+        mock_client.scale_deployment.assert_called_with(
+            name="velero",
+            namespace=BACKUP_NAMESPACE,
+            replicas=2,
         )
 
     def test_kill_observability_pod_real(self):
@@ -364,6 +386,87 @@ class TestOrchestratorWithInjection:
 
         # Verify phases were called
         assert "activation" in injection_phases
+
+    @patch("tests.e2e.orchestrator.E2EOrchestrator._create_clients")
+    @patch("tests.e2e.orchestrator.E2EOrchestrator._create_state_manager")
+    def test_orchestrator_routes_pause_backup_to_primary_hub(self, mock_state, mock_clients, tmp_path):
+        """pause-backup targets primary_client, not secondary_client."""
+        mock_primary = MagicMock()
+        mock_secondary = MagicMock()
+        mock_primary.list_custom_resources.return_value = [
+            {"metadata": {"name": "acm-hub-backup"}, "spec": {"paused": False}}
+        ]
+        mock_clients.return_value = (mock_primary, mock_secondary)
+        mock_state.return_value = MagicMock()
+
+        config = RunConfig(
+            primary_context="hub1",
+            secondary_context="hub2",
+            inject_failure="pause-backup",
+            inject_at_phase="activation",
+            dry_run=False,
+            cycles=1,
+            output_dir=tmp_path,
+        )
+
+        orchestrator = E2EOrchestrator(config)
+
+        def mock_run_all_phases(*args, **kwargs):
+            phase_callback = kwargs.get("phase_callback")
+            if phase_callback:
+                phase_callback("activation", "before")
+                phase_callback("activation", "after")
+            return []
+
+        orchestrator.phase_handlers.run_all_phases = mock_run_all_phases
+
+        with patch.object(orchestrator, "_write_cycle_metrics"):
+            result = orchestrator._run_cycle(1, "hub1", "hub2")
+
+        assert result.success is True
+        mock_primary.list_custom_resources.assert_called_once()
+        mock_secondary.list_custom_resources.assert_not_called()
+        assert mock_primary.patch_custom_resource.call_count == 2
+
+    @patch("tests.e2e.orchestrator.E2EOrchestrator._create_clients")
+    @patch("tests.e2e.orchestrator.E2EOrchestrator._create_state_manager")
+    def test_orchestrator_fails_cycle_when_injection_fails(self, mock_state, mock_clients, tmp_path):
+        """A resilience cycle must fail when requested fault injection fails."""
+        mock_primary = MagicMock()
+        mock_secondary = MagicMock()
+        mock_primary.list_custom_resources.return_value = []
+        mock_clients.return_value = (mock_primary, mock_secondary)
+        mock_state.return_value = MagicMock()
+
+        config = RunConfig(
+            primary_context="hub1",
+            secondary_context="hub2",
+            inject_failure="pause-backup",
+            inject_at_phase="activation",
+            dry_run=False,
+            cycles=1,
+            output_dir=tmp_path,
+        )
+
+        orchestrator = E2EOrchestrator(config)
+        activation_called = False
+
+        def mock_run_all_phases(*args, **kwargs):
+            nonlocal activation_called
+            phase_callback = kwargs.get("phase_callback")
+            if phase_callback:
+                phase_callback("activation", "before")
+            activation_called = True
+            return []
+
+        orchestrator.phase_handlers.run_all_phases = mock_run_all_phases
+
+        with patch.object(orchestrator, "_write_cycle_metrics"):
+            result = orchestrator._run_cycle(1, "hub1", "hub2")
+
+        assert activation_called is False
+        assert result.success is False
+        assert any(pr.phase_name == "failure_injection" and not pr.success for pr in result.phase_results)
 
 
 @pytest.mark.e2e

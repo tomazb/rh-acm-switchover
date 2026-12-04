@@ -14,9 +14,9 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Optional dependencies with graceful fallback
 try:
@@ -67,6 +67,7 @@ class E2ETestAnalyzer:
         self.results_dir = Path(results_dir)
         self.cycles_data = {}
         self.metrics_data = []
+        self.cycle_metrics_data: List[Dict[str, Any]] = []
         self.alerts_data = []
         self.summary_data = {}
 
@@ -78,6 +79,12 @@ class E2ETestAnalyzer:
             print(f"Error: Results directory {self.results_dir} does not exist")
             return False
 
+        self.cycles_data = {}
+        self.metrics_data = []
+        self.cycle_metrics_data = []
+        self.alerts_data = []
+        self.summary_data = {}
+
         # Load cycle results
         cycle_results_file = self.results_dir / "cycle_results.csv"
         if cycle_results_file.exists():
@@ -85,19 +92,29 @@ class E2ETestAnalyzer:
         else:
             print("Warning: cycle_results.csv not found")
 
-        # Load metrics
+        # Load metrics (JSONL snapshots + per-cycle JSON metrics)
         metrics_dir = self.results_dir / "metrics"
         if metrics_dir.exists():
+            self.cycle_metrics_data = self._load_cycle_metrics(metrics_dir)
             self.metrics_data = self._load_metrics(metrics_dir)
 
-        # Load alerts
-        alerts_dir = self.results_dir / "alerts"
-        if alerts_dir.exists():
-            self.alerts_data = self._load_alerts(alerts_dir)
+        if not self.cycles_data and self.cycle_metrics_data:
+            self.cycles_data = self._synthesize_cycle_results(self.cycle_metrics_data)
 
-        # Load summary
+        # Load alerts (alerts/*.json merged with alert rows in metrics.jsonl)
+        alerts_dir = self.results_dir / "alerts"
+        if alerts_dir.exists() or metrics_dir.exists():
+            self.alerts_data = self._load_alerts(
+                alerts_dir,
+                metrics_dir=metrics_dir if metrics_dir.exists() else None,
+            )
+
+        # Load summary (prefer orchestrator summary.json; fall back to legacy summary_report.txt)
+        summary_json = self.results_dir / "summary.json"
         summary_file = self.results_dir / "summary_report.txt"
-        if summary_file.exists():
+        if summary_json.exists():
+            self.summary_data = self._load_summary_json(summary_json)
+        elif summary_file.exists():
             self.summary_data = self._load_summary(summary_file)
 
         print(f"Loaded data for {len(self.cycles_data)} cycles")
@@ -105,6 +122,37 @@ class E2ETestAnalyzer:
         print(f"Loaded {len(self.alerts_data)} alerts")
 
         return True
+
+    @staticmethod
+    def _parse_timestamp(raw_ts: Any) -> Tuple[float, str]:
+        """Parse numeric epoch or ISO-8601 timestamp into (epoch_seconds, iso_string)."""
+        if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool):
+            epoch = float(raw_ts)
+            if epoch <= 0:
+                return (0.0, "")
+            return (epoch, datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat())
+        if isinstance(raw_ts, str):
+            text = raw_ts.strip()
+            if not text:
+                return (0.0, "")
+            try:
+                dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return (dt.timestamp(), text)
+            except ValueError:
+                return (0.0, "")
+        return (0.0, "")
+
+    @staticmethod
+    def _parse_cycle_number(cycle_value: Any) -> int:
+        """Convert cycle identifier (e.g. 'cycle_001' or 1) to integer."""
+        if isinstance(cycle_value, int) and not isinstance(cycle_value, bool):
+            return cycle_value
+        text = str(cycle_value)
+        if text.startswith("cycle_"):
+            text = text.replace("cycle_", "", 1)
+        return int(text)
 
     def _load_cycle_results(self, file_path: Path) -> Dict[int, Dict[str, Any]]:
         """Load cycle results from CSV file."""
@@ -153,41 +201,151 @@ class E2ETestAnalyzer:
 
         return cycles
 
+    def _iter_metrics_jsonl(self, metrics_dir: Path) -> List[Dict[str, Any]]:
+        """Read parsed entries from metrics/metrics.jsonl, skipping blank or malformed lines."""
+        jsonl_file = metrics_dir / "metrics.jsonl"
+        if not jsonl_file.exists():
+            return []
+        entries: List[Dict[str, Any]] = []
+        with open(jsonl_file, "r", encoding="utf-8") as f:
+            for line_num, raw_line in enumerate(f, start=1):
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except (json.JSONDecodeError, ValueError) as e:
+                    print(f"Error loading {jsonl_file}:{line_num}: {e}")
+                    continue
+                if isinstance(entry, dict):
+                    entries.append(entry)
+        return entries
+
+    @staticmethod
+    def _is_cycle_metrics_payload(data: Dict[str, Any]) -> bool:
+        """Return True for orchestrator per-cycle metrics_<cycle_id>.json payloads."""
+        return "cycle_id" in data and isinstance(data.get("phases"), list)
+
+    def _load_cycle_metrics(self, metrics_dir: Path) -> List[Dict[str, Any]]:
+        """Load per-cycle metrics_<cycle_id>.json files produced by E2EOrchestrator."""
+        cycle_metrics: List[Dict[str, Any]] = []
+        for metric_file in sorted(metrics_dir.glob("metrics_*.json")):
+            try:
+                with open(metric_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and self._is_cycle_metrics_payload(data):
+                    cycle_metrics.append(data)
+            except Exception as e:
+                print(f"Error loading {metric_file}: {e}")
+        return sorted(
+            cycle_metrics,
+            key=lambda x: (str(x.get("start_time", "")), str(x.get("cycle_id", ""))),
+        )
+
+    def _synthesize_cycle_results(self, cycle_metrics: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
+        """Synthesize cycles_data from per-cycle JSON metrics when cycle_results.csv is absent."""
+        cycles: Dict[int, Dict[str, Any]] = {}
+        for cycle_data in cycle_metrics:
+            try:
+                cycle_num = self._parse_cycle_number(cycle_data["cycle_id"])
+            except (KeyError, ValueError, TypeError):
+                continue
+            phases_map = cycles.setdefault(cycle_num, {})
+            start_time = cycle_data.get("start_time", "")
+            end_time = cycle_data.get("end_time", "")
+            for phase in cycle_data.get("phases", []):
+                if not isinstance(phase, dict):
+                    continue
+                phase_name = phase.get("name")
+                if not isinstance(phase_name, str) or not phase_name:
+                    continue
+                phase_success = bool(phase.get("success", False))
+                phases_map[phase_name] = {
+                    "status": "SUCCESS" if phase_success else "FAILED",
+                    "duration_seconds": float(phase.get("duration_seconds", 0.0)),
+                    "start_time": start_time,
+                    "end_time": end_time,
+                    "exit_code": 0 if phase_success else 1,
+                }
+        return cycles
+
     def _load_metrics(self, metrics_dir: Path) -> List[Dict[str, Any]]:
-        """Load all metrics JSON files."""
-        metrics = []
+        """Load resource snapshot metrics from metrics.jsonl and legacy snapshot JSON files."""
+        metrics: List[Dict[str, Any]] = []
+
+        for entry in self._iter_metrics_jsonl(metrics_dir):
+            if entry.get("metric_type") == "resource_snapshot":
+                metrics.append(entry)
 
         for metric_file in metrics_dir.glob("metrics_*.json"):
             try:
-                with open(metric_file, "r") as f:
+                with open(metric_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
+                if isinstance(data, dict) and not self._is_cycle_metrics_payload(data):
                     metrics.append(data)
             except Exception as e:
                 print(f"Error loading {metric_file}: {e}")
 
-        return sorted(metrics, key=lambda x: x.get("timestamp", 0))
+        return sorted(
+            metrics,
+            key=lambda x: self._parse_timestamp(x.get("timestamp") or x.get("iso_timestamp"))[0],
+        )
 
-    def _load_alerts(self, alerts_dir: Path) -> List[Dict[str, Any]]:
-        """Load all alert JSON files."""
-        alerts = []
+    def _load_alerts(
+        self,
+        alerts_dir: Path,
+        metrics_dir: Optional[Path] = None,
+    ) -> List[Dict[str, Any]]:
+        """Load all alert JSON files and optional JSONL alert rows, deduplicated."""
+        alerts: List[Dict[str, Any]] = []
+        seen = set()
 
-        for alert_file in alerts_dir.glob("*.json"):
-            try:
-                with open(alert_file, "r") as f:
-                    data = json.load(f)
-                    data["file_name"] = alert_file.name
-                    alerts.append(data)
-            except Exception as e:
-                print(f"Error loading {alert_file}: {e}")
+        def add_alert(alert_dict: Dict[str, Any]) -> None:
+            key = (
+                alert_dict.get("alert_type"),
+                alert_dict.get("hub_type"),
+                alert_dict.get("resource"),
+                alert_dict.get("timestamp"),
+                alert_dict.get("message"),
+            )
+            if key not in seen:
+                seen.add(key)
+                alerts.append(alert_dict)
+
+        if alerts_dir.exists():
+            for alert_file in sorted(alerts_dir.glob("*.json")):
+                try:
+                    with open(alert_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if isinstance(data, dict):
+                        data["file_name"] = alert_file.name
+                        add_alert(data)
+                except Exception as e:
+                    print(f"Error loading {alert_file}: {e}")
+
+        if metrics_dir is not None and metrics_dir.exists():
+            for entry in self._iter_metrics_jsonl(metrics_dir):
+                if entry.get("metric_type") == "alert" and isinstance(entry.get("alert"), dict):
+                    add_alert(dict(entry["alert"]))
 
         return alerts
 
+    def _load_summary_json(self, summary_file: Path) -> Dict[str, Any]:
+        """Load JSON summary data written by E2EOrchestrator."""
+        try:
+            with open(summary_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            print(f"Error loading {summary_file}: {e}")
+            return {}
+
     def _load_summary(self, summary_file: Path) -> Dict[str, Any]:
-        """Load summary report data."""
+        """Load legacy key-value text summary report data."""
         summary = {}
 
         try:
-            with open(summary_file, "r") as f:
+            with open(summary_file, "r", encoding="utf-8") as f:
                 content = f.read()
 
             # Parse key information from summary
@@ -201,37 +359,92 @@ class E2ETestAnalyzer:
 
         return summary
 
+    def _index_cycle_records(self, records: Any) -> Dict[int, Dict[str, Any]]:
+        """Index cycle dicts by integer cycle number."""
+        indexed: Dict[int, Dict[str, Any]] = {}
+        if not isinstance(records, list):
+            return indexed
+        for entry in records:
+            if not isinstance(entry, dict) or "cycle_id" not in entry:
+                continue
+            try:
+                cycle_num = self._parse_cycle_number(entry["cycle_id"])
+            except (ValueError, TypeError):
+                continue
+            indexed[cycle_num] = entry
+        return indexed
+
+    @staticmethod
+    def _resolve_cycle_duration(
+        phases: Dict[str, Any],
+        summary_entry: Optional[Dict[str, Any]],
+        metric_entry: Optional[Dict[str, Any]],
+    ) -> float:
+        if phases:
+            return sum(data["duration_seconds"] for data in phases.values())
+        if summary_entry is not None and isinstance(summary_entry.get("duration_seconds"), (int, float)):
+            return float(summary_entry["duration_seconds"])
+        if metric_entry is not None and isinstance(metric_entry.get("total_duration_seconds"), (int, float)):
+            return float(metric_entry["total_duration_seconds"])
+        return 0.0
+
+    @staticmethod
+    def _resolve_cycle_success(
+        successful_phases: int,
+        failed_phases: int,
+        summary_entry: Optional[Dict[str, Any]],
+        metric_entry: Optional[Dict[str, Any]],
+    ) -> bool:
+        if summary_entry is not None and isinstance(summary_entry.get("success"), bool):
+            return summary_entry["success"] and failed_phases == 0
+        if metric_entry is not None and isinstance(metric_entry.get("success"), bool):
+            return metric_entry["success"] and failed_phases == 0
+        return failed_phases == 0 and successful_phases > 0
+
+    def _build_cycle_performance(
+        self,
+        phases: Dict[str, Any],
+        summary_entry: Optional[Dict[str, Any]],
+        metric_entry: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        successful_phases = sum(1 for data in phases.values() if data["status"] == "SUCCESS")
+        failed_phases = len(phases) - successful_phases
+        return {
+            "total_duration": self._resolve_cycle_duration(phases, summary_entry, metric_entry),
+            "successful_phases": successful_phases,
+            "failed_phases": failed_phases,
+            "phases": phases,
+            "success": self._resolve_cycle_success(successful_phases, failed_phases, summary_entry, metric_entry),
+        }
+
     def analyze_performance(self) -> Dict[str, Any]:
         """Analyze performance metrics across all cycles."""
         print("Analyzing performance metrics...")
 
         performance = {"cycle_performance": {}, "phase_performance": {}, "overall_metrics": {}}
+        raw_summary_cycles = self.summary_data.get("cycles") if isinstance(self.summary_data, dict) else None
+        summary_cycles = self._index_cycle_records(raw_summary_cycles)
+        metrics_cycles = self._index_cycle_records(self.cycle_metrics_data)
+        all_cycle_nums = sorted(set(self.cycles_data.keys()) | set(summary_cycles.keys()) | set(metrics_cycles.keys()))
 
-        # Analyze each cycle
-        for cycle, phases in self.cycles_data.items():
-            cycle_perf = {"total_duration": 0, "successful_phases": 0, "failed_phases": 0, "phases": phases}
-
-            for phase, data in phases.items():
-                cycle_perf["total_duration"] += data["duration_seconds"]
-                if data["status"] == "SUCCESS":
-                    cycle_perf["successful_phases"] += 1
-                else:
-                    cycle_perf["failed_phases"] += 1
-
-            performance["cycle_performance"][cycle] = cycle_perf
+        # Analyze each cycle, including zero-phase failed cycles recorded only in summary.json
+        for cycle in all_cycle_nums:
+            performance["cycle_performance"][cycle] = self._build_cycle_performance(
+                self.cycles_data.get(cycle, {}),
+                summary_cycles.get(cycle),
+                metrics_cycles.get(cycle),
+            )
 
         # Analyze phase performance across cycles
-        phase_stats = {}
-        for cycle, phases in self.cycles_data.items():
+        phase_stats: Dict[str, Dict[str, Any]] = {}
+        for phases in self.cycles_data.values():
             for phase, data in phases.items():
-                if phase not in phase_stats:
-                    phase_stats[phase] = {"durations": [], "success_count": 0, "failure_count": 0}
-
-                phase_stats[phase]["durations"].append(data["duration_seconds"])
+                stats = phase_stats.setdefault(phase, {"durations": [], "success_count": 0, "failure_count": 0})
+                stats["durations"].append(data["duration_seconds"])
                 if data["status"] == "SUCCESS":
-                    phase_stats[phase]["success_count"] += 1
+                    stats["success_count"] += 1
                 else:
-                    phase_stats[phase]["failure_count"] += 1
+                    stats["failure_count"] += 1
 
         # Calculate statistics for each phase
         for phase, stats in phase_stats.items():
@@ -250,21 +463,28 @@ class E2ETestAnalyzer:
             }
 
         # Overall metrics
-        total_cycles = len(self.cycles_data)
-        successful_cycles = sum(
-            1 for cycle, perf in performance["cycle_performance"].items() if perf["failed_phases"] == 0
+        total_cycles = len(performance["cycle_performance"])
+        successful_cycles = sum(1 for perf in performance["cycle_performance"].values() if perf["success"])
+        if isinstance(self.summary_data, dict) and not summary_cycles:
+            summary_total = self.summary_data.get("total_cycles")
+            summary_success = self.summary_data.get("success_count")
+            if isinstance(summary_total, int) and not isinstance(summary_total, bool) and summary_total > total_cycles:
+                total_cycles = summary_total
+                if isinstance(summary_success, int) and not isinstance(summary_success, bool):
+                    successful_cycles = min(summary_success, total_cycles)
+
+        avg_cycle_duration = (
+            sum(perf["total_duration"] for perf in performance["cycle_performance"].values()) / total_cycles
+            if total_cycles > 0
+            else 0
         )
 
         performance["overall_metrics"] = {
             "total_cycles": total_cycles,
             "successful_cycles": successful_cycles,
-            "failed_cycles": total_cycles - successful_cycles,
+            "failed_cycles": max(0, total_cycles - successful_cycles),
             "overall_success_rate": successful_cycles / total_cycles * 100 if total_cycles > 0 else 0,
-            "avg_cycle_duration": (
-                sum(perf["total_duration"] for perf in performance["cycle_performance"].values()) / total_cycles
-                if total_cycles > 0
-                else 0
-            ),
+            "avg_cycle_duration": avg_cycle_duration,
         }
 
         return performance
@@ -332,43 +552,88 @@ class E2ETestAnalyzer:
         }
 
         for metric in self.metrics_data:
-            timestamp = metric.get("timestamp", 0)
-            iso_timestamp = metric.get("iso_timestamp", "")
+            raw_ts = metric.get("timestamp")
+            ts_epoch, parsed_iso = self._parse_timestamp(raw_ts)
+            iso_timestamp = metric.get("iso_timestamp") or parsed_iso
+            if ts_epoch <= 0 and iso_timestamp:
+                ts_epoch, _ = self._parse_timestamp(iso_timestamp)
 
-            if not timestamp:
+            if ts_epoch <= 0 and not iso_timestamp:
                 continue
 
-            trends["timeline"].append({"timestamp": timestamp, "iso_timestamp": iso_timestamp})
+            trends["timeline"].append({"timestamp": ts_epoch, "iso_timestamp": iso_timestamp})
 
-            # Managed cluster trends
+            # Managed cluster & observability trends (supporting current snapshot schema and legacy flat keys)
             for hub_type in ["primary", "secondary"]:
-                if hub_type in metric:
-                    hub_data = metric[hub_type]
-                    trends["managed_clusters"][hub_type].append(
-                        {
-                            "timestamp": timestamp,
-                            "total": hub_data.get("total_managed_clusters", 0),
-                            "available": hub_data.get("available_managed_clusters", 0),
-                        }
-                    )
+                hub_data = metric.get(hub_type)
+                if not isinstance(hub_data, dict):
+                    continue
 
-                    # Observability trends
-                    trends["observability_deployments"][hub_type].append(
-                        {
-                            "timestamp": timestamp,
-                            "deployments": hub_data.get("observability_deployments", 0),
-                            "statefulsets": hub_data.get("observability_statefulsets", 0),
-                        }
+                raw_mcs = hub_data.get("managed_clusters")
+                if isinstance(raw_mcs, list):
+                    mc_total = len(raw_mcs)
+                    mc_available = sum(
+                        1 for c in raw_mcs if isinstance(c, dict) and str(c.get("available", "")).lower() == "true"
                     )
+                else:
+                    mc_total = hub_data.get("total_managed_clusters", 0)
+                    mc_available = hub_data.get("available_managed_clusters", 0)
+
+                trends["managed_clusters"][hub_type].append(
+                    {
+                        "timestamp": ts_epoch,
+                        "total": mc_total,
+                        "available": mc_available,
+                    }
+                )
+
+                obs_status = hub_data.get("observability_status")
+                if isinstance(obs_status, dict):
+                    deployments = obs_status.get("deployments", 0)
+                    statefulsets = obs_status.get("statefulsets", 0)
+                elif "observability_status" in hub_data:
+                    deployments = 0
+                    statefulsets = 0
+                else:
+                    deployments = hub_data.get("observability_deployments", 0)
+                    statefulsets = hub_data.get("observability_statefulsets", 0)
+
+                trends["observability_deployments"][hub_type].append(
+                    {
+                        "timestamp": ts_epoch,
+                        "deployments": deployments,
+                        "statefulsets": statefulsets,
+                    }
+                )
 
             # Backup/restore status
-            if "primary" in metric and "secondary" in metric:
+            primary_data = metric.get("primary")
+            secondary_data = metric.get("secondary")
+            if isinstance(primary_data, dict) and isinstance(secondary_data, dict):
+                schedules = primary_data.get("backup_schedules")
+                if isinstance(schedules, list):
+                    backup_phase = (
+                        schedules[0].get("phase", "unknown") if schedules and isinstance(schedules[0], dict) else "none"
+                    )
+                else:
+                    backup_phase = primary_data.get("backup_phase", "unknown")
+
+                restores = secondary_data.get("restores")
+                if isinstance(restores, list):
+                    restore_count = len(restores)
+                    restore_phase = (
+                        restores[-1].get("phase", "unknown") if restores and isinstance(restores[-1], dict) else "none"
+                    )
+                else:
+                    restore_count = secondary_data.get("restore_count", 0)
+                    restore_phase = secondary_data.get("latest_restore_phase", "unknown")
+
                 trends["backup_restore_status"].append(
                     {
-                        "timestamp": timestamp,
-                        "backup_phase": metric["primary"].get("backup_phase", "unknown"),
-                        "restore_phase": metric["secondary"].get("latest_restore_phase", "unknown"),
-                        "restore_count": metric["secondary"].get("restore_count", 0),
+                        "timestamp": ts_epoch,
+                        "backup_phase": backup_phase,
+                        "restore_phase": restore_phase,
+                        "restore_count": restore_count,
                     }
                 )
 
@@ -479,8 +744,9 @@ class E2ETestAnalyzer:
 
         # Add cycle performance rows
         for cycle, perf in performance["cycle_performance"].items():
-            status_class = "status-success" if perf["failed_phases"] == 0 else "status-failed"
-            status_text = "SUCCESS" if perf["failed_phases"] == 0 else "FAILED"
+            is_success = perf.get("success", perf["failed_phases"] == 0)
+            status_class = "status-success" if is_success else "status-failed"
+            status_text = "SUCCESS" if is_success else "FAILED"
 
             html += f"""
                     <tr class="{status_class}">

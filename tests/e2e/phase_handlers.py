@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, List, Optional
 
-from lib.constants import ACM_NAMESPACE, OBSERVABILITY_NAMESPACE
+from lib.constants import MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT
 from lib.kube_client import KubeClient
 from lib.run_record import HubFacts, RunRecord
 from lib.utils import StateManager
@@ -21,7 +21,7 @@ from modules import (
     PrimaryPreparation,
     SecondaryActivation,
 )
-from modules.preflight_coordinator import PreflightValidator
+from modules.preflight_coordinator import PreflightConfig, PreflightValidator
 
 
 @dataclass
@@ -33,6 +33,7 @@ class PhaseResult:
     start_time: datetime
     end_time: datetime
     error: Optional[str] = None
+    config: Optional[PreflightConfig] = None
 
     @property
     def duration_seconds(self) -> float:
@@ -139,6 +140,9 @@ class PhaseHandlers:
         secondary_client: KubeClient,
         method: str = "passive",
         skip_rbac_validation: bool = False,
+        old_hub_action: str = "secondary",
+        skip_observability_checks: bool = False,
+        argocd_manage: bool = False,
     ) -> PhaseResult:
         """
         Run preflight validation phase.
@@ -146,26 +150,34 @@ class PhaseHandlers:
         Args:
             primary_client: KubeClient for primary hub
             secondary_client: KubeClient for secondary hub
-            method: Switchover method (passive/active)
+            method: Switchover method (passive/full)
             skip_rbac_validation: Whether to skip RBAC validation
+            old_hub_action: Action for old hub (secondary/decommission/none)
+            skip_observability_checks: Whether to skip observability checks
+            argocd_manage: Whether Argo CD management is enabled
 
         Returns:
-            PhaseResult with timing and validation results
+            PhaseResult with timing, validation results, and PreflightConfig
         """
         validator = PreflightValidator(
             primary_client,
             secondary_client,
             method,
             skip_rbac_validation=skip_rbac_validation,
+            include_decommission=old_hub_action == "decommission",
+            include_old_hub_finalization=(old_hub_action == "secondary" and not skip_observability_checks),
+            argocd_manage=argocd_manage,
         )
+        captured_config: Optional[PreflightConfig] = None
 
         def phase_func() -> bool:
-            success, config = validator.validate_all()
-            # Store config for later phases (return it somehow?)
-            # For now, just return success
+            nonlocal captured_config
+            success, captured_config = validator.validate_all()
             return success
 
-        return self._run_timed_phase("preflight", phase_func)
+        result = self._run_timed_phase("preflight", phase_func)
+        result.config = captured_config
+        return result
 
     def run_primary_prep(
         self,
@@ -210,6 +222,10 @@ class PhaseHandlers:
         state_manager: StateManager,
         method: str = "passive",
         manage_auto_import_strategy: bool = False,
+        old_hub_action: str = "secondary",
+        min_managed_clusters: int = 0,
+        expected_managed_cluster_names: Optional[List[str]] = None,
+        enforce_expected_managed_cluster_names: bool = False,
     ) -> PhaseResult:
         """
         Run secondary hub activation phase.
@@ -217,8 +233,12 @@ class PhaseHandlers:
         Args:
             secondary_client: KubeClient for secondary hub
             state_manager: StateManager for idempotent execution
-            method: Switchover method (passive/active)
+            method: Switchover method (passive/full)
             manage_auto_import_strategy: Whether to manage auto-import strategy
+            old_hub_action: Action for old hub (secondary/decommission/none)
+            min_managed_clusters: Minimum non-local ManagedClusters expected
+            expected_managed_cluster_names: Expected ManagedCluster names from preflight
+            enforce_expected_managed_cluster_names: Enforce exact expected names when non-empty
 
         Returns:
             PhaseResult with timing and status
@@ -228,6 +248,10 @@ class PhaseHandlers:
             state_manager=state_manager,
             method=method,
             manage_auto_import_strategy=manage_auto_import_strategy,
+            old_hub_action=old_hub_action,
+            min_managed_clusters=min_managed_clusters,
+            expected_managed_cluster_names=expected_managed_cluster_names,
+            enforce_expected_managed_cluster_names=enforce_expected_managed_cluster_names,
         )
 
         return self._run_timed_phase("activation", activation.activate)
@@ -238,6 +262,9 @@ class PhaseHandlers:
         state_manager: StateManager,
         has_observability: bool,
         dry_run: bool = False,
+        min_managed_clusters: int = 0,
+        expected_managed_cluster_names: Optional[List[str]] = None,
+        enforce_expected_managed_cluster_names: bool = False,
     ) -> PhaseResult:
         """
         Run post-activation verification phase.
@@ -247,6 +274,9 @@ class PhaseHandlers:
             state_manager: StateManager for idempotent execution
             has_observability: Whether observability is installed
             dry_run: Whether to run in dry-run mode
+            min_managed_clusters: Minimum non-local ManagedClusters expected
+            expected_managed_cluster_names: Expected ManagedCluster names from preflight
+            enforce_expected_managed_cluster_names: Enforce exact expected names when non-empty
 
         Returns:
             PhaseResult with timing and status
@@ -256,6 +286,9 @@ class PhaseHandlers:
             state_manager,
             has_observability,
             dry_run=dry_run,
+            min_managed_clusters=min_managed_clusters,
+            expected_managed_cluster_names=expected_managed_cluster_names,
+            enforce_expected_managed_cluster_names=enforce_expected_managed_cluster_names,
         )
 
         return self._run_timed_phase("post_activation", verification.verify)
@@ -317,6 +350,7 @@ class PhaseHandlers:
         disable_observability_on_secondary: bool = False,
         argocd_manage: bool = False,
         phase_callback: Optional[Callable[[str, str], None]] = None,
+        results: Optional[List[PhaseResult]] = None,
     ) -> List[PhaseResult]:
         """
         Run all switchover phases in sequence.
@@ -338,11 +372,12 @@ class PhaseHandlers:
             argocd_manage: Whether to pause ArgoCD auto-sync during primary_prep
             phase_callback: Optional callback called before each phase with (phase_name, "before")
                            and after each phase with (phase_name, "after")
+            results: Optional accumulator list populated incrementally as each phase completes
 
         Returns:
             List of PhaseResult for each phase executed
         """
-        results: List[PhaseResult] = []
+        results = results if results is not None else []
 
         # Phase 1: Preflight validation
         self.logger.info("")
@@ -358,6 +393,9 @@ class PhaseHandlers:
             secondary_client,
             method,
             skip_rbac_validation=skip_rbac_validation,
+            old_hub_action=old_hub_action,
+            skip_observability_checks=skip_observability_checks,
+            argocd_manage=argocd_manage,
         )
         results.append(preflight_result)
 
@@ -368,31 +406,37 @@ class PhaseHandlers:
             self.logger.error("Preflight validation failed, aborting cycle")
             return results
 
-        # Get configuration from preflight (simplified - in real scenario, we'd get this from preflight)
-        # For E2E, we detect observability ourselves
-        primary_has_obs = not skip_observability_checks and primary_client.namespace_exists(OBSERVABILITY_NAMESPACE)
-        secondary_has_obs = not skip_observability_checks and secondary_client.namespace_exists(OBSERVABILITY_NAMESPACE)
+        if preflight_result.config is None:
+            raise ValueError("Preflight validation succeeded without returning configuration")
 
-        # Get ACM version from primary hub
-        try:
-            mch = primary_client.get_custom_resource(
-                group="operator.open-cluster-management.io",
-                version="v1",
-                plural="multiclusterhubs",
-                name="multiclusterhub",
-                namespace=ACM_NAMESPACE,
-            )
-            acm_version = mch.get("status", {}).get("currentVersion", "unknown") if mch else "unknown"
-        except Exception:
-            acm_version = "unknown"
+        config = preflight_result.config
+        primary_version = config["primary_version"]
+        secondary_version = config["secondary_version"]
+        primary_obs_detected = bool(config["primary_observability_detected"])
+        secondary_obs_detected = bool(config["secondary_observability_detected"])
+        primary_has_obs = primary_obs_detected and not skip_observability_checks
+        secondary_has_obs = secondary_obs_detected and not skip_observability_checks
+        expected_names = list(config.get("expected_managed_cluster_names", []))
+        expected_count = len(expected_names)
+        enforce_expected_names = bool(expected_names)
 
-        # Store config in state manager
-        RunRecord(state_manager).record_hub_facts(
+        # Store full preflight config and ManagedCluster expectations matching CLI contracts
+        run_record = RunRecord(state_manager)
+        run_record.record_hub_facts(
             HubFacts(
-                primary_version=acm_version,
+                primary_version=primary_version,
+                primary_observability_detected=primary_obs_detected,
                 primary_has_observability=primary_has_obs,
+                secondary_version=secondary_version,
+                secondary_observability_detected=secondary_obs_detected,
                 secondary_has_observability=secondary_has_obs,
+                has_observability=primary_has_obs or secondary_has_obs,
             )
+        )
+        run_record.record_managed_cluster_expectation(
+            names=expected_names,
+            count=expected_count,
+            mode=MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT,
         )
 
         # Phase 2: Primary hub preparation
@@ -407,7 +451,7 @@ class PhaseHandlers:
         primary_prep_result = self.run_primary_prep(
             primary_client,
             state_manager,
-            acm_version,
+            primary_version,
             primary_has_obs,
             dry_run=dry_run,
             argocd_manage=argocd_manage,
@@ -436,6 +480,10 @@ class PhaseHandlers:
             state_manager,
             method,
             manage_auto_import_strategy=manage_auto_import_strategy,
+            old_hub_action=old_hub_action,
+            min_managed_clusters=expected_count,
+            expected_managed_cluster_names=expected_names,
+            enforce_expected_managed_cluster_names=enforce_expected_names,
         )
         results.append(activation_result)
 
@@ -460,6 +508,9 @@ class PhaseHandlers:
             state_manager,
             secondary_has_obs,
             dry_run=dry_run,
+            min_managed_clusters=expected_count,
+            expected_managed_cluster_names=expected_names,
+            enforce_expected_managed_cluster_names=enforce_expected_names,
         )
         results.append(post_activation_result)
 
@@ -482,7 +533,7 @@ class PhaseHandlers:
         finalization_result = self.run_finalization(
             secondary_client,
             state_manager,
-            acm_version,
+            secondary_version,
             primary_client=primary_client,
             primary_has_observability=primary_has_obs,
             dry_run=dry_run,
