@@ -641,3 +641,25 @@ def test_validate_backups_use_managed_service_account_recommended_action_is_vali
     expression = text[start:end].split('"recommended_action": ', 1)[1].strip()
 
     Environment().compile_expression(expression)
+
+
+def test_validate_versions_coerces_restore_only_to_bool_and_switchover_rejects_external_effective_operation():
+    """validate_versions.yml must coerce restore_only with | bool and switchover.yml must guard internal vars."""
+    tasks = _load_yaml("validate_versions.yml")
+    restore_only_whens = [str(task.get("when", "")) for task in tasks if "restore_only" in str(task.get("when", ""))]
+    assert len(restore_only_whens) == 2
+    assert all("restore_only | default(false) | bool" in expr for expr in restore_only_whens)
+
+    switchover_play = yaml.safe_load((COLLECTION_ROOT / "playbooks" / "switchover.yml").read_text())[0]
+    pre_tasks = switchover_play.get("pre_tasks", [])
+    reject_task = next(
+        task
+        for task in pre_tasks
+        if task.get("name") == "Reject externally supplied internal effective operation variable"
+    )
+    assert "_acm_effective_operation is not defined" in reject_task["ansible.builtin.assert"]["that"]
+    assert pre_tasks.index(reject_task) < next(
+        idx
+        for idx, task in enumerate(pre_tasks)
+        if task.get("name") == "Reject restore-only mode in switchover playbook"
+    )

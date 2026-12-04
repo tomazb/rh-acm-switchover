@@ -59,7 +59,7 @@
           }
         ]
       }}
-  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool)
 
 - name: Record secondary ACM version availability for restore-only
   ansible.builtin.set_fact:
@@ -84,7 +84,7 @@
           }
         ]
       }}
-  when: (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
+  when: (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool
 
 # #418: activation refuses an ACM minor with no pinned controller contract, but only after
 # primary_prep has changed the primary hub. The same decision runs here on every hub

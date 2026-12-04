@@ -5,6 +5,14 @@
   gather_facts: false
 
   pre_tasks:
+    - name: Reject externally supplied internal effective operation variable
+      ansible.builtin.assert:
+        that:
+          - _acm_effective_operation is not defined
+        fail_msg: >-
+          _acm_effective_operation is an internal play-scoped variable reserved for
+          playbooks/restore_only.yml. Configure acm_switchover_operation instead.
+
     - name: Reject restore-only mode in switchover playbook
       ansible.builtin.fail:
         msg: >-

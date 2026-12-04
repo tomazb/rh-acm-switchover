@@ -764,3 +764,42 @@ def test_checkpoint_phase_reset_templates_play_vars_effective_operation(tmp_path
     assert identity["restore_only"] is True
     assert identity["method"] == "full"
     assert identity["old_hub_action"] == "none"
+
+
+def test_switchover_playbook_rejects_external_effective_operation_before_hub_access(tmp_path):
+    primary, secondary, hubs = _setup_hubs(tmp_path, include_primary_in_hubs=True)
+    vars_payload, _checkpoint_path, _report_dir = _base_vars(tmp_path, hubs, mode="execute")
+    vars_file = tmp_path / "switchover-vars.yml"
+    vars_file.write_text(yaml.safe_dump(vars_payload, sort_keys=False), encoding="utf-8")
+
+    try:
+        completed = subprocess.run(
+            [
+                "ansible-playbook",
+                "ansible_collections/tomazb/acm_switchover/playbooks/switchover.yml",
+                "-i",
+                "localhost,",
+                "-c",
+                "local",
+                "-e",
+                f"@{vars_file}",
+                "-e",
+                json.dumps({"_acm_effective_operation": {"old_hub_action": "decommission"}}),
+            ],
+            cwd=_repo_root(),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_ansible_env(_repo_root(), tmp_path),
+            timeout=120,
+        )
+    finally:
+        primary_requests = primary.requests
+        secondary_requests = secondary.requests
+        primary.close()
+        secondary.close()
+
+    assert completed.returncode != 0
+    assert "_acm_effective_operation is an internal play-scoped variable" in _output(completed)
+    assert primary_requests == []
+    assert secondary_requests == []
