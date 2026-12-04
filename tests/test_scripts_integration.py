@@ -8,11 +8,13 @@ Test categories:
 - Failure scenarios: Version mismatches, backups in progress, missing resources
 """
 
+import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -2149,3 +2151,102 @@ exit 1
         )
         assert code == 1
         assert "context name cannot be empty" in out
+
+    def test_generate_merged_kubeconfig_avoids_temp_path_and_cluster_collisions(self, tmp_path):
+        """Distinct contexts normalizing identically must get unique staging files and cluster names."""
+        mock_bin = tmp_path / "bin"
+        mock_bin.mkdir()
+        merge_kubeconfig_log = tmp_path / "merge_kubeconfig.txt"
+        staged_dump = tmp_path / "staged_configs.json"
+        out_file = tmp_path / "merged.yaml"
+
+        kubectl_script = mock_bin / "kubectl"
+        kubectl_script.write_text(
+            f"""#!/bin/bash
+case "$*" in
+    *"get serviceaccount"*)
+        exit 0
+        ;;
+    *"config view"*".contexts[?(@.name=='prod:6443')]"*)
+        echo "cluster-a"
+        exit 0
+        ;;
+    *"config view"*".contexts[?(@.name=='prod_6443')]"*)
+        echo "cluster-b"
+        exit 0
+        ;;
+    *"config view"*".clusters[?(@.name=='cluster-a')].cluster.server"*)
+        echo "https://a.example.com:6443"
+        exit 0
+        ;;
+    *"config view"*".clusters[?(@.name=='cluster-b')].cluster.server"*)
+        echo "https://b.example.com:6443"
+        exit 0
+        ;;
+    *"config view"*".cluster.certificate-authority-data"*)
+        echo "Y2EtZGF0YQ=="
+        exit 0
+        ;;
+    *"create token"*)
+        echo "fake-sa-token"
+        exit 0
+        ;;
+    *"config view -o jsonpath="*".clusters[0].name"*)
+        "{sys.executable}" -c 'import os, yaml; d = yaml.safe_load(open(os.environ["KUBECONFIG"])); print(d["clusters"][0]["name"])'
+        exit 0
+        ;;
+    *"config view --merge --flatten"*)
+        printf '%s' "$KUBECONFIG" > "{merge_kubeconfig_log}"
+        "{sys.executable}" -c 'import json, os, yaml; files = [yaml.safe_load(open(p)) for p in os.environ["KUBECONFIG"].split(":") if p]; open("{staged_dump}", "w").write(json.dumps(files))'
+        printf 'apiVersion: v1\\nkind: Config\\ncontexts:\\n- name: prod:6443\\n- name: prod_6443\\n'
+        exit 0
+        ;;
+    *"config get-contexts -o name"*)
+        printf 'prod:6443\\nprod_6443\\n'
+        exit 0
+        ;;
+esac
+echo "Unexpected kubectl call: $*" >&2
+exit 1
+""",
+            encoding="utf-8",
+        )
+        kubectl_script.chmod(kubectl_script.stat().st_mode | stat.S_IEXEC)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{mock_bin}:{env.get('PATH', '')}"
+
+        code, out = run_script(
+            "generate-merged-kubeconfig.sh",
+            "--output",
+            str(out_file),
+            "prod:6443:operator,prod_6443:operator",
+            env=env,
+        )
+
+        assert code == 0, f"Expected exit 0, got {code}. Output:\n{out}"
+        merge_paths = merge_kubeconfig_log.read_text(encoding="utf-8").split(":")
+        assert len(merge_paths) == 2
+        assert len(set(merge_paths)) == 2
+        assert merge_paths[0].endswith("/1-prod_6443-operator.yaml")
+        assert merge_paths[1].endswith("/2-prod_6443-operator.yaml")
+
+        staged = json.loads(staged_dump.read_text(encoding="utf-8"))
+        assert len(staged) == 2
+        assert [cfg["contexts"][0]["name"] for cfg in staged] == [
+            "prod:6443-operator@cluster-a",
+            "prod_6443-operator@cluster-b",
+        ]
+        assert [cfg["contexts"][0]["context"]["user"] for cfg in staged] == [
+            "prod:6443-operator",
+            "prod_6443-operator",
+        ]
+        assert [cfg["clusters"][0]["name"] for cfg in staged] == ["1-prod_6443-cluster", "2-prod_6443-cluster"]
+        assert [cfg["contexts"][0]["context"]["cluster"] for cfg in staged] == [
+            "1-prod_6443-cluster",
+            "2-prod_6443-cluster",
+        ]
+        assert [cfg["clusters"][0]["cluster"]["server"] for cfg in staged] == [
+            "https://a.example.com:6443",
+            "https://b.example.com:6443",
+        ]
