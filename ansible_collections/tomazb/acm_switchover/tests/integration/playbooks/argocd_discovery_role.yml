@@ -18,4 +18,4 @@
           }}
           INSTALLED={{ acm_switchover_argocd_installed }}
           DISCOVERED={{ acm_switchover_argocd_all_apps | length }}
-          HAS_RUN_ID={{ (acm_switchover_argocd.run_id | default('') | length) > 0 }}
+          HAS_RUN_ID={{ (((acm_switchover_argocd | default({})).get('run_id') | default('', true)) or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))) | length > 0 }}

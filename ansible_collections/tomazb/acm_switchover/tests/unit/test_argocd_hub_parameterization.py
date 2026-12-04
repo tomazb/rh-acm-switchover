@@ -466,8 +466,8 @@ def test_standalone_argocd_resume_restores_run_id_from_checkpoint():
         "operational_data" in text and "argocd_run_id" in text
     ), "argocd_resume.yml must read operational_data.argocd_run_id from the checkpoint"
     assert (
-        "combine({" in text and "'run_id':" in text
-    ), "argocd_resume.yml must seed acm_switchover_argocd.run_id from the persisted checkpoint"
+        "_acm_effective_argocd" in text
+    ), "argocd_resume.yml must seed internal _acm_effective_argocd without extra_vars shadowing"
     assert (
         "(acm_switchover_argocd | default({})).get('run_id', '')" in text
     ), "argocd_resume.yml must not overwrite an explicit run_id supplied by the operator"

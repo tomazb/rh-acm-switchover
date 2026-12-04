@@ -77,17 +77,12 @@
 
     - name: Seed Argo CD run_id from checkpoint
       ansible.builtin.set_fact:
-        acm_switchover_argocd: >-
-          {{
-            acm_switchover_argocd | default({})
-            | combine({
-                'run_id': ((_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id'))
-              })
-          }}
+        _acm_effective_argocd:
+          run_id: "{{ (_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id') }}"
       when:
         - _argocd_resume_checkpoint_lookup_required | default(false)
         - _argocd_resume_checkpoint is defined
-        - ((_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id', '')) | length > 0
+        - ((_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id') | default('', true)) | length > 0
 
     - name: Fail when checkpoint Argo CD discovery namespaces are not a mapping
       ansible.builtin.fail:

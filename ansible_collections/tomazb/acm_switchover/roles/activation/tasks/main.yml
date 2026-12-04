@@ -12,17 +12,13 @@
 # Argo CD resume has no run_id to match markers with.
 - name: Rehydrate Argo CD run_id from checkpoint before activation
   ansible.builtin.set_fact:
-    acm_switchover_argocd: >-
-      {{
-        acm_switchover_argocd | default({})
-        | combine({
-            'run_id': ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id')
-          })
-      }}
+    _acm_effective_argocd:
+      run_id: "{{ (((_checkpoint_enter | default({})) or {}).get('facts', {}) or {}).get('argocd_run_id') }}"
   when:
     - acm_switchover_features.argocd.manage | default(false)
     - acm_switchover_execution.checkpoint.enabled | default(false)
-    - (acm_switchover_argocd.run_id | default('')) | length == 0
+    - ((acm_switchover_argocd | default({})).get('run_id') | default('', true)) | length == 0
+    - ((_acm_effective_argocd | default({})).get('run_id') | default('', true)) | length == 0
     - ((((_checkpoint_enter | default({})) or {}).get('facts', {}) or {}).get('argocd_run_id', '') | length) > 0
 
 # PR C decisions amendment 2.2 rule 3: the Argo CD re-pause a failure rescue left runs
@@ -108,7 +104,11 @@
                 and (acm_switchover_features.argocd.resume_on_failure | default(false) | bool)
               }}
             operational_data:
-              argocd_run_id: "{{ acm_switchover_argocd.run_id | default('') }}"
+              argocd_run_id: >-
+                {{
+                  ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+                  or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+                }}
               argocd_discovery_namespaces: >-
                 {{
                   acm_switchover_argocd_discovery_namespaces | default({})
@@ -146,7 +146,11 @@
     checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
     status: pass
     operational_data:
-      argocd_run_id: "{{ acm_switchover_argocd.run_id | default('') }}"
+      argocd_run_id: >-
+        {{
+          ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+          or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+        }}
       argocd_discovery_namespaces: >-
         {{
           acm_switchover_argocd_discovery_namespaces | default({})

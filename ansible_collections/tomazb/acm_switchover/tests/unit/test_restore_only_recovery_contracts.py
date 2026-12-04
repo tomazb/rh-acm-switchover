@@ -260,7 +260,7 @@ def test_restore_only_rehydrate_is_guarded_by_checkpoint_enablement():
         task for task in tasks if task.get("name") == "Rehydrate Argo CD run_id from checkpoint before pause"
     )
     when_text = " ".join(str(item) for item in rehydrate_task.get("when", []))
-    fact_text = str(rehydrate_task["ansible.builtin.set_fact"]["acm_switchover_argocd"])
+    fact_text = str(rehydrate_task["ansible.builtin.set_fact"]["_acm_effective_argocd"])
 
     assert "acm_switchover_execution.checkpoint.enabled | default(false)" in when_text
     assert "((_checkpoint_enter | default({})) or {})" in fact_text

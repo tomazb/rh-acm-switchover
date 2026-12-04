@@ -363,6 +363,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Argo CD pause/resume `run_id` resolution no longer loses generated or checkpoint-rehydrated IDs when `acm_switchover_argocd` is passed via Ansible `extra_vars` (`-e`) without `run_id` (#458).** Roles and playbooks now record generated and checkpointed IDs in `_acm_effective_argocd.run_id` (and resolve internal pause/resume IDs via block `vars:` so `ansible-core 2.16` `set_fact` never coerces boolean-like string IDs such as `"yes"` or `"no"`) while continuing to honor explicit non-empty caller `acm_switchover_argocd.run_id` values.
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.

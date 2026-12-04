@@ -10,7 +10,7 @@
   ansible.builtin.fail:
     msg: >-
       Cannot verify Argo CD resume obligations: run_id
-      '{{ (acm_switchover_argocd | default({})).get('run_id', '') }}' indicates
+      '{{ ((acm_switchover_argocd | default({})).get('run_id') | default('', true)) or ((_acm_effective_argocd | default({})).get('run_id') | default('', true)) }}' indicates
       applications may have been paused, but Application discovery on this hub
       reported status
       '{{ (acm_switchover_argocd_discovery_status | default({})).get('status', 'unknown') }}'.
@@ -21,7 +21,9 @@
   when:
     - not (acm_switchover_argocd_installed | default(false))
     - acm_switchover_argocd_mock_apps is not defined
-    - ((acm_switchover_argocd | default({})).get('run_id', '') | length) > 0
+    - >-
+      (((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+      or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))) | length > 0
     # Per-hub scoping: when the checkpointed discovery-namespaces map carries
     # per-hub evidence, only a hub that showed Argo CD during pause discovery
     # can hold obligations — a hub absent from the map is skipped so the other
@@ -33,14 +35,15 @@
 
 - name: Resume auto-sync on previously paused applications
   when: acm_switchover_argocd_installed | default(false)
-  block:
+  vars:
     # Determine the expected run_id for marker safety — only resume apps we paused.
-    - name: Resolve expected run_id for marker matching
-      ansible.builtin.set_fact:
-        _argocd_expected_run_id: >-
-          {{ acm_switchover_argocd.run_id
-             | default(acm_switchover_execution.run_id | default('')) }}
-
+    _argocd_expected_run_id: >-
+      {{
+        ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+        or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+        or (acm_switchover_execution.run_id | default('', true))
+      }}
+  block:
     - name: Require run_id for resume safety
       ansible.builtin.fail:
         msg: >-
