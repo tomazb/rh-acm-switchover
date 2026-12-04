@@ -31,6 +31,20 @@
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - not ansible_check_mode
   block:
+    - name: Reject explicit Argo CD run_id that conflicts with checkpoint run_id
+      ansible.builtin.fail:
+        msg: >-
+          Explicit acm_switchover_argocd.run_id '{{ (acm_switchover_argocd | default({})).get('run_id') }}'
+          conflicts with checkpoint argocd_run_id
+          '{{ ((_checkpoint_enter | default({})).get('facts') or {}).get('argocd_run_id') }}'.
+          Omit acm_switchover_argocd.run_id or supply the recorded checkpoint run_id before retrying.
+      when:
+        - ((acm_switchover_argocd | default({})).get('run_id') | default('', true) | string) | length > 0
+        - (((_checkpoint_enter | default({})).get('facts') or {}).get('argocd_run_id') | default('', true) | string) | length > 0
+        - >-
+          ((acm_switchover_argocd | default({})).get('run_id') | default('', true) | string)
+          != (((_checkpoint_enter | default({})).get('facts') or {}).get('argocd_run_id') | default('', true) | string)
+
     - name: Rehydrate the Argo CD pause register from the checkpoint
       ansible.builtin.set_fact:
         _acm_effective_argocd:

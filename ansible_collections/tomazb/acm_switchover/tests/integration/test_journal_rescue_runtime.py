@@ -501,3 +501,22 @@ def test_a_finalization_retry_repauses_then_refuses_an_incomplete_journal(run_di
         request for request in _writes(run.secondary_requests) if request["path"].startswith(RESTORE_API_PREFIX)
     ]
     assert not [request for request in run.secondary_requests if _restore_read(request)]
+
+
+def test_repause_rejects_conflicting_explicit_run_id_without_clearing_marker(run_distinct_hub_playbook):
+    variables = _variables(manage=False, resume_on_failure=False)
+    variables["acm_switchover_argocd"]["run_id"] = "conflicting-run-id"
+    run = run_distinct_hub_playbook(
+        primary_applications=[_paused("primary-owned")],
+        secondary_applications=[_paused("secondary-owned")],
+        checkpoint_record=_checkpoint(migration_backups=_journal(), argocd_repause_required=_marker()),
+        variables=variables,
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0
+    assert "conflicting-run-id" in output
+    assert RUN_ID in output
+    assert run.checkpoint["operational_data"]["argocd_repause_required"] == _marker()
+    assert _writes(run.primary_requests) == []
+    assert _writes(run.secondary_requests) == []
