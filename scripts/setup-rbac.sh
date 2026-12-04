@@ -322,15 +322,19 @@ apply_role_filtered() {
     fi
     
     local python_bin=""
-    if command -v python3 &>/dev/null; then
-        python_bin="python3"
-    elif command -v python3.12 &>/dev/null; then
-        python_bin="python3.12"
+    if ! command -v yq &>/dev/null; then
+        local candidate
+        for candidate in python3 python3.12; do
+            if command -v "$candidate" &>/dev/null && "$candidate" -c "import yaml" &>/dev/null; then
+                python_bin="$candidate"
+                break
+            fi
+        done
     fi
 
     # Filter YAML documents by app.kubernetes.io/role label using yq (or Python PyYAML fallback)
     # This ensures only resources for the selected role are applied (least-privilege)
-    if ! command -v yq &>/dev/null && ! ([[ -n "$python_bin" ]] && "$python_bin" -c "import yaml" &>/dev/null); then
+    if ! command -v yq &>/dev/null && [[ -z "$python_bin" ]]; then
         check_fail "yq (or python3 with PyYAML) is required for role-filtered deployment. Install yq or use --role both"
         echo "  Install yq: https://github.com/mikefarah/yq#install" >&2
         return 1

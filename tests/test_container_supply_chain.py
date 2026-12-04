@@ -168,8 +168,13 @@ def test_container_build_smoke_tests_override_fixed_entrypoint():
     assert "--network=none" in setup_cmd
 
 
-def test_setup_default_operator_role_without_yq_reaches_validation(tmp_path: Path):
-    """Default --setup (--role operator) must work without yq and reach check_rbac.py (#468)."""
+@pytest.mark.parametrize(
+    "python3_has_yaml",
+    [True, False],
+    ids=["python3-with-pyyaml", "python3-without-pyyaml-fallback-python312"],
+)
+def test_setup_default_operator_role_without_yq_reaches_validation(tmp_path: Path, python3_has_yaml: bool):
+    """Default --setup (--role operator) must work without yq and probe PyYAML across python3/python3.12 (#468)."""
     staged_root = tmp_path / "repo"
     staged_root.mkdir()
     shutil.copy2(REPO_ROOT / "acm_switchover.py", staged_root / "acm_switchover.py")
@@ -189,9 +194,20 @@ def test_setup_default_operator_role_without_yq_reaches_validation(tmp_path: Pat
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    # Provide a python3 wrapper (not a symlink, which breaks venv pyvenv.cfg lookup) without exposing yq.
+    # Provide wrapper scripts (not symlinks, which break venv pyvenv.cfg lookup) without exposing yq.
     python_wrapper = bin_dir / "python3"
-    python_wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+    if python3_has_yaml:
+        python_wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+    else:
+        python_wrapper.write_text(
+            "#!/bin/sh\n"
+            'if [ "${1:-}" = "-c" ] || [ "${1:-}" = "-" ]; then exit 1; fi\n'
+            f'exec {shlex.quote(sys.executable)} "$@"\n',
+            encoding="utf-8",
+        )
+        python312_wrapper = bin_dir / "python3.12"
+        python312_wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+        python312_wrapper.chmod(0o755)
     python_wrapper.chmod(0o755)
     for tool in ("bash", "cat", "chmod", "cut", "dirname", "head", "install", "mktemp", "rm", "sed", "sha256sum", "tr"):
         resolved = shutil.which(tool)
