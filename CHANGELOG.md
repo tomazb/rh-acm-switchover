@@ -363,6 +363,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Ansible preflight now validates kubeconfig reachability, token expiry, and controller tooling
+  before broad resource discovery and emits `preflight-report.json` with `preflight-runtime-error`
+  when discovery or another preflight block task raises an error (#466).** Before, a discovery API
+  or RBAC failure jumped directly to `rescue:`, bypassing kubeconfig/token diagnostics and skipping
+  report persistence.
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
