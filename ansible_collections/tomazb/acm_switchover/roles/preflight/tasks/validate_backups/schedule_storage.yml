@@ -8,15 +8,26 @@
           {
             "id": "preflight-backup-schedule",
             "severity": "critical",
-            "status": "pass" if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 0 else "fail",
+            "status": "pass"
+              if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) == 1
+              else "fail",
             "message": "primary hub BackupSchedule exists"
-              if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 0
+              if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) == 1
+              else (
+                "multiple primary hub BackupSchedule resources found ("
+                ~ (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | map(attribute='metadata.name', default='<unnamed>') | sort | join(', '))
+                ~ "); refusing to choose one automatically"
+              )
+              if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 1
               else "primary hub BackupSchedule is missing",
             "details": {
-              "schedule_count": _acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length
+              "schedule_count": _acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length,
+              "schedule_names": _acm_preflight_discovery.primary_backup_schedules.resources | default([]) | map(attribute='metadata.name', default='<unnamed>') | sort | list
             },
             "recommended_action": "Recreate the ACM BackupSchedule before switchover"
               if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) == 0
+              else "Remove duplicate BackupSchedule resources so only one BackupSchedule exists in open-cluster-management-backup"
+              if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 1
               else None
           }
         ]
@@ -34,25 +45,37 @@
             "severity": "critical",
             "status": "pass"
               if (
-                (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 0
+                (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) == 1
                 and ((_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
               )
               else "fail",
             "message": "BackupSchedule useManagedServiceAccount=true"
               if (
-                (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 0
+                (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) == 1
                 and ((_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
               )
+              else "multiple BackupSchedule resources found; cannot validate useManagedServiceAccount until only one schedule exists"
+              if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 1
               else "BackupSchedule useManagedServiceAccount is not enabled",
             "details": {
               "method": acm_switchover_operation.method,
-              "useManagedServiceAccount": ((_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
+              "schedule_count": _acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length,
+              "useManagedServiceAccount": None
+                if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 1
+                else (
+                  (_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool
+                )
             },
             "recommended_action": "Set spec.useManagedServiceAccount=true in the primary BackupSchedule before switchover"
               if (
                 (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) == 0
-                or not ((_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
+                or (
+                  (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) == 1
+                  and not ((_acm_preflight_discovery.primary_backup_schedules.resources | first | default({})).get('spec', {}).get('useManagedServiceAccount', false) | bool)
+                )
               )
+              else "Remove duplicate BackupSchedule resources so only one BackupSchedule exists in open-cluster-management-backup"
+              if (_acm_preflight_discovery.primary_backup_schedules.resources | default([]) | length) > 1
               else None
           }
         ]

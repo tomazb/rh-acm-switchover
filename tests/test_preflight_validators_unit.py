@@ -310,6 +310,24 @@ class TestBackupScheduleValidator:
         assert results[0]["critical"] is True
         assert "useManagedServiceAccount is not enabled" in results[0]["message"]
 
+    def test_multiple_backup_schedules_rejected(self, reporter, mock_kube_client):
+        """Test critical failure when multiple BackupSchedule resources exist (#478)."""
+        validator = BackupScheduleValidator(reporter)
+        mock_kube_client.list_custom_resources.return_value = [
+            {"metadata": {"name": "schedule-b"}, "spec": {"useManagedServiceAccount": True}},
+            {"metadata": {"name": "schedule-a"}, "spec": {"useManagedServiceAccount": True}},
+        ]
+
+        validator.run(mock_kube_client)
+
+        results = reporter.results
+        assert len(results) == 1
+        assert results[0]["check"] == "BackupSchedule configuration"
+        assert results[0]["passed"] is False
+        assert results[0]["critical"] is True
+        assert "multiple BackupSchedule resources found (schedule-a, schedule-b)" in results[0]["message"]
+        assert "Refusing to choose one automatically" in results[0]["message"]
+
     def test_api_error_handling(self, reporter, mock_kube_client):
         """Test error handling when API call fails."""
         validator = BackupScheduleValidator(reporter)

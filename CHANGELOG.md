@@ -363,6 +363,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Preflight fails closed when multiple BackupSchedules exist (#478, Python + Collection).**
+  Both `BackupScheduleValidator` in `modules/preflight/backup_validators.py` and the collection's
+  `preflight` role (`roles/preflight/tasks/validate_backups/schedule_storage.yml`) now require
+  `len(schedules) == 1` and report critical failures listing the discovered schedule names when more
+  than one `BackupSchedule` exists in `open-cluster-management-backup`, matching primary preparation's
+  ambiguity refusal contract.
+
 - **Align `tests/e2e/` harness contracts and resilience failure injection (#475, #476):**
   - Updated `tests/e2e/phase_handlers.py` so `run_preflight()` captures `PreflightConfig`, and `run_all_phases()` persists full `HubFacts` (including `secondary_version`) and `ManagedClusterExpectation` while forwarding `old_hub_action`, expected ManagedCluster count/names/enforcement, and `secondary_version` to activation, post-activation, and finalization matching `acm_switchover.py` (and streams completed `PhaseResult`s incrementally into the caller's list).
   - Updated `tests/e2e/full_validation_helpers.py` `get_managed_cluster_count()` to parse `kubectl get managedclusters -o json` and exclude `local-cluster`, preventing a primary hub with only `local-cluster` from passing primary-hub assertions.
