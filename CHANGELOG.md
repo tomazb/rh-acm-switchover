@@ -363,6 +363,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Ansible preflight now validates kubeconfig reachability, token expiry, and controller tooling
+  before broad resource discovery and emits `preflight-report.json` with `preflight-runtime-error`
+  when discovery or another preflight block task raises an error (#466).** Before, a discovery API
+  or RBAC failure jumped directly to `rescue:`, bypassing kubeconfig/token diagnostics and skipping
+  report persistence.
+
 - **Bundle container RBAC tools, fix CI smoke-test entrypoints, and align container operator docs (#468, #469, #470):**
   - Updated `container-bootstrap/Containerfile` to copy `check_rbac.py`, `show_state.py`, and `deploy/rbac/` into `/app`, make helper scripts executable, and symlink `/usr/local/bin/python3 -> /usr/bin/python3.12` so in-container `--setup` / `scripts/setup-rbac.sh` finds manifests and runs `check_rbac.py`; added a Python `PyYAML` role-filtering fallback in `scripts/setup-rbac.sh` so default `--role operator` setup works without `yq` and reaches RBAC validation.
   - Updated `.github/workflows/container-build.yml` `test-container` smoke checks to pass explicit `--entrypoint` overrides when invoking `python3.12`, `sh`, or `id`, and added smoke checks for `/app/check_rbac.py`, `/app/show_state.py`, `/app/deploy/rbac`, and default role-filtered `--setup --dry-run`.

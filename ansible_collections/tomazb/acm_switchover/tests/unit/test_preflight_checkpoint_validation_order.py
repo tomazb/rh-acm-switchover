@@ -79,3 +79,30 @@ def test_only_post_identity_consumes_checkpoint_control_results():
     assert "operation_identity" not in post_text
     assert "_acm_primary_identity_namespace" not in post_text
     assert "_acm_secondary_identity_namespace" not in post_text
+
+
+def test_post_identity_runs_kubeconfig_checks_before_discovery_and_emits_report_on_rescue():
+    """#466: reachability/token diagnostics precede discovery and rescue emits preflight-report.json."""
+    parsed = yaml.safe_load(POST_IDENTITY.read_text(encoding="utf-8"))
+    validation_block = next(task for task in parsed if isinstance(task, dict) and "block" in task)
+    block_includes = [
+        task.get("ansible.builtin.include_tasks") for task in validation_block["block"] if isinstance(task, dict)
+    ]
+    assert block_includes.index("validate_kubeconfigs.yml") < block_includes.index("discover_resources.yml")
+    assert block_includes.index("validate_tooling.yml") < block_includes.index("discover_resources.yml")
+
+    rescue_tasks = validation_block["rescue"]
+    rescue_text = yaml.safe_dump(rescue_tasks)
+    assert "preflight-runtime-error" in rescue_text
+    assert "write_report.yml" in rescue_text
+
+    record_task = next(
+        task
+        for task in rescue_tasks
+        if task.get("name") == "Record structured runtime error in preflight validation results"
+    )
+    record_expr = record_task["ansible.builtin.set_fact"]["acm_switchover_validation_results"]
+    assert "_acm_preflight_rescue_error" not in record_expr
+    assert "ansible_failed_result" not in record_expr
+    assert "_acm_preflight_rescue_task" in record_expr
+    assert "_acm_preflight_rescue_reason" in record_expr
