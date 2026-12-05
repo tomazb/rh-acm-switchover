@@ -4,7 +4,7 @@ import argparse
 import os
 import pty
 import re
-import select
+import selectors
 import stat
 import subprocess
 import time
@@ -524,7 +524,9 @@ def test_interactive_bash_completes_inline_options_and_contexts(tmp_path):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             remaining = max(0.01, min(0.05, deadline - time.monotonic()))
-            readable, _, _ = select.select([master], [], [], remaining)
+            with selectors.DefaultSelector() as selector:
+                selector.register(master, selectors.EVENT_READ)
+                readable = selector.select(remaining)
             if readable:
                 try:
                     data = os.read(master, 4096)
@@ -1062,7 +1064,9 @@ def test_acm_switchover_completion_interactive_bash_eq_and_paths(tmp_path: Path)
     def wait_for(needle: bytes, timeout: float = 5.0) -> bytes:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            ready, _, _ = select.select([master], [], [], 0.05)
+            with selectors.DefaultSelector() as selector:
+                selector.register(master, selectors.EVENT_READ)
+                ready = selector.select(0.05)
             if ready:
                 try:
                     chunk = os.read(master, 4096)
