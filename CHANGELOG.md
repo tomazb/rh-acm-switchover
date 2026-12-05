@@ -363,6 +363,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
+  `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
+  `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
+  extra vars ([#449](https://github.com/tomazb/rh-acm-switchover/issues/449)).
+  `argocd_manage` now refuses, before any Argo CD read or write, an effective hub whose
+  kubeconfig and context are not those of `acm_switchover_hubs.primary` or `.secondary`. The
+  check reads only the mapping the live tasks use and `acm_switchover_hubs`, so a
+  caller-supplied internal mapping (`_acm_effective_hubs` or `_argocd_resume_effective_hubs`)
+  is refused through every playbook, tag selection and direct role entry tested. Every
+  playbook that reaches `argocd_manage` also refuses an externally supplied
+  `_acm_effective_hubs` up front, under any tag selection. Residual gaps are tracked in
+  [#515](https://github.com/tomazb/rh-acm-switchover/issues/515).
+
 - Synced the 13 missing long CLI options into `completions/acm_switchover.py` (including `--report-dir`, `--acknowledge-observability-not-migrated`, `--skip-managed-cluster-expectations` with `--managed-cluster-expectation-waiver-*`, and `--repair-migration-cleanup` with `--cleanup-repair-*`), wired both `--flag value` and `--flag=value` completions through the hardened `_acm_completion_lib.sh` helpers, and added parser-parity and interactive bash runtime tests in `tests/test_completions.py` (#479).
 
 - **Restore-only playbook pins are no longer overridden by `-e` extra vars (#448, Collection).**

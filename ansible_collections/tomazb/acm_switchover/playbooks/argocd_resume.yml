@@ -3,6 +3,20 @@
   hosts: localhost
   gather_facts: false
   pre_tasks:
+    # #449: _acm_effective_hubs carries checkpoint-validated hub routing from
+    # argocd_resume.yml into argocd_manage. Extra vars outrank include_role vars, so an
+    # externally supplied value would route Argo CD reads and writes around hub validation.
+    - name: Reject externally supplied internal effective hubs variable
+      ansible.builtin.assert:
+        that:
+          - _acm_effective_hubs is not defined
+        fail_msg: >-
+          _acm_effective_hubs is an internal variable set only by playbooks/argocd_resume.yml
+          after checkpoint hub identity validation. Configure acm_switchover_hubs instead.
+        quiet: true
+      tags:
+        - always
+
     # #284: resume has no non-mutating validate path, and the Python CLI refuses
     # --validate-only together with --argocd-resume-only. Refused before any read, in
     # every mode including native check mode; an unknown mode is refused the same way.
@@ -254,7 +268,7 @@
           ansible.builtin.include_role:
             name: tomazb.acm_switchover.argocd_manage
           vars:
-            acm_switchover_hubs: "{{ _argocd_resume_effective_hubs }}"
+            _acm_effective_hubs: "{{ _argocd_resume_effective_hubs }}"
             acm_switchover_argocd_mode_override: resume
             _argocd_discover_hub: secondary
       rescue:
@@ -276,7 +290,7 @@
           ansible.builtin.include_role:
             name: tomazb.acm_switchover.argocd_manage
           vars:
-            acm_switchover_hubs: "{{ _argocd_resume_effective_hubs }}"
+            _acm_effective_hubs: "{{ _argocd_resume_effective_hubs }}"
             acm_switchover_argocd_mode_override: resume
             _argocd_discover_hub: primary
       rescue:

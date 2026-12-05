@@ -52,7 +52,7 @@
   ansible.builtin.assert:
     that:
       - (_argocd_discover_hub | default('primary')) in ['primary', 'secondary']
-      - (acm_switchover_hubs | default({})) is mapping
+      - (_acm_effective_hubs | default(acm_switchover_hubs | default({}))) is mapping
       - _argocd_discovery_target is mapping
       - >-
         (_argocd_discovery_target.kubeconfig | default(none)) is string
@@ -65,8 +65,46 @@
     fail_msg: "Argo CD requires a non-empty kubeconfig and context in acm_switchover_hubs for the selected hub."
     quiet: true
   vars:
-    _argocd_discovery_target: "{{ (acm_switchover_hubs | default({}))[_argocd_discover_hub | default('primary')] | default({}) }}"
+    _argocd_discovery_target: "{{ (_acm_effective_hubs | default(acm_switchover_hubs | default({})))[_argocd_discover_hub | default('primary')] | default({}) }}"
   when: acm_switchover_argocd_mock_apps is not defined
+
+# #449: every live Argo CD read and write in this role runs after this point on the same
+# hub. _acm_effective_hubs exists only so argocd_resume.yml can swap the configured pair;
+# extra vars outrank it under any name, so bind the selected hub to acm_switchover_hubs here.
+# Both sides are computed inline: task vars, set_fact and register can be replaced with -e.
+# The inspected side is the exact expression the live k8s tasks use to pick a hub.
+- name: Refuse an Argo CD hub that is not one of the configured hubs
+  ansible.builtin.assert:
+    that:
+      - >-
+        ((_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].kubeconfig
+        | default('', true) | string | trim | length) > 0
+      - >-
+        ((_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].context
+        | default('', true) | string | trim | length) > 0
+      - >-
+        [
+          (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].kubeconfig,
+          (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].context
+        ]
+        in [
+          [
+            ((acm_switchover_hubs | default({})).primary | default({}, true)).kubeconfig | default(none),
+            ((acm_switchover_hubs | default({})).primary | default({}, true)).context | default(none)
+          ],
+          [
+            ((acm_switchover_hubs | default({})).secondary | default({}, true)).kubeconfig | default(none),
+            ((acm_switchover_hubs | default({})).secondary | default({}, true)).context | default(none)
+          ]
+        ]
+    fail_msg: >-
+      Argo CD refuses the selected hub: its kubeconfig and context must match
+      acm_switchover_hubs.primary or acm_switchover_hubs.secondary. _acm_effective_hubs and
+      _argocd_resume_effective_hubs are internal; configure acm_switchover_hubs instead.
+    quiet: true
+  when:
+    - acm_switchover_argocd_mock_apps is not defined
+    - _acm_effective_hubs is defined
 
 - name: Discover Argo CD Applications from cluster
   when: acm_switchover_argocd_mock_apps is not defined
@@ -212,8 +250,8 @@
         api_version: argoproj.io/v1alpha1
         kind: Application
         namespace: "{{ item }}"
-        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig }}"
-        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context }}"
+        kubeconfig: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].kubeconfig }}"
+        context: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].context }}"
       loop: "{{ _argocd_trusted_discovery_namespaces | default([]) }}"
       loop_control:
         label: "trusted namespace"
@@ -241,8 +279,8 @@
         resource_name: applications
         allow_absent_api_version: true
         namespace: "{{ (acm_switchover_argocd | default({})).get('namespace', omit) }}"
-        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig }}"
-        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context }}"
+        kubeconfig: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].kubeconfig }}"
+        context: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].context }}"
       register: _argocd_cluster_live_query
       no_log: true
       failed_when: false

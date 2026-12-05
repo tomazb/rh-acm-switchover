@@ -5,6 +5,20 @@
   gather_facts: false
 
   pre_tasks:
+    # #449: _acm_effective_hubs carries checkpoint-validated hub routing from
+    # argocd_resume.yml into argocd_manage. Extra vars outrank include_role vars, so an
+    # externally supplied value would route Argo CD reads and writes around hub validation.
+    - name: Reject externally supplied internal effective hubs variable
+      ansible.builtin.assert:
+        that:
+          - _acm_effective_hubs is not defined
+        fail_msg: >-
+          _acm_effective_hubs is an internal variable set only by playbooks/argocd_resume.yml
+          after checkpoint hub identity validation. Configure acm_switchover_hubs instead.
+        quiet: true
+      tags:
+        - always
+
     - name: Reject externally supplied internal effective operation variable
       ansible.builtin.assert:
         that:
