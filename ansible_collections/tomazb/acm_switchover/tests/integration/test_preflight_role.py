@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
@@ -163,17 +164,25 @@ class _FixtureKubernetesHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         content_length = int(self.headers.get("Content-Length", "0"))
-        if content_length:
-            self.rfile.read(content_length)
+        body = json.loads(self.rfile.read(content_length).decode("utf-8")) if content_length else {}
+        attrs = (body.get("spec") or {}).get("resourceAttributes") or {}
+        ssar_requests = getattr(self.server, "fixture_ssar_requests", None)
+        if isinstance(ssar_requests, list):
+            ssar_requests.append(attrs)
+        ssar_handler = getattr(self.server, "fixture_ssar_handler", None)
+        if ssar_handler is not None:
+            allowed, reason = ssar_handler(attrs)
+        else:
+            allowed, reason = False, "fixture denied permission"
+        status_payload = {"allowed": allowed}
+        if not allowed and reason:
+            status_payload["reason"] = reason
         self._write_json(
             {
                 "apiVersion": "authorization.k8s.io/v1",
                 "kind": "SelfSubjectAccessReview",
-                "metadata": {"name": "fixture-denial"},
-                "status": {
-                    "allowed": False,
-                    "reason": "fixture denied permission",
-                },
+                "metadata": {"name": "fixture-ssar"},
+                "status": status_payload,
             },
             status=201,
         )
@@ -193,6 +202,8 @@ class _ConnectivityHTTPServer(ThreadingHTTPServer):
     fixture_advertise_namespace: bool
     fixture_requests: list[dict[str, str]]
     fixture_backup_lists: list[list[dict]] | None
+    fixture_ssar_requests: list[dict]
+    fixture_ssar_handler: Callable[[dict], tuple[bool, str | None]] | None
 
 
 class _ConnectivityAPIServer:
@@ -203,6 +214,7 @@ class _ConnectivityAPIServer:
         body: dict | None = None,
         advertise_namespace: bool = True,
         backup_lists: list[list[dict]] | None = None,
+        ssar_handler=None,
     ):
         self._server = _ConnectivityHTTPServer(
             ("127.0.0.1", 0),
@@ -213,6 +225,8 @@ class _ConnectivityAPIServer:
         self._server.fixture_advertise_namespace = advertise_namespace
         self._server.fixture_requests = []
         self._server.fixture_backup_lists = backup_lists
+        self._server.fixture_ssar_requests = []
+        self._server.fixture_ssar_handler = ssar_handler
         self._thread = Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -223,6 +237,10 @@ class _ConnectivityAPIServer:
     @property
     def requests(self) -> list[dict[str, str]]:
         return list(self._server.fixture_requests)
+
+    @property
+    def ssar_requests(self) -> list[dict]:
+        return list(self._server.fixture_ssar_requests)
 
     def close(self) -> None:
         self._server.shutdown()
@@ -1036,3 +1054,110 @@ def test_a_complete_primary_inventory_derives_the_expectation_in_preflight(
         "preflight-managed-clusters-after-latest-backup",
     ):
         assert results[check_id]["status"] == "pass"
+
+
+def _is_observability_ssar(attrs: dict) -> bool:
+    return (
+        attrs.get("namespace") == "open-cluster-management-observability"
+        or attrs.get("group") == "observability.open-cluster-management.io"
+    )
+
+
+def _allow_all_ssar(_attrs: dict) -> tuple[bool, str | None]:
+    return (True, None)
+
+
+def _deny_observability_ssar(attrs: dict) -> tuple[bool, str | None]:
+    if _is_observability_ssar(attrs):
+        return (False, "observability denied")
+    return (True, None)
+
+
+@pytest.mark.parametrize("obs_hub", ["primary", "secondary"])
+def test_preflight_asymmetric_observability_skips_missing_hub_rbac(
+    run_preflight_fixture,
+    connectivity_api_factory,
+    obs_hub,
+):
+    """#455: When only one hub has Observability, RBAC validation checks Observability only on that hub."""
+    primary = connectivity_api_factory(
+        ssar_handler=_allow_all_ssar if obs_hub == "primary" else _deny_observability_ssar
+    )
+    secondary = connectivity_api_factory(
+        ssar_handler=_allow_all_ssar if obs_hub == "secondary" else _deny_observability_ssar
+    )
+    missing_obs_namespaces = [
+        {"metadata": {"name": "open-cluster-management"}},
+        {"metadata": {"name": "open-cluster-management-backup"}},
+    ]
+    missing_hub = "secondary" if obs_hub == "primary" else "primary"
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_features": {
+                "skip_rbac_validation": False,
+                "skip_observability_checks": False,
+                "skip_gitops_check": True,
+            },
+            f"acm_{missing_hub}_namespace_info": {"resources": missing_obs_namespaces},
+            "acm_switchover_test_overrides": {
+                "fixture_kubeconfig_servers": {
+                    "primary": primary.url,
+                    "secondary": secondary.url,
+                },
+            },
+        },
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert report["status"] == "pass"
+    results = {item["id"]: item for item in report["results"]}
+    assert results["preflight-rbac-primary"]["status"] == "pass"
+    assert results["preflight-rbac-secondary"]["status"] == "pass"
+    obs_server = primary if obs_hub == "primary" else secondary
+    missing_server = secondary if obs_hub == "primary" else primary
+    assert any(_is_observability_ssar(attrs) for attrs in obs_server.ssar_requests)
+    assert not [attrs for attrs in missing_server.ssar_requests if _is_observability_ssar(attrs)]
+
+
+@pytest.mark.parametrize("obs_hub", ["primary", "secondary"])
+def test_preflight_asymmetric_observability_enforces_present_hub_rbac(
+    run_preflight_fixture,
+    connectivity_api_factory,
+    obs_hub,
+):
+    """#455: Observability RBAC grants remain enforced on whichever hub has Observability."""
+    primary = connectivity_api_factory(
+        ssar_handler=_deny_observability_ssar if obs_hub == "primary" else _allow_all_ssar
+    )
+    secondary = connectivity_api_factory(
+        ssar_handler=_deny_observability_ssar if obs_hub == "secondary" else _allow_all_ssar
+    )
+    missing_obs_namespaces = [
+        {"metadata": {"name": "open-cluster-management"}},
+        {"metadata": {"name": "open-cluster-management-backup"}},
+    ]
+    missing_hub = "secondary" if obs_hub == "primary" else "primary"
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_features": {
+                "skip_rbac_validation": False,
+                "skip_observability_checks": False,
+                "skip_gitops_check": True,
+            },
+            f"acm_{missing_hub}_namespace_info": {"resources": missing_obs_namespaces},
+            "acm_switchover_test_overrides": {
+                "fixture_kubeconfig_servers": {
+                    "primary": primary.url,
+                    "secondary": secondary.url,
+                },
+            },
+        },
+    )
+
+    assert completed.returncode != 0
+    assert report["status"] == "fail"
+    results = {item["id"]: item for item in report["results"]}
+    assert results[f"preflight-rbac-{obs_hub}"]["status"] == "fail"
+    assert results[f"preflight-rbac-{missing_hub}"]["status"] == "pass"

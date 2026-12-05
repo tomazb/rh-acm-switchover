@@ -158,16 +158,33 @@ class PreflightValidator:
                 # (from namespace_exists, Argo CD discovery, or RBAC checks)
                 # are converted into structured validation results instead of
                 # escaping as uncaught exceptions.
-                # Check if observability namespace exists on either hub
-                # If not installed, skip observability permission checks
+                # Check if observability namespace exists on each hub independently
+                # If not installed on a hub, skip observability permission checks for that hub
                 primary_has_obs = self.primary.namespace_exists(OBSERVABILITY_NAMESPACE) if self.primary else False
                 secondary_has_obs = (
                     self.secondary.namespace_exists(OBSERVABILITY_NAMESPACE) if self.secondary else False
                 )
-                skip_obs = not (primary_has_obs or secondary_has_obs)
-                if skip_obs:
+                skip_primary_obs = not primary_has_obs
+                skip_secondary_obs = not secondary_has_obs
+                if self.primary is None:
+                    if skip_secondary_obs:
+                        logger.info(
+                            "Observability namespace not found on secondary hub, "
+                            "skipping observability permission checks"
+                        )
+                elif skip_primary_obs and skip_secondary_obs:
                     logger.info(
                         "Observability namespace not found on either hub, " "skipping observability permission checks"
+                    )
+                elif skip_primary_obs:
+                    logger.info(
+                        "Observability namespace not found on primary hub, "
+                        "skipping primary observability permission checks"
+                    )
+                elif skip_secondary_obs:
+                    logger.info(
+                        "Observability namespace not found on secondary hub, "
+                        "skipping secondary observability permission checks"
                     )
 
                 (
@@ -182,10 +199,11 @@ class PreflightValidator:
                     include_old_hub_finalization=(
                         self.include_old_hub_finalization and primary_has_obs and not self.include_decommission
                     ),
-                    skip_observability=skip_obs,
+                    skip_observability=skip_primary_obs,
                     argocd_mode=effective_argocd_mode,
                     argocd_install_type=primary_argocd_install_type,
                     secondary_argocd_install_type=secondary_argocd_install_type,
+                    secondary_skip_observability=skip_secondary_obs,
                 )
             except ValidationError as e:
                 self.reporter.add_result(

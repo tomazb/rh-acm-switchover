@@ -9,6 +9,7 @@
 #   - rbac_hub.kubeconfig / rbac_hub.context: hub connection details
 #   - rbac_hub.include_decommission: primary-only decommission permission checks
 #   - rbac_hub.include_old_hub_finalization: primary-only old-hub finalization checks
+#   - rbac_hub.skip_observability: per-hub Observability RBAC skip flag
 # Output (per-hub facts, names preserved from the pre-loop implementation):
 #   - _rbac_argocd_app_crd_<hub>, _rbac_argocd_instance_crd_<hub>
 #   - _rbac_argocd_install_type_<hub>
@@ -92,7 +93,7 @@
     hub: "{{ rbac_hub.hub }}"
     include_decommission: "{{ rbac_hub.include_decommission }}"
     include_old_hub_finalization: "{{ rbac_hub.include_old_hub_finalization }}"
-    skip_observability: "{{ _rbac_skip_observability }}"
+    skip_observability: "{{ rbac_hub.skip_observability | bool }}"
     argocd_mode: "{{ _rbac_requested_argocd_mode }}"
     argocd_install_type: "{{ _rbac_argocd_install_type_hub | default('unknown') }}"
   register: _rbac_expanded_hub
@@ -113,7 +114,7 @@
     hub: "{{ rbac_hub.hub }}"
     include_decommission: "{{ rbac_hub.include_decommission }}"
     include_old_hub_finalization: "{{ rbac_hub.include_old_hub_finalization }}"
-    skip_observability: "{{ _rbac_skip_observability }}"
+    skip_observability: "{{ rbac_hub.skip_observability | bool }}"
     argocd_mode: "{{ _rbac_requested_argocd_mode }}"
     argocd_install_type: "{{ _rbac_argocd_install_type_hub | default('unknown') }}"
     denied_permissions: "{{ _rbac_denied_permissions_hub | default([]) }}"

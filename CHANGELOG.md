@@ -363,6 +363,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Per-hub asymmetric Observability RBAC preflight across Python CLI and Ansible Collection
+  (#455).** Both form factors now evaluate Observability RBAC skip flags independently per hub
+  (`secondary_skip_observability` in Python `lib/rbac_validator.py:validate_rbac_permissions`
+  and `modules/preflight_coordinator.py`, and `_rbac_skip_observability_primary` /
+  `_rbac_skip_observability_secondary` in Collection
+  `roles/preflight/tasks/validate_rbac.yml` and `validate_rbac_hub.yml`) instead of sharing one
+  OR-ed flag across both hubs. Previously, hubs where only one side ran Observability failed
+  preflight with missing namespace or denied Observability SelfSubjectAccessReview errors on
+  the hub without Observability.
+
 - **Security scan workflow produces `bandit-summary.txt` on findings and avoids TruffleHog `base == head` failures on `main`/schedule (#471, CI).** Captured the Bandit JSON exit code in `.github/workflows/security.yml` so `bandit-summary.txt` is always generated while still surfacing failures, and removed the hardcoded `base`/`head` TruffleHog inputs so scheduled, `workflow_dispatch`, and push runs use event-aware git range resolution.
 
 - **Bash preflight and postflight validation scripts fail closed on API/read errors (#472)**: `scripts/preflight-check.sh` Check 11 now captures `oc` stderr/exit status under `set -euo pipefail`, permits only explicit Hive CRD-absent responses, and fails on API/RBAC errors or invalid JSON; `scripts/postflight-check.sh` Check 1 now distinguishes active, missing, paused, and errored/malformed `BackupSchedule` states instead of reporting a false PASS when restores are absent.
