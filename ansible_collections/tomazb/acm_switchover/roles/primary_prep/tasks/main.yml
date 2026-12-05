@@ -88,6 +88,15 @@
           - primary
           - secondary
 
+    - name: Rehydrate primary Observability fact from checkpoint on direct role entry
+      ansible.builtin.set_fact:
+        acm_switchover_primary_has_observability: >-
+          {{ (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('primary_has_observability')) | bool }}
+      when:
+        - acm_switchover_execution.checkpoint.enabled | default(false)
+        - acm_switchover_primary_has_observability is not defined
+        - (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('primary_has_observability')) is not none
+
     - name: Discover primary hub resources
       ansible.builtin.include_tasks: discover_resources.yml
 
@@ -117,7 +126,9 @@
 
     - name: Scale observability components when enabled
       ansible.builtin.include_tasks: scale_observability.yml
-      when: acm_switchover_primary_has_observability | default(false) | bool
+      when:
+        - acm_switchover_primary_has_observability | default(false) | bool
+        - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
 
     - name: Publish primary_prep result contract
       ansible.builtin.set_fact:

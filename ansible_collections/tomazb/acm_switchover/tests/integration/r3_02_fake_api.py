@@ -57,10 +57,12 @@ class FakeR302API:
         pods_follow_replicas: bool = False,
         honor_dry_run: bool = False,
         multiclusterhub_version: str | None = None,
+        serve_compactor_statefulset: bool = True,
     ):
         # Served as the single MultiClusterHub when set (#418: primary_prep decides the
         # controller contract from a strict LIST at its entry); None serves no such group.
         self.multiclusterhub_version = multiclusterhub_version
+        self.serve_compactor_statefulset = serve_compactor_statefulset
         # Served BackupSchedules (cluster.open-cluster-management.io/v1beta1); None serves
         # no v1beta1 group at all, exactly as before.
         self.backup_schedules: list[dict[str, Any]] | None = copy.deepcopy(backup_schedules)
@@ -316,6 +318,18 @@ class FakeR302API:
                         }
                     )
                     return
+                if path == _BACKUP_SCHEDULE_PREFIX.rstrip("/") and api.backup_schedules is not None:
+                    with api._lock:
+                        items = copy.deepcopy(api.backup_schedules)
+                    self._write_json(
+                        {
+                            "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+                            "kind": "BackupScheduleList",
+                            "metadata": {"resourceVersion": "1"},
+                            "items": items,
+                        }
+                    )
+                    return
                 if path.startswith(_BACKUP_SCHEDULE_PREFIX) and api.backup_schedules is not None:
                     schedule = self._backup_schedule(path.removeprefix(_BACKUP_SCHEDULE_PREFIX))
                     if schedule is None:
@@ -349,9 +363,22 @@ class FakeR302API:
                         }
                     )
                     return
+                if path == "/apis/apps/v1/namespaces/open-cluster-management-observability/statefulsets":
+                    self._write_json(
+                        {
+                            "apiVersion": "apps/v1",
+                            "kind": "StatefulSetList",
+                            "metadata": {"resourceVersion": "1"},
+                            "items": ([self._statefulset()] if api.serve_compactor_statefulset else []),
+                        }
+                    )
+                    return
                 if path == (
                     "/apis/apps/v1/namespaces/" "open-cluster-management-observability/statefulsets/thanos-compactor"
                 ):
+                    if not api.serve_compactor_statefulset:
+                        self._write_json(status_payload(404), status=404)
+                        return
                     self._write_json(self._statefulset())
                     if api._shutdown_scheduled:
                         Thread(target=self._close_server, daemon=True).start()

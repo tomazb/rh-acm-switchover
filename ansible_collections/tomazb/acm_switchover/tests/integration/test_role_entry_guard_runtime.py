@@ -8,6 +8,7 @@ request is made.
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 from pathlib import Path
@@ -17,6 +18,7 @@ import yaml
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
+from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
 from ansible_collections.tomazb.acm_switchover.tests.integration.r3_02_fake_api import FakeR302API
 
 WAIVER = {"actor": "operator@example.com", "reason": "stale inventory", "request_id": None}
@@ -216,3 +218,250 @@ def test_a_check_mode_direct_entry_without_a_recorded_expectation_is_not_refused
     output = _output(completed)
     assert "Refuse a direct role entry without a recorded ManagedCluster expectation] ***\nskipping" in output
     assert "No managed-cluster expectation is recorded in the checkpoint" not in output
+
+
+def _completed_post_activation_journal() -> dict:
+    path = _repo_root() / "tests" / "fixtures" / "r4_04_migration_evidence_vectors.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    return copy.deepcopy(
+        next(case for case in cases if case["id"] == "post-activation-journal-completed")["input"]["journal"]
+    )
+
+
+def _run_direct_obs_role(
+    tmp_path: Path,
+    *,
+    role: str,
+    primary_hub,
+    secondary_hub,
+    completed_phases: list[str],
+    primary_has_observability: bool,
+    secondary_has_observability: bool,
+    skip_observability_checks: bool = False,
+    extra_vars: dict | None = None,
+    journal: dict | None = None,
+):
+    primary_kubeconfig = tmp_path / "primary.kubeconfig"
+    secondary_kubeconfig = tmp_path / "secondary.kubeconfig"
+    write_kubeconfig(primary_kubeconfig, context="primary-hub", server=primary_hub.url, token="fixture-token")
+    write_kubeconfig(secondary_kubeconfig, context="secondary-hub", server=secondary_hub.url, token="fixture-token")
+    checkpoint_path = tmp_path / "checkpoint.json"
+    operational_data: dict = {
+        "expected_managed_cluster_names": ["cluster-a"],
+        "expected_managed_cluster_count": 1,
+        "primary_has_observability": primary_has_observability,
+        "secondary_has_observability": secondary_has_observability,
+    }
+    if journal is not None:
+        operational_data["migration_backups"] = journal
+    checkpoint_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "2.0",
+                "phase": completed_phases[-1],
+                "phase_status": "pass",
+                "completed_phases": completed_phases,
+                "operational_data": operational_data,
+                "operation_identity": _identity(False),
+                "errors": [],
+                "report_refs": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    variables = {
+        "acm_switchover_hubs": {
+            "primary": {"context": "primary-hub", "kubeconfig": str(primary_kubeconfig)},
+            "secondary": {"context": "secondary-hub", "kubeconfig": str(secondary_kubeconfig)},
+        },
+        "acm_switchover_operation": {
+            "restore_only": False,
+            "method": "passive",
+            "old_hub_action": "secondary",
+            "activation_method": "patch",
+        },
+        "acm_switchover_execution": {
+            "mode": "execute",
+            "report_dir": str(tmp_path / "artifacts"),
+            "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
+        },
+        "acm_switchover_features": {
+            "manage_auto_import_strategy": False,
+            "skip_rbac_validation": True,
+            "skip_observability_checks": skip_observability_checks,
+            "argocd": {"manage": False},
+        },
+        "_acm_mc_reconcile_pause_seconds": 0,
+        "_acm_mc_readiness_poll_delays": [0],
+        **(extra_vars or {}),
+    }
+    playbook = tmp_path / f"direct-{role}.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "hosts": "localhost",
+                    "connection": "local",
+                    "gather_facts": False,
+                    "tasks": [
+                        {
+                            "name": f"Enter {role} directly",
+                            "ansible.builtin.include_role": {"name": f"tomazb.acm_switchover.{role}"},
+                        }
+                    ],
+                }
+            ],
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    vars_file = tmp_path / "vars.yml"
+    vars_file.write_text(json.dumps(variables), encoding="utf-8")
+    return subprocess.run(
+        ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],
+        cwd=_repo_root(),
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_ansible_env(_repo_root(), tmp_path),
+        timeout=300,
+    )
+
+
+OBSERVATORIUM_DEPLOYMENT_PATH = (
+    "/apis/apps/v1/namespaces/open-cluster-management-observability/deployments/observability-observatorium-api"
+)
+
+
+def test_direct_post_activation_entry_restores_secondary_observability_from_checkpoint(tmp_path):
+    """#456: direct post_activation entry restores secondary_has_observability from checkpoint."""
+    hub = FakeMigrationHub(
+        cluster_uid="uid-secondary",
+        version="2.14.3",
+        managed_clusters=["cluster-a"],
+        advertise_apps_v1=True,
+    )
+    hub.failures[("GET", OBSERVATORIUM_DEPLOYMENT_PATH)] = 500
+    try:
+        completed = _run_direct_obs_role(
+            tmp_path,
+            role="post_activation",
+            primary_hub=hub,
+            secondary_hub=hub,
+            completed_phases=["preflight", "primary_prep", "activation"],
+            primary_has_observability=False,
+            secondary_has_observability=True,
+            journal=_completed_post_activation_journal(),
+        )
+        hub_requests = list(hub.requests)
+    finally:
+        hub.close()
+
+    output = _output(completed)
+    assert completed.returncode != 0
+    assert "Read observatorium-api Deployment on the secondary hub" in output
+    assert any(req["path"] == OBSERVATORIUM_DEPLOYMENT_PATH for req in hub_requests)
+
+
+@pytest.mark.parametrize(
+    ("skip_obs", "extra_vars"),
+    [
+        (False, {"acm_switchover_secondary_has_observability": False}),
+        (True, {}),
+    ],
+    ids=["explicit-override-false", "skip-observability-checks"],
+)
+def test_direct_post_activation_entry_honors_caller_override_and_skip_flag(tmp_path, skip_obs, extra_vars):
+    """#456: explicit caller override or skip_observability_checks suppresses checkpoint restoration."""
+    hub = FakeMigrationHub(
+        cluster_uid="uid-secondary",
+        version="2.14.3",
+        managed_clusters=["cluster-a"],
+        advertise_apps_v1=True,
+    )
+    hub.failures[("GET", OBSERVATORIUM_DEPLOYMENT_PATH)] = 500
+    try:
+        completed = _run_direct_obs_role(
+            tmp_path,
+            role="post_activation",
+            primary_hub=hub,
+            secondary_hub=hub,
+            completed_phases=["preflight", "primary_prep", "activation"],
+            primary_has_observability=False,
+            secondary_has_observability=True,
+            skip_observability_checks=skip_obs,
+            extra_vars=extra_vars,
+            journal=_completed_post_activation_journal(),
+        )
+        hub_requests = list(hub.requests)
+    finally:
+        hub.close()
+
+    output = _output(completed)
+    assert completed.returncode == 0, output
+    assert "Read observatorium-api Deployment on the secondary hub" not in output
+    assert not any(req["path"] == OBSERVATORIUM_DEPLOYMENT_PATH for req in hub_requests)
+
+
+def test_direct_primary_prep_entry_restores_primary_observability_from_checkpoint(tmp_path):
+    """#456: direct primary_prep entry restores primary_has_observability and scales down."""
+    primary = FakeR302API(
+        backup_schedules=[],
+        multiclusterhub_version="2.14.3",
+        serve_compactor_statefulset=False,
+    )
+    secondary = FakeMigrationHub(cluster_uid="uid-secondary", version="2.14.3")
+    try:
+        completed = _run_direct_obs_role(
+            tmp_path,
+            role="primary_prep",
+            primary_hub=primary,
+            secondary_hub=secondary,
+            completed_phases=["preflight"],
+            primary_has_observability=True,
+            secondary_has_observability=False,
+        )
+    finally:
+        primary.close()
+        secondary.close()
+
+    output = _output(completed)
+    assert completed.returncode != 0
+    assert "Thanos compactor StatefulSet was not found" in output
+
+
+@pytest.mark.parametrize(
+    ("skip_obs", "extra_vars"),
+    [
+        (False, {"acm_switchover_primary_has_observability": False}),
+        (True, {}),
+    ],
+    ids=["explicit-override-false", "skip-observability-checks"],
+)
+def test_direct_primary_prep_entry_honors_caller_override_and_skip_flag(tmp_path, skip_obs, extra_vars):
+    """#456: explicit caller override or skip_observability_checks suppresses scale_observability."""
+    primary = FakeR302API(
+        backup_schedules=[],
+        multiclusterhub_version="2.14.3",
+        serve_compactor_statefulset=False,
+    )
+    secondary = FakeMigrationHub(cluster_uid="uid-secondary", version="2.14.3")
+    try:
+        completed = _run_direct_obs_role(
+            tmp_path,
+            role="primary_prep",
+            primary_hub=primary,
+            secondary_hub=secondary,
+            completed_phases=["preflight"],
+            primary_has_observability=True,
+            secondary_has_observability=False,
+            skip_observability_checks=skip_obs,
+            extra_vars=extra_vars,
+        )
+    finally:
+        primary.close()
+        secondary.close()
+
+    output = _output(completed)
+    assert completed.returncode == 0, output
+    assert "Thanos compactor StatefulSet was not found" not in output

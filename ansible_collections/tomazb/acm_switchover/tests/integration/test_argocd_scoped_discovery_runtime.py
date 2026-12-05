@@ -745,8 +745,13 @@ def test_standalone_resume_does_not_read_ambient_checkpoint_identity(tmp_path, d
 PINNED_MCH = {"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.3"}}
 
 
-def _primary_prep_variables(hubs: dict, checkpoint_path: Path, *, acm_version: str) -> dict:
-    return {
+def _primary_prep_variables(
+    hubs: dict,
+    checkpoint_path: Path,
+    *,
+    fail_after_argocd_pause: bool = False,
+) -> dict:
+    variables: dict[str, object] = {
         "acm_switchover_hubs": hubs,
         "acm_switchover_operation": {
             "method": "passive",
@@ -765,14 +770,13 @@ def _primary_prep_variables(hubs: dict, checkpoint_path: Path, *, acm_version: s
         },
         "acm_switchover_features": {
             "argocd": {"manage": True, "resume_on_failure": False},
-            "skip_observability_checks": True,
+            "skip_observability_checks": not fail_after_argocd_pause,
             "manage_auto_import_strategy": False,
         },
-        "acm_primary_prep_mch_info": {
-            "resources": [{"status": {"currentVersion": acm_version}}],
-        },
-        "acm_primary_prep_backup_schedules_info": {"resources": []},
     }
+    if fail_after_argocd_pause:
+        variables["acm_switchover_primary_has_observability"] = True
+    return variables
 
 
 def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_apps(tmp_path):
@@ -786,8 +790,11 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
         ],
     )
     secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
-    # #418: primary_prep decides both hubs' controller contract from live strict reads first.
-    primary.multiclusterhubs = secondary.multiclusterhubs = [PINNED_MCH]
+    # #418/#454: primary_prep decides both hubs' controller contract and discovers primary
+    # BackupSchedules live in execute mode; attempt 1 fails at missing Thanos compactor in
+    # scale_observability after pausing Argo CD, then retry runs with skip_observability_checks.
+    primary.preflight_inventory = {"mch": [PINNED_MCH], "backup_schedules": []}
+    secondary.multiclusterhubs = [PINNED_MCH]
     try:
         hubs = _write_hub_inputs(tmp_path, primary, secondary)
         checkpoint_path = tmp_path / "primary-prep-checkpoint.json"
@@ -798,7 +805,7 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
         first = _run_playbook(
             tmp_path,
             playbook,
-            _primary_prep_variables(hubs, checkpoint_path, acm_version="invalid-version"),
+            _primary_prep_variables(hubs, checkpoint_path, fail_after_argocd_pause=True),
         )
         assert first.returncode != 0
         checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
@@ -818,7 +825,7 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
         retry = _run_playbook(
             tmp_path,
             playbook,
-            _primary_prep_variables(hubs, checkpoint_path, acm_version="2.14.3"),
+            _primary_prep_variables(hubs, checkpoint_path, fail_after_argocd_pause=False),
         )
         output = retry.stdout + retry.stderr
         assert retry.returncode == 0, output
@@ -942,8 +949,11 @@ def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
         applications=[application("9-team", "acm-digit", automated=True)],
     )
     secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
-    # #418: primary_prep decides both hubs' controller contract from live strict reads first.
-    primary.multiclusterhubs = secondary.multiclusterhubs = [PINNED_MCH]
+    # #418/#454: primary_prep decides both hubs' controller contract and discovers primary
+    # BackupSchedules live in execute mode; attempt 1 fails at missing Thanos compactor in
+    # scale_observability after pausing Argo CD, then retry runs with skip_observability_checks.
+    primary.preflight_inventory = {"mch": [PINNED_MCH], "backup_schedules": []}
+    secondary.multiclusterhubs = [PINNED_MCH]
     try:
         hubs = _write_hub_inputs(tmp_path, primary, secondary)
         checkpoint_path = tmp_path / "digit-namespace-checkpoint.json"
@@ -952,7 +962,7 @@ def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
         first = _run_playbook(
             tmp_path,
             playbook,
-            _primary_prep_variables(hubs, checkpoint_path, acm_version="invalid-version"),
+            _primary_prep_variables(hubs, checkpoint_path, fail_after_argocd_pause=True),
         )
         assert first.returncode != 0
         checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
@@ -966,7 +976,7 @@ def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
         retry = _run_playbook(
             tmp_path,
             playbook,
-            _primary_prep_variables(hubs, checkpoint_path, acm_version="2.14.3"),
+            _primary_prep_variables(hubs, checkpoint_path, fail_after_argocd_pause=False),
         )
         retry_output = retry.stdout + retry.stderr
         assert retry.returncode == 0, retry_output
@@ -1124,7 +1134,7 @@ def test_malformed_checkpoint_discovery_namespaces_fail_on_retry_and_standalone_
             playbook = (
                 "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/argocd_primary_prep_retry.yml"
             )
-            variables = _primary_prep_variables(hubs, checkpoint_path, acm_version="2.14.3")
+            variables = _primary_prep_variables(hubs, checkpoint_path)
         else:
             playbook = "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml"
             variables = {

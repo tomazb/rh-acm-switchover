@@ -52,6 +52,24 @@
     - _acm_recorded_facts.get('expected_managed_cluster_names') is not none
     - _acm_recorded_facts.get('expected_managed_cluster_count') is not none
 
+- name: Restore the recorded primary Observability fact at a direct role entry
+  ansible.builtin.set_fact:
+    acm_switchover_primary_has_observability: "{{ _acm_recorded_facts.primary_has_observability | bool }}"
+  vars:
+    _acm_recorded_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
+  when:
+    - acm_switchover_primary_has_observability is not defined
+    - _acm_recorded_facts.get('primary_has_observability') is not none
+
+- name: Restore the recorded secondary Observability fact at a direct role entry
+  ansible.builtin.set_fact:
+    acm_switchover_secondary_has_observability: "{{ _acm_recorded_facts.secondary_has_observability | bool }}"
+  vars:
+    _acm_recorded_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
+  when:
+    - acm_switchover_secondary_has_observability is not defined
+    - _acm_recorded_facts.get('secondary_has_observability') is not none
+
 - name: Refuse a direct role entry without a recorded ManagedCluster expectation
   ansible.builtin.fail:
     msg: >-

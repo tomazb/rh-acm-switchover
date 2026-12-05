@@ -363,6 +363,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`primary_prep` now forces fresh MultiClusterHub and BackupSchedule discovery in execute mode (Collection).**
+  `roles/primary_prep/tasks/discover_resources.yml` previously skipped querying primary `MultiClusterHub`
+  and `BackupSchedule` resources whenever `acm_primary_prep_mch_info` or
+  `acm_primary_prep_backup_schedules_info` was already defined, allowing pre-defined or `-e`-supplied
+  facts to bypass live discovery during execution. Execute mode now always queries live resources,
+  and `roles/primary_prep/tasks/pause_backups.yml` prefers those live results ahead of any caller-defined
+  fact overrides while keeping pre-seeded fixtures restricted to preview modes. Refs
+  [#454](https://github.com/tomazb/rh-acm-switchover/issues/454).
+
+- **Direct role entries now restore checkpointed Observability detection facts (`primary_prep`,
+  `activation`, `post_activation`, and `finalization`, Collection).**
+  Invoking `post_activation` or `primary_prep` directly against a preflight-completed checkpoint
+  previously lost `primary_has_observability` and `secondary_has_observability` (which were previously
+  restored only when full-playbook `preflight` was skipped), causing Observability scale-down or
+  verification to default to
+  `false` and silently skip. `roles/common/tasks/guard_role_entry.yml` and
+  `roles/primary_prep/tasks/main.yml` now restore those checkpoint facts independently when undefined,
+  while continuing to honor explicit caller overrides and `skip_observability_checks: true`. Refs
+  [#456](https://github.com/tomazb/rh-acm-switchover/issues/456).
+
 - **Harden Ansible Collection boolean coercion, disabled checkpoint guard, and input validation (#463):**
   - Updated `checkpoint_phase` to coerce `checkpoint.enabled` and `checkpoint.reset` via `coerce_bool(...)` across all transition paths, fail closed on non-boolean values, and return without disk I/O (while preserving `status: update` refusal) when `checkpoint.enabled` evaluates false.
   - Updated `validate_operation_inputs` and `acm_input_validate` to require strict Python booleans across operation, feature, Argo CD, checkpoint, and decommission flags instead of accepting stringified `"false"` / `"true"` or invalid types.
