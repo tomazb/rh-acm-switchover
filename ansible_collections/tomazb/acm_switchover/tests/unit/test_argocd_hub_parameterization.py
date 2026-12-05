@@ -639,6 +639,29 @@ def test_standalone_argocd_resume_uses_swapped_mapping_for_effective_hubs():
         )
 
 
+def _included_roles(node):
+    # Only include_role/import_role/roles: entries count; a role name inside a string
+    # (for example an ansible_parent_role_names check) does not make a role reachable.
+    found = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in ("ansible.builtin.include_role", "ansible.builtin.import_role", "include_role", "import_role"):
+                if isinstance(value, dict) and isinstance(value.get("name"), str):
+                    found.add(value["name"])
+            elif key == "roles" and isinstance(value, list):
+                for role in value:
+                    found.add(role.get("role", role.get("name")) if isinstance(role, dict) else role)
+            found |= _included_roles(value)
+    elif isinstance(node, list):
+        for item in node:
+            found |= _included_roles(item)
+    return found
+
+
+def _includes(paths):
+    return set().union(*(_included_roles(yaml.safe_load(p.read_text())) for p in paths))
+
+
 def test_playbooks_reaching_argocd_manage_reject_external_effective_hubs():
     """Every entry playbook reaching argocd_manage must refuse an externally supplied _acm_effective_hubs (#449).
 
@@ -652,15 +675,16 @@ def test_playbooks_reaching_argocd_manage_reject_external_effective_hubs():
         for role_dir in ROLES_DIR.iterdir():
             if role_dir.name in reaching or not (role_dir / "tasks").is_dir():
                 continue
-            text = "".join(p.read_text() for p in (role_dir / "tasks").glob("*.yml"))
-            if any(f"tomazb.acm_switchover.{name}" in text for name in reaching):
+            if any(
+                f"tomazb.acm_switchover.{name}" in _includes((role_dir / "tasks").glob("*.yml")) for name in reaching
+            ):
                 reaching.add(role_dir.name)
                 changed = True
 
     guarded = []
     for playbook_path in sorted(PLAYBOOKS_DIR.glob("*.yml")):
         text = playbook_path.read_text()
-        if not any(f"tomazb.acm_switchover.{name}" in text for name in reaching):
+        if not any(f"tomazb.acm_switchover.{name}" in _includes([playbook_path]) for name in reaching):
             continue
         play = yaml.safe_load(text)[0]
         guards = [
