@@ -12,20 +12,37 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  vars:
+    # Play-scoped variable (not set_fact) so restore-only pins never persist
+    # across plays on localhost within the same ansible-playbook invocation.
+    _acm_effective_operation: >-
+      {{
+        (acm_switchover_operation | default({}, true))
+        | combine({
+            'restore_only': true,
+            'method': 'full',
+            'old_hub_action': 'none',
+            'allow_zero_managed_clusters': (acm_switchover_operation | default({}, true)).allow_zero_managed_clusters | default(false)
+          })
+      }}
 
   pre_tasks:
-    - name: Pin restore-only operation flags
-      ansible.builtin.set_fact:
-        acm_switchover_operation: >-
-          {{
-            acm_switchover_operation | default({})
-            | combine({
-                'restore_only': true,
-                'method': 'full',
-                'old_hub_action': 'none',
-                'allow_zero_managed_clusters': acm_switchover_operation.allow_zero_managed_clusters | default(false)
-              })
-          }}
+    - name: Validate restore-only operation input shape
+      ansible.builtin.assert:
+        that:
+          - acm_switchover_operation is not defined or acm_switchover_operation is mapping
+        fail_msg: "acm_switchover_operation must be a mapping when provided."
+
+    - name: Assert restore-only effective operation pins
+      ansible.builtin.assert:
+        that:
+          - _acm_effective_operation is mapping
+          - _acm_effective_operation.get('restore_only') is sameas true
+          - _acm_effective_operation.get('method') == 'full'
+          - _acm_effective_operation.get('old_hub_action') == 'none'
+        fail_msg: >-
+          restore_only.yml requires effective operation pins restore_only=true,
+          method=full, and old_hub_action=none. Do not override _acm_effective_operation.
 
   tasks:
     - name: Run restore-only phases

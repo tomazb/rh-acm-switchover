@@ -21,7 +21,7 @@
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - _acm_secondary_supports_auto_import | bool
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
 
 - name: Collect non-local ManagedClusters for auto-import strategy guard
   ansible.builtin.set_fact:
@@ -35,7 +35,7 @@
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - _acm_secondary_supports_auto_import | bool
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
 
 - name: Read import-controller-config ConfigMap
   kubernetes.core.k8s_info:
@@ -49,7 +49,7 @@
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - _acm_secondary_supports_auto_import | bool
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
     - (_auto_import_non_local_clusters | length) > 0
 
 - name: Determine current autoImportStrategy
@@ -60,7 +60,7 @@
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - _acm_secondary_supports_auto_import | bool
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
     - (_auto_import_non_local_clusters | length) > 0
 
 - name: Detect-only autoImportStrategy guidance
@@ -71,7 +71,7 @@
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - _acm_secondary_supports_auto_import | bool
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
     - (_auto_import_non_local_clusters | length) > 0
     - _auto_import_current_strategy != 'ImportAndSync'
     - not (acm_switchover_features.manage_auto_import_strategy | default(false) | bool)
@@ -103,7 +103,7 @@
     - _auto_import_current_strategy != 'ImportAndSync'
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - _acm_secondary_supports_auto_import | bool
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
     - (_auto_import_non_local_clusters | length) > 0
     - acm_switchover_features.manage_auto_import_strategy | default(false) | bool
 

@@ -50,7 +50,7 @@ def test_identity_barrier_validates_inputs_before_unconditional_literal_action()
         "status": "enter",
         "checkpoint": "{{ acm_switchover_execution.checkpoint | default({}) }}",
         "hubs": "{{ acm_switchover_hubs | default({}) }}",
-        "operation": "{{ acm_switchover_operation | default({}) }}",
+        "operation": "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}",
         "execution": "{{ acm_switchover_execution | default({}) }}",
         "test_overrides": "{{ acm_switchover_test_overrides | default({}) }}",
         "collection_version": "{{ acm_switchover_collection_version | default('') }}",

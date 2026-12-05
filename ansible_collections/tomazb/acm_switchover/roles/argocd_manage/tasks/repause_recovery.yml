@@ -14,7 +14,7 @@
     _argocd_repause_phase: >-
       {{ ((_checkpoint_enter | default({})).get('facts') or {}).get('argocd_repause_required') or '' }}
     _argocd_repause_hubs: >-
-      {{ ['secondary'] if (acm_switchover_operation.restore_only | default(false) | bool) else ['primary', 'secondary'] }}
+      {{ ['secondary'] if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool) else ['primary', 'secondary'] }}
 
 - name: Report the Argo CD re-pause a preview would perform
   ansible.builtin.debug:

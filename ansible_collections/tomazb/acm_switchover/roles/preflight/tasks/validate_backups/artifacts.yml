@@ -21,7 +21,7 @@
           }
         ]
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Record restore-only backup existence on target hub
   ansible.builtin.set_fact:
@@ -45,7 +45,7 @@
           }
         ]
       }}
-  when: acm_switchover_operation.restore_only | default(false)
+  when: (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
 
 - name: Identify latest primary Velero backup
   ansible.builtin.set_fact:
@@ -57,7 +57,7 @@
         if (primary_backups_with_timestamps | length) > 0
         else (primary_backups | last | default({}))
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Record latest primary Velero backup completion
   ansible.builtin.set_fact:
@@ -93,7 +93,7 @@
           }
         ]
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Identify latest restore-only target Velero backup
   ansible.builtin.set_fact:
@@ -105,7 +105,7 @@
         if (secondary_backups_with_timestamps | length) > 0
         else (secondary_backups | last | default({}))
       }}
-  when: acm_switchover_operation.restore_only | default(false)
+  when: (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
 
 - name: Record latest restore-only target Velero backup completion
   ansible.builtin.set_fact:
@@ -141,4 +141,4 @@
           }
         ]
       }}
-  when: acm_switchover_operation.restore_only | default(false)
+  when: (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)

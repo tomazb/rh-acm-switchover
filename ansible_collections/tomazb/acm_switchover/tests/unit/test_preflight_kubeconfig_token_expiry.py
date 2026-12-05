@@ -63,7 +63,10 @@ def test_primary_token_expiry_tasks_are_restore_only_guarded():
 
     primary_inspect = _find_task(tasks, "Inspect primary kubeconfig token expiry")
     primary_record = _find_task(tasks, "Record primary kubeconfig token expiry result")
-    expected_guard = "not (acm_switchover_operation.restore_only | default(false))"
+    expected_guard = (
+        "not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only"
+        " | default(false))"
+    )
 
     assert primary_inspect["when"] == expected_guard
     assert primary_record["when"] == expected_guard

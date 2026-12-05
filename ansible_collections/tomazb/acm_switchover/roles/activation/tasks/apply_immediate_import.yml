@@ -8,7 +8,7 @@
     _apply_immediate_import: false
     acm_switchover_immediate_import_result:
       changed: false
-      mode: "{{ acm_switchover_operation.activation_method | default('patch') }}"
+      mode: "{{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).activation_method | default('patch') }}"
       skipped: true
       reason: "{{ acm_switchover_execution.mode | default('dry_run') }}"
   when: acm_switchover_execution.mode | default('dry_run') != 'execute'
@@ -18,7 +18,7 @@
     _apply_immediate_import: false
     acm_switchover_immediate_import_result:
       changed: false
-      mode: "{{ acm_switchover_operation.activation_method | default('patch') }}"
+      mode: "{{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).activation_method | default('patch') }}"
       skipped: true
       reason: "ACM {{ _acm_secondary_version | default('unknown') }} does not support immediate-import annotations"
   when:
@@ -168,7 +168,7 @@
           (acm_clear_immediate_import_results.changed | default(false))
           or (acm_apply_immediate_import_results.changed | default(false))
         }}
-      mode: "{{ acm_switchover_operation.activation_method | default('patch') }}"
+      mode: "{{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).activation_method | default('patch') }}"
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - _acm_secondary_supports_auto_import | bool

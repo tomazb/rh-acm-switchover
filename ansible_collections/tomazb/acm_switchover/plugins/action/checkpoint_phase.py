@@ -11,6 +11,7 @@ import sys
 from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
+from typing import Any
 
 from ansible.plugins.action import ActionBase
 
@@ -144,6 +145,35 @@ class ActionModule(ActionBase):
 
     TRANSFERS_FILES = False
     INITIAL_PHASE = "preflight"
+
+    @staticmethod
+    def _resolve_operation_mapping(value: Any, *, templar: Any = None) -> dict[str, Any]:
+        """Resolve an operation mapping from task vars, templating play-scoped strings."""
+        # Play-level vars (e.g. restore_only.yml _acm_effective_operation) arrive in
+        # task_vars as untemplated Jinja expressions rather than eager set_fact dicts.
+        if isinstance(value, str) and templar is not None:
+            value = templar.template(value)
+        if isinstance(value, Mapping):
+            return dict(value)
+        return {}
+
+    @staticmethod
+    def _resolve_effective_operation(
+        task_vars: Mapping[str, Any],
+        *,
+        templar: Any = None,
+    ) -> dict[str, Any]:
+        """Return pinned play operation overrides when present, otherwise caller operation."""
+        effective = ActionModule._resolve_operation_mapping(
+            task_vars.get("_acm_effective_operation"),
+            templar=templar,
+        )
+        if effective:
+            return effective
+        return ActionModule._resolve_operation_mapping(
+            task_vars.get("acm_switchover_operation"),
+            templar=templar,
+        )
 
     def run(self, tmp=None, task_vars=None):
         super().run(tmp, task_vars)
@@ -674,6 +704,9 @@ class ActionModule(ActionBase):
             return self._standalone_identity_failure()
         expected_operation_identity = self._build_trusted_operation_identity(
             hubs={"primary": validated_primary},
+            # Standalone decommission never runs under restore_only.yml, so its durable
+            # identity binds to the configured operation only, never the internal
+            # restore-only mapping.
             operation=task_vars.get("acm_switchover_operation") or {},
             collection_version=args.get("collection_version"),
             trusted_uids={"primary": primary_uid},
@@ -956,7 +989,7 @@ class ActionModule(ActionBase):
         if expected_operation_identity is None and has_explicit_reset:
             expected_operation_identity = build_operation_identity(
                 hubs=task_vars.get("acm_switchover_hubs") or {},
-                operation=task_vars.get("acm_switchover_operation") or {},
+                operation=self._resolve_effective_operation(task_vars, templar=self._templar),
                 collection_version=task_vars.get("acm_switchover_collection_version"),
                 hub_identities=task_vars.get("acm_switchover_hub_identities") or {},
             )

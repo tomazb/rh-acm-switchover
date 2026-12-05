@@ -90,7 +90,7 @@
       register: _acm_expected_managed_clusters
       when:
         - acm_switchover_preflight_summary.passed
-        - not (acm_switchover_operation.restore_only | default(false))
+        - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
     - name: Record the expected ManagedCluster derivation result
       ansible.builtin.set_fact:
@@ -117,20 +117,20 @@
           }}
       when:
         - acm_switchover_preflight_summary.passed
-        - not (acm_switchover_operation.restore_only | default(false))
+        - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
     - name: Publish the expected ManagedClusters
       ansible.builtin.set_fact:
         acm_switchover_expected_managed_cluster_names: >-
           {{
             (_acm_expected_managed_clusters.names or [])
-            if not (acm_switchover_operation.restore_only | default(false))
+            if not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
             else []
           }}
         acm_switchover_expected_managed_cluster_count: >-
           {{
             (_acm_expected_managed_clusters.count or 0)
-            if not (acm_switchover_operation.restore_only | default(false))
+            if not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
             else 0
           }}
       when: acm_switchover_preflight_summary.passed
@@ -151,7 +151,7 @@
       ansible.builtin.set_fact:
         acm_switchover_primary_has_observability: >-
           {{
-            not (acm_switchover_operation.restore_only | default(false) | bool)
+            not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool)
             and not (acm_switchover_features.skip_observability_checks | default(false) | bool)
             and 'open-cluster-management-observability' in (acm_primary_namespace_names | default([]))
           }}
@@ -271,7 +271,7 @@
   ansible.builtin.assert:
     that:
       - >-
-        not ((acm_switchover_operation.skip_managed_cluster_expectations | default(false)) is sameas true)
+        not (((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).skip_managed_cluster_expectations | default(false)) is sameas true)
         or (
           (
             _acm_waiver_scope not in ['activation', 'both']
@@ -287,11 +287,11 @@
       {{ _acm_waiver_scope }}, but that scope has no expected ManagedCluster name to waive.
   vars:
     _acm_waiver_scope: >-
-      {{ (acm_switchover_operation.managed_cluster_expectation_waiver | default({}, true)).get('scope') }}
+      {{ ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).managed_cluster_expectation_waiver | default({}, true)).get('scope') }}
     _acm_waiver_activation_names: >-
       {{
         []
-        if (acm_switchover_operation.restore_only | default(false) | bool)
+        if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool)
         else (acm_switchover_expected_managed_cluster_names | default([], true))
       }}
     _acm_waiver_post_activation_names: "{{ _acm_waiver_activation_names }}"

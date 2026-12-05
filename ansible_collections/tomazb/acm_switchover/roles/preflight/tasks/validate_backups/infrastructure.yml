@@ -21,7 +21,7 @@
           }
         ]
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Record OADP operator presence on secondary hub
   ansible.builtin.set_fact:
@@ -109,7 +109,7 @@
           }
         ]
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Record secondary hub DataProtectionApplication status
   ansible.builtin.set_fact:

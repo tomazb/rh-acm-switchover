@@ -363,6 +363,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Restore-only playbook pins are no longer overridden by `-e` extra vars (#448, Collection).**
+  `restore_only.yml` previously used `ansible.builtin.set_fact` on `acm_switchover_operation`, which
+  in `ansible-core` variable precedence cannot override `-e` / AAP `extra_vars`. Passing a partial
+  or conflicting `acm_switchover_operation` mapping via `-e` therefore silently dropped
+  `restore_only: true`, `method: full`, or `old_hub_action: none`.
+  - **Play-scoped effective operation variable.** `restore_only.yml` defines
+    `_acm_effective_operation` in play-level `vars:` (scoped strictly to the restore-only play so
+    it does not persist into later plays on `localhost`), validates that
+    `acm_switchover_operation` is a mapping when supplied, and asserts the enforced
+    `restore_only: true`, `method: full`, and `old_hub_action: none` pins in `pre_tasks` without
+    mutating `acm_switchover_operation`.
+  - **Roles and checkpoint identity.** Consuming role tasks across `preflight`, `argocd_manage`,
+    `common`, `activation`, and `finalization`, as well as `checkpoint_phase` identity
+    construction and validation, now read `_acm_effective_operation` with fallback to
+    `acm_switchover_operation`.
+
 - **Python finalization MultiClusterHub pod health parity (#460)**: `modules/finalization.py` (`_verify_multiclusterhub_health`) now requires a non-empty pod list, verifies `Ready=True` (while preserving the exemption for `Succeeded` job pods), and fails on critical container waiting reasons (`CrashLoopBackOff`, `ImagePullBackOff`, `ErrImagePull`, `CreateContainerConfigError`) in both `container_statuses` and `containerStatuses`.
 - **Python finalization non-journaled Restore deletion wait (#461)**: `modules/finalization.py` (`_cleanup_restore_resources`) now polls via strict GET until all deleted cleanup-candidate `Restore` resources confirm `OBJECT_ABSENT` before enabling `BackupSchedule`, failing closed on read errors or timeout.
 - **Python SDK `to_dict()` nullable field guards (#462)**: Normalized explicit `None` fields (`status.conditions`, `status.container_statuses`/`containerStatuses`, `ConfigMap.data`) in `lib/kube_client.py` (`wait_for_pods_ready`), `modules/post_activation.py` (`_verify_observability_pods`), and `modules/activation.py` (`_maybe_set_auto_import_strategy`).

@@ -68,8 +68,8 @@
   when:
     - _old_hub_existing_restore_info is not defined
     - acm_switchover_execution.mode | default('dry_run') == 'dry_run'
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
-    - not (acm_switchover_operation.restore_only | default(false))
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Read existing passive sync restore on old hub when not pre-seeded by tests
   kubernetes.core.k8s_info:
@@ -83,5 +83,5 @@
   when:
     - _old_hub_existing_restore_info is not defined
     - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
-    - not (acm_switchover_operation.restore_only | default(false))
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))

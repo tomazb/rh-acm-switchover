@@ -9,7 +9,7 @@
       {%- endif -%}
       {%- endfor -%}
       {{ names }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Wait for primary in-progress backups to finish
   kubernetes.core.k8s_info:
@@ -33,7 +33,7 @@
   changed_when: false
   failed_when: false
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - (_acm_primary_in_progress_backups | default([]) | length) > 0
 
 - name: Read primary hub backups after in-progress wait
@@ -45,7 +45,7 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_switchover_primary_refreshed_backups
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - (_acm_primary_in_progress_backups | default([]) | length) > 0
 
 - name: Use refreshed primary backup inventory
@@ -65,7 +65,7 @@
       {%- endfor -%}
       {{ names | to_json }}
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - (_acm_primary_in_progress_backups | default([]) | length) > 0
 
 - name: Record primary backups still in progress after wait
@@ -88,7 +88,7 @@
         ]
       }}
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - (_acm_primary_remaining_in_progress_backups | default('[]') | from_json | length) > 0
 
 - name: Identify restore-only target backups still in progress
@@ -101,7 +101,7 @@
       {%- endif -%}
       {%- endfor -%}
       {{ names }}
-  when: acm_switchover_operation.restore_only | default(false)
+  when: (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
 
 - name: Wait for restore-only target in-progress backups to finish
   kubernetes.core.k8s_info:
@@ -125,7 +125,7 @@
   changed_when: false
   failed_when: false
   when:
-    - acm_switchover_operation.restore_only | default(false)
+    - (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
     - (_acm_secondary_in_progress_backups | default([]) | length) > 0
 
 - name: Read restore-only target backups after in-progress wait
@@ -137,7 +137,7 @@
     context: "{{ acm_switchover_hubs.secondary.context }}"
   register: _acm_switchover_secondary_refreshed_backups
   when:
-    - acm_switchover_operation.restore_only | default(false)
+    - (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
     - (_acm_secondary_in_progress_backups | default([]) | length) > 0
 
 - name: Use refreshed restore-only target backup inventory
@@ -157,7 +157,7 @@
       {%- endfor -%}
       {{ names | to_json }}
   when:
-    - acm_switchover_operation.restore_only | default(false)
+    - (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
     - (_acm_secondary_in_progress_backups | default([]) | length) > 0
 
 - name: Record restore-only target backups still in progress after wait
@@ -180,5 +180,5 @@
         ]
       }}
   when:
-    - acm_switchover_operation.restore_only | default(false)
+    - (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
     - (_acm_secondary_remaining_in_progress_backups | default('[]') | from_json | length) > 0
