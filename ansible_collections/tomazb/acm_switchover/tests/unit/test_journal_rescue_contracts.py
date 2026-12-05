@@ -217,7 +217,13 @@ def test_each_fail_transition_carries_the_marker_request_and_keeps_the_original_
 def test_the_entry_guard_validates_inputs_waiver_names_and_the_activation_checkpoint():
     tasks = _load(ROLES / "common" / "tasks" / "guard_role_entry.yml")
     assert not [task for task in _walk(tasks) if "ignore_errors" in task]
-    validate = tasks[0]["tomazb.acm_switchover.acm_input_validate"]
+    # #492 review: a caller-supplied restore-only internal mapping is refused before validation.
+    effective_guard = tasks[0]
+    assert effective_guard["name"] == "Refuse an internal effective operation without the restore-only pins"
+    assert "old_hub_action') == 'none'" in effective_guard["ansible.builtin.assert"]["that"][0]
+    validate = _named(tasks, "Validate the operator inputs at the role entry")[
+        "tomazb.acm_switchover.acm_input_validate"
+    ]
     assert set(validate) == {"hubs", "operation", "execution", "features", "decommission"}
     waiver = _named(tasks, "Refuse a ManagedCluster expectation waiver with no expected name to waive")
     assert "waiver_expected_names_empty" in waiver["ansible.builtin.assert"]["fail_msg"]

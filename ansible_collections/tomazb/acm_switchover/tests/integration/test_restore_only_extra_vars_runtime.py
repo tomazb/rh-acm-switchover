@@ -803,3 +803,62 @@ def test_switchover_playbook_rejects_external_effective_operation_before_hub_acc
     assert "_acm_effective_operation is an internal play-scoped variable" in _output(completed)
     assert primary_requests == []
     assert secondary_requests == []
+
+
+def test_direct_finalization_rejects_external_effective_operation_before_old_hub_disposition(tmp_path):
+    """#492 review: a direct finalization role entry must not take old-hub disposition from the
+    restore-only internal mapping. Only restore_only.yml produces _acm_effective_operation, always
+    with restore_only=true, method=full and old_hub_action=none, so any other value is refused at
+    the shared role-entry guard, before any phase entry or old-hub action.
+    """
+    primary, secondary, hubs = _setup_hubs(tmp_path, include_primary_in_hubs=True)
+    vars_payload, checkpoint_path, _report_dir = _base_vars(tmp_path, hubs, mode="execute")
+    vars_payload["acm_switchover_operation"] = {"method": "passive", "old_hub_action": "none"}
+    plays: list[dict[str, Any]] = [
+        {
+            "name": "Direct finalization role entry",
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "tasks": [
+                {
+                    "name": "Run finalization directly",
+                    "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.finalization"},
+                }
+            ],
+        }
+    ]
+
+    try:
+        completed = _run_multiplay_playbook(
+            tmp_path,
+            plays,
+            vars_payload,
+            extra_vars_args=[
+                json.dumps(
+                    {
+                        "_acm_effective_operation": {
+                            "restore_only": False,
+                            "method": "passive",
+                            "old_hub_action": "decommission",
+                        }
+                    }
+                )
+            ],
+        )
+    finally:
+        primary_requests = primary.requests
+        secondary_requests = secondary.requests
+        primary.close()
+        secondary.close()
+
+    output = _output(completed)
+    assert completed.returncode != 0, output
+    assert "_acm_effective_operation is an internal play-scoped variable" in output
+    assert "Guard the finalization role entry" in output
+    assert "Validate the operator inputs at the role entry" not in output
+    assert "Enter checkpointed phase" not in output
+    assert "Decommission old hub" not in output
+    assert not checkpoint_path.exists()
+    assert primary_requests == []
+    assert secondary_requests == []

@@ -681,7 +681,10 @@ class ActionModule(ActionBase):
             return self._standalone_identity_failure()
         expected_operation_identity = self._build_trusted_operation_identity(
             hubs={"primary": validated_primary},
-            operation=self._resolve_effective_operation(task_vars, templar=self._templar),
+            # Standalone decommission never runs under restore_only.yml, so its durable
+            # identity binds to the configured operation only, never the internal
+            # restore-only mapping.
+            operation=task_vars.get("acm_switchover_operation") or {},
             collection_version=args.get("collection_version"),
             trusted_uids={"primary": primary_uid},
         )

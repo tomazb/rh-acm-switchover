@@ -3654,6 +3654,32 @@ def test_standalone_identity_requests_no_secondary_hub(standalone_args):
     assert not any(args.get("context") == "secondary-hub" for args in routed), routed
 
 
+def test_standalone_identity_ignores_the_restore_only_internal_operation_mapping(standalone_args, tmp_path):
+    """#492 review: standalone decommission binds its identity to the configured operation only.
+
+    _acm_effective_operation belongs to restore_only.yml and has no meaning for the
+    one-hub decommission entry point. A changed or stray internal mapping must not
+    alter the durable identity, or a retry after a partial teardown would be refused
+    at checkpoint entry.
+    """
+    configured = {"old_hub_action": "none", "decommission": True}
+    first_vars = {**_standalone_task_vars(), "acm_switchover_operation": configured}
+    first, _ = _run_standalone(standalone_args(), task_vars=first_vars)
+    assert not first.get("failed"), first
+
+    retry_vars = {
+        **first_vars,
+        "_acm_effective_operation": {"restore_only": True, "method": "full", "old_hub_action": "decommission"},
+    }
+    retry, _ = _run_standalone(standalone_args(), task_vars=retry_vars)
+    assert not retry.get("failed"), retry
+
+    stored = json.loads((tmp_path / "checkpoint.json").read_text(encoding="utf-8"))
+    identity = stored["operation_identity"]
+    assert identity["old_hub_action"] == "none"
+    assert identity["restore_only"] is False
+
+
 def test_standalone_identity_builds_a_primary_only_identity_that_cannot_match_a_two_hub_record(
     standalone_args,
 ):

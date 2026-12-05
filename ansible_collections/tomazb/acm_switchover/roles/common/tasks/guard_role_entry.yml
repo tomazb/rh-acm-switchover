@@ -7,6 +7,22 @@
 #
 # Input: _acm_role_entry_phase, the entering phase.
 
+# _acm_effective_operation is produced only by playbooks/restore_only.yml, always with the
+# restore-only pins. Any other value is caller-supplied and must not become a second
+# authority over the configured operation (for example, selecting old-hub decommission).
+- name: Refuse an internal effective operation without the restore-only pins
+  ansible.builtin.assert:
+    that:
+      - >-
+        _acm_effective_operation is not defined or _acm_effective_operation is none
+        or (_acm_effective_operation is mapping
+            and _acm_effective_operation.get('restore_only') is sameas true
+            and _acm_effective_operation.get('method') == 'full'
+            and _acm_effective_operation.get('old_hub_action') == 'none')
+    fail_msg: >-
+      _acm_effective_operation is an internal play-scoped variable reserved for
+      playbooks/restore_only.yml. Configure acm_switchover_operation, not _acm_effective_operation.
+
 - name: Validate the operator inputs at the role entry
   tomazb.acm_switchover.acm_input_validate:
     hubs: "{{ acm_switchover_hubs }}"
