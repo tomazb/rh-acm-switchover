@@ -27,11 +27,15 @@ from lib.constants import (
     BACKUP_VERIFY_TIMEOUT,
 )
 
-from .failure_injection import FailureInjector, InjectionResult
+from .failure_injection import FailureInjector, FailureScenario, InjectionPhase, InjectionResult
 from .phase_handlers import CycleResult, PhaseHandlers, PhaseResult
 
 if TYPE_CHECKING:
     from .monitoring import MetricsLogger
+
+
+class FailureInjectionError(RuntimeError):
+    """Raised when configured resilience fault injection fails before its target phase."""
 
 
 @dataclass
@@ -60,14 +64,19 @@ class RunConfig:
     resume: bool = False
     # Failure injection controls (Phase 3 resilience testing)
     inject_failure: Optional[str] = None
-    inject_at_phase: str = "activation"
+    inject_at_phase: Optional[str] = None
 
     def __post_init__(self):
-        """Convert string paths to Path objects if needed."""
+        """Convert string paths to Path objects and resolve default injection phase."""
         if isinstance(self.output_dir, str):
             self.output_dir = Path(self.output_dir)
         if isinstance(self.state_dir, str):
             self.state_dir = Path(self.state_dir)
+        if self.inject_at_phase is None:
+            if self.inject_failure == FailureScenario.PAUSE_BACKUP.value:
+                self.inject_at_phase = InjectionPhase.PRIMARY_PREP.value
+            elif self.inject_failure != FailureScenario.RANDOM.value:
+                self.inject_at_phase = InjectionPhase.ACTIVATION.value
 
 
 @dataclass
@@ -488,6 +497,23 @@ class E2EOrchestrator:
         return False
 
     @staticmethod
+    def _switchover_completed(cycle_result: "CycleResult") -> bool:
+        """Check whether activation and finalization completed cleanly without switchover-phase failures."""
+        if cycle_result.success:
+            return True
+        switchover_phases = {"preflight", "primary_prep", "activation", "post_activation", "finalization", "exception"}
+        activation_ok = False
+        finalization_ok = False
+        for pr in cycle_result.phase_results:
+            if pr.phase_name in switchover_phases and not pr.success:
+                return False
+            if pr.phase_name == "activation" and pr.success:
+                activation_ok = True
+            elif pr.phase_name == "finalization" and pr.success:
+                finalization_ok = True
+        return activation_ok and finalization_ok
+
+    @staticmethod
     def _get_acm_backup_schedule_type(backup: Dict[str, Any]) -> Optional[str]:
         """Return the ACM backup schedule type for a Velero backup, when recognized."""
         labels = backup.get("metadata", {}).get("labels", {}) or {}
@@ -657,44 +683,65 @@ class E2EOrchestrator:
 
         # Run all phases
         cycle_success = True
+        cycle_error: Optional[str] = None
         failure_injector = None
+        injection_result: Optional[InjectionResult] = None
 
         # Set up failure injection if configured
         if self.config.inject_failure:
             failure_injector = FailureInjector(
-                client=secondary_client,  # Inject failures on secondary hub
+                client=None,
                 scenario=self.config.inject_failure,
                 inject_at_phase=self.config.inject_at_phase,
                 dry_run=self.config.dry_run,
+                primary_client=primary_client,
+                secondary_client=secondary_client,
             )
 
             def phase_callback(phase_name: str, timing: str) -> None:
                 """Callback to inject failure before specified phase."""
+                nonlocal injection_result
                 if timing == "before" and failure_injector.should_inject_at(phase_name):
                     result = failure_injector.inject()
+                    injection_result = result
+                    if self._metrics_logger:
+                        self._metrics_logger.log_metric(
+                            {
+                                "metric_type": "failure_injection",
+                                "scenario": result.scenario,
+                                "phase": result.phase,
+                                "target_hub": failure_injector.target_hub,
+                                "success": result.success,
+                                "message": result.message,
+                                "details": result.details,
+                            }
+                        )
                     if result.success:
                         self.logger.warning(
-                            "Failure injected at phase %s: %s",
+                            "Failure injected on %s hub at phase %s: %s",
+                            failure_injector.target_hub,
                             phase_name,
                             result.message,
                         )
-                        if self._metrics_logger:
-                            self._metrics_logger.log_metric(
-                                {
-                                    "metric_type": "failure_injection",
-                                    "scenario": result.scenario,
-                                    "phase": result.phase,
-                                    "success": result.success,
-                                    "message": result.message,
-                                    "details": result.details,
-                                }
-                            )
+                    else:
+                        msg = (
+                            f"Failure injection '{result.scenario}' failed on {failure_injector.target_hub} hub "
+                            f"at phase '{phase_name}': {result.message}"
+                        )
+                        self.logger.error("%s", msg)
+                        raise FailureInjectionError(msg)
 
         else:
             phase_callback = None
 
         try:
-            phase_results = self.phase_handlers.run_all_phases(
+            if failure_injector:
+                compat_error = failure_injector.validate_phase_compatibility()
+                if compat_error:
+                    self.logger.error("%s", compat_error)
+                    raise FailureInjectionError(compat_error)
+
+            returned_results = self.phase_handlers.run_all_phases(
                 primary_client=primary_client,
                 secondary_client=secondary_client,
                 state_manager=state_manager,
@@ -707,16 +754,45 @@ class E2EOrchestrator:
                 disable_observability_on_secondary=self.config.disable_observability_on_secondary,
                 argocd_manage=self.config.argocd_manage,
                 phase_callback=phase_callback,
+                results=phase_results,
             )
+            if returned_results is not phase_results:
+                phase_results = list(returned_results)
 
             # Check if all phases succeeded
             cycle_success = all(pr.success for pr in phase_results)
+
+            if failure_injector and cycle_success and (injection_result is None or not injection_result.success):
+                if injection_result is None:
+                    msg = (
+                        f"Configured failure injection '{failure_injector.scenario.value}' at phase "
+                        f"'{failure_injector.inject_at_phase.value}' never executed"
+                    )
+                else:
+                    msg = (
+                        f"Configured failure injection '{injection_result.scenario}' failed: {injection_result.message}"
+                    )
+                self.logger.error("%s", msg)
+                cycle_success = False
+                cycle_error = msg
+                now = datetime.now(timezone.utc)
+                phase_results.append(
+                    PhaseResult(
+                        phase_name="failure_injection",
+                        success=False,
+                        start_time=now,
+                        end_time=now,
+                        error=msg,
+                    )
+                )
 
             # Log information about transient failures (for analysis)
             if not cycle_success:
                 failed_phases = [pr for pr in phase_results if not pr.success]
                 for failed_phase in failed_phases:
                     error_msg = failed_phase.error or ""
+                    if cycle_error is None and error_msg:
+                        cycle_error = error_msg
                     if self._is_transient_error(error_msg):
                         self.logger.warning(
                             "Phase %s failed with transient error (may succeed on next cycle): %s",
@@ -724,9 +800,24 @@ class E2EOrchestrator:
                             error_msg,
                         )
 
+        except FailureInjectionError as e:
+            self.logger.error("Cycle %d failed during failure injection: %s", cycle_num, e)
+            cycle_success = False
+            cycle_error = str(e)
+            now = datetime.now(timezone.utc)
+            phase_results.append(
+                PhaseResult(
+                    phase_name="failure_injection",
+                    success=False,
+                    start_time=now,
+                    end_time=now,
+                    error=str(e),
+                )
+            )
         except Exception as e:
             self.logger.error("Cycle %d failed with exception: %s", cycle_num, e)
             cycle_success = False
+            cycle_error = str(e)
             phase_results.append(
                 PhaseResult(
                     phase_name="exception",
@@ -739,11 +830,44 @@ class E2EOrchestrator:
         finally:
             # Clean up any injected failures
             if failure_injector:
-                cleanup_result = failure_injector.cleanup()
+                backup_pause_checkpointed = (
+                    state_manager is not None
+                    and hasattr(state_manager, "is_step_completed")
+                    and state_manager.is_step_completed("pause_backup_schedule") is True
+                )
+                old_primary_must_stay_paused = backup_pause_checkpointed or any(
+                    pr.phase_name in {"primary_prep", "activation"} and pr.success for pr in phase_results
+                )
+                cleanup_result = failure_injector.cleanup(preserve_paused_backup=old_primary_must_stay_paused)
+                if self._metrics_logger:
+                    self._metrics_logger.log_metric(
+                        {
+                            "metric_type": "failure_injection_cleanup",
+                            "scenario": cleanup_result.scenario,
+                            "phase": cleanup_result.phase,
+                            "target_hub": failure_injector.target_hub,
+                            "success": cleanup_result.success,
+                            "message": cleanup_result.message,
+                            "details": cleanup_result.details,
+                        }
+                    )
                 if cleanup_result.success:
                     self.logger.info("Failure injection cleaned up: %s", cleanup_result.message)
                 else:
-                    self.logger.warning("Failure injection cleanup failed: %s", cleanup_result.message)
+                    msg = f"Failure injection cleanup failed: {cleanup_result.message}"
+                    self.logger.error("%s", msg)
+                    cycle_success = False
+                    cycle_error = f"{cycle_error}; {msg}" if cycle_error else msg
+                    now = datetime.now(timezone.utc)
+                    phase_results.append(
+                        PhaseResult(
+                            phase_name="failure_injection_cleanup",
+                            success=False,
+                            start_time=now,
+                            end_time=now,
+                            error=msg,
+                        )
+                    )
 
         end_time = datetime.now(timezone.utc)
 
@@ -764,6 +888,7 @@ class E2EOrchestrator:
             primary_context=primary_context,
             secondary_context=secondary_context,
             phase_results=phase_results,
+            error=cycle_error,
         )
 
         self._write_cycle_metrics(result)
@@ -932,7 +1057,12 @@ class E2EOrchestrator:
 
             # Apply context swap for next cycle
             if cycle_num < self.config.cycles:
-                if self.config.method == "full" and cycle_result.success and hubs_changed and not self.config.dry_run:
+                if (
+                    self.config.method == "full"
+                    and hubs_changed
+                    and self._switchover_completed(cycle_result)
+                    and not self.config.dry_run
+                ):
                     self._wait_for_full_backup_stability(next_primary)
 
                 current_primary, current_secondary = next_primary, next_secondary

@@ -363,6 +363,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Align `tests/e2e/` harness contracts and resilience failure injection (#475, #476):**
+  - Updated `tests/e2e/phase_handlers.py` so `run_preflight()` captures `PreflightConfig`, and `run_all_phases()` persists full `HubFacts` (including `secondary_version`) and `ManagedClusterExpectation` while forwarding `old_hub_action`, expected ManagedCluster count/names/enforcement, and `secondary_version` to activation, post-activation, and finalization matching `acm_switchover.py` (and streams completed `PhaseResult`s incrementally into the caller's list).
+  - Updated `tests/e2e/full_validation_helpers.py` `get_managed_cluster_count()` to parse `kubectl get managedclusters -o json` and exclude `local-cluster`, preventing a primary hub with only `local-cluster` from passing primary-hub assertions.
+  - Updated `tests/e2e/e2e_analyzer.py` to load `summary.json` (with `summary_report.txt` fallback), stream `metrics/metrics.jsonl` snapshots/alerts, separate per-cycle `metrics/metrics_<cycle_id>.json` files, deduplicate alerts, support both current `ResourceSnapshot.to_dict()` and legacy flat trend schemas, reconcile zero-phase failed cycles from `summary.json`, and synthesize cycle results if `cycle_results.csv` is missing.
+  - Fixed `tests/e2e/failure_injection.py` and `tests/e2e/orchestrator.py` so scenarios route to the right hub (`pause-backup` on primary; `delay-restore` and `kill-observability-pod` on secondary), `delay-restore` targets `BACKUP_NAMESPACE` (`open-cluster-management-backup`) and fails closed when Velero is already scaled to `<= 0` replicas, `pause-backup` selects an active unpaused schedule (failing closed when none are unpaused), preserves the old primary's paused schedule whenever `pause_backup_schedule` was checkpointed or `primary_prep`/`activation` succeeded, preserves completed activation phase history when a later fault fails, and fails closed on injection or cleanup failures.
+
 - **`primary_prep` now forces fresh MultiClusterHub and BackupSchedule discovery in execute mode (Collection).**
   `roles/primary_prep/tasks/discover_resources.yml` previously skipped querying primary `MultiClusterHub`
   and `BackupSchedule` resources whenever `acm_primary_prep_mch_info` or

@@ -16,6 +16,8 @@ from typing import Dict, List, Optional
 
 import pytest
 
+from lib.constants import LOCAL_CLUSTER_NAME
+
 logger = logging.getLogger("e2e_full_validation")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -195,11 +197,31 @@ def get_backup_schedule_phase(context: str, name: str = "acm-hub-backup", timeou
 
 
 def get_managed_cluster_count(context: str) -> int:
-    """Return the number of ManagedCluster resources on a hub."""
-    result = kubectl(context, "get", "managedclusters", "--no-headers")
+    """Return the number of non-local ManagedCluster resources on a hub."""
+    result = kubectl(context, "get", "managedclusters", "-o", "json")
     if not result.ok:
         return 0
-    return len([line for line in result.stdout.strip().splitlines() if line.strip()])
+    try:
+        data = json.loads(result.stdout)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        logger.warning("Failed to parse ManagedClusters JSON on %s", context)
+        return 0
+    if not isinstance(data, dict):
+        logger.warning("Unexpected ManagedClusters payload type on %s: %s", context, type(data).__name__)
+        return 0
+    items = data.get("items")
+    if not isinstance(items, list):
+        logger.warning("Unexpected ManagedClusters items type on %s", context)
+        return 0
+    count = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        metadata = item.get("metadata")
+        name = metadata.get("name") if isinstance(metadata, dict) else None
+        if isinstance(name, str) and name and name != LOCAL_CLUSTER_NAME:
+            count += 1
+    return count
 
 
 def get_argocd_apps(context: str, namespace: str = "openshift-gitops") -> List[Dict]:
@@ -229,26 +251,28 @@ def assert_hub_is_primary(context: str) -> None:
     phase = get_backup_schedule_phase(context)
     assert phase == "Enabled", f"Expected hub {context} to have BackupSchedule phase 'Enabled', got '{phase}'"
     count = get_managed_cluster_count(context)
-    assert count > 0, f"Expected hub {context} to have ManagedClusters, got {count}"
+    assert count > 0, f"Expected hub {context} to have non-local ManagedClusters, got {count}"
 
 
 def wait_and_assert_hub_is_primary(context: str, timeout: int = 300, poll: int = 15) -> None:
-    """Poll until the hub becomes primary (BackupSchedule Enabled + ManagedClusters present)."""
+    """Poll until the hub becomes primary (BackupSchedule Enabled + non-local ManagedClusters present)."""
     deadline = time.time() + timeout
     last_phase = ""
+    last_count = 0
     while time.time() < deadline:
         try:
             last_phase = get_backup_schedule_phase(context)
         except RuntimeError as exc:
             last_phase = f"error: {exc}"
-            count = 0
+            last_count = 0
         else:
-            count = get_managed_cluster_count(context)
-        if last_phase == "Enabled" and count > 0:
+            last_count = get_managed_cluster_count(context)
+        if last_phase == "Enabled" and last_count > 0:
             return
         time.sleep(poll)
     pytest.fail(
-        f"Hub {context} did not become primary within {timeout}s " f"(last BackupSchedule phase: '{last_phase}')"
+        f"Hub {context} did not become primary within {timeout}s "
+        f"(last BackupSchedule phase: '{last_phase}', non-local ManagedClusters: {last_count})"
     )
 
 
