@@ -1,6 +1,7 @@
 """Tests for acm_switchover phase-flow and restore-only orchestration."""
 
 import logging
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
@@ -893,6 +894,7 @@ class TestRestoreOnlyFlow:
         state._get_config.side_effect = lambda key, default=None: default
         state.get_current_phase.return_value = Phase.INIT
         state.get_state_age.return_value = None
+        state.validate_only_guard.return_value = nullcontext()
         secondary = Mock()
 
         with patch("acm_switchover._run_phase_preflight", return_value=True) as pf, patch(
@@ -901,6 +903,7 @@ class TestRestoreOnlyFlow:
             result = run_restore_only(args, state, secondary, Mock())
 
         assert result is True
+        state.validate_only_guard.assert_called_once_with()
         pf.assert_called_once()
         act.assert_not_called()
 

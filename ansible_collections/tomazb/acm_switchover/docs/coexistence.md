@@ -55,7 +55,7 @@ Every later run stays blocked by the original until the operator repairs or
 removes it or resets (`--reset-state` / `checkpoint.reset: true`); a failed copy
 also fails without touching the original. Earlier collection releases moved the
 corrupt checkpoint aside instead, so the next run silently started fresh.
-Non-mutating collection runs report the corruption without making the copy. An
+Non-mutating runs (collection check/validate-only modes and Python `--dry-run` / `--validate-only`) report the corruption without making the copy. An
 unreadable file blocks on both sides without a copy. Python also treats a state
 file with an unknown `current_phase` as corrupt. The Collection's generic loader
 checks the top-level object; Backup lifecycle assessment additionally refuses malformed

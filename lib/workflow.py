@@ -303,11 +303,8 @@ def run_validate_only_preflight(
     logger: logging.Logger,
     preflight_handler: PhaseHandler,
 ) -> bool:
-    runtime_checkpoint = state.capture_runtime_checkpoint()
-    try:
+    with state.validate_only_guard():
         return preflight_handler(args, state, primary, secondary, logger)
-    finally:
-        state.restore_runtime_checkpoint(runtime_checkpoint)
 
 
 # The codes whose evidence a rerun can establish from fresh reads against the kept journal.

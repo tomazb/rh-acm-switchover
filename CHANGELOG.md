@@ -363,6 +363,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python `--validate-only` now keeps existing checkpoints untouched on disk (creating no new
+  state file unless `--reset-state` is requested), preserves previously recorded hub facts and
+  ManagedCluster expectations (in memory and on disk) across active checkpoints while still emitting
+  fresh preflight report results, blocks colliding report destinations from overwriting the state
+  file, reports corrupt state files without creating a `.corrupt.*` forensic copy (matching
+  `--dry-run` and non-mutating collection runs), and never appends post-restore error entries on
+  exceptions so `FAILED` states remain resumable. Refs [#445](https://github.com/tomazb/rh-acm-switchover/issues/445).
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
