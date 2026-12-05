@@ -329,6 +329,120 @@ def test_container_build_smoke_tests_override_fixed_entrypoint():
     assert "--network=none" in setup_cmd
 
 
+def test_setup_rbac_pyyaml_fallback_ignores_cwd_decoy_module(tmp_path: Path):
+    """PyYAML fallback in setup-rbac.sh must ignore decoy modules in the caller's working directory (#468)."""
+    work_dir = tmp_path / "caller_cwd"
+    work_dir.mkdir()
+    marker_file = tmp_path / "cwd_yaml_imported.txt"
+    (work_dir / "yaml.py").write_text(
+        "import pathlib\n"
+        f"pathlib.Path({str(marker_file)!r}).write_text('decoy-loaded\\n', encoding='utf-8')\n"
+        "def safe_load_all(_stream):\n"
+        "    return []\n"
+        "def safe_dump_all(_docs, _stream, **_kwargs):\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python_wrapper = bin_dir / "python3"
+    python_wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+    python_wrapper.chmod(0o755)
+    for tool in ("bash", "cat", "chmod", "cut", "dirname", "head", "install", "mktemp", "rm", "sed", "sha256sum", "tr"):
+        resolved = shutil.which(tool)
+        if resolved:
+            (bin_dir / tool).symlink_to(resolved)
+
+    applied_dir = tmp_path / "applied"
+    applied_dir.mkdir()
+    counter_file = tmp_path / "apply_count.txt"
+    counter_file.write_text("0", encoding="utf-8")
+
+    fake_kubectl = bin_dir / "kubectl"
+    fake_kubectl.write_text(
+        f"""#!/bin/bash
+set -eu
+args="$*"
+if [[ "$args" == *"cluster-info"* ]] || [[ "$args" == *"auth can-i"* ]] || [[ "$args" == *"get namespace"* ]]; then
+    exit 0
+fi
+prev=""
+for arg in "$@"; do
+    if [[ "$prev" == "-f" ]]; then
+        idx=$(( $(cat "{counter_file}") + 1 ))
+        echo "$idx" > "{counter_file}"
+        cat "$arg" > "{applied_dir}/manifest_${{idx}}.yaml"
+        exit 0
+    fi
+    prev="$arg"
+done
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_kubectl.chmod(0o755)
+
+    admin_kubeconfig = tmp_path / "admin.kubeconfig"
+    admin_kubeconfig.write_text("apiVersion: v1\nkind: Config\n", encoding="utf-8")
+
+    env = {
+        "PATH": str(bin_dir),
+        "HOME": str(tmp_path),
+        "LANG": "C.UTF-8",
+    }
+    proc = subprocess.run(
+        [
+            str(REPO_ROOT / "scripts" / "setup-rbac.sh"),
+            "--admin-kubeconfig",
+            str(admin_kubeconfig),
+            "--context",
+            "primary-hub",
+            "--role",
+            "operator",
+            "--skip-kubeconfig",
+            "--skip-validation",
+        ],
+        cwd=work_dir,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    assert not marker_file.exists(), "PyYAML fallback imported decoy yaml.py from the working directory"
+    assert "No resources found for role" not in proc.stdout + proc.stderr
+
+    rbac_dir = REPO_ROOT / "deploy" / "rbac"
+    expected_manifests = [
+        [doc for doc in yaml.safe_load_all((rbac_dir / "namespace.yaml").read_text(encoding="utf-8")) if doc],
+    ]
+    for name in (
+        "serviceaccount.yaml",
+        "clusterrole.yaml",
+        "clusterrolebinding.yaml",
+        "role.yaml",
+        "rolebinding.yaml",
+    ):
+        expected_manifests.append(
+            [
+                doc
+                for doc in yaml.safe_load_all((rbac_dir / name).read_text(encoding="utf-8"))
+                if isinstance(doc, dict)
+                and isinstance(doc.get("metadata"), dict)
+                and isinstance(doc["metadata"].get("labels"), dict)
+                and doc["metadata"]["labels"].get("app.kubernetes.io/role") == "operator"
+            ]
+        )
+
+    applied_files = sorted(applied_dir.glob("manifest_*.yaml"))
+    assert len(applied_files) == len(expected_manifests)
+    for applied_path, expected_docs in zip(applied_files, expected_manifests):
+        actual_docs = [doc for doc in yaml.safe_load_all(applied_path.read_text(encoding="utf-8")) if doc]
+        assert actual_docs == expected_docs
+
+
 @pytest.mark.parametrize(
     "python3_has_yaml",
     [True, False],
