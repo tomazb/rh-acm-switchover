@@ -639,6 +639,39 @@ def test_standalone_argocd_resume_uses_swapped_mapping_for_effective_hubs():
         )
 
 
+def test_playbooks_reaching_argocd_manage_reject_external_effective_hubs():
+    """Every entry playbook reaching argocd_manage must refuse an externally supplied _acm_effective_hubs (#449).
+
+    Extra vars outrank include_role vars, so an -e _acm_effective_hubs would otherwise route
+    Argo CD discovery and writes to a hub that checkpoint or preflight identity checks never saw.
+    """
+    reaching = {"argocd_manage"}
+    changed = True
+    while changed:
+        changed = False
+        for role_dir in ROLES_DIR.iterdir():
+            if role_dir.name in reaching or not (role_dir / "tasks").is_dir():
+                continue
+            text = "".join(p.read_text() for p in (role_dir / "tasks").glob("*.yml"))
+            if any(f"tomazb.acm_switchover.{name}" in text for name in reaching):
+                reaching.add(role_dir.name)
+                changed = True
+
+    guarded = []
+    for playbook_path in sorted(PLAYBOOKS_DIR.glob("*.yml")):
+        text = playbook_path.read_text()
+        if not any(f"tomazb.acm_switchover.{name}" in text for name in reaching):
+            continue
+        play = yaml.safe_load(text)[0]
+        first = (play.get("pre_tasks") or [{}])[0]
+        assert first.get("ansible.builtin.assert", {}).get("that") == ["_acm_effective_hubs is not defined"], (
+            f"{playbook_path.name} reaches argocd_manage and must reject external _acm_effective_hubs "
+            "as its first pre_task"
+        )
+        guarded.append(playbook_path.name)
+    assert {"argocd_resume.yml", "switchover.yml", "restore_only.yml", "preflight.yml"} <= set(guarded)
+
+
 def test_discover_run_id_gated_by_resume_mode():
     """discover.yml must NOT generate run_id when mode is resume.
 

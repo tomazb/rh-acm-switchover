@@ -1017,6 +1017,63 @@ def test_standalone_resume_swapped_hubs_honors_remap_under_extra_vars(tmp_path):
         orig_secondary.close()
 
 
+def test_standalone_resume_rejects_externally_supplied_effective_hubs(tmp_path):
+    """An -e _acm_effective_hubs must not route resume to a hub the checkpoint never validated (#449)."""
+    run_id = "external-effective-hubs-run"
+    primary = FakeArgoCDHub(
+        cluster_uid="primary-uid",
+        applications=[application("argocd", "primary-app", automated=False, run_id=run_id)],
+    )
+    secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid",
+        applications=[application("team-gitops", "secondary-app", automated=False, run_id=run_id)],
+    )
+    rogue = FakeArgoCDHub(
+        cluster_uid="rogue-uid",
+        applications=[
+            application("argocd", "rogue-primary-app", automated=False, run_id=run_id),
+            application("team-gitops", "rogue-secondary-app", automated=False, run_id=run_id),
+        ],
+    )
+    try:
+        hubs = _write_hub_inputs(tmp_path, primary, secondary)
+        rogue_kubeconfig = tmp_path / "rogue.kubeconfig"
+        write_kubeconfig(rogue_kubeconfig, context="rogue-hub", server=rogue.url)
+        rogue_hub = {"kubeconfig": str(rogue_kubeconfig), "context": "rogue-hub", "cluster_uid": rogue.cluster_uid}
+        checkpoint_path = tmp_path / "external-effective-hubs-checkpoint.json"
+        checkpoint_path.write_text(json.dumps(_checkpoint(run_id, hubs)), encoding="utf-8")
+
+        completed = _run_playbook(
+            tmp_path,
+            "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
+            {
+                "acm_switchover_hubs": hubs,
+                "_acm_effective_hubs": {"primary": rogue_hub, "secondary": rogue_hub},
+                "acm_switchover_operation": {
+                    "method": "passive",
+                    "activation_method": "patch",
+                    "restore_only": False,
+                    "old_hub_action": "secondary",
+                },
+                "acm_switchover_execution": {
+                    "mode": "execute",
+                    "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
+                },
+            },
+        )
+        output = completed.stdout + completed.stderr
+        assert completed.returncode != 0, output
+        assert "_acm_effective_hubs is an internal variable" in output
+        assert rogue.requests == []
+        assert rogue.patches == []
+        assert primary.patches == []
+        assert secondary.patches == []
+    finally:
+        primary.close()
+        secondary.close()
+        rogue.close()
+
+
 def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
     primary = FakeArgoCDHub(
         cluster_uid="primary-uid",
