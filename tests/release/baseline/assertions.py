@@ -29,6 +29,14 @@ def _valid_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _sorted_string_list(value: object) -> list[str] | None:
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        return None
+    if len(set(value)) != len(value):
+        return None
+    return sorted(value)
+
+
 def assert_baseline(*, fingerprint: dict, initial_primary: str) -> BaselineResult:
     assertions = []
     expected_secondary = "secondary" if initial_primary == "primary" else "primary"
@@ -78,8 +86,8 @@ def assert_baseline(*, fingerprint: dict, initial_primary: str) -> BaselineResul
             )
         )
     elif expectation_type == "names":
-        expected_names = managed.get("expected_names")
-        observed_names = managed.get("observed_active_names")
+        expected_names = _sorted_string_list(managed.get("expected_names"))
+        observed_names = _sorted_string_list(managed.get("observed_active_names"))
         assertions.append(
             _record(
                 "managed-cluster-names",

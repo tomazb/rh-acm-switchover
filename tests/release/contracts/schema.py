@@ -107,6 +107,13 @@ def validate_hubs(raw: Mapping[str, Any], profile_path: str) -> None:
         for field_name in ("kubeconfig", "context"):
             if not hub.get(field_name):
                 raise ProfileValidationError(f"{profile_path}: hubs.{hub_name}.{field_name}: required")
+    primary_context = str(raw["primary"]["context"]).strip()
+    secondary_context = str(raw["secondary"]["context"]).strip()
+    if primary_context == secondary_context:
+        raise ProfileValidationError(
+            f"{profile_path}: hubs: primary and secondary hubs must use distinct context names "
+            f"(got {primary_context!r})"
+        )
 
 
 def validate_stream(raw: Mapping[str, Any], index: int) -> None:

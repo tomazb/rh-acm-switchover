@@ -57,7 +57,7 @@ def _resource_key(group: str, kind: str, namespace: str | None, name: str) -> tu
     return group, kind, namespace, name
 
 
-def _tracking_application(tracking_id: str | None) -> str | None:
+def _tracking_application(tracking_id: str | None, *, resource_namespace: str | None = None) -> str | None:
     if not tracking_id:
         return None
     parts = tuple(part.strip() for part in tracking_id.split(":"))
@@ -68,7 +68,12 @@ def _tracking_application(tracking_id: str | None) -> str | None:
         return None
     _, kind = resource_ref.rsplit("/", 1)
     namespace, name = object_ref.rsplit("/", 1)
-    if not kind or not namespace or not name:
+    kind = kind.strip()
+    namespace = namespace.strip()
+    name = name.strip()
+    if not kind or not name:
+        return None
+    if resource_namespace and resource_namespace.strip() and not namespace:
         return None
     return app_name or None
 
@@ -91,7 +96,7 @@ def _doc_resource(doc: Mapping[str, Any]) -> GitOpsTrackedResource | None:
         namespace=namespace_text,
         name=name,
         tracking_id=tracking_text,
-        owning_application=_tracking_application(tracking_text),
+        owning_application=_tracking_application(tracking_text, resource_namespace=namespace_text),
         acm_object=acm_object,
     )
 
@@ -210,6 +215,7 @@ def _annotated_resources_for_application(
 
 def _malformed_tracking_reason(
     resource_lookup: Mapping[tuple[str, str, str | None, str], GitOpsTrackedResource],
+    loaded_applications: frozenset[str] | None = None,
 ) -> str | None:
     malformed = tuple(
         sorted(
@@ -221,9 +227,29 @@ def _malformed_tracking_reason(
             key=_resource_sort_key,
         )
     )
-    if not malformed:
-        return None
-    return f"malformed Argo CD tracking annotation on ACM resource {malformed[0].ref}"
+    if malformed:
+        return f"malformed Argo CD tracking annotation on ACM resource {malformed[0].ref}"
+    if loaded_applications is not None:
+        unresolved_cluster_scoped = tuple(
+            sorted(
+                (
+                    resource
+                    for resource in resource_lookup.values()
+                    if resource.acm_object
+                    and not (resource.namespace and resource.namespace.strip())
+                    and resource.owning_application is not None
+                    and resource.owning_application not in loaded_applications
+                ),
+                key=_resource_sort_key,
+            )
+        )
+        if unresolved_cluster_scoped:
+            res = unresolved_cluster_scoped[0]
+            return (
+                f"unresolved Argo CD tracking annotation on cluster-scoped ACM resource {res.ref}: "
+                f"owning Application {res.owning_application!r} not found"
+            )
+    return None
 
 
 def load_gitops_ownership_from_fixture(
@@ -240,7 +266,12 @@ def load_gitops_ownership_from_fixture(
     docs = _yaml_docs(_resource_paths(resolved_dir, root))
     resource_lookup = _resource_lookup(docs)
     source = resolved_dir.relative_to(root).as_posix()
-    malformed_tracking = _malformed_tracking_reason(resource_lookup)
+    loaded_application_names = frozenset(
+        name
+        for doc in docs
+        if doc.get("kind") == APPLICATION_KIND and isinstance((name := _metadata(doc).get("name")), str) and name
+    )
+    malformed_tracking = _malformed_tracking_reason(resource_lookup, loaded_application_names)
     if malformed_tracking is not None:
         return GitOpsOwnershipEvidence(
             evaluated=True,

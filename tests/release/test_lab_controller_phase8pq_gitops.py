@@ -157,7 +157,7 @@ spec:
     annotations_yaml = (
         f"""
   annotations:
-    argocd.argoproj.io/tracking-id: {tracking_id}
+    argocd.argoproj.io/tracking-id: {json.dumps(tracking_id)}
 """
         if tracking_id is not None
         else ""
@@ -279,6 +279,11 @@ def test_annotation_only_autosync_off_application_ownership_is_safe(tmp_path: Pa
         "not-a-valid-tracking-id",
         "malformed-tracking-owner:bad",
         "malformed-tracking-owner:/ConfigMap",
+        "malformed-tracking-owner:/ConfigMap:ns/",
+        "malformed-tracking-owner:/ConfigMap:/fixture-owned-resource",
+        "malformed-tracking-owner:/ConfigMap: /fixture-owned-resource",
+        "malformed-tracking-owner:/:/name",
+        "malformed-tracking-owner:group/Kind:no-slash",
     ),
 )
 def test_malformed_tracking_id_on_acm_resource_blocks(tmp_path: Path, tracking_id: str) -> None:
@@ -295,6 +300,82 @@ def test_malformed_tracking_id_on_acm_resource_blocks(tmp_path: Path, tracking_i
     assert decision.decision is SegmentDecision.NO_GO
     assert decision.interference_mode is ArgoCDInterferenceMode.UNKNOWN
     assert "malformed" in decision.blocking_reason
+
+
+def test_cluster_scoped_tracking_id_parses_owning_application(tmp_path: Path) -> None:
+    fixture = tmp_path / "kustomize" / "overlays" / "scenarios" / "cluster-scoped-tracking"
+    fixture.mkdir(parents=True)
+    (fixture / "kustomization.yaml").write_text("resources:\n  - app.yaml\n  - mc.yaml\n", encoding="utf-8")
+    (fixture / "app.yaml").write_text(
+        """
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cluster-owner
+  namespace: openshift-gitops
+spec:
+  project: default
+  source:
+    repoURL: https://git.example.invalid/acm-switchover-lab.git
+    targetRevision: HEAD
+    path: tests/release/kustomize/bases/acm-dr-objects
+  destination:
+    name: in-cluster
+    namespace: openshift-gitops
+  syncPolicy: {}
+""",
+        encoding="utf-8",
+    )
+    (fixture / "mc.yaml").write_text(
+        """
+apiVersion: cluster.open-cluster-management.io/v1
+kind: ManagedCluster
+metadata:
+  name: spoke-1
+  labels:
+    acm-switchover.redhat-lab/acm-object: "true"
+  annotations:
+    argocd.argoproj.io/tracking-id: cluster-owner:cluster.open-cluster-management.io/ManagedCluster:/spoke-1
+""",
+        encoding="utf-8",
+    )
+
+    evidence = load_gitops_ownership_from_fixture(fixture)
+    decision = classify_gitops_ownership(evidence)
+
+    assert evidence.applications[0].owns_acm_resources is True
+    assert len(evidence.tracked_resources) == 1
+    assert evidence.tracked_resources[0].namespace is None
+    assert evidence.tracked_resources[0].owning_application == "cluster-owner"
+    assert decision.decision is SegmentDecision.PASS
+    assert decision.interference_mode is ArgoCDInterferenceMode.OWNED_AUTOSYNC_OFF
+
+
+def test_cluster_scoped_tracking_id_without_loaded_application_blocks(tmp_path: Path) -> None:
+    fixture = tmp_path / "kustomize" / "overlays" / "scenarios" / "cluster-scoped-unresolved"
+    fixture.mkdir(parents=True)
+    (fixture / "kustomization.yaml").write_text("resources:\n  - mc.yaml\n", encoding="utf-8")
+    (fixture / "mc.yaml").write_text(
+        """
+apiVersion: cluster.open-cluster-management.io/v1
+kind: ManagedCluster
+metadata:
+  name: spoke-1
+  labels:
+    acm-switchover.redhat-lab/acm-object: "true"
+  annotations:
+    argocd.argoproj.io/tracking-id: cluster-owner:cluster.open-cluster-management.io/ManagedCluster:/spoke-1
+""",
+        encoding="utf-8",
+    )
+
+    evidence = load_gitops_ownership_from_fixture(fixture)
+    decision = classify_gitops_ownership(evidence)
+
+    assert evidence.unknown_reason is not None
+    assert "cluster-owner" in evidence.unknown_reason
+    assert decision.decision is SegmentDecision.NO_GO
+    assert decision.interference_mode is ArgoCDInterferenceMode.UNKNOWN
 
 
 def test_fixture_without_tracked_acm_resource_remains_observe_only(tmp_path: Path) -> None:
