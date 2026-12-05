@@ -14,6 +14,8 @@
           _acm_effective_hubs is an internal variable set only by playbooks/argocd_resume.yml
           after checkpoint hub identity validation. Configure acm_switchover_hubs instead.
         quiet: true
+      tags:
+        - always
 
     # #284: resume has no non-mutating validate path, and the Python CLI refuses
     # --validate-only together with --argocd-resume-only. Refused before any read, in

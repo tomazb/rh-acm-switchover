@@ -368,11 +368,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
   extra vars ([#449](https://github.com/tomazb/rh-acm-switchover/issues/449)).
   `argocd_manage` now refuses, before any Argo CD read or write, an effective hub whose
-  kubeconfig and context are not those of `acm_switchover_hubs.primary` or `.secondary`, so a
+  kubeconfig and context are not those of `acm_switchover_hubs.primary` or `.secondary`. The
+  check reads only the mapping the live tasks use and `acm_switchover_hubs`, so a
   caller-supplied internal mapping (`_acm_effective_hubs` or `_argocd_resume_effective_hubs`)
-  cannot reach an unconfigured hub through any playbook, tag selection or direct role entry.
-  Every playbook that reaches `argocd_manage` also refuses an externally supplied
-  `_acm_effective_hubs` up front.
+  is refused through every playbook, tag selection and direct role entry tested. Every
+  playbook that reaches `argocd_manage` also refuses an externally supplied
+  `_acm_effective_hubs` up front, under any tag selection. Residual gaps are tracked in
+  [#515](https://github.com/tomazb/rh-acm-switchover/issues/515).
 
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every

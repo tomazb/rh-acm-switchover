@@ -1160,7 +1160,7 @@ def _unconfigured_hub_entry(way: str, tmp_path: Path, hubs: dict, rogue_hub: dic
             },
             {"extra_args": ("--start-at-task", "Refuse validate and unknown execution modes before any read")},
         )
-    direct_tasks = {
+    direct_tasks_by_way: dict[str, list[dict]] = {
         "direct-argocd-manage-pause": [
             {
                 "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.argocd_manage"},
@@ -1182,9 +1182,9 @@ def _unconfigured_hub_entry(way: str, tmp_path: Path, hubs: dict, rogue_hub: dic
                 }
             },
         ],
-    }[way]
+    }
     return (
-        _direct_role_playbook(tmp_path, direct_tasks),
+        _direct_role_playbook(tmp_path, direct_tasks_by_way[way]),
         {
             "acm_switchover_hubs": hubs,
             "_acm_effective_hubs": rogue_mapping,
@@ -1210,6 +1210,10 @@ def _unconfigured_hub_entry(way: str, tmp_path: Path, hubs: dict, rogue_hub: dic
         "direct-argocd-manage-pause",
         "direct-argocd-manage-resume",
         "direct-preflight-validate-gitops",
+        "resume-internal-mapping-extra-var-hubs+override-configured-targets",
+        "resume-internal-mapping-extra-var-hubs+override-discovery-target",
+        "direct-argocd-manage-pause+override-configured-targets",
+        "direct-argocd-manage-pause+override-discovery-target",
     ],
 )
 def test_argocd_never_reaches_a_hub_outside_the_configured_pair(tmp_path, way):
@@ -1238,15 +1242,28 @@ def test_argocd_never_reaches_a_hub_outside_the_configured_pair(tmp_path, way):
         rogue_kubeconfig = tmp_path / "rogue.kubeconfig"
         write_kubeconfig(rogue_kubeconfig, context="rogue-hub", server=rogue.url)
         rogue_hub = {"kubeconfig": str(rogue_kubeconfig), "context": "rogue-hub", "cluster_uid": rogue.cluster_uid}
-        playbook, variables, run_kwargs = _unconfigured_hub_entry(way, tmp_path, hubs, rogue_hub)
+        base_way, _, override = way.partition("+")
+        playbook, variables, run_kwargs = _unconfigured_hub_entry(base_way, tmp_path, hubs, rogue_hub)
+        # A caller can also try to replace either operand of the hub check itself.
+        if override == "override-configured-targets":
+            variables["_argocd_configured_targets"] = [rogue_hub]
+        elif override == "override-discovery-target":
+            variables["_argocd_discovery_target"] = hubs["primary"]
 
         completed = _run_playbook(tmp_path, playbook, variables, **run_kwargs)
         output = completed.stdout + completed.stderr
         assert rogue.requests == [], output
         assert rogue.patches == []
         assert primary.patches == [] and secondary.patches == []
-        assert "Argo CD refuses the selected hub" in output or "_acm_effective_hubs is an internal variable" in output
-        if not way.startswith(("preflight-", "direct-preflight-")):
+        if way.startswith("preflight-"):
+            # Tagged and untagged runs refuse the same way, at the playbook entry.
+            assert completed.returncode != 0, output
+            assert "_acm_effective_hubs is an internal variable" in output
+        else:
+            assert (
+                "Argo CD refuses the selected hub" in output or "_acm_effective_hubs is an internal variable" in output
+            )
+        if not way.startswith("direct-preflight-"):
             assert completed.returncode != 0, output
     finally:
         primary.close()

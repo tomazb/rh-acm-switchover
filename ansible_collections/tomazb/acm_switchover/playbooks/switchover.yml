@@ -16,6 +16,8 @@
           _acm_effective_hubs is an internal variable set only by playbooks/argocd_resume.yml
           after checkpoint hub identity validation. Configure acm_switchover_hubs instead.
         quiet: true
+      tags:
+        - always
 
     - name: Reject restore-only mode in switchover playbook
       ansible.builtin.fail:
