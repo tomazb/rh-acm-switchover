@@ -325,7 +325,7 @@ apply_role_filtered() {
     if ! command -v yq &>/dev/null; then
         local candidate
         for candidate in python3 python3.12; do
-            if command -v "$candidate" &>/dev/null && "$candidate" -c "import yaml" &>/dev/null; then
+            if command -v "$candidate" &>/dev/null && "$candidate" -c 'import sys; sys.path[:] = [p for p in sys.path if p != ""]; import yaml' &>/dev/null; then
                 python_bin="$candidate"
                 break
             fi
@@ -355,6 +355,8 @@ apply_role_filtered() {
     else
         if ! "$python_bin" - "$manifest" "$target_role" "$temp_manifest" <<'PY'
 import sys
+
+sys.path[:] = [p for p in sys.path if p != ""]
 import yaml
 
 manifest_path, target_role, out_path = sys.argv[1:4]
