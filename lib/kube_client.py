@@ -1658,6 +1658,9 @@ class KubeClient:
         discovery determination that the kind is served. When ``request_timeout``
         is supplied, it bounds both discovery and the subsequent object GET and
         aborts before the object GET if discovery exhausts the caller's budget.
+        Otherwise the object GET receives the remaining budget in whole seconds,
+        never less than one, so it may overrun the budget by under one second;
+        callers holding a deadline re-check it after the read.
         """
         self._validate_resource_inputs(namespace, name, "custom resource")
 
@@ -1683,7 +1686,7 @@ class KubeClient:
         if request_timeout is not None and started is not None:
             elapsed = max(0.0, time.monotonic() - started)
             remaining = request_timeout - elapsed
-            if remaining <= 0 or (elapsed >= 1.0 and remaining < 1.0):
+            if remaining <= 0:
                 logger.warning(
                     "Strict read of %s/%s aborted after discovery: request timeout (%ss) exhausted",
                     plural,
@@ -1691,7 +1694,7 @@ class KubeClient:
                     request_timeout,
                 )
                 return StrictReadOutcome.error(STRICT_READ_REASON_READ_FAILED)
-            object_timeout = request_timeout if elapsed < 1.0 else math.floor(remaining)
+            object_timeout = request_timeout if elapsed < 1.0 else max(1, math.floor(remaining))
 
         try:
             if namespace:

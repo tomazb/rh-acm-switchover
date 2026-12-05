@@ -4878,14 +4878,14 @@ class TestGetCustomResourceStrictDeadlineBudget:
         client._request_bytes.assert_not_called()
         client.custom_api.get_cluster_custom_object.assert_not_called()
 
-    @pytest.mark.parametrize("elapsed_in_discovery", [2.0, 4.5])
-    def test_discovery_exhausting_budget_aborts_before_object_get(self, elapsed_in_discovery):
+    @pytest.mark.parametrize("budget, elapsed_in_discovery", [(1, 2.0), (5, 5.0)])
+    def test_discovery_exhausting_budget_aborts_before_object_get(self, budget, elapsed_in_discovery):
         import json as _json
 
         clock = {"t": 100.0}
 
         def slow_discovery(method, path, *, timeout):
-            assert timeout == (1 if elapsed_in_discovery == 2.0 else 5)
+            assert timeout == budget
             clock["t"] += elapsed_in_discovery
             return _json.dumps(
                 {
@@ -4896,13 +4896,37 @@ class TestGetCustomResourceStrictDeadlineBudget:
             ).encode("utf-8")
 
         client = self._client(discovery_side_effect=slow_discovery)
-        budget = 1 if elapsed_in_discovery == 2.0 else 5
         with patch("lib.kube_client.time.monotonic", side_effect=lambda: clock["t"]):
             outcome = client.get_custom_resource_strict("g", "v1", "widgets", "mch", request_timeout=budget)
 
         assert outcome.status is StrictReadStatus.ERROR
         assert outcome.reason == STRICT_READ_REASON_READ_FAILED
         client.custom_api.get_cluster_custom_object.assert_not_called()
+
+    def test_sub_second_remainder_after_slow_discovery_still_issues_object_get(self):
+        """A positive sub-second remainder still proves absence: refusing it would strand a
+        journaled delete_accepted cleanup into absent_without_completion recovery on rerun."""
+        import json as _json
+
+        clock = {"t": 100.0}
+
+        def slow_discovery(method, path, *, timeout):
+            assert timeout == 5
+            clock["t"] += 4.5
+            return _json.dumps(
+                {
+                    "kind": "APIResourceList",
+                    "groupVersion": "g/v1",
+                    "resources": [{"name": "widgets", "kind": "Widget"}],
+                }
+            ).encode("utf-8")
+
+        client = self._client(discovery_side_effect=slow_discovery, get_error=ApiException(status=404))
+        with patch("lib.kube_client.time.monotonic", side_effect=lambda: clock["t"]):
+            outcome = client.get_custom_resource_strict("g", "v1", "widgets", "mch", namespace="ns", request_timeout=5)
+
+        assert outcome.status is StrictReadStatus.OBJECT_ABSENT
+        assert client.custom_api.get_namespaced_custom_object.call_args.kwargs["_request_timeout"] == 1
 
     def test_discovery_taking_multiple_seconds_caps_remaining_object_get_timeout(self):
         import json as _json
