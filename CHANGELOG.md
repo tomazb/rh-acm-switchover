@@ -363,6 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Synced the 13 missing long CLI options into `completions/acm_switchover.py` (including `--report-dir`, `--acknowledge-observability-not-migrated`, `--skip-managed-cluster-expectations` with `--managed-cluster-expectation-waiver-*`, and `--repair-migration-cleanup` with `--cleanup-repair-*`), wired both `--flag value` and `--flag=value` completions through the hardened `_acm_completion_lib.sh` helpers, and added parser-parity and interactive bash runtime tests in `tests/test_completions.py` (#479).
+
 - **Restore-only playbook pins are no longer overridden by `-e` extra vars (#448, Collection).**
   `restore_only.yml` previously used `ansible.builtin.set_fact` on `acm_switchover_operation`, which
   in `ansible-core` variable precedence cannot override `-e` / AAP `extra_vars`. Passing a partial

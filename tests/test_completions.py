@@ -1,5 +1,6 @@
 """Regression checks for bash completion coverage, helpers, and install verification."""
 
+import argparse
 import os
 import pty
 import re
@@ -840,3 +841,327 @@ def test_completion_helpers_preserve_caller_umask_and_ifs(tmp_path):
     cache_files = list(cache_dir.glob("contexts_*.txt"))
     assert len(cache_files) == 1
     assert " " not in cache_files[0].name
+
+
+class _CapturedParser(Exception):
+    def __init__(self, parser: argparse.ArgumentParser) -> None:
+        self.parser = parser
+
+
+def _extract_acm_switchover_parser(monkeypatch: pytest.MonkeyPatch) -> argparse.ArgumentParser:
+    import acm_switchover
+
+    def fake_parse_args(self: argparse.ArgumentParser, args=None, namespace=None):
+        raise _CapturedParser(self)
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", fake_parse_args)
+    try:
+        acm_switchover.parse_args()
+    except _CapturedParser as captured:
+        return captured.parser
+    raise AssertionError("acm_switchover.parse_args() did not call ArgumentParser.parse_args()")
+
+
+def test_acm_switchover_completion_opts_match_live_argument_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every public long CLI flag and choice set in acm_switchover.parse_args() must stay synced in completions."""
+    parser = _extract_acm_switchover_parser(monkeypatch)
+    content = _completion_text("acm_switchover.py")
+
+    opts_match = re.search(r'local opts="([^"]+)"', content)
+    assert opts_match, "Expected local opts definition in completions/acm_switchover.py"
+    completion_long_opts = {tok for tok in opts_match.group(1).split() if tok.startswith("--")}
+
+    parser_long_opts = {
+        opt
+        for action in parser._actions
+        for opt in action.option_strings
+        if opt.startswith("--") and action.help != argparse.SUPPRESS
+    }
+
+    assert parser_long_opts == completion_long_opts
+
+    for action in parser._actions:
+        long_opts = [opt for opt in action.option_strings if opt.startswith("--")]
+        if not long_opts or not action.choices:
+            continue
+        expected_choices = " ".join(str(choice) for choice in action.choices)
+        assert expected_choices in content, f"Missing choices {expected_choices!r} for {long_opts}"
+
+    for bool_flag in (
+        "--skip-managed-cluster-expectations",
+        "--repair-migration-cleanup",
+        "--acknowledge-observability-not-migrated",
+    ):
+        assert f"{bool_flag})" not in content
+        assert f"{bool_flag}=*" not in content
+
+
+def test_acm_switchover_completion_script_runtime_outputs(tmp_path: Path) -> None:
+    """Running _acm_switchover_complete handles all 13 flags, = splits, and path completion."""
+    completion_file = COMPLETIONS_DIR / "acm_switchover.py"
+    cache_home = tmp_path / "xdg-cache"
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    (workdir / "quarter end").mkdir()
+    (workdir / "quarter notes.txt").write_text("notes", encoding="utf-8")
+
+    script = f"""
+set -euo pipefail
+export XDG_CACHE_HOME={str(cache_home)!r}
+cd {str(workdir)!r}
+source {str(completion_file)!r}
+
+_print_replies() {{
+    local label="$1"
+    printf '%s_COUNT:%d\\n' "$label" "${{#COMPREPLY[@]}}"
+    local i
+    for ((i = 0; i < ${{#COMPREPLY[@]}}; i++)); do
+        printf '%s_ITEM_%d:%s\\n' "$label" "$i" "${{COMPREPLY[$i]}}"
+    done
+}}
+
+COMP_WORDS=(acm_switchover.py --)
+COMP_CWORD=1
+_acm_switchover_complete
+printf 'OPTS:%s\\n' "${{COMPREPLY[*]}}"
+
+COMP_WORDS=(acm_switchover.py --managed-cluster-expectation-waiver-scope "")
+COMP_CWORD=2
+_acm_switchover_complete
+printf 'PREV:%s\\n' "${{COMPREPLY[*]}}"
+
+COMP_WORDS=(acm_switchover.py --managed-cluster-expectation-waiver-scope "=" post)
+COMP_CWORD=3
+_acm_switchover_complete
+_print_replies "SPLIT_EQ"
+
+COMP_WORDS=(acm_switchover.py --managed-cluster-expectation-waiver-scope "=")
+COMP_CWORD=2
+_acm_switchover_complete
+printf 'SPLIT_EQ_EMPTY:%s\\n' "${{COMPREPLY[*]}}"
+
+COMP_WORDS=(acm_switchover.py "--managed-cluster-expectation-waiver-scope=post")
+COMP_CWORD=1
+_acm_switchover_complete
+printf 'EQ:%s\\n' "${{COMPREPLY[*]}}"
+
+COMP_WORDS=(acm_switchover.py "--managed-cluster-expectation-waiver-scope=nomatch")
+COMP_CWORD=1
+_acm_switchover_complete
+printf 'EMPTY:%s\\n' "${{#COMPREPLY[@]}}"
+
+COMP_WORDS=(acm_switchover.py --report-dir qua)
+COMP_CWORD=2
+_acm_switchover_complete
+_print_replies "REPORT_DIR"
+
+COMP_WORDS=(acm_switchover.py --report-dir "=" qua)
+COMP_CWORD=3
+_acm_switchover_complete
+_print_replies "REPORT_DIR_SPLIT_EQ"
+
+COMP_WORDS=(acm_switchover.py "--report-dir=qua")
+COMP_CWORD=1
+_acm_switchover_complete
+_print_replies "REPORT_DIR_INLINE_EQ"
+
+COMP_WORDS=(acm_switchover.py --state-file qua)
+COMP_CWORD=2
+_acm_switchover_complete
+_print_replies "STATE_FILE"
+
+COMP_WORDS=(acm_switchover.py "--state-file=qua")
+COMP_CWORD=1
+_acm_switchover_complete
+_print_replies "STATE_FILE_INLINE_EQ"
+"""
+    proc = subprocess.run(["bash", "-c", script], text=True, capture_output=True, check=True)
+    lines = dict(line.split(":", 1) for line in proc.stdout.strip().splitlines())
+    returned_opts = set(lines["OPTS"].split())
+    for expected in (
+        "--skip-managed-cluster-expectations",
+        "--managed-cluster-expectation-waiver-scope",
+        "--managed-cluster-expectation-waiver-actor",
+        "--managed-cluster-expectation-waiver-reason",
+        "--managed-cluster-expectation-waiver-request-id",
+        "--repair-migration-cleanup",
+        "--cleanup-repair-actor",
+        "--cleanup-repair-reason",
+        "--cleanup-repair-evidence",
+        "--cleanup-repair-run-id",
+        "--cleanup-repair-operation-id",
+        "--report-dir",
+        "--acknowledge-observability-not-migrated",
+    ):
+        assert expected in returned_opts
+    assert sorted(lines["PREV"].split()) == ["activation", "both", "post_activation"]
+    assert lines["SPLIT_EQ_COUNT"] == "1"
+    assert lines["SPLIT_EQ_ITEM_0"] == "post_activation"
+    assert sorted(lines["SPLIT_EQ_EMPTY"].split()) == ["activation", "both", "post_activation"]
+    assert lines["EQ"].split() == ["--managed-cluster-expectation-waiver-scope=post_activation"]
+    assert lines["EMPTY"] == "0"
+    assert lines["REPORT_DIR_COUNT"] == "2"
+    assert sorted([lines["REPORT_DIR_ITEM_0"], lines["REPORT_DIR_ITEM_1"]]) == [
+        "quarter end",
+        "quarter notes.txt",
+    ]
+    assert lines["REPORT_DIR_SPLIT_EQ_COUNT"] == "2"
+    assert sorted([lines["REPORT_DIR_SPLIT_EQ_ITEM_0"], lines["REPORT_DIR_SPLIT_EQ_ITEM_1"]]) == [
+        "quarter end",
+        "quarter notes.txt",
+    ]
+    assert lines["REPORT_DIR_INLINE_EQ_COUNT"] == "2"
+    assert sorted([lines["REPORT_DIR_INLINE_EQ_ITEM_0"], lines["REPORT_DIR_INLINE_EQ_ITEM_1"]]) == [
+        "--report-dir=quarter end",
+        "--report-dir=quarter notes.txt",
+    ]
+    assert lines["STATE_FILE_COUNT"] == "2"
+    assert sorted([lines["STATE_FILE_ITEM_0"], lines["STATE_FILE_ITEM_1"]]) == [
+        "quarter end",
+        "quarter notes.txt",
+    ]
+    assert lines["STATE_FILE_INLINE_EQ_COUNT"] == "2"
+    assert sorted([lines["STATE_FILE_INLINE_EQ_ITEM_0"], lines["STATE_FILE_INLINE_EQ_ITEM_1"]]) == [
+        "--state-file=quarter end",
+        "--state-file=quarter notes.txt",
+    ]
+
+
+def test_acm_switchover_completion_interactive_bash_eq_and_paths(tmp_path: Path) -> None:
+    """Interactive bash completion handles default = word-splitting for choices, paths, and contexts."""
+    completion_file = COMPLETIONS_DIR / "acm_switchover.py"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_fake_oc(bin_dir)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    (workdir / "reports").mkdir()
+    (workdir / "state_file.json").write_text("{}", encoding="utf-8")
+
+    master, slave = pty.openpty()
+    env = os.environ.copy()
+    env.update(_base_env(tmp_path, bin_dir))
+    env["TERM"] = "vt100"
+    env["PS1"] = "__ACM_PROMPT__> "
+    env["INPUTRC"] = "/dev/null"
+
+    proc = subprocess.Popen(
+        ["bash", "--norc", "--noprofile", "-i"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        cwd=workdir,
+        start_new_session=True,
+        close_fds=True,
+    )
+    os.close(slave)
+
+    buf = bytearray()
+
+    def wait_for(needle: bytes, timeout: float = 5.0) -> bytes:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.05)
+            if ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if needle in buf:
+                    return bytes(buf)
+        raise AssertionError(f"Timed out waiting for {needle!r}; got: {buf.decode(errors='replace')!r}")
+
+    try:
+        wait_for(b"__ACM_PROMPT__> ")
+        setup_cmd = (
+            f"source {str(completion_file)!r}\n"
+            "acm_switchover.py() { printf 'ARGV:'; printf '<%s>' \"$@\"; printf '\\n'; }\n"
+            "echo __READY__\n"
+        )
+        interactions = [
+            (setup_cmd, "__READY__"),
+            (
+                "acm_switchover.py --managed-cluster-expectation-waiver-scope=post\t\n",
+                "ARGV:<--managed-cluster-expectation-waiver-scope=post_activation>",
+            ),
+            ("acm_switchover.py --report-dir rep\t\n", "ARGV:<--report-dir><reports>"),
+            ("acm_switchover.py --report-dir=rep\t\n", "ARGV:<--report-dir=reports>"),
+            ("acm_switchover.py --state-file state_\t\n", "ARGV:<--state-file><state_file.json>"),
+            ("acm_switchover.py --primary-context=al\t\n", "ARGV:<--primary-context=alpha-ctx>"),
+        ]
+        for payload, marker in interactions:
+            buf.clear()
+            os.write(master, payload.encode("utf-8"))
+            wait_for(marker.encode("utf-8"))
+
+        os.write(master, b"exit\n")
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        os.close(master)
+
+
+@pytest.mark.parametrize("flag", ("--primary-context", "--secondary-context"))
+@pytest.mark.parametrize("mode", ("split_empty", "split_prefix", "inline_empty", "inline_prefix"))
+def test_equals_spelling_context_completion_does_not_expand_candidates(tmp_path: Path, flag: str, mode: str) -> None:
+    """Completing --flag=value must match candidates literally without expanding command substitutions."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / f"expanded-{flag.lstrip('-')}-{mode}"
+    candidate = f"ctx-$(touch {marker})"
+
+    oc_path = bin_dir / "oc"
+    oc_path.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" == "config" && "${2:-}" == "get-contexts" && "${3:-}" == "-o" && "${4:-}" == "name" ]]; then\n'
+        '    printf \'%s\\n\' "alpha-ctx" "${TEST_CANDIDATE}"\n'
+        "    exit 0\n"
+        "fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    oc_path.chmod(0o755)
+
+    env = _base_env(tmp_path, bin_dir)
+    env["TEST_CANDIDATE"] = candidate
+    script_path = COMPLETIONS_DIR / "acm_switchover.py"
+
+    if mode == "split_empty":
+        setup_words = f'COMP_WORDS=("acm_switchover.py" "{flag}" "="); COMP_CWORD=2'
+        expected = candidate
+    elif mode == "split_prefix":
+        setup_words = f'COMP_WORDS=("acm_switchover.py" "{flag}" "=" "ctx-"); COMP_CWORD=3'
+        expected = candidate
+    elif mode == "inline_empty":
+        setup_words = f'COMP_WORDS=("acm_switchover.py" "{flag}="); COMP_CWORD=1'
+        expected = f"{flag}={candidate}"
+    else:
+        setup_words = f'COMP_WORDS=("acm_switchover.py" "{flag}=ctx-"); COMP_CWORD=1'
+        expected = f"{flag}={candidate}"
+
+    bash_snippet = f"""
+        source "{script_path}"
+        {setup_words}
+        _acm_switchover_complete
+        printf '%s\\n' "${{COMPREPLY[@]}}"
+    """
+
+    # First run exercises live query + cache write; second run reads from the cache file.
+    res_cold = _run_bash(bash_snippet, env)
+    assert res_cold.returncode == 0, res_cold.stderr
+    assert not marker.exists(), f"Candidate text was expanded during cold {flag} ({mode}) completion"
+    assert expected in res_cold.stdout.splitlines()
+
+    cache_dir = tmp_path / "xdg-cache" / "acm_switchover_completion"
+    assert len(list(cache_dir.glob("contexts_*.txt"))) == 1
+
+    res_warm = _run_bash(bash_snippet, env)
+    assert res_warm.returncode == 0, res_warm.stderr
+    assert not marker.exists(), f"Candidate text was expanded during cached {flag} ({mode}) completion"
+    assert expected in res_warm.stdout.splitlines()
