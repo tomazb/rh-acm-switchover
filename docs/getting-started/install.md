@@ -190,7 +190,7 @@ The permissions are defined once in the shipped manifests, not restated here:
 
 [RBAC requirements](../deployment/rbac-requirements.md) documents the full permission matrix and
 [RBAC deployment](../deployment/rbac-deployment.md) covers every supported way to deploy it
-(kubectl, Kustomize, Helm, ACM policy, or the collection `playbooks/rbac_bootstrap.yml`).
+(kubectl, Helm, ACM policy, or the collection `playbooks/rbac_bootstrap.yml`).
 
 The minimal direct apply:
 
@@ -305,7 +305,6 @@ python3 -m py_compile acm_switchover.py lib/*.py modules/*.py
 ```
 rh-acm-switchover/
 ├── acm_switchover.py          # Main script
-├── quick-start.sh             # Interactive wizard
 ├── requirements.txt           # Dependencies
 │
 ├── container-bootstrap/       # Container build resources
@@ -461,7 +460,6 @@ kubectl --context your-context auth can-i get managedclusters
 ```bash
 # Make scripts executable
 chmod +x acm_switchover.py
-chmod +x quick-start.sh
 
 # Or run with python explicitly
 python acm_switchover.py --help

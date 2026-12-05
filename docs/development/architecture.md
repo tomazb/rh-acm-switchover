@@ -60,7 +60,7 @@ rh-acm-switchover/
 │   ├── preflight-check.sh
 │   ├── setup-rbac.sh
 │   └── lib-common.sh
-├── deploy/                        # RBAC, kustomize, Helm, ACM policies
+├── deploy/                        # RBAC, Helm, ACM policies
 ├── tests/                         # Unit, integration, and E2E-oriented pytest coverage
 ├── ansible_collections/tomazb/acm_switchover/  # Ansible Collection (second form factor)
 │   ├── playbooks/                 # Operator entrypoints (switchover, preflight, decommission, …)

@@ -326,16 +326,6 @@ Complete Python-based automation tool for Red Hat Advanced Cluster Management (A
 
 ## Utility Scripts
 
-### Interactive Tools
-
-- ✅ **`quick-start.sh`** (executable)
-  - Interactive setup wizard
-  - Context selection
-  - Method selection
-  - Parameter validation
-  - Command generation
-  - Execution with confirmation
-
 ### Testing Tools
 
 - ✅ **`run_tests.sh`** (executable)
@@ -481,7 +471,6 @@ Complete Python-based automation tool for Red Hat Advanced Cluster Management (A
 
 ### Operational Features
 
-- ✅ Interactive quick-start wizard
 - ✅ Comprehensive CLI
 - ✅ Verbose logging
 - ✅ Custom state files
