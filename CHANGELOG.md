@@ -363,6 +363,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed `container-bootstrap/Containerfile` to set `ACM_SWITCHOVER_STATE_DIR=/var/lib/acm-switchover`
+  instead of unused `STATE_DIR` so persisted checkpoints survive `--rm` container runs when
+  mounting `/var/lib/acm-switchover` ([#450](https://github.com/tomazb/rh-acm-switchover/issues/450)).
+
+- Fixed `.github/workflows/container-build.yml` tag release failures by replacing `prefix={{branch}}-`
+  with `prefix=sha-`, resolving scan/SBOM/release-note tags from published metadata outputs, and
+  granting `security-events: write` for Trivy SARIF uploads
+  ([#451](https://github.com/tomazb/rh-acm-switchover/issues/451)).
+
 - Python `KubeClient.scale_deployment` now patches `spec.replicas` directly on `apps` `deployments`
   rather than `deployments/scale`, matching the Collection and shipped least-privilege RBAC
   manifests ([#447](https://github.com/tomazb/rh-acm-switchover/issues/447)).

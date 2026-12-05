@@ -144,11 +144,11 @@ ENV PATH="/app:/app/scripts:${PATH}" \
     PYTHONPATH="/usr/lib/python3.12/site-packages" \
     PYTHONUNBUFFERED=1 \
     PYTHONIOENCODING=UTF-8 \
-    STATE_DIR=/var/lib/acm-switchover \
+    ACM_SWITCHOVER_STATE_DIR=/var/lib/acm-switchover \
     HOME=/app
 
 # Create state directory structure
-RUN mkdir -p ${STATE_DIR}/.state
+RUN mkdir -p "${ACM_SWITCHOVER_STATE_DIR}"
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
