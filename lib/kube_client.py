@@ -2710,7 +2710,7 @@ class KubeClient:
         try:
             body = {"spec": {"replicas": replicas}}
             return _call_sdk(
-                lambda: self.apps_v1.patch_namespaced_deployment_scale(
+                lambda: self.apps_v1.patch_namespaced_deployment(
                     name=name,
                     namespace=namespace,
                     body=body,
@@ -2980,7 +2980,7 @@ class KubeClient:
 
             ready_count = 0
             for pod in pods:
-                conditions = pod.get("status", {}).get("conditions", [])
+                conditions = (pod.get("status") or {}).get("conditions") or []
                 for condition in conditions:
                     if condition.get("type") == "Ready" and condition.get("status") == "True":
                         ready_count += 1

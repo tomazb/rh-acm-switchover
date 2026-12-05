@@ -361,13 +361,14 @@ class TestKubeClient:
         )
 
         assert result == {}
+        mock_k8s_apis["apps_api"].patch_namespaced_deployment.assert_not_called()
         mock_k8s_apis["apps_api"].patch_namespaced_deployment_scale.assert_not_called()
 
     def test_scale_deployment_normal(self, kube_client, mock_k8s_apis):
         """Test scaling deployment in normal mode."""
         response = MagicMock()
         response.to_dict.return_value = {"status": "scaled"}
-        mock_k8s_apis["apps_api"].patch_namespaced_deployment_scale.return_value = response
+        mock_k8s_apis["apps_api"].patch_namespaced_deployment.return_value = response
 
         result = kube_client.scale_deployment(
             namespace="test-ns",
@@ -376,7 +377,11 @@ class TestKubeClient:
         )
 
         assert result == {"status": "scaled"}
-        mock_k8s_apis["apps_api"].patch_namespaced_deployment_scale.assert_called_once()
+        mock_k8s_apis["apps_api"].patch_namespaced_deployment.assert_called_once()
+        assert mock_k8s_apis["apps_api"].patch_namespaced_deployment.call_args.kwargs["body"] == {
+            "spec": {"replicas": 3}
+        }
+        mock_k8s_apis["apps_api"].patch_namespaced_deployment_scale.assert_not_called()
 
     def test_list_custom_resources_pagination(self, kube_client, mock_k8s_apis):
         """Ensure list_custom_resources follows continue tokens."""
@@ -758,6 +763,29 @@ class TestKubeClient:
         mock_k8s_apis["core_api"].list_namespaced_pod.assert_called_once()
         mock_sleep.assert_called_once_with(2.0)
 
+    @patch("lib.kube_client.time.sleep")
+    def test_wait_for_pods_ready_handles_sdk_none_conditions(self, _mock_sleep, kube_client, mock_k8s_apis):
+        """Real V1Pod.to_dict() emits conditions=None while Pending and must not raise TypeError (#446)."""
+        from kubernetes.client import V1ObjectMeta, V1Pod, V1PodCondition, V1PodStatus
+
+        pending_pod = V1Pod(
+            metadata=V1ObjectMeta(name="obs-api-0"),
+            status=V1PodStatus(phase="Pending"),
+        )
+        ready_pod = V1Pod(
+            metadata=V1ObjectMeta(name="obs-api-0"),
+            status=V1PodStatus(
+                phase="Running",
+                conditions=[V1PodCondition(type="Ready", status="True")],
+            ),
+        )
+        pending_resp = Mock(items=[pending_pod])
+        ready_resp = Mock(items=[ready_pod])
+        mock_k8s_apis["core_api"].list_namespaced_pod.side_effect = [pending_resp, ready_resp]
+
+        assert kube_client.wait_for_pods_ready("test-ns", "app=test", timeout=10) is True
+        assert mock_k8s_apis["core_api"].list_namespaced_pod.call_count == 2
+
     def test_rollout_restart_deployment_dry_run(self, dry_run_client, mock_k8s_apis):
         """Test rollout restart deployment in dry-run mode."""
         result = dry_run_client.rollout_restart_deployment(
@@ -959,13 +987,13 @@ class TestKubeClientRequestTimeouts:
         """Scale and log calls should also have explicit request bounds."""
         scale_response = MagicMock()
         scale_response.to_dict.return_value = {"status": "scaled"}
-        mock_k8s_apis["apps_api"].patch_namespaced_deployment_scale.return_value = scale_response
+        mock_k8s_apis["apps_api"].patch_namespaced_deployment.return_value = scale_response
         mock_k8s_apis["core_api"].read_namespaced_pod_log.return_value = "log output"
 
         kube_client.scale_deployment("ns", "deploy", 2)
         kube_client.get_pod_logs("pod", "ns", container="main", tail_lines=10)
 
-        assert mock_k8s_apis["apps_api"].patch_namespaced_deployment_scale.call_args.kwargs["_request_timeout"] == 30
+        assert mock_k8s_apis["apps_api"].patch_namespaced_deployment.call_args.kwargs["_request_timeout"] == 30
         assert mock_k8s_apis["core_api"].read_namespaced_pod_log.call_args.kwargs["_request_timeout"] == 30
 
 
@@ -4140,7 +4168,7 @@ _RAISING_METHODS = [
     pytest.param(
         "scale_deployment",
         "apps_api",
-        "patch_namespaced_deployment_scale",
+        "patch_namespaced_deployment",
         {"name": "d1", "namespace": "ns1", "replicas": 0},
         5,
         id="scale_deployment",
