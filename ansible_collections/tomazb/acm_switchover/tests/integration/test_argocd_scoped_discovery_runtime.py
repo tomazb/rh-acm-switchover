@@ -584,6 +584,7 @@ def _run_playbook(
     variables: dict,
     *,
     inventory: str = "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
+    extra_args: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     vars_file = tmp_path / f"{Path(playbook).stem}-vars.yml"
     playbook_variables = {
@@ -599,6 +600,7 @@ def _run_playbook(
             inventory,
             "-e",
             f"@{vars_file}",
+            *extra_args,
         ],
         cwd=_repo_root(),
         capture_output=True,
@@ -1068,6 +1070,184 @@ def test_standalone_resume_rejects_externally_supplied_effective_hubs(tmp_path):
         assert rogue.patches == []
         assert primary.patches == []
         assert secondary.patches == []
+    finally:
+        primary.close()
+        secondary.close()
+        rogue.close()
+
+
+_REJECT_RUN_ID = "unconfigured-hub-run"
+_PLAYBOOKS = "ansible_collections/tomazb/acm_switchover/playbooks"
+_RESUME_OPERATION = {
+    "method": "passive",
+    "activation_method": "patch",
+    "restore_only": False,
+    "old_hub_action": "secondary",
+}
+
+
+def _direct_role_playbook(tmp_path: Path, tasks: list[dict]) -> str:
+    playbook = tmp_path / "direct-role-entry.yml"
+    playbook.write_text(
+        yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": tasks}], sort_keys=False),
+        encoding="utf-8",
+    )
+    return str(playbook)
+
+
+def _unconfigured_hub_entry(way: str, tmp_path: Path, hubs: dict, rogue_hub: dict):
+    """Return (playbook, variables, run kwargs) for one way the #449 validator reached a third hub."""
+    rogue_mapping = {"primary": rogue_hub, "secondary": rogue_hub}
+    checkpoint_path = tmp_path / "unconfigured-hub-checkpoint.json"
+    checkpoint_path.write_text(json.dumps(_checkpoint(_REJECT_RUN_ID, hubs)), encoding="utf-8")
+    resume_execution = {
+        "mode": "execute",
+        "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
+    }
+    if way.startswith("preflight-"):
+        tag_args = {
+            "preflight-untagged": (),
+            "preflight-tags-preflight": ("--tags", "preflight"),
+            "preflight-tags-validate": ("--tags", "validate"),
+            "preflight-skip-untagged": ("--skip-tags", "untagged"),
+        }[way]
+        return (
+            f"{_PLAYBOOKS}/preflight.yml",
+            {
+                "acm_switchover_hubs": hubs,
+                "_acm_effective_hubs": rogue_mapping,
+                "acm_switchover_operation": _RESUME_OPERATION,
+                "acm_switchover_execution": {"mode": "validate"},
+            },
+            {"extra_args": tag_args},
+        )
+    if way == "resume-internal-mapping-extra-var-hubs":
+        return (
+            f"{_PLAYBOOKS}/argocd_resume.yml",
+            {
+                "acm_switchover_hubs": hubs,
+                "_argocd_resume_effective_hubs": rogue_mapping,
+                "acm_switchover_operation": _RESUME_OPERATION,
+                "acm_switchover_execution": resume_execution,
+            },
+            {},
+        )
+    if way == "resume-internal-mapping-inventory-hubs":
+        inventory = tmp_path / "hubs-inventory.yml"
+        inventory.write_text(
+            yaml.safe_dump(
+                {"all": {"hosts": {"localhost": {"ansible_connection": "local", "acm_switchover_hubs": hubs}}}}
+            ),
+            encoding="utf-8",
+        )
+        return (
+            f"{_PLAYBOOKS}/argocd_resume.yml",
+            {
+                "_argocd_resume_effective_hubs": rogue_mapping,
+                "acm_switchover_operation": _RESUME_OPERATION,
+                "acm_switchover_execution": resume_execution,
+            },
+            {"inventory": str(inventory)},
+        )
+    if way == "resume-start-at-task":
+        return (
+            f"{_PLAYBOOKS}/argocd_resume.yml",
+            {
+                "acm_switchover_hubs": hubs,
+                "_acm_effective_hubs": rogue_mapping,
+                "acm_switchover_operation": _RESUME_OPERATION,
+                "acm_switchover_execution": resume_execution,
+            },
+            {"extra_args": ("--start-at-task", "Refuse validate and unknown execution modes before any read")},
+        )
+    direct_tasks = {
+        "direct-argocd-manage-pause": [
+            {
+                "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.argocd_manage"},
+                "vars": {"acm_switchover_argocd_mode_override": "pause", "_argocd_discover_hub": "primary"},
+            }
+        ],
+        "direct-argocd-manage-resume": [
+            {
+                "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.argocd_manage"},
+                "vars": {"acm_switchover_argocd_mode_override": "resume", "_argocd_discover_hub": "primary"},
+            }
+        ],
+        "direct-preflight-validate-gitops": [
+            {"ansible.builtin.set_fact": {"acm_switchover_validation_results": []}},
+            {
+                "ansible.builtin.include_role": {
+                    "name": "tomazb.acm_switchover.preflight",
+                    "tasks_from": "validate_gitops",
+                }
+            },
+        ],
+    }[way]
+    return (
+        _direct_role_playbook(tmp_path, direct_tasks),
+        {
+            "acm_switchover_hubs": hubs,
+            "_acm_effective_hubs": rogue_mapping,
+            "acm_switchover_operation": _RESUME_OPERATION,
+            "acm_switchover_execution": {"mode": "execute", "checkpoint": {"enabled": False}},
+            "acm_switchover_argocd": {"run_id": _REJECT_RUN_ID},
+            "acm_switchover_features": {},
+        },
+        {},
+    )
+
+
+@pytest.mark.parametrize(
+    "way",
+    [
+        "preflight-untagged",
+        "preflight-tags-preflight",
+        "preflight-tags-validate",
+        "preflight-skip-untagged",
+        "resume-internal-mapping-extra-var-hubs",
+        "resume-internal-mapping-inventory-hubs",
+        "resume-start-at-task",
+        "direct-argocd-manage-pause",
+        "direct-argocd-manage-resume",
+        "direct-preflight-validate-gitops",
+    ],
+)
+def test_argocd_never_reaches_a_hub_outside_the_configured_pair(tmp_path, way):
+    """No caller-supplied internal mapping, tag selection or role entry reaches an unconfigured hub (#449)."""
+    primary = FakeArgoCDHub(
+        cluster_uid="primary-uid",
+        applications=[
+            application("argocd", "primary-app", automated=False, run_id=_REJECT_RUN_ID),
+            application("argocd", "primary-auto", automated=True),
+        ],
+    )
+    secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid",
+        applications=[application("team-gitops", "secondary-app", automated=False, run_id=_REJECT_RUN_ID)],
+    )
+    rogue = FakeArgoCDHub(
+        cluster_uid="rogue-uid",
+        applications=[
+            application("argocd", "rogue-primary-app", automated=False, run_id=_REJECT_RUN_ID),
+            application("team-gitops", "rogue-secondary-app", automated=False, run_id=_REJECT_RUN_ID),
+            application("argocd", "rogue-auto", automated=True),
+        ],
+    )
+    try:
+        hubs = _write_hub_inputs(tmp_path, primary, secondary)
+        rogue_kubeconfig = tmp_path / "rogue.kubeconfig"
+        write_kubeconfig(rogue_kubeconfig, context="rogue-hub", server=rogue.url)
+        rogue_hub = {"kubeconfig": str(rogue_kubeconfig), "context": "rogue-hub", "cluster_uid": rogue.cluster_uid}
+        playbook, variables, run_kwargs = _unconfigured_hub_entry(way, tmp_path, hubs, rogue_hub)
+
+        completed = _run_playbook(tmp_path, playbook, variables, **run_kwargs)
+        output = completed.stdout + completed.stderr
+        assert rogue.requests == [], output
+        assert rogue.patches == []
+        assert primary.patches == [] and secondary.patches == []
+        assert "Argo CD refuses the selected hub" in output or "_acm_effective_hubs is an internal variable" in output
+        if not way.startswith(("preflight-", "direct-preflight-")):
+            assert completed.returncode != 0, output
     finally:
         primary.close()
         secondary.close()

@@ -663,11 +663,14 @@ def test_playbooks_reaching_argocd_manage_reject_external_effective_hubs():
         if not any(f"tomazb.acm_switchover.{name}" in text for name in reaching):
             continue
         play = yaml.safe_load(text)[0]
-        first = (play.get("pre_tasks") or [{}])[0]
-        assert first.get("ansible.builtin.assert", {}).get("that") == ["_acm_effective_hubs is not defined"], (
-            f"{playbook_path.name} reaches argocd_manage and must reject external _acm_effective_hubs "
-            "as its first pre_task"
-        )
+        guards = [
+            task
+            for task in play.get("pre_tasks") or []
+            if "_acm_effective_hubs is not defined" in (task.get("ansible.builtin.assert") or {}).get("that", [])
+        ]
+        assert (
+            guards
+        ), f"{playbook_path.name} reaches argocd_manage and must reject external _acm_effective_hubs in pre_tasks"
         guarded.append(playbook_path.name)
     assert {"argocd_resume.yml", "switchover.yml", "restore_only.yml", "preflight.yml"} <= set(guarded)
 

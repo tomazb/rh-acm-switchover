@@ -68,6 +68,32 @@
     _argocd_discovery_target: "{{ (_acm_effective_hubs | default(acm_switchover_hubs | default({})))[_argocd_discover_hub | default('primary')] | default({}) }}"
   when: acm_switchover_argocd_mock_apps is not defined
 
+# #449: every live Argo CD read and write in this role runs after this point on the same
+# hub. _acm_effective_hubs exists only so argocd_resume.yml can swap the configured pair;
+# extra vars outrank it under any name, so bind the selected hub to acm_switchover_hubs here.
+- name: Refuse an Argo CD hub that is not one of the configured hubs
+  ansible.builtin.assert:
+    that:
+      - >-
+        _argocd_configured_targets
+        | selectattr('kubeconfig', 'defined') | selectattr('context', 'defined')
+        | selectattr('kubeconfig', 'equalto', _argocd_discovery_target.kubeconfig)
+        | selectattr('context', 'equalto', _argocd_discovery_target.context)
+        | list | length > 0
+    fail_msg: >-
+      Argo CD refuses the selected hub: its kubeconfig and context must match
+      acm_switchover_hubs.primary or acm_switchover_hubs.secondary. _acm_effective_hubs and
+      _argocd_resume_effective_hubs are internal; configure acm_switchover_hubs instead.
+    quiet: true
+  vars:
+    _argocd_discovery_target: "{{ (_acm_effective_hubs | default(acm_switchover_hubs | default({})))[_argocd_discover_hub | default('primary')] | default({}) }}"
+    _argocd_configured_targets:
+      - "{{ (acm_switchover_hubs | default({})).primary | default({}) }}"
+      - "{{ (acm_switchover_hubs | default({})).secondary | default({}) }}"
+  when:
+    - acm_switchover_argocd_mock_apps is not defined
+    - _acm_effective_hubs is defined
+
 - name: Discover Argo CD Applications from cluster
   when: acm_switchover_argocd_mock_apps is not defined
   block:
