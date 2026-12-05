@@ -482,7 +482,7 @@ def test_container_release_notes_usage_passes_cli_parser(monkeypatch: pytest.Mon
     script = release_steps["Prepare release notes"]["run"]
 
     normalized = script.replace("\\\\\n", " ").replace("\\\n", " ")
-    match = re.search(r"podman run[^\n]+ghcr\.io/\$\{GHCR_IMAGE_NAME\}:\$\{GITHUB_REF_NAME\}\s+([^\n]+)", normalized)
+    match = re.search(r"podman run[^\n]+ghcr\.io/\$\{GHCR_IMAGE_NAME\}:\$\{PRIMARY_TAG\}\s+([^\n]+)", normalized)
     assert match is not None, "Could not locate podman run usage example in publish-release"
 
     cli_args = shlex.split(match.group(1))
