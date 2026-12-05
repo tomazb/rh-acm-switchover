@@ -363,6 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Security scan workflow produces `bandit-summary.txt` on findings and avoids TruffleHog `base == head` failures on `main`/schedule (#471, CI).** Captured the Bandit JSON exit code in `.github/workflows/security.yml` so `bandit-summary.txt` is always generated while still surfacing failures, and removed the hardcoded `base`/`head` TruffleHog inputs so scheduled, `workflow_dispatch`, and push runs use event-aware git range resolution.
+
 - **Bash preflight and postflight validation scripts fail closed on API/read errors (#472)**: `scripts/preflight-check.sh` Check 11 now captures `oc` stderr/exit status under `set -euo pipefail`, permits only explicit Hive CRD-absent responses, and fails on API/RBAC errors or invalid JSON; `scripts/postflight-check.sh` Check 1 now distinguishes active, missing, paused, and errored/malformed `BackupSchedule` states instead of reporting a false PASS when restores are absent.
 - **Merged kubeconfig generator preserves colons in OpenShift context names (#473)**: `scripts/generate-merged-kubeconfig.sh` now splits `<context>:<role>` with `${entry%:*}` so contexts like `default/api-cluster:6443/kube:admin` are not truncated, and explicitly rejects empty contexts before `:role`.
 
