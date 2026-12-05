@@ -179,7 +179,8 @@ def test_switchover_rescue_reset_preserves_argocd_run_id_for_retry():
     checkpoint_args = reset_tasks[0]["tomazb.acm_switchover.checkpoint_phase"]
     operational_data = checkpoint_args.get("operational_data", {})
     assert "argocd_run_id" in operational_data
-    assert "acm_switchover_argocd.run_id" in operational_data["argocd_run_id"]
+    assert "_acm_effective_argocd" in operational_data["argocd_run_id"]
+    assert "acm_switchover_argocd" in operational_data["argocd_run_id"]
 
 
 def test_switchover_rescue_reset_preserves_argocd_discovery_namespaces_for_retry():

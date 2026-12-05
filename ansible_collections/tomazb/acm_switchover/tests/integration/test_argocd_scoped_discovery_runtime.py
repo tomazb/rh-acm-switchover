@@ -584,6 +584,7 @@ def _run_playbook(
     variables: dict,
     *,
     inventory: str = "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
+    extra_args: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     vars_file = tmp_path / f"{Path(playbook).stem}-vars.yml"
     playbook_variables = {
@@ -599,6 +600,7 @@ def _run_playbook(
             inventory,
             "-e",
             f"@{vars_file}",
+            *extra_args,
         ],
         cwd=_repo_root(),
         capture_output=True,
@@ -1154,6 +1156,177 @@ def test_malformed_checkpoint_discovery_namespaces_fail_on_retry_and_standalone_
                 assert segments[:2] != ["apis", "argoproj.io"]
                 assert "applications" not in segments
             assert hub.patches == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
+def test_extra_vars_argocd_without_run_id_preserves_generated_and_rehydrated_run_id(tmp_path):
+    """#458: passing -e '{"acm_switchover_argocd":{"pause":true}}' must not shadow generated or rehydrated run_id."""
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("argocd", "acm-app", automated=True)])
+    secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
+    try:
+        hubs = _write_hub_inputs(tmp_path, primary, secondary)
+        completed = _run_playbook(
+            tmp_path,
+            _DISCOVERY_PLAYBOOK,
+            {
+                "acm_switchover_hubs": {"primary": hubs["primary"]},
+                "acm_switchover_execution": {"mode": "execute"},
+                "acm_switchover_argocd_mode_override": "pause",
+            },
+            inventory="localhost,",
+            extra_args=("-e", '{"acm_switchover_argocd":{"pause":true}}'),
+        )
+        output = completed.stdout + completed.stderr
+        assert completed.returncode == 0, output
+        assert "HAS_RUN_ID=True" in output
+        assert [(p["namespace"], p["name"]) for p in primary.patches] == [("argocd", "acm-app")]
+        paused_by = primary.get_application("argocd", "acm-app")["metadata"]["annotations"].get(
+            "acm-switchover.argoproj.io/paused-by", ""
+        )
+        assert paused_by
+
+        checkpoint_path = tmp_path / "extra-vars-resume-checkpoint.json"
+        checkpoint_path.write_text(json.dumps(_checkpoint(paused_by, hubs)), encoding="utf-8")
+        resumed = _run_playbook(
+            tmp_path,
+            "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
+            {
+                "ansible_connection": "local",
+                "acm_switchover_hubs": hubs,
+                "acm_switchover_execution": {
+                    "mode": "execute",
+                    "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
+                },
+            },
+            inventory="localhost,",
+            extra_args=("-e", '{"acm_switchover_argocd":{"pause":true}}'),
+        )
+        resume_output = resumed.stdout + resumed.stderr
+        assert resumed.returncode == 0, resume_output
+        resumed_app = primary.get_application("argocd", "acm-app")
+        assert "acm-switchover.argoproj.io/paused-by" not in resumed_app["metadata"]["annotations"]
+        assert "automated" in resumed_app["spec"]["syncPolicy"]
+    finally:
+        primary.close()
+        secondary.close()
+
+
+def test_explicit_caller_argocd_run_id_takes_precedence_over_checkpoint(tmp_path):
+    """#458: explicit non-empty acm_switchover_argocd.run_id remains authoritative."""
+    caller_run_id = "caller-explicit-id"
+    primary = FakeArgoCDHub(
+        cluster_uid="primary-uid",
+        applications=[application("argocd", "acm-app", automated=False, run_id=caller_run_id)],
+    )
+    secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
+    try:
+        hubs = _write_hub_inputs(tmp_path, primary, secondary)
+        checkpoint_path = tmp_path / "explicit-caller-checkpoint.json"
+        checkpoint_path.write_text(json.dumps(_checkpoint("stale-checkpoint-id", hubs)), encoding="utf-8")
+        resumed = _run_playbook(
+            tmp_path,
+            "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
+            {
+                "ansible_connection": "local",
+                "acm_switchover_hubs": hubs,
+                "acm_switchover_execution": {
+                    "mode": "execute",
+                    "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
+                },
+            },
+            inventory="localhost,",
+            extra_args=("-e", json.dumps({"acm_switchover_argocd": {"run_id": caller_run_id}})),
+        )
+        output = resumed.stdout + resumed.stderr
+        assert resumed.returncode == 0, output
+        resumed_app = primary.get_application("argocd", "acm-app")
+        assert "acm-switchover.argoproj.io/paused-by" not in resumed_app["metadata"]["annotations"]
+        assert "automated" in resumed_app["spec"]["syncPolicy"]
+    finally:
+        primary.close()
+        secondary.close()
+
+
+def test_quoted_boolean_string_run_ids_are_not_coerced_across_pause_and_resume(tmp_path):
+    """#458 R2: ansible-core 2.16 set_fact must not coerce 'yes'/'no' run_ids to Python booleans."""
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("argocd", "acm-app", automated=True)])
+    secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[], application_api_available=False)
+    try:
+        hubs = _write_hub_inputs(tmp_path, primary, secondary)
+
+        # 1) Pause with quoted caller run_id="yes" must write exact "yes" (not fail length on bool True).
+        paused = _run_playbook(
+            tmp_path,
+            _DISCOVERY_PLAYBOOK,
+            {
+                "acm_switchover_hubs": {"primary": hubs["primary"]},
+                "acm_switchover_execution": {"mode": "execute"},
+                "acm_switchover_argocd_mode_override": "pause",
+            },
+            inventory="localhost,",
+            extra_args=("-e", json.dumps({"acm_switchover_argocd": {"run_id": "yes"}})),
+        )
+        assert paused.returncode == 0, paused.stdout + paused.stderr
+        assert (
+            primary.get_application("argocd", "acm-app")["metadata"]["annotations"].get(
+                "acm-switchover.argoproj.io/paused-by"
+            )
+            == "yes"
+        )
+
+        # 2) Checkpoint argocd_run_id="no" with Application API unavailable must fail closed (ADR-0001).
+        checkpoint_path = tmp_path / "bool-string-no-checkpoint.json"
+        checkpoint_path.write_text(json.dumps(_checkpoint("no", hubs)), encoding="utf-8")
+        refused = _run_playbook(
+            tmp_path,
+            "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
+            {
+                "ansible_connection": "local",
+                "acm_switchover_hubs": hubs,
+                "acm_switchover_execution": {
+                    "mode": "execute",
+                    "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
+                },
+            },
+            inventory="localhost,",
+        )
+        refused_output = refused.stdout + refused.stderr
+        assert refused.returncode == 2, refused_output
+        assert "Cannot verify Argo CD resume obligations" in refused_output
+
+        # 3) Once Application API is available with marker "no", standalone resume must match exact "no".
+        primary_resume = FakeArgoCDHub(
+            cluster_uid="primary-uid",
+            applications=[application("argocd", "acm-app", automated=False, run_id="no")],
+        )
+        secondary_resume = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
+        try:
+            resume_hubs = _write_hub_inputs(tmp_path, primary_resume, secondary_resume)
+            resume_checkpoint = tmp_path / "bool-string-no-resume-ok.json"
+            resume_checkpoint.write_text(json.dumps(_checkpoint("no", resume_hubs)), encoding="utf-8")
+            resumed = _run_playbook(
+                tmp_path,
+                "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
+                {
+                    "ansible_connection": "local",
+                    "acm_switchover_hubs": resume_hubs,
+                    "acm_switchover_execution": {
+                        "mode": "execute",
+                        "checkpoint": {"enabled": True, "backend": "file", "path": str(resume_checkpoint)},
+                    },
+                },
+                inventory="localhost,",
+            )
+            resume_output = resumed.stdout + resumed.stderr
+            assert resumed.returncode == 0, resume_output
+            resumed_app = primary_resume.get_application("argocd", "acm-app")
+            assert "acm-switchover.argoproj.io/paused-by" not in resumed_app["metadata"]["annotations"]
+            assert "automated" in resumed_app["spec"]["syncPolicy"]
+        finally:
+            primary_resume.close()
+            secondary_resume.close()
     finally:
         primary.close()
         secondary.close()

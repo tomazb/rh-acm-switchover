@@ -131,7 +131,11 @@
                 checkpoint: "{{ acm_switchover_execution.checkpoint | combine({'reset_from': 'primary_prep'}) }}"
                 status: reset
                 operational_data:
-                  argocd_run_id: "{{ acm_switchover_argocd.run_id | default('') }}"
+                  argocd_run_id: >-
+                    {{
+                      ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+                      or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+                    }}
                   # An empty map means this run neither loaded nor discovered one (an entry refusal
                   # ahead of the rehydration); '' is dropped by checkpoint_phase, so the recorded map stays.
                   argocd_discovery_namespaces: >-
@@ -172,7 +176,12 @@
               schema_version: "1.0"
               source: tomazb.acm_switchover
               argocd:
-                run_id: "{{ acm_switchover_argocd.run_id | default(acm_switchover_execution.run_id | default('')) }}"
+                run_id: >-
+                  {{
+                    ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+                    or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+                    or (acm_switchover_execution.run_id | default('', true))
+                  }}
                 summary: >-
                   {%- set hubs = acm_switchover_argocd_summary_by_hub | default({}) -%}
                   {%- if hubs | length > 0 -%}

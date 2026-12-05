@@ -101,11 +101,30 @@ def test_shipped_task_yaml_uses_the_shared_annotation_keys():
 def test_pause_patch_shape_matches_python():
     """Python pause sets syncPolicy.automated=None so merge-patch deletes the key
     (lib/argocd.py). The shipped pause.yml must do the same, and must stamp the
-    paused-by marker with the strict run_id (no fallback that could write an
-    unmatchable marker)."""
+    paused-by marker with the validated pause run_id (no fallback to execution.run_id)."""
+    import yaml
+
     pause_text = (_ROLE_TASKS / "pause.yml").read_text()
     assert "combine({'automated': none})" in pause_text
-    assert 'acm-switchover.argoproj.io/paused-by: "{{ acm_switchover_argocd.run_id }}"' in pause_text
+    pause_tasks = yaml.safe_load(pause_text) or []
+    pause_block = next(task for task in pause_tasks if task.get("name") == "Pause auto-sync on discovered applications")
+    pause_run_id_expr = str((pause_block.get("vars") or {}).get("_argocd_pause_run_id", ""))
+    assert "acm_switchover_argocd" in pause_run_id_expr
+    assert "_acm_effective_argocd" in pause_run_id_expr
+    assert "acm_switchover_execution" not in pause_run_id_expr
+
+    block_tasks = pause_block.get("block", [])
+    guard_idx = next(i for i, task in enumerate(block_tasks) if task.get("name") == "Require run_id before pausing")
+    patch_idx = next(
+        i
+        for i, task in enumerate(block_tasks)
+        if task.get("name") == "Remove automated sync policy and annotate with run-id"
+    )
+    assert guard_idx < patch_idx
+    assert "_argocd_pause_run_id" in str(block_tasks[guard_idx].get("when", ""))
+    assert "length" in str(block_tasks[guard_idx].get("when", ""))
+    patch_annotations = block_tasks[patch_idx]["kubernetes.core.k8s"]["definition"]["metadata"]["annotations"]
+    assert patch_annotations["acm-switchover.argoproj.io/paused-by"] == "{{ _argocd_pause_run_id }}"
 
 
 def _resume_restore_task():
