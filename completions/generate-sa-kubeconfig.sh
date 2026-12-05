@@ -6,16 +6,15 @@ source "${BASH_SOURCE[0]%/*}/_acm_completion_lib.sh"
 _generate_sa_kubeconfig_complete() {
     local cur prev
     COMPREPLY=()
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    _acm_init_cur_prev
 
     case "$prev" in
         --context)
-            _acm_complete_from_list "$(_acm_get_contexts)"
+            _acm_complete_contexts "" "$cur"
             return
             ;;
         --kubeconfig)
-            _acm_complete_files
+            _acm_complete_files "$cur"
             return
             ;;
         --user|--token-duration)
@@ -24,21 +23,19 @@ _generate_sa_kubeconfig_complete() {
     esac
 
     if [[ "$cur" == --context=* ]]; then
-        local value="${cur#*=}" prefix="--context="
-        COMPREPLY=( $(compgen -W "$(_acm_get_contexts)" -- "$value") )
-        COMPREPLY=( "${COMPREPLY[@]/#/${prefix}}" )
+        local value="${cur#*=}"
+        _acm_complete_contexts "--context=" "$value"
         return
     fi
     if [[ "$cur" == --kubeconfig=* ]]; then
         local value="${cur#*=}"
-        COMPREPLY=( $(compgen -f -- "$value") )
-        COMPREPLY=( "${COMPREPLY[@]/#/--kubeconfig=}" )
+        _acm_complete_files "$value" "--kubeconfig="
         return
     fi
 
     if [[ "$cur" == -* ]]; then
         local opts="--kubeconfig --context --user --token-duration --help -h"
-        _acm_complete_from_list "$opts"
+        _acm_complete_from_list "$opts" "" "$cur"
         return
     fi
 }

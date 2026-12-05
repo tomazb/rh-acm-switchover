@@ -363,7 +363,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Synced the 13 missing long CLI options into `completions/acm_switchover.py` (including `--report-dir`, `--acknowledge-observability-not-migrated`, `--skip-managed-cluster-expectations` with `--managed-cluster-expectation-waiver-*`, and `--repair-migration-cleanup` with `--cleanup-repair-*`), handled Bash's default `=` word-splitting and space-safe path completion in `completions/_acm_completion_lib.sh` / `completions/acm_switchover.py`, and added parser-parity and interactive bash runtime tests in `tests/test_completions.py` (#479).
+- Synced the 13 missing long CLI options into `completions/acm_switchover.py` (including `--report-dir`, `--acknowledge-observability-not-migrated`, `--skip-managed-cluster-expectations` with `--managed-cluster-expectation-waiver-*`, and `--repair-migration-cleanup` with `--cleanup-repair-*`), wired both `--flag value` and `--flag=value` completions through the hardened `_acm_completion_lib.sh` helpers, and added parser-parity and interactive bash runtime tests in `tests/test_completions.py` (#479).
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
@@ -929,6 +929,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed release validation helper behavior so required scenarios fail closed on `not_applicable`, dirty certification runs fail fast unless `--allow-dirty` is explicit, configured release metadata files are validated against `release.expected_version`, and emitted manifests/recovery artifacts now reflect live git and release-metadata state instead of hardcoded placeholders.
 - Fixed release validation artifact handling so static gates and stream adapters route captured stdout/stderr through the shared redaction audit, live discovery subprocess failures surface explicitly instead of degrading to empty fingerprints, and paused backup schedules no longer misclassify passive hubs as primary during baseline discovery.
 - Fixed Ansible collection activation role so `activation_method: restore` (Option B) can resume after `restore-acm-passive-sync` was deleted and `restore-acm-activate` was already created. The precheck in `verify_passive_sync.yml` no longer fails with "no passive Restore" in this valid resume state; it now detects the lone-activation-restore condition, skips the passive-sync assertion, and publishes the activation Restore as the selection so the planner returns `action: none` without re-creating it. Python CLI already handled this case.
+- Hardened bash completion context caching and candidate matching in `completions/` by using user-private (`0700`) cache directories, per-`KUBECONFIG` cache keys, `mktemp` staging, ownership/symlink checks with direct uncached fallback, and literal prefix matching.
 
 ### Removed
 
