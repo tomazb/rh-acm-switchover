@@ -34,6 +34,14 @@ else
     exit 1
 fi
 
+BS_ERR_FILE=""
+cleanup_temp_files() {
+    rm -f "${BS_ERR_FILE:-}"
+}
+trap cleanup_temp_files EXIT
+trap 'cleanup_temp_files; trap - INT; kill -INT $$' INT
+trap 'cleanup_temp_files; trap - TERM; kill -TERM $$' TERM
+
 # Parse arguments
 NEW_HUB_CONTEXT=""
 OLD_HUB_CONTEXT=""
@@ -126,8 +134,36 @@ else
     IS_PASSIVE_SYNC=false
 fi
 
-# Check if BackupSchedule is paused (spec.paused field; false/empty means active)
-BACKUP_SCHEDULE_PAUSED=$(oc --context="$NEW_HUB_CONTEXT" get $RES_BACKUP_SCHEDULE -n "$BACKUP_NAMESPACE" -o jsonpath='{.items[0].spec.paused}' 2>/dev/null || echo "")
+# Check if BackupSchedule is active (spec must be an object and spec.paused must be false or omitted)
+BS_ERR_FILE=$(mktemp)
+BS_RC=0
+BS_JSON=$(oc --context="$NEW_HUB_CONTEXT" get $RES_BACKUP_SCHEDULE -n "$BACKUP_NAMESPACE" -o json 2>"$BS_ERR_FILE") || BS_RC=$?
+BACKUP_SCHEDULE_ERR=$(tr '\n' ' ' < "$BS_ERR_FILE" | sed 's/[[:space:]]*$//')
+rm -f "$BS_ERR_FILE"
+BS_ERR_FILE=""
+
+BACKUP_SCHEDULE_CHECK_STATUS="error"
+if [[ $BS_RC -eq 0 ]]; then
+    if [[ -z "${BS_JSON//[[:space:]]/}" ]] || ! printf '%s\n' "$BS_JSON" | jq -e '.items | type == "array"' >/dev/null 2>&1; then
+        BACKUP_SCHEDULE_ERR="invalid JSON response"
+    else
+        BS_COUNT=$(printf '%s\n' "$BS_JSON" | jq '.items | length')
+        if [[ ! "$BS_COUNT" =~ ^[0-9]+$ ]]; then
+            BACKUP_SCHEDULE_ERR="invalid JSON response"
+        elif [[ $BS_COUNT -eq 0 ]]; then
+            BACKUP_SCHEDULE_CHECK_STATUS="missing"
+        else
+            BS_PAUSED_STATE=$(printf '%s\n' "$BS_JSON" | jq -r 'if (.items[0] | type == "object") and (.items[0].spec | type == "object") then if (.items[0].spec | has("paused") | not) or (.items[0].spec.paused == false) then "false" elif .items[0].spec.paused == true then "true" else "invalid" end else "invalid" end' 2>/dev/null || echo "invalid")
+            if [[ "$BS_PAUSED_STATE" == "false" ]]; then
+                BACKUP_SCHEDULE_CHECK_STATUS="active"
+            elif [[ "$BS_PAUSED_STATE" == "true" ]]; then
+                BACKUP_SCHEDULE_CHECK_STATUS="paused"
+            else
+                BACKUP_SCHEDULE_ERR="invalid BackupSchedule spec or spec.paused value"
+            fi
+        fi
+    fi
+fi
 
 if [[ -n "$RESTORE_NAME" ]]; then
     if [[ "$RESTORE_PHASE" == "Finished" ]] || [[ "$RESTORE_PHASE" == "Completed" ]]; then
@@ -164,13 +200,17 @@ if [[ -n "$RESTORE_NAME" ]]; then
         fi
         echo -e "${RED}       Unavailable BSL means restores cannot proceed${NC}"
     fi
-elif [[ "$BACKUP_SCHEDULE_PAUSED" == "false" ]] || [[ -z "$BACKUP_SCHEDULE_PAUSED" ]]; then
+elif [[ "$BACKUP_SCHEDULE_CHECK_STATUS" == "active" ]]; then
     # No restore objects but BackupSchedule is enabled - this is expected behavior
     # When BackupSchedule is enabled, OADP cleans up Restore objects
     check_pass "No restore objects found (expected: BackupSchedule is enabled and cleaned up Restore resources)"
     echo -e "       ${YELLOW}Note: OADP deletes Restore objects when BackupSchedule is active${NC}"
+elif [[ "$BACKUP_SCHEDULE_CHECK_STATUS" == "error" ]]; then
+    check_fail "No restore resources found on new hub and failed to query BackupSchedule (${BACKUP_SCHEDULE_ERR:-API error})"
+elif [[ "$BACKUP_SCHEDULE_CHECK_STATUS" == "missing" ]]; then
+    check_fail "No restore resources or BackupSchedule found on new hub"
 else
-    check_fail "No restore resources found on new hub"
+    check_fail "No restore resources found on new hub and BackupSchedule is paused"
 fi
 
 # Check 2: Verify ManagedClusters are connected

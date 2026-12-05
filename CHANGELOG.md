@@ -363,6 +363,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Bash preflight and postflight validation scripts fail closed on API/read errors (#472)**: `scripts/preflight-check.sh` Check 11 now captures `oc` stderr/exit status under `set -euo pipefail`, permits only explicit Hive CRD-absent responses, and fails on API/RBAC errors or invalid JSON; `scripts/postflight-check.sh` Check 1 now distinguishes active, missing, paused, and errored/malformed `BackupSchedule` states instead of reporting a false PASS when restores are absent.
+- **Merged kubeconfig generator preserves colons in OpenShift context names (#473)**: `scripts/generate-merged-kubeconfig.sh` now splits `<context>:<role>` with `${entry%:*}` so contexts like `default/api-cluster:6443/kube:admin` are not truncated, and explicitly rejects empty contexts before `:role`.
+
 - **Python report writer protects active checkpoint files from overwrite across all modes (#453)**: Extending dry-run collision protection (`#407`), CLI validation (`InputValidator.validate_all_cli_args` and default `--state-file` resolution in `acm_switchover.py`) and `write_python_report` now reject and block same-path, symlink, hardlink, and ancestor-directory collisions between `--state-file` and `--report-dir` in execute, `--validate-only`, `--restore-only`, `--decommission`, and `--dry-run` modes.
 
 - **Python preflight token-expiration check now supports newer `kubernetes` `BearerToken`
