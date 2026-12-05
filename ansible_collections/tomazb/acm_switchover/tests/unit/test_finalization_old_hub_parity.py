@@ -118,7 +118,8 @@ def test_embedded_finalization_decommission_passes_scoped_confirmation():
         for task in tasks
         if task.get("ansible.builtin.include_role", {}).get("name") == "tomazb.acm_switchover.decommission"
     )
-    assert "acm_switchover_decommission" in decommission_task.get("vars", {})
+    assert "_acm_embedded_decommission_confirmed" in decommission_task.get("vars", {})
+    assert "acm_switchover_decommission" not in decommission_task.get("vars", {})
 
     settings_when = "\n".join(settings_task.get("when", []))
     assert "acm_switchover_execution.mode | default('dry_run') == 'execute'" in settings_when

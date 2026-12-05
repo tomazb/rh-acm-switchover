@@ -2286,6 +2286,8 @@ def run_decommission_role(
     object_read_statuses: Optional[Dict[str, int]] = None,
     collection_root: Optional[pathlib.Path] = None,
     old_hub_evidence: bool = True,
+    decommission_confirmed: Optional[bool] = True,
+    extra_vars_overrides: Optional[dict] = None,
 ) -> dict:
     """Run the decommission role against declared fakes and return one canonical result.
 
@@ -2615,6 +2617,13 @@ def run_decommission_role(
                 "backend": "file",
                 "path": str(checkpoint_path),
             }
+        decommission_vars: Dict[str, Any] = {
+            "interactive": False,
+            "has_observability": has_observability,
+            "acknowledge_observability_not_migrated": acknowledge_observability_not_migrated,
+        }
+        if decommission_confirmed is not None:
+            decommission_vars["confirmed"] = decommission_confirmed
         vars_payload: Dict[str, Any] = {
             "acm_switchover_hubs": {"primary": {"context": "primary-hub", "kubeconfig": str(kubeconfig)}},
             "acm_switchover_execution": execution,
@@ -2622,12 +2631,7 @@ def run_decommission_role(
                 "skip_rbac_validation": True,
                 "skip_gitops_check": skip_gitops_check,
             },
-            "acm_switchover_decommission": {
-                "confirmed": True,
-                "interactive": False,
-                "has_observability": has_observability,
-                "acknowledge_observability_not_migrated": acknowledge_observability_not_migrated,
-            },
+            "acm_switchover_decommission": decommission_vars,
         }
         if mch_drain_retries is not None:
             vars_payload["acm_switchover_mch_drain_retries"] = mch_drain_retries
@@ -2654,6 +2658,8 @@ def run_decommission_role(
                 "old_hub_action": "decommission",
                 "activation_method": "patch",
             }
+        if extra_vars_overrides:
+            vars_payload.update(extra_vars_overrides)
         vars_file = workspace / "vars.yml"
         vars_file.write_text(yaml.safe_dump(vars_payload, sort_keys=False), encoding="utf-8")
 
@@ -3598,6 +3604,96 @@ def test_the_real_integrated_finalization_path_runs_decommission_without_standal
     assert result["operation_identity"]["secondary_cluster_uid"] == "harness-secondary-uid"
 
 
+def test_integrated_finalization_decommission_survives_extra_vars_without_confirmed():
+    """Extra vars omitting `confirmed` must not shadow integrated embedded confirmation (#457)."""
+    result = run_decommission_role(
+        integrated_finalization=True,
+        decommission_confirmed=None,
+        destination_mco="absent",
+        destination_namespace="absent",
+        acknowledge_observability_not_migrated=True,
+        managed_clusters_outcome="precondition_noop",
+        multiclusterhub_outcome="precondition_noop",
+    )
+
+    assert result["returncode"] == 0, result.get("stderr", "")
+    mco_deletes = [call for call in result["delete_calls"] if "multiclusterobservabilities" in call["path"]]
+    assert len(mco_deletes) == 1
+    assert "_acm_embedded_decommission_confirmed" not in result["facts"]
+
+
+def test_integrated_finalization_decommission_overrides_extra_vars_confirmed_false():
+    """Extra vars setting `confirmed: false` must not block integrated finalization (#457)."""
+    result = run_decommission_role(
+        integrated_finalization=True,
+        decommission_confirmed=False,
+        destination_mco="absent",
+        destination_namespace="absent",
+        acknowledge_observability_not_migrated=True,
+        managed_clusters_outcome="precondition_noop",
+        multiclusterhub_outcome="precondition_noop",
+    )
+
+    assert result["returncode"] == 0, result.get("stderr", "")
+    mco_deletes = [call for call in result["delete_calls"] if "multiclusterobservabilities" in call["path"]]
+    assert len(mco_deletes) == 1
+    assert "_acm_embedded_decommission_confirmed" not in result["facts"]
+
+
+@pytest.mark.parametrize("decommission_confirmed", [None, False])
+def test_direct_decommission_role_still_fails_closed_without_confirmed(decommission_confirmed):
+    """Direct role invocation without explicit confirmation must still fail closed before deleting."""
+    result = run_decommission_role(decommission_confirmed=decommission_confirmed)
+
+    assert result["returncode"] != 0
+    assert result["delete_calls"] == []
+    assert "Require confirmation gate unless dry_run" in _failed_task_names(result)
+
+
+@pytest.mark.parametrize("decommission_confirmed", [None, False])
+def test_direct_decommission_role_ignores_embedded_confirmation_extra_var(decommission_confirmed):
+    """Direct role invocation must reject `_acm_embedded_decommission_confirmed` outside finalization."""
+    result = run_decommission_role(
+        decommission_confirmed=decommission_confirmed,
+        extra_vars_overrides={"_acm_embedded_decommission_confirmed": True},
+    )
+
+    assert result["returncode"] != 0
+    assert result["delete_calls"] == []
+    assert "Require confirmation gate unless dry_run" in _failed_task_names(result)
+
+
+def test_direct_decommission_role_with_decommission_operation_still_ignores_embedded_confirmation():
+    """Direct role call with old_hub_action=decommission must still reject embedded confirmation."""
+    result = run_decommission_role(
+        decommission_confirmed=False,
+        extra_vars_overrides={
+            "_acm_embedded_decommission_confirmed": True,
+            "acm_switchover_operation": {"old_hub_action": "decommission"},
+        },
+    )
+
+    assert result["returncode"] != 0
+    assert result["delete_calls"] == []
+    assert "Require confirmation gate unless dry_run" in _failed_task_names(result)
+
+
+def test_standalone_decommission_playbook_ignores_embedded_confirmation_extra_var():
+    """Standalone playbook runs must ignore `_acm_embedded_decommission_confirmed` supplied via `-e`."""
+    result = run_decommission_role(
+        standalone_playbook=True,
+        decommission_confirmed=False,
+        extra_vars_overrides={
+            "_acm_embedded_decommission_confirmed": True,
+            "acm_switchover_operation": {"old_hub_action": "decommission"},
+        },
+    )
+
+    assert result["returncode"] != 0
+    assert result["delete_calls"] == []
+    assert "Require confirmation gate unless dry_run" in _failed_task_names(result)
+
+
 def test_a_direct_role_include_cannot_satisfy_the_integrated_path_evidence():
     """The discriminator for the test above.
 
@@ -4203,15 +4299,16 @@ def test_dry_run_records_no_substep_outcome():
 def test_only_the_standalone_playbook_declares_the_standalone_discriminator():
     """``acm_switchover_standalone_decommission`` switches the destination gate off.
 
-    Exactly one file may set it (``playbooks/decommission.yml``) and exactly one may read
-    it (the gate include in ``delete_observability.yml``). Any other role or playbook
-    naming it -- a finalization task in particular -- would silently disable the gate on
-    the integrated path.
+    ``playbooks/decommission.yml`` is the sole declarer, while ``delete_observability.yml``
+    and ``decommission/tasks/main.yml`` are the only allowed readers (to keep the destination
+    gate active on integrated paths and keep standalone confirmation independent of embedded
+    confirmation). Any other role or playbook naming it, or any assignment inside the role,
+    could silently weaken standalone or integrated isolation.
 
-    Kill condition: adding the variable to any task, ``vars:`` or ``set_fact`` under
-    ``roles/`` or ``playbooks/`` other than those two files.
+    Kill condition: adding the variable to any task or file under ``roles/`` or ``playbooks/``
+    other than those three files, or assigning it inside the allowed readers.
     """
-    allowed = {DECOMMISSION_PLAYBOOK, DELETE_OBSERVABILITY}
+    allowed = {DECOMMISSION_PLAYBOOK, DELETE_OBSERVABILITY, DECOMMISSION_MAIN}
     yaml_files = [
         path for root in (ROLES_DIR, PLAYBOOKS_DIR) for path in root.rglob("*") if path.suffix in {".yml", ".yaml"}
     ]
@@ -4223,6 +4320,14 @@ def test_only_the_standalone_playbook_declares_the_standalone_discriminator():
 
     assert yaml_files
     assert offenders == []
+
+    for reader_path in (DELETE_OBSERVABILITY, DECOMMISSION_MAIN):
+        tasks = _flatten_tasks(yaml.safe_load(reader_path.read_text()) or [])
+        for task in tasks:
+            task_vars = task.get("vars") or {}
+            assert "acm_switchover_standalone_decommission" not in task_vars, reader_path
+            set_fact = task.get("ansible.builtin.set_fact") or {}
+            assert "acm_switchover_standalone_decommission" not in set_fact, reader_path
 
 
 # ---------------------------------------------------------------------------
