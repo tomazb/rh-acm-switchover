@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NoReturn, Optional
+from typing import Any, Dict, List, NoReturn, Optional, Sequence
 
 from kubernetes.client.rest import ApiException
 
@@ -40,6 +40,9 @@ from lib.constants import (
     MCE_NAMESPACE,
     MCH_VERIFY_INTERVAL,
     MCH_VERIFY_TIMEOUT,
+    RESTORE_CLEANUP_POLL_INTERVAL,
+    RESTORE_CLEANUP_POLL_TIMEOUT,
+    RESTORE_CLEANUP_REQUEST_TIMEOUT,
     RESTORE_FAST_POLL_INTERVAL,
     RESTORE_FAST_POLL_TIMEOUT,
     RESTORE_FULL_NAME,
@@ -96,6 +99,56 @@ def _now_iso() -> str:
 
 # A strict read that would end after the absence-poll deadline: never classified.
 _DEADLINE_PASSED = object()
+
+MCH_CRITICAL_WAITING_REASONS = frozenset(
+    {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError"}
+)
+
+
+def _extract_waiting_reasons(container_statuses: Any) -> List[str]:
+    """Collect critical container waiting reasons from Pod status container lists."""
+    reasons: List[str] = []
+    if not isinstance(container_statuses, list):
+        return reasons
+    for entry in container_statuses:
+        if not isinstance(entry, dict):
+            continue
+        reason = ((entry.get("state") or {}).get("waiting") or {}).get("reason")
+        if isinstance(reason, str) and reason in MCH_CRITICAL_WAITING_REASONS:
+            reasons.append(reason)
+    return reasons
+
+
+def _find_unhealthy_mch_pods(pods: List[Dict[str, Any]]) -> List[str]:
+    """Return descriptions for MCH pods that are not Running/Ready or have critical waiting errors."""
+    unhealthy: List[str] = []
+    for pod in pods:
+        if not isinstance(pod, dict):
+            unhealthy.append("unknown (malformed pod)")
+            continue
+        pod_name = (pod.get("metadata") or {}).get("name") or "unknown"
+        status = pod.get("status") or {}
+        phase = status.get("phase")
+        if phase == "Succeeded":
+            continue
+        conditions = status.get("conditions") or []
+        is_ready = any(
+            isinstance(cond, dict) and cond.get("type") == "Ready" and cond.get("status") == "True"
+            for cond in conditions
+        )
+        container_statuses = (
+            status.get("container_statuses")
+            if status.get("container_statuses") is not None
+            else (status.get("containerStatuses") or [])
+        )
+        waiting_reasons = _extract_waiting_reasons(container_statuses)
+        if waiting_reasons:
+            unhealthy.append(f"{pod_name} ({', '.join(waiting_reasons)})")
+        elif phase != "Running":
+            unhealthy.append(f"{pod_name} (phase={phase})")
+        elif not is_ready:
+            unhealthy.append(f"{pod_name} (not ready)")
+    return unhealthy
 
 
 def _collision_repair_body(schedule_name: str, schedule: Dict[str, Any]) -> Dict[str, Any]:
@@ -624,6 +677,7 @@ class Finalization:
 
         logger.info("Found %s switchover restore resource(s) to clean up", len(all_restores))
 
+        deleted_names: List[str] = []
         for restore in all_restores:
             restore_name = (restore.get("metadata", {}) or {}).get("name", "unknown")
             try:
@@ -638,15 +692,20 @@ class Finalization:
                 )
 
                 logger.info("Deleting restore resource: %s", restore_name)
-                self.secondary.delete_custom_resource(
+                deleted = self.secondary.delete_custom_resource(
                     group=CLUSTER_BACKUP_API_GROUP,
                     version=CLUSTER_BACKUP_API_VERSION,
                     plural=RESTORE_PLURAL,
                     name=restore_name,
                     namespace=BACKUP_NAMESPACE,
                     timeout_seconds=DELETE_REQUEST_TIMEOUT,
+                    return_false_on_not_found=True,
                 )
-                logger.info("Deleted restore resource: %s", restore_name)
+                if deleted is False:
+                    logger.info("Restore resource already absent: %s", restore_name)
+                else:
+                    deleted_names.append(restore_name)
+                    logger.info("Deleted restore resource: %s", restore_name)
             except ApiException as e:
                 if getattr(e, "status", None) != 404:
                     logger.warning("Error deleting restore %s: %s", restore_name, e)
@@ -664,6 +723,101 @@ class Finalization:
             raise SwitchoverError(
                 "Failed to delete restore resource(s) before enabling BackupSchedule: " + "; ".join(delete_failures)
             )
+
+        if deleted_names and not self.dry_run:
+            self._wait_for_restores_deleted(deleted_names)
+
+    def _poll_restore_names_once(
+        self,
+        candidate_names: Sequence[str],
+        deadline: float,
+        timeout: int,
+        last_present: Sequence[str],
+    ) -> List[str]:
+        """Run one bounded strict-GET pass across all candidate Restores before deadline."""
+        still_present: List[str] = []
+        for restore_name in candidate_names:
+            request_timeout = poll_read_timeout(remaining=deadline - time.monotonic())
+            if request_timeout is None:
+                raise SwitchoverError(
+                    "Timeout waiting for restore resource(s) to be deleted before enabling BackupSchedule "
+                    f"after {timeout}s: {', '.join(still_present or last_present)}"
+                )
+
+            outcome = self.secondary.get_custom_resource_strict(
+                group=CLUSTER_BACKUP_API_GROUP,
+                version=CLUSTER_BACKUP_API_VERSION,
+                plural=RESTORE_PLURAL,
+                name=restore_name,
+                namespace=BACKUP_NAMESPACE,
+                request_timeout=request_timeout,
+            )
+            if outcome.status is StrictReadStatus.OBJECT_ABSENT:
+                continue
+            if not outcome.is_success:
+                if time.monotonic() >= deadline:
+                    raise SwitchoverError(
+                        "Timeout waiting for restore resource(s) to be deleted before enabling BackupSchedule "
+                        f"after {timeout}s: {', '.join(still_present or last_present)}"
+                    )
+                raise SwitchoverError(
+                    f"Failed to verify deletion of restore '{restore_name}' before enabling BackupSchedule "
+                    f"({outcome.status.value}: {outcome.reason})"
+                )
+            still_present.append(restore_name)
+        return still_present
+
+    def _wait_for_restores_deleted(
+        self,
+        restore_names: Sequence[str],
+        timeout: int = RESTORE_CLEANUP_POLL_TIMEOUT,
+        interval: int = RESTORE_CLEANUP_POLL_INTERVAL,
+    ) -> None:
+        """Wait until all deleted non-journaled Restore resources disappear before enabling BackupSchedule."""
+        candidate_names = list(dict.fromkeys(restore_names))
+        if not candidate_names:
+            return
+
+        logger.info(
+            "Waiting for deletion of %s restore resource(s): %s",
+            len(candidate_names),
+            ", ".join(candidate_names),
+        )
+        start = time.monotonic()
+        deadline = start + timeout
+        last_present = list(candidate_names)
+
+        while True:
+            if poll_read_timeout(remaining=deadline - time.monotonic()) is None:
+                raise SwitchoverError(
+                    "Timeout waiting for restore resource(s) to be deleted before enabling BackupSchedule "
+                    f"after {timeout}s: {', '.join(last_present)}"
+                )
+
+            still_present = self._poll_restore_names_once(candidate_names, deadline, timeout, last_present)
+            if not still_present:
+                if time.monotonic() > deadline:
+                    raise SwitchoverError(
+                        "Timeout waiting for restore resource(s) to be deleted before enabling BackupSchedule "
+                        f"after {timeout}s: {', '.join(last_present)}"
+                    )
+                logger.info("All deleted restore resource(s) are absent")
+                return
+
+            last_present = still_present
+            remaining_budget = deadline - time.monotonic()
+            if poll_read_timeout(remaining=remaining_budget) is None:
+                raise SwitchoverError(
+                    "Timeout waiting for restore resource(s) to be deleted before enabling BackupSchedule "
+                    f"after {timeout}s: {', '.join(last_present)}"
+                )
+
+            logger.debug(
+                "Waiting for %s restore resource(s) to finish deleting: %s",
+                len(last_present),
+                ", ".join(last_present),
+            )
+            time.sleep(min(interval, remaining_budget))
 
     def _archive_restore_details(self, restore: dict) -> dict:
         """Extract and return important details from a Restore resource for archiving.
@@ -996,32 +1150,29 @@ class Finalization:
             if not mch:
                 raise SwitchoverError("No MultiClusterHub resource found on secondary hub")
 
-            mch_name = mch.get("metadata", {}).get("name", "multiclusterhub")
-            phase = mch.get("status", {}).get("phase", "unknown")
+            mch_name = (mch.get("metadata") or {}).get("name") or "multiclusterhub"
+            phase = (mch.get("status") or {}).get("phase") or "unknown"
 
             pods = self.secondary.get_pods(namespace=ACM_NAMESPACE)
-            non_running = [
-                pod.get("metadata", {}).get("name", "unknown")
-                for pod in pods
-                if pod.get("status", {}).get("phase") not in ("Running", "Succeeded")
-            ]
+            unhealthy = _find_unhealthy_mch_pods(pods) if pods else []
 
-            if phase == "Running" and not non_running:
+            if phase == "Running" and pods and not unhealthy:
                 logger.info("MultiClusterHub %s is Running and all pods are healthy", mch_name)
                 return
 
             elapsed = time.time() - start
+            unhealthy_summary = ", ".join(unhealthy) if unhealthy else ("no pods found" if not pods else "none")
             if elapsed >= timeout:
-                details = ", non-running pods=" + (", ".join(non_running) if non_running else "none")
                 raise SwitchoverError(
-                    f"MultiClusterHub {mch_name} not healthy after {timeout}s (phase={phase}{details})"
+                    f"MultiClusterHub {mch_name} not healthy after {timeout}s "
+                    f"(phase={phase}, unhealthy pods={unhealthy_summary})"
                 )
 
             logger.info(
-                "Waiting for MultiClusterHub %s to become healthy (phase=%s, non-running pods=%s)...",
+                "Waiting for MultiClusterHub %s to become healthy (phase=%s, unhealthy pods=%s)...",
                 mch_name,
                 phase,
-                ", ".join(non_running) if non_running else "none",
+                unhealthy_summary,
             )
             time.sleep(interval)
 

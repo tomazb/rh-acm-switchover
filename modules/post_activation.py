@@ -722,7 +722,11 @@ class PostActivationVerification:
             # Check ready condition
             conditions = status.get("conditions") or []
             for condition in conditions:
-                if condition.get("type") == "Ready" and condition.get("status") == "True":
+                if (
+                    isinstance(condition, dict)
+                    and condition.get("type") == "Ready"
+                    and condition.get("status") == "True"
+                ):
                     ready_pods += 1
                     break
 
@@ -732,18 +736,20 @@ class PostActivationVerification:
                 container_statuses = status.get("containerStatuses")
             container_statuses = container_statuses or []
             for container in container_statuses:
-                container_name = container.get("name", "container")
+                if not isinstance(container, dict):
+                    continue
+                container_name = container.get("name") or "container"
                 state = container.get("state") or {}
 
                 waiting_state = state.get("waiting")
                 if waiting_state:
-                    reason = waiting_state.get("reason", "waiting")
+                    reason = waiting_state.get("reason") or "waiting"
                     if reason in critical_waiting_reasons:
                         pod_errors.append(f"{container_name} waiting ({reason})")
 
                 terminated_state = state.get("terminated")
                 if terminated_state:
-                    reason = terminated_state.get("reason", "terminated")
+                    reason = terminated_state.get("reason") or "terminated"
                     exit_code = terminated_state.get("exit_code")
                     if exit_code is None:
                         exit_code = terminated_state.get("exitCode")
