@@ -321,24 +321,61 @@ apply_role_filtered() {
         return $?
     fi
     
-    # Filter YAML documents by app.kubernetes.io/role label using yq
-    # This ensures only resources for the selected role are applied (least-privilege)
+    local python_bin=""
     if ! command -v yq &>/dev/null; then
-        check_fail "yq is required for role-filtered deployment. Install yq or use --role both"
+        local candidate
+        for candidate in python3 python3.12; do
+            if command -v "$candidate" &>/dev/null && "$candidate" -c "import yaml" &>/dev/null; then
+                python_bin="$candidate"
+                break
+            fi
+        done
+    fi
+
+    # Filter YAML documents by app.kubernetes.io/role label using yq (or Python PyYAML fallback)
+    # This ensures only resources for the selected role are applied (least-privilege)
+    if ! command -v yq &>/dev/null && [[ -z "$python_bin" ]]; then
+        check_fail "yq (or python3 with PyYAML) is required for role-filtered deployment. Install yq or use --role both"
         echo "  Install yq: https://github.com/mikefarah/yq#install" >&2
         return 1
     fi
-    
+
     # Create temporary file for filtered manifest
     local temp_manifest
     temp_manifest=$(mktemp)
     trap 'rm -f "$temp_manifest"' RETURN
-    
-    # Filter YAML documents where metadata.labels."app.kubernetes.io/role" matches target_role
-    # yq 'select(.metadata.labels."app.kubernetes.io/role" == "operator")' handles multi-doc YAML
-    if ! yq "select(.metadata.labels.\"app.kubernetes.io/role\" == \"$target_role\")" "$manifest" > "$temp_manifest"; then
-        check_fail "Failed to filter manifest for role: $target_role"
-        return 1
+
+    if command -v yq &>/dev/null; then
+        # Filter YAML documents where metadata.labels."app.kubernetes.io/role" matches target_role
+        # yq 'select(.metadata.labels."app.kubernetes.io/role" == "operator")' handles multi-doc YAML
+        if ! yq "select(.metadata.labels.\"app.kubernetes.io/role\" == \"$target_role\")" "$manifest" > "$temp_manifest"; then
+            check_fail "Failed to filter manifest for role: $target_role"
+            return 1
+        fi
+    else
+        if ! "$python_bin" - "$manifest" "$target_role" "$temp_manifest" <<'PY'
+import sys
+import yaml
+
+manifest_path, target_role, out_path = sys.argv[1:4]
+with open(manifest_path, "r", encoding="utf-8") as src:
+    docs = [
+        doc
+        for doc in yaml.safe_load_all(src)
+        if isinstance(doc, dict)
+        and isinstance(doc.get("metadata"), dict)
+        and isinstance(doc["metadata"].get("labels"), dict)
+        and doc["metadata"]["labels"].get("app.kubernetes.io/role") == target_role
+    ]
+
+with open(out_path, "w", encoding="utf-8") as dst:
+    if docs:
+        yaml.safe_dump_all(docs, dst, sort_keys=False)
+PY
+        then
+            check_fail "Failed to filter manifest for role: $target_role"
+            return 1
+        fi
     fi
     
     # Check if any documents matched

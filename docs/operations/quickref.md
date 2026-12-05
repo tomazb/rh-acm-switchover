@@ -394,7 +394,9 @@ podman run -it --rm \
   quay.io/tomazborstnar/acm-switchover:latest \
   --validate-only \
   --primary-context primary-hub \
-  --secondary-context secondary-hub
+  --secondary-context secondary-hub \
+  --method passive \
+  --old-hub-action secondary
 ```
 
 #### Dry Run (Container)
@@ -477,7 +479,7 @@ alias acm-switchover='podman run -it --rm \
 Then use:
 
 ```bash
-acm-switchover --validate-only --primary-context primary-hub --secondary-context secondary-hub
+acm-switchover --validate-only --primary-context primary-hub --secondary-context secondary-hub --method passive --old-hub-action secondary
 ```
 
 ### Container Environment Variables
@@ -495,8 +497,8 @@ podman run -it --rm \
 #### Check Prerequisites
 
 ```bash
-podman run --rm quay.io/tomazborstnar/acm-switchover:latest \
-  sh -c "oc version --client && jq --version && python3 --version"
+podman run --rm --entrypoint sh quay.io/tomazborstnar/acm-switchover:latest \
+  -c "oc version --client && jq --version && python3 --version"
 ```
 
 #### Interactive Shell

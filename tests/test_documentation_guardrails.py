@@ -2,10 +2,16 @@
 
 import ast
 import re
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
+import acm_switchover
+from lib.path_safety import validate_safe_filesystem_path
+from lib.validation import InputValidator
 from scripts.release import run_lab_role_controller as lab_controller_cli
 from tests.release.scenarios.catalog import SCENARIOS_BY_ID
 
@@ -2482,3 +2488,130 @@ def test_changelog_unreleased_records_mch_identity_teardown():
 
     for token in ("MultiClusterHub", "clusterserviceversions", "#290", "Upgrade note"):
         assert token in unreleased, f"CHANGELOG [Unreleased] must record {token!r} for the R4-03 teardown work"
+
+
+def _extract_container_run_invocation(tokens: list[str]) -> tuple[bool, list[str]] | None:
+    """Parse `(has_entrypoint, cmd_args)` from a `podman/docker run` token list."""
+    value_flags = {"-v", "--volume", "-e", "--env", "--entrypoint", "--platform", "--name", "--user", "-u"}
+    idx = 2
+    has_entrypoint = False
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--entrypoint":
+            has_entrypoint = True
+            idx += 2
+            continue
+        if tok.startswith("--entrypoint="):
+            has_entrypoint = True
+            idx += 1
+            continue
+        if tok in value_flags:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        if "acm-switchover" in tok:
+            return has_entrypoint, tokens[idx + 1 :]
+        idx += 1
+    return None
+
+
+def _extract_container_cli_invocations(content: str) -> list[tuple[bool, list[str], str]]:
+    """Extract (has_entrypoint, cmd_args, raw_command) tuples from bash code blocks."""
+    invocations: list[tuple[bool, list[str], str]] = []
+
+    for block in re.findall(r"```bash\n(.*?)```", content, re.DOTALL):
+        joined = re.sub(r"\\\n\s*", " ", block)
+        for raw_line in joined.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or line.startswith("alias "):
+                continue
+            try:
+                tokens = shlex.split(line)
+            except ValueError:
+                continue
+            if not tokens:
+                continue
+
+            if len(tokens) >= 2 and tokens[0] in {"podman", "docker"} and tokens[1] == "run":
+                parsed = _extract_container_run_invocation(tokens)
+                if parsed is not None:
+                    invocations.append((parsed[0], parsed[1], line))
+            elif tokens[0] == "acm-switchover":
+                invocations.append((False, tokens[1:], line))
+
+    return invocations
+
+
+def test_container_docs_state_dirs_and_cli_examples_are_valid(monkeypatch: pytest.MonkeyPatch):
+    """Container docs must use safe state dirs, valid --entrypoint overrides, and full CLI flags (#469, #470)."""
+    container_doc = _read("docs/getting-started/container.md")
+    assert "ACM_SWITCHOVER_STATE_DIR=/state" not in container_doc
+    assert ":/state" not in container_doc
+    assert ":/root/.kube" not in _read("docs/getting-started/install.md")
+
+    state_dirs = re.findall(r"ACM_SWITCHOVER_STATE_DIR=([^\s\\\"']+)", container_doc)
+    assert state_dirs, "Expected explicit ACM_SWITCHOVER_STATE_DIR examples in container.md"
+    for state_dir in state_dirs:
+        validate_safe_filesystem_path(state_dir, "ACM_SWITCHOVER_STATE_DIR")
+
+    cli_checked = 0
+    entrypoint_checked = 0
+    doc_paths = (
+        "docs/getting-started/container.md",
+        "docs/operations/quickref.md",
+        "docs/development/ci.md",
+        "docs/getting-started/install.md",
+    )
+    for path in doc_paths:
+        text = _read(path)
+        for has_entrypoint, cmd_args, raw_line in _extract_container_cli_invocations(text):
+            if has_entrypoint:
+                entrypoint_checked += 1
+                continue
+            if not cmd_args or cmd_args == ["--help"]:
+                continue
+            assert cmd_args[0] not in {
+                "sh",
+                "bash",
+                "/bin/bash",
+                "python3",
+                "python3.12",
+                "id",
+            }, f"{path} runs {cmd_args[0]!r} against fixed ENTRYPOINT without --entrypoint: {raw_line}"
+
+            monkeypatch.setattr(sys, "argv", ["acm_switchover.py", *cmd_args])
+            parsed = acm_switchover.parse_args()
+            InputValidator.validate_all_cli_args(parsed)
+            cli_checked += 1
+
+        for yaml_block in re.findall(r"```yaml\n(.*?)```", text, re.DOTALL):
+            if "acm-switchover" not in yaml_block:
+                continue
+            manifest = yaml.safe_load(yaml_block)
+            containers = (
+                manifest.get("spec", {}).get("template", {}).get("spec", {}).get("containers")
+                or manifest.get("spec", {})
+                .get("jobTemplate", {})
+                .get("spec", {})
+                .get("template", {})
+                .get("spec", {})
+                .get("containers")
+                or []
+            )
+            for container in containers:
+                for mount in container.get("volumeMounts", []):
+                    assert mount.get("mountPath") not in {
+                        "/state",
+                        "/.state",
+                    }, f"{path} uses rejected container state mountPath {mount.get('mountPath')!r}"
+                args = container.get("args") or []
+                if args and args != ["--help"]:
+                    monkeypatch.setattr(sys, "argv", ["acm_switchover.py", *[str(a) for a in args]])
+                    parsed = acm_switchover.parse_args()
+                    InputValidator.validate_all_cli_args(parsed)
+                    cli_checked += 1
+
+    assert cli_checked >= 12, f"Expected at least 12 parsed container CLI examples, checked {cli_checked}"
+    assert entrypoint_checked >= 6, f"Expected at least 6 --entrypoint override examples, checked {entrypoint_checked}"

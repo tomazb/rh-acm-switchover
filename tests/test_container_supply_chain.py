@@ -2,15 +2,24 @@
 
 import os
 import re
+import shlex
+import shutil
+import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
+import acm_switchover
+from lib.validation import InputValidator
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTAINERFILE = REPO_ROOT / "container-bootstrap" / "Containerfile"
 CONTAINER_BUILD_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "container-build.yml"
+DOCKERIGNORE = REPO_ROOT / ".dockerignore"
+CONTAINERIGNORE = REPO_ROOT / ".containerignore"
 
 
 def _containerfile() -> str:
@@ -264,3 +273,219 @@ def test_container_build_registry_targets_lowercases_mixed_case_owner(tmp_path):
     output = gh_output.read_text(encoding="utf-8")
     assert "primary_image=ghcr.io/exampleowner/acm-switchover\n" in output
     assert "ghcr.io/exampleowner/acm-switchover\n" in output
+
+
+def test_containerfile_copies_rbac_manifests_and_helper_scripts():
+    """In-container --setup / setup-rbac.sh requires deploy/rbac, check_rbac.py, show_state.py, and python3 (#468)."""
+    content = _containerfile()
+
+    for copy_line in (
+        "COPY --chown=1001:0 check_rbac.py /app/",
+        "COPY --chown=1001:0 show_state.py /app/",
+        "COPY --chown=1001:0 deploy/rbac/ /app/deploy/rbac/",
+    ):
+        assert copy_line in content, f"Containerfile must include: {copy_line}"
+
+    assert "/app/check_rbac.py" in content
+    assert "/app/show_state.py" in content
+    assert "ln -sf /usr/bin/python3.12 /usr/local/bin/python3" in content
+
+    for ignore_path in (DOCKERIGNORE, CONTAINERIGNORE):
+        patterns = {
+            line.strip()
+            for line in ignore_path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
+        for forbidden in ("deploy/", "deploy/rbac/", "check_rbac.py", "show_state.py", "*.py", "*.yaml"):
+            assert forbidden not in patterns, f"{ignore_path.name} must not exclude {forbidden}"
+
+
+def test_container_build_smoke_tests_override_fixed_entrypoint():
+    """test-container docker run steps executing non-CLI binaries must set --entrypoint (#468, #469)."""
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["test-container"]["steps"]
+    by_name = {step.get("name"): step for step in steps}
+
+    expected_entrypoints = {
+        "Test - Python dependencies": "--entrypoint python3.12",
+        "Test - CLI tools availability": "--entrypoint sh",
+        "Test - Non-root user": "--entrypoint sh",
+        "Test - Permissions": "--entrypoint sh",
+        "Test - Bundled scripts and RBAC manifests": "--entrypoint sh",
+        "Test - Default setup role-filtered apply": "--entrypoint sh",
+    }
+    for step_name, required_flag in expected_entrypoints.items():
+        assert step_name in by_name, f"Missing smoke step {step_name!r}"
+        run_cmd = by_name[step_name]["run"]
+        assert required_flag in run_cmd, f"{step_name} must pass {required_flag}"
+
+    bundled_cmd = by_name["Test - Bundled scripts and RBAC manifests"]["run"]
+    for token in ("/app/check_rbac.py", "/app/show_state.py", "/app/deploy/rbac"):
+        assert token in bundled_cmd, f"Bundled smoke step must verify {token}"
+
+    setup_cmd = by_name["Test - Default setup role-filtered apply"]["run"]
+    assert "/app/acm_switchover.py --setup" in setup_cmd
+    assert "--skip-kubeconfig-generation" in setup_cmd
+    assert "--network=none" in setup_cmd
+
+
+@pytest.mark.parametrize(
+    "python3_has_yaml",
+    [True, False],
+    ids=["python3-with-pyyaml", "python3-without-pyyaml-fallback-python312"],
+)
+def test_setup_default_operator_role_without_yq_reaches_validation(tmp_path: Path, python3_has_yaml: bool):
+    """Default --setup (--role operator) must work without yq and probe PyYAML across python3/python3.12 (#468)."""
+    staged_root = tmp_path / "repo"
+    staged_root.mkdir()
+    shutil.copy2(REPO_ROOT / "acm_switchover.py", staged_root / "acm_switchover.py")
+    shutil.copytree(REPO_ROOT / "lib", staged_root / "lib")
+    shutil.copytree(REPO_ROOT / "modules", staged_root / "modules")
+    shutil.copytree(REPO_ROOT / "scripts", staged_root / "scripts")
+    shutil.copytree(REPO_ROOT / "deploy" / "rbac", staged_root / "deploy" / "rbac")
+
+    check_log = tmp_path / "check_rbac_invoked.txt"
+    (staged_root / "check_rbac.py").write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, pathlib, sys\n"
+        f"pathlib.Path({str(check_log)!r}).write_text("
+        "os.environ.get('KUBECONFIG', '') + '\\n' + ' '.join(sys.argv[1:]), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # Provide wrapper scripts (not symlinks, which break venv pyvenv.cfg lookup) without exposing yq.
+    python_wrapper = bin_dir / "python3"
+    if python3_has_yaml:
+        python_wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+    else:
+        python_wrapper.write_text(
+            "#!/bin/sh\n"
+            'if [ "${1:-}" = "-c" ] || [ "${1:-}" = "-" ]; then exit 1; fi\n'
+            f'exec {shlex.quote(sys.executable)} "$@"\n',
+            encoding="utf-8",
+        )
+        python312_wrapper = bin_dir / "python3.12"
+        python312_wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+        python312_wrapper.chmod(0o755)
+    python_wrapper.chmod(0o755)
+    for tool in ("bash", "cat", "chmod", "cut", "dirname", "head", "install", "mktemp", "rm", "sed", "sha256sum", "tr"):
+        resolved = shutil.which(tool)
+        if resolved:
+            (bin_dir / tool).symlink_to(resolved)
+
+    applied_dir = tmp_path / "applied"
+    applied_dir.mkdir()
+    counter_file = tmp_path / "apply_count.txt"
+    counter_file.write_text("0", encoding="utf-8")
+
+    fake_kubectl = bin_dir / "kubectl"
+    fake_kubectl.write_text(
+        f"""#!/bin/bash
+set -eu
+args="$*"
+if [[ "$args" == *"cluster-info"* ]] || [[ "$args" == *"auth can-i"* ]] || [[ "$args" == *"get namespace"* ]] || [[ "$args" == *"get serviceaccount"* ]]; then
+    exit 0
+fi
+if [[ "$args" == *"config view --raw"* ]]; then
+    echo "dGVzdC1jYS1kYXRhCg=="
+    exit 0
+fi
+if [[ "$args" == *"config view"* ]]; then
+    if [[ "$args" == *".context.cluster"* ]]; then
+        echo "primary-cluster"
+    else
+        echo "https://api.primary.example.invalid:6443"
+    fi
+    exit 0
+fi
+if [[ "$args" == *"create token"* ]]; then
+    echo "fake-operator-token"
+    exit 0
+fi
+prev=""
+for arg in "$@"; do
+    if [[ "$prev" == "-f" ]]; then
+        idx=$(( $(cat "{counter_file}") + 1 ))
+        echo "$idx" > "{counter_file}"
+        cat "$arg" > "{applied_dir}/manifest_${{idx}}.yaml"
+        exit 0
+    fi
+    prev="$arg"
+done
+exit 0
+""",
+        encoding="utf-8",
+    )
+    fake_kubectl.chmod(0o755)
+
+    admin_kubeconfig = tmp_path / "admin.kubeconfig"
+    admin_kubeconfig.write_text("apiVersion: v1\nkind: Config\n", encoding="utf-8")
+    out_dir = tmp_path / "kubeconfigs"
+
+    env = {
+        "PATH": str(bin_dir),
+        "HOME": str(tmp_path),
+        "LANG": "C.UTF-8",
+    }
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(staged_root / "acm_switchover.py"),
+            "--setup",
+            "--admin-kubeconfig",
+            str(admin_kubeconfig),
+            "--primary-context",
+            "primary-hub",
+            "--output-dir",
+            str(out_dir),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    assert "yq is required" not in proc.stdout + proc.stderr
+    assert "Validating operator role permissions..." in proc.stdout
+    assert "RBAC validation passed for operator role" in proc.stdout
+
+    assert check_log.is_file(), "setup-rbac.sh did not reach check_rbac.py"
+    recorded_kubeconfig, recorded_args = check_log.read_text(encoding="utf-8").splitlines()
+    assert Path(recorded_kubeconfig).is_file()
+    assert stat.S_IMODE(Path(recorded_kubeconfig).stat().st_mode) == 0o600
+    assert recorded_args == "--role operator"
+
+    applied_files = sorted(applied_dir.glob("manifest_*.yaml"))
+    assert len(applied_files) == 6  # namespace + sa + clusterrole + clusterrolebinding + role + rolebinding
+    applied_docs = [
+        doc for path in applied_files for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")) if doc
+    ]
+    kinds = [doc.get("kind") for doc in applied_docs]
+    assert "Namespace" in kinds
+    assert "ServiceAccount" in kinds
+    non_ns_roles = [
+        doc.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/role")
+        for doc in applied_docs
+        if doc.get("kind") != "Namespace"
+    ]
+    assert non_ns_roles
+    assert set(non_ns_roles) == {"operator"}
+
+
+def test_container_release_notes_usage_passes_cli_parser(monkeypatch: pytest.MonkeyPatch):
+    """The release-notes podman usage snippet must include all required CLI arguments (#470)."""
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    release_steps = {step.get("name"): step for step in workflow["jobs"]["publish-release"]["steps"]}
+    script = release_steps["Prepare release notes"]["run"]
+
+    normalized = script.replace("\\\\\n", " ").replace("\\\n", " ")
+    match = re.search(r"podman run[^\n]+ghcr\.io/\$\{GHCR_IMAGE_NAME\}:\$\{GITHUB_REF_NAME\}\s+([^\n]+)", normalized)
+    assert match is not None, "Could not locate podman run usage example in publish-release"
+
+    cli_args = shlex.split(match.group(1))
+    monkeypatch.setattr(sys, "argv", ["acm_switchover.py", *cli_args])
+    parsed = acm_switchover.parse_args()
+    InputValidator.validate_all_cli_args(parsed)
