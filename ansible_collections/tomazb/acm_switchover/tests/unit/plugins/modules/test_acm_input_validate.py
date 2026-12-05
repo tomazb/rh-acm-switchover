@@ -793,3 +793,85 @@ def test_skip_flag_must_be_a_real_boolean(value):
     assert result["status"] == "fail"
     assert result["message"].startswith("malformed_waiver:")
     assert "must be a boolean" in result["message"]
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "expected_field"),
+    [
+        ("operation", "restore_only", "operation.restore_only"),
+        ("operation", "decommission", "operation.decommission"),
+        ("operation", "allow_zero_managed_clusters", "operation.allow_zero_managed_clusters"),
+        ("features", "disable_observability_on_secondary", "features.disable_observability_on_secondary"),
+        ("features", "skip_rbac_validation", "features.skip_rbac_validation"),
+        ("features", "skip_gitops_check", "features.skip_gitops_check"),
+        ("features", "skip_observability_checks", "features.skip_observability_checks"),
+        ("features", "manage_auto_import_strategy", "features.manage_auto_import_strategy"),
+        (
+            "decommission",
+            "acknowledge_observability_not_migrated",
+            "decommission.acknowledge_observability_not_migrated",
+        ),
+        ("decommission", "confirmed", "decommission.confirmed"),
+    ],
+)
+@pytest.mark.parametrize("bad_value", ["false", "true", 1, 0, None])
+def test_boolean_config_inputs_must_be_strict_booleans(section, field, expected_field, bad_value):
+    """#463: Stringified or non-boolean flags fail structured input validation."""
+    params: dict[str, Any] = {
+        "hubs": {
+            "primary": {"context": "primary-hub", "kubeconfig": "./kubeconfigs/primary"},
+            "secondary": {"context": "secondary-hub", "kubeconfig": "./kubeconfigs/secondary"},
+        },
+        "operation": {"method": "passive", "activation_method": "patch", "old_hub_action": "secondary"},
+        "execution": {"mode": "execute", "checkpoint": {"enabled": False, "path": ".state/run.json"}},
+        "features": {"argocd": {"manage": False}},
+        "decommission": {},
+    }
+    params[section][field] = bad_value
+
+    results = build_input_validation_results(params)
+    op_result = next(item for item in results if item["id"] == "preflight-input-operation")
+    assert op_result["status"] == "fail"
+    assert f"{expected_field} must be a boolean" == op_result["message"]
+    # String "false" on restore_only must not emit spurious primary-hub errors
+    assert all(
+        item["status"] == "pass"
+        for item in results
+        if item["id"] in {"preflight-input-primary-context", "preflight-input-primary-kubeconfig"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("path_tuple", "expected_field"),
+    [
+        (("features", "argocd", "manage"), "features.argocd.manage"),
+        (("features", "argocd", "resume_on_failure"), "features.argocd.resume_on_failure"),
+        (("features", "argocd", "resume_only"), "features.argocd.resume_only"),
+        (("execution", "checkpoint", "enabled"), "execution.checkpoint.enabled"),
+        (("execution", "checkpoint", "reset"), "execution.checkpoint.reset"),
+    ],
+)
+@pytest.mark.parametrize("bad_value", ["false", "true", 1, 0, None])
+def test_nested_boolean_config_inputs_must_be_strict_booleans(path_tuple, expected_field, bad_value):
+    """#463: Nested Argo CD and checkpoint boolean flags fail structured validation."""
+    params: dict[str, Any] = {
+        "hubs": {
+            "primary": {"context": "primary-hub", "kubeconfig": "./kubeconfigs/primary"},
+            "secondary": {"context": "secondary-hub", "kubeconfig": "./kubeconfigs/secondary"},
+        },
+        "operation": {"method": "passive", "activation_method": "patch", "old_hub_action": "secondary"},
+        "execution": {"mode": "execute", "checkpoint": {"enabled": False, "path": ""}},
+        "features": {"argocd": {"manage": False}},
+        "decommission": {},
+    }
+    cursor = params
+    for key in path_tuple[:-1]:
+        cursor = cursor[key]
+    cursor[path_tuple[-1]] = bad_value
+
+    results = build_input_validation_results(params)
+    op_result = next(item for item in results if item["id"] == "preflight-input-operation")
+    assert op_result["status"] == "fail"
+    assert f"{expected_field} must be a boolean" == op_result["message"]
+    # String "false" on checkpoint.enabled must not emit bogus missing checkpoint.path error
+    assert not any(item["id"] == "preflight-input-checkpoint-path" for item in results)

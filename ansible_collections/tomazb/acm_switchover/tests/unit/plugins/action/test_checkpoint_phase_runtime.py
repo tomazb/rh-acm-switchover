@@ -22,6 +22,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.artifacts im
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint import (
     build_operation_identity,
+    checkpoint_facts,
     teardown_key,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
@@ -4666,3 +4667,111 @@ def test_update_refuses_operational_data_beyond_the_journal(tmp_path, mode, chec
     assert result["failed"] is True
     assert "only migration_backups" in result["msg"]
     assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("false_reset", ["false", "False", "no", "0"])
+def test_stringified_false_reset_does_not_reset_existing_checkpoint(tmp_path, false_reset):
+    """#463: Stringified falsy reset values must not wipe an existing checkpoint on preflight enter."""
+    path = _write_phase_checkpoint(tmp_path, phase="activation", completed=("preflight", "primary_prep"))
+    before = _stored(path)
+    action = _make_checkpoint_action(
+        {
+            "phase": "preflight",
+            "checkpoint": {"enabled": True, "backend": "file", "path": str(path), "reset": false_reset},
+            "status": "enter",
+        }
+    )
+
+    result = action.run(task_vars=_task_vars_with_operation_identity())
+
+    assert result.get("failed") is not True, result.get("msg")
+    assert result["skipped_phase"] is True
+    assert _stored(path) == before
+
+
+@pytest.mark.parametrize("false_reset", ["false", "no", "0"])
+def test_standalone_decommission_accepts_stringified_false_reset(standalone_args, false_reset):
+    """#463: Standalone decommission refuses reset=true, not stringified false."""
+    result, execute_module = _run_standalone(standalone_args(checkpoint_extra={"reset": false_reset}))
+
+    assert result.get("failed") is not True, result.get("msg")
+    execute_module.assert_called_once()
+
+
+@pytest.mark.parametrize("disabled_flag", [False, "false", "no", "0"])
+@pytest.mark.parametrize("status", ["enter", "pass", "fail", "reset"])
+def test_direct_transition_honors_disabled_checkpoint_without_disk_io(tmp_path, disabled_flag, status):
+    """#463: Direct checkpoint_phase calls with enabled=False/'false' must neither read nor write disk."""
+    path = tmp_path / "nonexistent" / "checkpoint.json"
+    action = _make_checkpoint_action(
+        {
+            "phase": "activation",
+            "checkpoint": {"enabled": disabled_flag, "backend": "file", "path": str(path)},
+            "status": status,
+        }
+    )
+    with (
+        patch.object(action, "_load_checkpoint", side_effect=AssertionError("must not load when disabled")),
+        patch.object(action, "_save_checkpoint", side_effect=AssertionError("must not save when disabled")),
+    ):
+        result = action.run(task_vars=_task_vars_with_operation_identity())
+
+    assert result.get("failed") is not True, result.get("msg")
+    assert result["changed"] is False
+    assert not path.parent.exists()
+
+
+@pytest.mark.parametrize("disabled_flag", [False, "false", "no", "0"])
+def test_journal_update_refuses_stringified_disabled_checkpoint(tmp_path, disabled_flag):
+    """#463: status=update must refuse stringified disabled checkpoint values."""
+    path = _write_phase_checkpoint(tmp_path)
+    before = _dir_snapshot(tmp_path)
+    result = _update_action(path, enabled=disabled_flag).run(task_vars=_task_vars_with_operation_identity())
+
+    assert result["failed"] is True
+    assert "checkpointing is disabled" in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("disabled_flag", [False, "false", "0"])
+def test_identity_barrier_and_teardown_data_treat_stringified_false_as_disabled(tmp_path, disabled_flag):
+    """#463: _run_identity_barrier and _run_teardown_record_data must honor stringified false."""
+    barrier_args = _identity_barrier_args(tmp_path, enabled=disabled_flag)
+    barrier = _make_checkpoint_action(barrier_args)
+    barrier_res = _run_barrier_with_live_uids(barrier, _task_vars_with_operation_identity())
+    assert barrier_res.get("failed") is not True
+    assert not (tmp_path / "checkpoint.json").exists()
+
+    persisted_dir = tmp_path / "persisted"
+    persisted_dir.mkdir()
+    persisted_path, _ = _write_checkpoint_with_lifecycle(
+        persisted_dir,
+        operational_data={
+            "decommission_teardown_records": {_MCO_KEY: {"expected_uid": "mco-uid-1", "phase": "delete_started"}}
+        },
+    )
+    teardown_action = _make_checkpoint_action(
+        {
+            "checkpoint": {"enabled": disabled_flag, "backend": "file", "path": str(persisted_path)},
+            "read_facts": True,
+        }
+    )
+    teardown_res = teardown_action.run(task_vars=_task_vars_for_mode("execute"))
+    assert teardown_res.get("failed") is not True
+    assert teardown_res["changed"] is False
+    assert teardown_res["checkpoint"] == {}
+    assert teardown_res["facts"] == checkpoint_facts({})
+    assert teardown_res["facts"]["teardown_records"] == {}
+
+
+@pytest.mark.parametrize("flag", ["enabled", "reset"])
+@pytest.mark.parametrize("bad_value", [None, "maybe", "invalid", 123, []])
+def test_checkpoint_flags_reject_non_boolean_values(tmp_path, flag, bad_value):
+    """#463: Invalid checkpoint boolean flags fail closed instead of coercing."""
+    checkpoint = {"enabled": True, "backend": "file", "path": str(tmp_path / "checkpoint.json")}
+    checkpoint[flag] = bad_value
+    action = _make_checkpoint_action({"phase": "preflight", "status": "enter", "checkpoint": checkpoint})
+    result = action.run(task_vars=_task_vars_with_operation_identity())
+
+    assert result["failed"] is True
+    assert f"Invalid checkpoint.{flag}" in result["msg"]

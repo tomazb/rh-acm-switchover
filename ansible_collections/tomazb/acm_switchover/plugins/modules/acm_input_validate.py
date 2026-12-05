@@ -98,15 +98,22 @@ def build_input_validation_results(params: dict) -> list[dict]:
 
     results: list[dict] = []
 
-    restore_only = operation.get("restore_only", False)
-    primary_context = hubs.get("primary", {}).get("context", "")
-    secondary_context = hubs.get("secondary", {}).get("context", "")
-    primary_kubeconfig = hubs.get("primary", {}).get("kubeconfig", "")
-    secondary_kubeconfig = hubs.get("secondary", {}).get("kubeconfig", "")
-    checkpoint = execution.get("checkpoint", {})
-    checkpoint_path = checkpoint.get("path")
-    checkpoint_enabled = checkpoint.get("enabled", False)
-    report_dir = execution.get("report_dir", "")
+    hubs_dict = hubs if isinstance(hubs, dict) else {}
+    operation_dict = operation if isinstance(operation, dict) else {}
+    execution_dict = execution if isinstance(execution, dict) else {}
+
+    restore_only = operation_dict.get("restore_only", False) is True
+    primary_hub = hubs_dict.get("primary") if isinstance(hubs_dict.get("primary"), dict) else {}
+    secondary_hub = hubs_dict.get("secondary") if isinstance(hubs_dict.get("secondary"), dict) else {}
+    primary_context = primary_hub.get("context", "")
+    secondary_context = secondary_hub.get("context", "")
+    primary_kubeconfig = primary_hub.get("kubeconfig", "")
+    secondary_kubeconfig = secondary_hub.get("kubeconfig", "")
+    checkpoint = execution_dict.get("checkpoint", {})
+    checkpoint_dict = checkpoint if isinstance(checkpoint, dict) else {}
+    checkpoint_path = checkpoint_dict.get("path")
+    checkpoint_enabled = checkpoint_dict.get("enabled", False) is True
+    report_dir = execution_dict.get("report_dir", "")
 
     # --- Primary context validation ---
     if restore_only:

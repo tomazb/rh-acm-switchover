@@ -110,7 +110,7 @@ def test_decommission_validates_rbac_before_destructive_steps():
     validate_include = next(
         task for task in main_tasks if task.get("ansible.builtin.include_tasks") == "validate_rbac.yml"
     )
-    assert validate_include["when"] == "not (acm_switchover_features.skip_rbac_validation | default(false))"
+    assert validate_include["when"] == "not (acm_switchover_features.skip_rbac_validation | default(false) | bool)"
 
     validate_text = (DECOMMISSION_TASKS / "validate_rbac.yml").read_text()
     assert "tomazb.acm_switchover.acm_rbac_validate" in validate_text

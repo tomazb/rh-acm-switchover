@@ -363,6 +363,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Harden Ansible Collection boolean coercion, disabled checkpoint guard, and input validation (#463):**
+  - Updated `checkpoint_phase` to coerce `checkpoint.enabled` and `checkpoint.reset` via `coerce_bool(...)` across all transition paths, fail closed on non-boolean values, and return without disk I/O (while preserving `status: update` refusal) when `checkpoint.enabled` evaluates false.
+  - Updated `validate_operation_inputs` and `acm_input_validate` to require strict Python booleans across operation, feature, Argo CD, checkpoint, and decommission flags instead of accepting stringified `"false"` / `"true"` or invalid types.
+  - Added `| bool` conversion to `acm_switchover_features.skip_rbac_validation` gates in `roles/decommission/tasks/main.yml` and `roles/preflight/tasks/post_identity.yml`.
+
 - **Argo CD pause/resume `run_id` resolution no longer loses generated or checkpoint-rehydrated IDs when `acm_switchover_argocd` is passed via Ansible `extra_vars` (`-e`) without `run_id` (#458).** Roles and playbooks now record generated and checkpointed IDs in `_acm_effective_argocd.run_id` (and resolve internal pause/resume IDs via block `vars:` so `ansible-core 2.16` `set_fact` never coerces boolean-like string IDs such as `"yes"` or `"no"`) while continuing to honor explicit non-empty caller `acm_switchover_argocd.run_id` values.
 
 - **Ansible preflight now validates kubeconfig reachability, token expiry, and controller tooling
