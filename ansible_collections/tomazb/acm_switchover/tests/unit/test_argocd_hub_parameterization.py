@@ -289,7 +289,7 @@ def test_preflight_gitops_runs_read_only_argocd_advisory_on_expected_hubs():
     assert "acm_switchover_argocd_mode_override: discover" in text
     assert "_argocd_discover_hub: primary" in text
     assert "_argocd_discover_hub: secondary" in text
-    assert "acm_switchover_operation.restore_only" in text
+    assert "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only" in text
     assert "acm_switchover_features.argocd.manage" in text
     assert "ACM resources detected" in text
     public_output = _static_preflight_public_fields()
@@ -466,8 +466,8 @@ def test_standalone_argocd_resume_restores_run_id_from_checkpoint():
         "operational_data" in text and "argocd_run_id" in text
     ), "argocd_resume.yml must read operational_data.argocd_run_id from the checkpoint"
     assert (
-        "combine({" in text and "'run_id':" in text
-    ), "argocd_resume.yml must seed acm_switchover_argocd.run_id from the persisted checkpoint"
+        "_acm_effective_argocd" in text
+    ), "argocd_resume.yml must seed internal _acm_effective_argocd without extra_vars shadowing"
     assert (
         "(acm_switchover_argocd | default({})).get('run_id', '')" in text
     ), "argocd_resume.yml must not overwrite an explicit run_id supplied by the operator"
@@ -621,12 +621,82 @@ def test_standalone_argocd_resume_uses_swapped_mapping_for_effective_hubs():
     # collected and the other hub still resumed; vars live on the inner task.
     secondary_include = next(bt for bt in secondary_resume["block"] if "ansible.builtin.include_role" in bt)
     primary_include = next(bt for bt in primary_resume["block"] if "ansible.builtin.include_role" in bt)
-    assert "_argocd_resume_effective_hubs" in str(secondary_include.get("vars", {}))
-    assert "_argocd_resume_effective_hubs" in str(primary_include.get("vars", {}))
+    secondary_vars = secondary_include.get("vars", {})
+    primary_vars = primary_include.get("vars", {})
+    assert secondary_vars.get("_acm_effective_hubs") == "{{ _argocd_resume_effective_hubs }}"
+    assert primary_vars.get("_acm_effective_hubs") == "{{ _argocd_resume_effective_hubs }}"
+    assert "acm_switchover_hubs" not in secondary_vars
+    assert "acm_switchover_hubs" not in primary_vars
     assert "_argocd_resume_effective_hubs.primary" in " ".join(str(item) for item in primary_resume.get("when", []))
     assert (
         "rescue" in secondary_resume and "rescue" in primary_resume
     ), "Each hub resume must collect its failure so the other hub is still attempted"
+
+    for task_file in ("discover.yml", "pause.yml", "resume.yml"):
+        assert "_acm_effective_hubs | default(acm_switchover_hubs" in (ROLE_DIR / task_file).read_text(), (
+            f"argocd_manage/tasks/{task_file} must consume _acm_effective_hubs before falling back to "
+            "acm_switchover_hubs"
+        )
+
+
+def _included_roles(node):
+    # Only include_role/import_role/roles: entries count; a role name inside a string
+    # (for example an ansible_parent_role_names check) does not make a role reachable.
+    found = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in ("ansible.builtin.include_role", "ansible.builtin.import_role", "include_role", "import_role"):
+                if isinstance(value, dict) and isinstance(value.get("name"), str):
+                    found.add(value["name"])
+            elif key == "roles" and isinstance(value, list):
+                for role in value:
+                    found.add(role.get("role", role.get("name")) if isinstance(role, dict) else role)
+            found |= _included_roles(value)
+    elif isinstance(node, list):
+        for item in node:
+            found |= _included_roles(item)
+    return found
+
+
+def _includes(paths):
+    return set().union(*(_included_roles(yaml.safe_load(p.read_text())) for p in paths))
+
+
+def test_playbooks_reaching_argocd_manage_reject_external_effective_hubs():
+    """Every entry playbook reaching argocd_manage must refuse an externally supplied _acm_effective_hubs (#449).
+
+    Extra vars outrank include_role vars, so an -e _acm_effective_hubs would otherwise route
+    Argo CD discovery and writes to a hub that checkpoint or preflight identity checks never saw.
+    """
+    reaching = {"argocd_manage"}
+    changed = True
+    while changed:
+        changed = False
+        for role_dir in ROLES_DIR.iterdir():
+            if role_dir.name in reaching or not (role_dir / "tasks").is_dir():
+                continue
+            if any(
+                f"tomazb.acm_switchover.{name}" in _includes((role_dir / "tasks").glob("*.yml")) for name in reaching
+            ):
+                reaching.add(role_dir.name)
+                changed = True
+
+    guarded = []
+    for playbook_path in sorted(PLAYBOOKS_DIR.glob("*.yml")):
+        text = playbook_path.read_text()
+        if not any(f"tomazb.acm_switchover.{name}" in _includes([playbook_path]) for name in reaching):
+            continue
+        play = yaml.safe_load(text)[0]
+        guards = [
+            task
+            for task in play.get("pre_tasks") or []
+            if "_acm_effective_hubs is not defined" in (task.get("ansible.builtin.assert") or {}).get("that", [])
+        ]
+        assert (
+            guards
+        ), f"{playbook_path.name} reaches argocd_manage and must reject external _acm_effective_hubs in pre_tasks"
+        guarded.append(playbook_path.name)
+    assert {"argocd_resume.yml", "switchover.yml", "restore_only.yml", "preflight.yml"} <= set(guarded)
 
 
 def test_discover_run_id_gated_by_resume_mode():

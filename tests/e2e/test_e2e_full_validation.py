@@ -30,6 +30,7 @@ from unittest.mock import patch
 
 import pytest
 
+from lib.validation import K8S_NAME_MAX_LENGTH, K8S_NAME_PATTERN
 from tests.e2e.full_validation_helpers import get_argocd_apps  # noqa: F401
 from tests.e2e.full_validation_helpers import (
     PhaseTracker,
@@ -313,15 +314,31 @@ class TestFullValidation:
             logger.warning("BS on %s in unexpected phase '%s'", primary, phase)
 
         # Poll for BS to become Enabled (up to 120s)
-        for _wait in range(12):
-            time.sleep(10)
-            phase = get_backup_schedule_phase(primary)
+        timeout_seconds = 120.0
+        poll_interval = 10.0
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_interval, remaining))
+            poll_remaining = deadline - time.monotonic()
+            if poll_remaining <= 0:
+                break
+            try:
+                phase = get_backup_schedule_phase(primary, timeout=min(30.0, poll_remaining))
+            except RuntimeError as exc:
+                phase = f"error: {exc}"
+                logger.warning("Transient error polling BS on %s: %s", primary, exc)
+                continue
             if phase == "Enabled":
+                if time.monotonic() > deadline:
+                    break
                 logger.info("BS on %s is now Enabled", primary)
                 return
             logger.info("Waiting for BS on %s (phase=%s)", primary, phase)
 
-        logger.error("BS on %s still not Enabled (phase=%s)", primary, phase)
+        pytest.fail(f"BackupSchedule on primary {primary} did not become Enabled within 120s (last phase: {phase!r})")
 
     def _cleanup_secondary_bs(self):
         """Delete any BackupSchedule on the secondary hub."""
@@ -360,8 +377,23 @@ class TestFullValidation:
         )
         time.sleep(5)
 
+    @staticmethod
+    def _require_object_field(item: dict, field: str, context: str) -> dict:
+        """Return a dict field from a Kubernetes resource item, treating None as empty and failing on non-dicts."""
+        raw_value = item.get(field)
+        if raw_value is None:
+            return {}
+        if isinstance(raw_value, dict):
+            return raw_value
+        pytest.fail(f"Invalid Restore inventory JSON on {context}: expected object {field}")
+
+    @staticmethod
+    def _is_valid_k8s_name(name: object) -> bool:
+        """Return True when name is a valid Kubernetes resource name."""
+        return isinstance(name, str) and len(name) <= K8S_NAME_MAX_LENGTH and bool(K8S_NAME_PATTERN.fullmatch(name))
+
     def _cleanup_secondary_restore(self):
-        """Delete broken restore on secondary (FinishedWithErrors/Failed)."""
+        """Delete broken restore objects on secondary (FinishedWithErrors/Failed) by name."""
         secondary = self._secondary
         restore_out = kubectl(
             secondary,
@@ -370,24 +402,59 @@ class TestFullValidation:
             "-n",
             "open-cluster-management-backup",
             "-o",
-            "jsonpath={.items[0].status.phase}",
+            "json",
             timeout=10,
         )
-        restore_phase = restore_out.stdout.strip()
-        if restore_phase in ("FinishedWithErrors", "Failed"):
+        if not restore_out.ok:
+            detail = restore_out.output.strip() or f"exit code {restore_out.returncode}"
+            pytest.fail(f"Failed to list Restores on {secondary}: {detail}")
+        try:
+            data = json.loads(restore_out.stdout)
+        except (json.JSONDecodeError, ValueError) as exc:
+            pytest.fail(f"Invalid Restore inventory JSON on {secondary}: {exc}")
+        if not isinstance(data, dict):
+            pytest.fail(f"Invalid Restore inventory JSON on {secondary}: expected JSON object")
+        items = data.get("items", [])
+        if items is None:
+            items = []
+        if not isinstance(items, list):
+            pytest.fail(f"Invalid Restore inventory JSON on {secondary}: expected 'items' list")
+
+        failed_restores = []
+        for item in items:
+            if not isinstance(item, dict):
+                pytest.fail(f"Invalid Restore inventory JSON on {secondary}: expected item object")
+            status = self._require_object_field(item, "status", secondary)
+            metadata = self._require_object_field(item, "metadata", secondary)
+            restore_name = metadata.get("name")
+            if not isinstance(restore_name, str) or not self._is_valid_k8s_name(restore_name):
+                pytest.fail(
+                    f"Invalid Restore inventory JSON on {secondary}: invalid Kubernetes metadata.name {restore_name!r}"
+                )
+            restore_phase = status.get("phase", "")
+            if restore_phase in ("FinishedWithErrors", "Failed"):
+                failed_restores.append((restore_name, restore_phase))
+        for restore_name, restore_phase in failed_restores:
             logger.warning(
-                "Restore on %s in '%s' state — deleting for ArgoCD to recreate",
+                "Restore %s on %s in '%s' state — deleting for ArgoCD to recreate",
+                restore_name,
                 secondary,
                 restore_phase,
             )
-            kubectl(
+            delete_out = kubectl(
                 secondary,
                 "delete",
-                "restore.cluster.open-cluster-management.io",
-                "--all",
                 "-n",
                 "open-cluster-management-backup",
+                "--ignore-not-found",
+                "--",
+                "restore.cluster.open-cluster-management.io",
+                restore_name,
             )
+            if not delete_out.ok:
+                detail = delete_out.output.strip() or f"exit code {delete_out.returncode}"
+                pytest.fail(f"Failed to delete Restore '{restore_name}' on {secondary}: {detail}")
+        if failed_restores:
             time.sleep(5)
 
     def test_phase0_baseline_cleanup(self, require_cluster_contexts):
@@ -397,6 +464,11 @@ class TestFullValidation:
             # Step 1: Ensure primary has active BS FIRST (before touching secondary)
             # This handles: Paused BS, missing BS, FailedValidation
             self._ensure_bs_on_primary()
+            primary_phase = get_backup_schedule_phase(self._primary)
+            assert primary_phase == "Enabled", (
+                f"Expected primary hub {self._primary} BackupSchedule phase 'Enabled' before cleaning secondary, "
+                f"got {primary_phase!r}"
+            )
 
             # Step 2: Now safe to clean secondary (primary is active)
             self._cleanup_secondary_bs()

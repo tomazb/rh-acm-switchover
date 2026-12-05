@@ -386,3 +386,43 @@ def test_a_completed_phase_preview_refuses_an_invalid_recorded_journal(run_post_
     assert hub.writes == []
     assert run.after == run.before
     assert run.unwritten
+
+
+@pytest.mark.parametrize("status_override", [None, {"conditions": None}], ids=["null-status", "null-conditions"])
+def test_null_managed_cluster_status_or_conditions_fails_cleanly_without_crashing(
+    run_post_activation,
+    hub,
+    status_override,
+):
+    """#464: acm_managedcluster_status must not traceback on null status or conditions during soft-fail polling."""
+    hub.managed_cluster_status_overrides["cluster-a"] = status_override
+    run = run_post_activation(hub)
+    assert run.completed.returncode != 0
+    assert "Post activation verification failed" in run.output
+    assert "MODULE FAILURE" not in run.output
+    assert "TypeError" not in run.output
+    assert "AttributeError" not in run.output
+    assert hub.writes == []
+    assert run.journal == COMPLETED
+
+
+def test_unready_managed_clusters_abort_before_cleanup_and_observability(run_post_activation, hub):
+    """#465: Post-activation failure without remediation must not mutate annotations or wait on Observability."""
+    hub.unavailable_clusters.add("cluster-a")
+    hub.annotated_clusters.add("cluster-a")
+    run = run_post_activation(
+        hub,
+        extra={
+            "acm_switchover_secondary_has_observability": True,
+        },
+    )
+    assert run.completed.returncode != 0
+    assert "Post activation verification failed" in run.output
+    assert hub.writes == []
+    assert run.mc_reads == 2
+    assert not [
+        req
+        for req in hub.requests
+        if "open-cluster-management-observability" in req["path"] or "/apis/apps/v1" in req["path"]
+    ]
+    assert run.journal == COMPLETED

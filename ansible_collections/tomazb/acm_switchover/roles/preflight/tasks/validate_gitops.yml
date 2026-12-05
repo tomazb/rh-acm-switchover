@@ -30,7 +30,7 @@
 - name: Discover primary hub ACM-touching Argo CD Applications for advisory output
   when:
     - not (acm_switchover_features.skip_gitops_check | default(false))
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
   block:
     - name: Run primary hub read-only Argo CD discovery
       ansible.builtin.include_role:
@@ -104,7 +104,7 @@
     msg: "[primary] No ACM-touching Argo CD Applications detected"
   when:
     - not (acm_switchover_features.skip_gitops_check | default(false))
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - (_gitops_primary_argocd_discovery_status | default({})).get('status', '') != 'error'
     - (_gitops_primary_argocd_acm_apps | default([]) | length) == 0
 
@@ -152,7 +152,7 @@
   when:
     - not (acm_switchover_features.skip_gitops_check | default(false))
     - not (acm_switchover_features.argocd.manage | default(false))
-    - acm_switchover_operation.restore_only | default(false)
+    - (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
     - >-
       (
         (_gitops_primary_argocd_acm_apps | default([]) | length)
@@ -173,7 +173,7 @@
   when:
     - not (acm_switchover_features.skip_gitops_check | default(false))
     - not (acm_switchover_features.argocd.manage | default(false))
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - >-
       (
         (_gitops_primary_argocd_acm_apps | default([]) | length)

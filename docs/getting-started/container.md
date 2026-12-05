@@ -52,7 +52,9 @@ podman run --rm \
   acm-switchover:latest \
   --validate-only \
   --primary-context primary-hub \
-  --secondary-context secondary-hub
+  --secondary-context secondary-hub \
+  --method passive \
+  --old-hub-action secondary
 ```
 
 ## Volume Mounts
@@ -94,7 +96,9 @@ podman run -it --rm \
   acm-switchover:latest \
   --validate-only \
   --primary-context primary-hub \
-  --secondary-context secondary-hub
+  --secondary-context secondary-hub \
+  --method passive \
+  --old-hub-action secondary
 ```
 
 ### 2. Dry-Run Mode
@@ -107,7 +111,8 @@ podman run -it --rm \
   --dry-run \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
-  --method passive
+  --method passive \
+  --old-hub-action secondary
 ```
 
 ### 3. Execute Switchover (Passive Sync)
@@ -160,7 +165,9 @@ podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   acm-switchover:latest \
   --decommission \
-  --primary-context old-hub
+  --primary-context old-hub \
+  --method passive \
+  --old-hub-action none
 ```
 
 ### 7. Resume from Interruption
@@ -175,7 +182,8 @@ podman run -it --rm \
   acm-switchover:latest \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
-  --method passive
+  --method passive \
+  --old-hub-action secondary
 ```
 
 ## Environment Variables
@@ -194,13 +202,15 @@ podman run -it --rm \
 ```bash
 podman run -it --rm \
   -v /custom/kubeconfig:/config:ro \
-  -v $(pwd)/state:/state \
+  -v $(pwd)/state:/var/lib/acm-switchover/custom \
   -e KUBECONFIG=/config/config \
-  -e ACM_SWITCHOVER_STATE_DIR=/state \
+  -e ACM_SWITCHOVER_STATE_DIR=/var/lib/acm-switchover/custom \
   acm-switchover:latest \
   --validate-only \
   --primary-context primary-hub \
-  --secondary-context secondary-hub
+  --secondary-context secondary-hub \
+  --method passive \
+  --old-hub-action secondary
 ```
 
 ## Advanced Usage
@@ -215,7 +225,8 @@ podman run -it --rm \
   --verbose \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
-  --method passive
+  --method passive \
+  --old-hub-action secondary
 ```
 
 ### Using Specific Version
@@ -252,8 +263,8 @@ $ python3 acm_switchover.py --help
 
 ```bash
 # Check installed tools
-podman run --rm acm-switchover:latest \
-  sh -c "oc version --client && jq --version && python3 --version"
+podman run --rm --entrypoint sh acm-switchover:latest \
+  -c "oc version --client && jq --version && python3 --version"
 ```
 
 ## OpenShift/Kubernetes Integration
@@ -278,6 +289,10 @@ spec:
           - "primary-hub"
           - "--secondary-context"
           - "secondary-hub"
+          - "--method"
+          - "passive"
+          - "--old-hub-action"
+          - "secondary"
         volumeMounts:
         - name: kubeconfig
           mountPath: /app/.kube
@@ -318,6 +333,10 @@ spec:
               - "primary-hub"
               - "--secondary-context"
               - "secondary-hub"
+              - "--method"
+              - "passive"
+              - "--old-hub-action"
+              - "secondary"
             volumeMounts:
             - name: kubeconfig
               mountPath: /app/.kube
@@ -337,7 +356,7 @@ The container runs as a non-root user (UID 1001) for security:
 
 ```bash
 # Verify non-root execution
-podman run --rm acm-switchover:latest id
+podman run --rm --entrypoint id acm-switchover:latest
 # Output: uid=1001(acm-switchover) gid=0(root) groups=0(root)
 ```
 
@@ -397,7 +416,9 @@ podman run -it --rm \
   acm-switchover:latest \
   --validate-only \
   --primary-context primary-hub \
-  --secondary-context secondary-hub
+  --secondary-context secondary-hub \
+  --method passive \
+  --old-hub-action secondary
 ```
 
 ### Context Not Found

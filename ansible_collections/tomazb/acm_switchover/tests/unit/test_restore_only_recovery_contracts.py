@@ -74,7 +74,10 @@ def test_verify_passive_sync_runs_only_before_the_migration_freeze():
     main_tasks = yaml.safe_load((ACTIVATION_TASKS / "main.yml").read_text())
     block = next(task["block"] for task in main_tasks if "block" in task)
     (verify,) = [task for task in block if task.get("ansible.builtin.include_tasks") == "verify_passive_sync.yml"]
-    assert verify["when"] == ["acm_switchover_operation.method == 'passive'", "not (_acm_has_journal | bool)"]
+    assert verify["when"] == [
+        "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).method == 'passive'",
+        "not (_acm_has_journal | bool)",
+    ]
     text = (ACTIVATION_TASKS / "verify_passive_sync.yml").read_text()
     assert "operation: verify_passive_sync" in text
     assert "allow_conventional_passive_restore_fallback" not in text
@@ -260,7 +263,7 @@ def test_restore_only_rehydrate_is_guarded_by_checkpoint_enablement():
         task for task in tasks if task.get("name") == "Rehydrate Argo CD run_id from checkpoint before pause"
     )
     when_text = " ".join(str(item) for item in rehydrate_task.get("when", []))
-    fact_text = str(rehydrate_task["ansible.builtin.set_fact"]["acm_switchover_argocd"])
+    fact_text = str(rehydrate_task["ansible.builtin.set_fact"]["_acm_effective_argocd"])
 
     assert "acm_switchover_execution.checkpoint.enabled | default(false)" in when_text
     assert "((_checkpoint_enter | default({})) or {})" in fact_text

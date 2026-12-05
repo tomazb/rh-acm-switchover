@@ -11,9 +11,9 @@
   ansible.builtin.assert:
     that:
       - >-
-        ((acm_switchover_operation | default({})).get('min_managed_clusters') is none)
+        ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).get('min_managed_clusters') is none)
         or
-        (((acm_switchover_operation | default({})).get('min_managed_clusters') | string) is match('^[0-9]+$'))
+        (((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).get('min_managed_clusters') | string) is match('^[0-9]+$'))
       - >-
         (acm_switchover_expected_managed_cluster_count | default(none) is none)
         or
@@ -28,21 +28,21 @@
   ansible.builtin.set_fact:
     acm_switchover_resolved_min_managed_clusters: >-
       {{
-        (acm_switchover_operation.min_managed_clusters | int)
+        ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters | int)
         if (
-          acm_switchover_operation.min_managed_clusters is defined
-          and acm_switchover_operation.min_managed_clusters is not none
+          (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters is defined
+          and (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters is not none
         )
         else (
           1
-          if (acm_switchover_operation.restore_only | default(false) | bool)
+          if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool)
           else (acm_switchover_expected_managed_cluster_count | default(0) | int)
         )
       }}
     acm_switchover_resolved_expected_managed_cluster_names: >-
       {{
         []
-        if (acm_switchover_operation.restore_only | default(false) | bool)
+        if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool)
         else (acm_switchover_expected_managed_cluster_names | default([]))
       }}
     acm_switchover_resolved_allow_zero_managed_clusters: false
@@ -55,7 +55,7 @@
     acm_switchover_resolved_expected_managed_cluster_names: >-
       {{
         []
-        if (acm_switchover_operation.restore_only | default(false) | bool)
+        if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool)
         else (acm_switchover_expected_managed_cluster_names | default([]))
       }}
   when: acm_switchover_managed_cluster_expectation_mode == 'post_activation_verify'
@@ -66,14 +66,14 @@
       {{
         (acm_switchover_resolved_expected_managed_cluster_names | length) == 0
         and (
-          (acm_switchover_operation.allow_zero_managed_clusters | default(false) | bool)
+          ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).allow_zero_managed_clusters | default(false) | bool)
           or (
-            acm_switchover_operation.min_managed_clusters is defined
-            and acm_switchover_operation.min_managed_clusters is not none
-            and (acm_switchover_operation.min_managed_clusters | int) == 0
+            (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters is defined
+            and (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters is not none
+            and ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters | int) == 0
           )
           or (
-            not (acm_switchover_operation.restore_only | default(false) | bool)
+            not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool)
             and acm_switchover_expected_managed_cluster_count is defined
             and acm_switchover_expected_managed_cluster_count is not none
             and (acm_switchover_expected_managed_cluster_count | int) == 0
@@ -86,10 +86,10 @@
   ansible.builtin.set_fact:
     acm_switchover_resolved_min_managed_clusters: >-
       {{
-        (acm_switchover_operation.min_managed_clusters | int)
+        ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters | int)
         if (
-          acm_switchover_operation.min_managed_clusters is defined
-          and acm_switchover_operation.min_managed_clusters is not none
+          (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters is defined
+          and (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters is not none
         )
         else (
           acm_switchover_expected_managed_cluster_count | default(0) | int

@@ -1,3 +1,5 @@
+import pytest
+
 from tests.release.baseline.assertions import assert_baseline
 
 
@@ -111,3 +113,58 @@ def test_baseline_fails_when_count_expectation_fields_are_missing() -> None:
 
     assert result.status == "failed"
     assert any(item["name"] == "managed-cluster-count" for item in result.assertions)
+
+
+def test_baseline_matches_expected_names_regardless_of_order() -> None:
+    result = assert_baseline(
+        fingerprint={
+            "hubs": {
+                "primary": {"hub_role": "primary", "backup_schedule": {"present": True}},
+                "secondary": {"hub_role": "secondary", "restore": {"present": True}},
+            },
+            "managed_clusters": {
+                "expectation_type": "names",
+                "expected_names": ["cluster-b", "cluster-a"],
+                "observed_active_names": ["cluster-a", "cluster-b"],
+            },
+        },
+        initial_primary="primary",
+    )
+
+    assert result.status == "passed"
+
+
+@pytest.mark.parametrize(
+    ("expected_names", "observed_names"),
+    [
+        (["cluster-a", "cluster-c"], ["cluster-a", "cluster-b"]),
+        (["cluster-a", "cluster-a"], ["cluster-a"]),
+        (["cluster-a"], ["cluster-a", "cluster-a"]),
+        (["cluster-a", "cluster-b", "cluster-a"], ["cluster-a", "cluster-a", "cluster-b"]),
+        ("cluster-a", ["cluster-a"]),
+        (["cluster-a", 1], ["cluster-a", "1"]),
+        (None, ["cluster-a"]),
+    ],
+)
+def test_baseline_fails_when_cluster_names_mismatch_duplicate_or_malformed(
+    expected_names: object,
+    observed_names: object,
+) -> None:
+    result = assert_baseline(
+        fingerprint={
+            "hubs": {
+                "primary": {"hub_role": "primary", "backup_schedule": {"present": True}},
+                "secondary": {"hub_role": "secondary", "restore": {"present": True}},
+            },
+            "managed_clusters": {
+                "expectation_type": "names",
+                "expected_names": expected_names,
+                "observed_active_names": observed_names,
+            },
+        },
+        initial_primary="primary",
+    )
+
+    assert result.status == "failed"
+    names_assertion = next(item for item in result.assertions if item["name"] == "managed-cluster-names")
+    assert names_assertion["status"] == "failed"

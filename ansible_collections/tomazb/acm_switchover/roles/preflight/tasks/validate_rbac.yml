@@ -16,24 +16,26 @@
   ansible.builtin.set_fact:
     _rbac_include_old_hub_finalization_primary: >-
       {{
-        (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
+        ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
         and not (acm_switchover_features.skip_observability_checks | default(false) | bool)
         and 'open-cluster-management-observability' in (
           acm_primary_namespace_names
           | default((_acm_preflight_discovery.primary_namespace.resources | default([])) | map(attribute='metadata.name') | list)
         )
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
-- name: Determine Observability RBAC skip state
+- name: Determine Observability RBAC skip state per hub
   ansible.builtin.set_fact:
-    _rbac_skip_observability: >-
+    _rbac_skip_observability_primary: >-
       {{
         (acm_switchover_features.skip_observability_checks | default(false) | bool)
-        or (
-          not (acm_switchover_primary_has_observability | default(false) | bool)
-          and not (acm_switchover_secondary_has_observability | default(false) | bool)
-        )
+        or not (acm_switchover_primary_has_observability | default(false) | bool)
+      }}
+    _rbac_skip_observability_secondary: >-
+      {{
+        (acm_switchover_features.skip_observability_checks | default(false) | bool)
+        or not (acm_switchover_secondary_has_observability | default(false) | bool)
       }}
 
 - name: Build hub RBAC validation table
@@ -42,29 +44,32 @@
       # Asymmetries are explicit data, mirroring Python H1's hub_validations
       # table in lib/rbac_validator.py:
       # - the primary hub is skipped entirely in restore-only mode;
-      # - decommission/old-hub-finalization checks apply to the primary hub only.
+      # - decommission/old-hub-finalization checks apply to the primary hub only;
+      # - Observability RBAC skip is evaluated per hub.
       - hub: primary
-        enabled: "{{ not (acm_switchover_operation.restore_only | default(false)) }}"
+        enabled: "{{ not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)) }}"
         kubeconfig: >-
           {{
             ''
-            if (acm_switchover_operation.restore_only | default(false))
+            if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
             else acm_switchover_hubs.primary.kubeconfig
           }}
         context: >-
           {{
             ''
-            if (acm_switchover_operation.restore_only | default(false))
+            if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
             else acm_switchover_hubs.primary.context
           }}
-        include_decommission: "{{ acm_switchover_operation.old_hub_action | default('secondary') == 'decommission' }}"
+        include_decommission: "{{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary') == 'decommission' }}"
         include_old_hub_finalization: "{{ _rbac_include_old_hub_finalization_primary | default(false) }}"
+        skip_observability: "{{ _rbac_skip_observability_primary | bool }}"
       - hub: secondary
         enabled: true
         kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
         context: "{{ acm_switchover_hubs.secondary.context }}"
         include_decommission: false  # secondary hub never runs decommission
         include_old_hub_finalization: false
+        skip_observability: "{{ _rbac_skip_observability_secondary | bool }}"
 
 - name: Validate RBAC permissions per hub
   ansible.builtin.include_tasks: validate_rbac_hub.yml

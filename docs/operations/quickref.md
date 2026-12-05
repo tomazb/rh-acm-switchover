@@ -11,9 +11,6 @@ cd rh-acm-switchover
 # Install dependencies
 pip install -r requirements.txt
 
-# OR use interactive quick-start
-./quick-start.sh
-
 ```
 
 ### Bash Completions (oc/kubectl)
@@ -337,7 +334,6 @@ For `--setup`, `--include-decommission` requires `--role operator` or `--role bo
 | File | Purpose |
 |------|---------|
 | `acm_switchover.py` | Main script |
-| `quick-start.sh` | Interactive setup wizard |
 | `.state/switchover-<primary>__<secondary>.json` | State tracking (auto-created) |
 | `requirements.txt` | Python dependencies |
 | `README.md` | Project overview |
@@ -370,23 +366,6 @@ For issues or questions:
 - Inspect `.state/switchover-<primary>__<secondary>.json` for progress
 - Enable `--verbose` for detailed logging
 
-## Quick Start (New Users)
-
-```bash
-
-# Interactive setup and execution
-./quick-start.sh
-```
-
-This guides you through:
-
-1. Dependency installation
-2. Context selection
-3. Method selection
-4. Validation
-5. Dry-run
-6. Execution (optional)
-
 ---
 
 ## Container Usage
@@ -415,7 +394,9 @@ podman run -it --rm \
   quay.io/tomazborstnar/acm-switchover:latest \
   --validate-only \
   --primary-context primary-hub \
-  --secondary-context secondary-hub
+  --secondary-context secondary-hub \
+  --method passive \
+  --old-hub-action secondary
 ```
 
 #### Dry Run (Container)
@@ -498,7 +479,7 @@ alias acm-switchover='podman run -it --rm \
 Then use:
 
 ```bash
-acm-switchover --validate-only --primary-context primary-hub --secondary-context secondary-hub
+acm-switchover --validate-only --primary-context primary-hub --secondary-context secondary-hub --method passive --old-hub-action secondary
 ```
 
 ### Container Environment Variables
@@ -516,8 +497,8 @@ podman run -it --rm \
 #### Check Prerequisites
 
 ```bash
-podman run --rm quay.io/tomazborstnar/acm-switchover:latest \
-  sh -c "oc version --client && jq --version && python3 --version"
+podman run --rm --entrypoint sh quay.io/tomazborstnar/acm-switchover:latest \
+  -c "oc version --client && jq --version && python3 --version"
 ```
 
 #### Interactive Shell

@@ -55,7 +55,6 @@ Run 3: All steps completed, no operations
 ```
 rh-acm-switchover/
 ├── acm_switchover.py         # Main orchestrator (318 lines)
-├── quick-start.sh            # Interactive wizard
 │
 ├── lib/                      # Core utilities
 │   ├── utils.py             # State management, logging (203 lines)
@@ -127,7 +126,6 @@ rh-acm-switchover/
 - [x] Quick reference card (docs/operations/quickref.md)
 - [x] Detailed usage guide (docs/operations/usage.md)
 - [x] Architecture documentation (docs/development/architecture.md)
-- [x] Interactive quick-start script
 - [x] Inline code comments
 
 ## Module Breakdown

@@ -95,7 +95,21 @@ class LifecycleTransport(BackupTransport):
         return schedule
 
     def list_namespaced_pod(self, **kwargs):
-        self.requests.append(("pods", kwargs["namespace"]))
+        namespace = kwargs["namespace"]
+        self.requests.append(("pods", namespace))
+        if namespace == "open-cluster-management":
+            return k8s.V1PodList(
+                items=[
+                    k8s.V1Pod(
+                        metadata=k8s.V1ObjectMeta(name="multiclusterhub-operator-0"),
+                        status=k8s.V1PodStatus(
+                            phase="Running",
+                            conditions=[k8s.V1PodCondition(type="Ready", status="True")],
+                            container_statuses=[],
+                        ),
+                    )
+                ]
+            )
         return k8s.V1PodList(items=[])
 
     def read_namespaced_config_map(self, **kwargs):

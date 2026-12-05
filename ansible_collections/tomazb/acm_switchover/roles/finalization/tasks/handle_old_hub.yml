@@ -7,7 +7,7 @@
 # activation.  Mirrors Python _setup_old_hub_as_secondary() logic.
 
 - name: Set up old hub as secondary
-  when: (acm_switchover_operation.old_hub_action | default('secondary')) == 'secondary'
+  when: ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
   block:
     # R4-04 (July design section 4): re-proven freshly before the passive Restore.
     - name: Require the migration evidence before the old hub passive Restore
@@ -79,7 +79,7 @@
 - name: Require the migration evidence before the integrated old hub decommission
   ansible.builtin.include_tasks: require_old_hub_evidence.yml
   when:
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'decommission'
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - not ansible_check_mode
 
@@ -91,24 +91,24 @@
         | combine({'confirmed': true}, recursive=True)
       }}
   when:
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'decommission'
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
 
 - name: Decommission old hub
   ansible.builtin.include_role:
     name: tomazb.acm_switchover.decommission
   vars:
-    acm_switchover_decommission: "{{ _acm_switchover_embedded_decommission }}"
+    _acm_embedded_decommission_confirmed: "{{ _acm_switchover_embedded_decommission.confirmed | default(false) | bool }}"
   register: _old_hub_decommission_role_result
   when:
-    - (acm_switchover_operation.old_hub_action | default('secondary')) == 'decommission'
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
 
 - name: Determine old hub decommission completion
   ansible.builtin.set_fact:
     _old_hub_decommission_completed: >-
       {{
-        (acm_switchover_operation.old_hub_action | default('secondary')) == 'decommission'
+        ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
         and (acm_switchover_execution.mode | default('dry_run') == 'execute')
         and ((acm_switchover_decommission_result | default({})).status | default('')) == 'pass'
       }}
@@ -116,7 +116,7 @@
 - name: Determine old hub disposition
   ansible.builtin.set_fact:
     acm_switchover_old_hub_disposition:
-      action: "{{ acm_switchover_operation.old_hub_action | default('secondary') }}"
+      action: "{{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary') }}"
       changed: >-
         {{
           ((_old_hub_restore_applied | default({})).changed | default(false))
@@ -124,7 +124,7 @@
           or ((_old_hub_decommission_role_result | default({})).changed | default(false))
         }}
       message: >-
-        {%- set action = acm_switchover_operation.old_hub_action | default('secondary') -%}
+        {%- set action = (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary') -%}
         {%- if action == 'secondary' -%}
         Old hub configured as secondary ACM hub with passive sync restore
         {%- elif action == 'decommission' and (_old_hub_decommission_completed | default(false) | bool) -%}

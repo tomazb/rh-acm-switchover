@@ -328,7 +328,21 @@ class BackupScheduleValidator(BaseValidator):
                 )
                 return
 
-            # Check the first (typically only) BackupSchedule
+            if len(backup_schedules) > 1:
+                names = sorted(
+                    ((schedule.get("metadata") or {}).get("name") or "<unnamed>") for schedule in backup_schedules
+                )
+                self.add_result(
+                    "BackupSchedule configuration",
+                    False,
+                    f"multiple BackupSchedule resources found ({', '.join(names)}). "
+                    "Refusing to choose one automatically; ensure only one BackupSchedule exists "
+                    f"in {BACKUP_NAMESPACE}.",
+                    critical=True,
+                )
+                return
+
+            # Exactly one BackupSchedule exists
             schedule = backup_schedules[0]
             metadata = schedule.get("metadata", {})
             schedule_name = metadata.get("name", BACKUP_SCHEDULE_DEFAULT_NAME)

@@ -149,7 +149,7 @@ def pytest_addoption(parser):
     group.addoption(
         "--e2e-inject-at-phase",
         action="store",
-        default=os.environ.get("E2E_INJECT_AT_PHASE", "activation"),
+        default=os.environ.get("E2E_INJECT_AT_PHASE") or None,
         choices=[
             "preflight",
             "primary_prep",
@@ -157,7 +157,10 @@ def pytest_addoption(parser):
             "post_activation",
             "finalization",
         ],
-        help="Phase at which to inject failure (env: E2E_INJECT_AT_PHASE, default: activation)",
+        help=(
+            "Phase at which to inject failure (env: E2E_INJECT_AT_PHASE; "
+            "default: primary_prep for pause-backup, activation otherwise)"
+        ),
     )
 
     group.addoption(

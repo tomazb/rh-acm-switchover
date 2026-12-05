@@ -27,8 +27,8 @@
       resources: "{{ _acm_activation_mch_read.resources }}"
     _acm_mutation_kind: >-
       {{
-        'full_restore' if acm_switchover_operation.method == 'full'
-        else ('passive_restore' if (acm_switchover_operation.activation_method | default('patch')) == 'restore'
+        'full_restore' if (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).method == 'full'
+        else ('passive_restore' if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).activation_method | default('patch')) == 'restore'
         else 'passive_patch')
       }}
     _acm_preview: >-

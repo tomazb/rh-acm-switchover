@@ -198,7 +198,10 @@ def test_each_old_hub_adapter_gates_itself_before_its_first_old_hub_request():
     assert secondary[0]["when"] == _EXECUTE_GATE
     decommission = _gate_position(handle, "Build embedded decommission settings")
     assert decommission["when"] == [
-        "(acm_switchover_operation.old_hub_action | default('secondary')) == 'decommission'",
+        (
+            "((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action"
+            " | default('secondary')) == 'decommission'"
+        ),
         *_EXECUTE_GATE,
     ]
 

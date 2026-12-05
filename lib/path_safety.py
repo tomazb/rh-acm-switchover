@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Optional
 
+from lib.constants import (
+    REPORT_FILENAME_DECOMMISSION,
+    REPORT_FILENAME_PREFLIGHT,
+    REPORT_FILENAME_RESTORE_ONLY,
+    REPORT_FILENAME_SWITCHOVER,
+)
 from lib.exceptions import SecurityValidationError, ValidationError
 
 UNSAFE_PATH_CHARS = ["~", "$", "{", "}", "|", "&", ";", "<", ">", "`"]
@@ -163,3 +170,38 @@ def validate_report_artifact_path(
 def validate_report_artifact_directory(path_value: str, field_name: str = "report artifact directory") -> None:
     """Validate a report artifact directory supplied before the final filename is known."""
     validate_report_artifact_path(str(Path(path_value) / ".artifact-path-check"), field_name)
+
+
+REPORT_STATE_CONFLICT_MESSAGE = (
+    "Report destination conflicts with the state file. Choose a different --report-dir or --state-file."
+)
+
+
+def selected_report_filename(args: object) -> Optional[str]:
+    """Return the fixed report filename for the active Python CLI operation, or None for setup."""
+    if getattr(args, "setup", False):
+        return None
+    if getattr(args, "validate_only", False):
+        return REPORT_FILENAME_PREFLIGHT
+    if getattr(args, "decommission", False):
+        return REPORT_FILENAME_DECOMMISSION
+    if getattr(args, "restore_only", False):
+        return REPORT_FILENAME_RESTORE_ONLY
+    return REPORT_FILENAME_SWITCHOVER
+
+
+def report_destination_conflicts_with_state_file(destination: str, state_file: str) -> bool:
+    """Return True when writing a report at destination could collide with state_file."""
+    checkpoint_path = os.path.realpath(state_file)
+    report_path = os.path.realpath(destination)
+    try:
+        if os.path.commonpath((report_path, checkpoint_path)) in (checkpoint_path, report_path):
+            return True
+    except ValueError:
+        pass
+    try:
+        if os.path.exists(destination) and os.path.exists(state_file) and os.path.samefile(destination, state_file):
+            return True
+    except OSError:
+        pass
+    return False

@@ -60,11 +60,19 @@ def test_full_restore_waits_for_managed_cluster_presence_after_acm_restore():
     assert names.index(poll["name"]) < names.index(mc_wait["name"]) < names.index(verify["name"])
     assert names.index(verify["name"]) < names.index(bundle["name"])
     assert mc_wait["ansible.builtin.include_tasks"] == "poll_managed_clusters.yml"
-    assert "acm_switchover_operation.method == 'full'" in str(mc_wait["when"])
+    assert "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).method == 'full'" in str(
+        mc_wait["when"]
+    )
     assert verify["tomazb.acm_switchover.acm_migration_evidence"]["operation"] == "verify_managed_clusters"
-    assert "acm_switchover_operation.min_managed_clusters is defined" in expectation_text
+    assert (
+        "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters"
+        " is defined"
+    ) in expectation_text
     assert "acm_switchover_expected_managed_cluster_count" in expectation_text
-    assert "1\n          if (acm_switchover_operation.restore_only | default(false) | bool)" in expectation_text
+    assert (
+        "1\n          if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true))"
+        ".restore_only | default(false) | bool)"
+    ) in expectation_text
 
 
 def test_preflight_validate_rbac_detects_argocd_install_type():
@@ -110,7 +118,7 @@ def test_decommission_validates_rbac_before_destructive_steps():
     validate_include = next(
         task for task in main_tasks if task.get("ansible.builtin.include_tasks") == "validate_rbac.yml"
     )
-    assert validate_include["when"] == "not (acm_switchover_features.skip_rbac_validation | default(false))"
+    assert validate_include["when"] == "not (acm_switchover_features.skip_rbac_validation | default(false) | bool)"
 
     validate_text = (DECOMMISSION_TASKS / "validate_rbac.yml").read_text()
     assert "tomazb.acm_switchover.acm_rbac_validate" in validate_text
@@ -866,3 +874,25 @@ def test_preflight_validate_rbac_fails_closed_on_argocd_401():
     unexpected_indices = [i for i, t in enumerate(hub_tasks) if t in unexpected_fail_tasks]
     assert auth_indices and unexpected_indices
     assert auth_indices[0] < unexpected_indices[0], "401 fail task must precede the unexpected-error fail task"
+
+
+def test_primary_prep_discovery_refreshes_mch_and_schedules_in_execute_mode():
+    """#454: execute mode must ignore pre-seeded MCH and BackupSchedule facts."""
+    discover_tasks = _load_yaml(PRIMARY_PREP_TASKS / "discover_resources.yml")
+    mch_read = next(
+        task for task in discover_tasks if task.get("kubernetes.core.k8s_info", {}).get("kind") == "MultiClusterHub"
+    )
+    bs_read = next(
+        task for task in discover_tasks if task.get("kubernetes.core.k8s_info", {}).get("kind") == "BackupSchedule"
+    )
+    for task in (mch_read, bs_read):
+        when = _when_text(task)
+        assert "acm_switchover_execution.mode | default('dry_run') == 'execute'" in when
+
+    pause_tasks = _load_yaml(PRIMARY_PREP_TASKS / "pause_backups.yml")
+    selector = next(
+        task for task in pause_tasks if task.get("name") == "Select effective primary_prep discovery inputs"
+    )
+    facts = selector["ansible.builtin.set_fact"]
+    assert "_acm_primary_prep_mch_live_info" in facts["_acm_pause_mch_info"]
+    assert "_acm_primary_prep_backup_schedules_live_info" in facts["_acm_pause_backup_schedules_info"]

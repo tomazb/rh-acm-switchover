@@ -1,6 +1,12 @@
 ---
 - name: Pause auto-sync on discovered applications
   when: acm_switchover_argocd_installed | default(false)
+  vars:
+    _argocd_pause_run_id: >-
+      {{
+        ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+        or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+      }}
   block:
     # In mock mode (integration testing without a real cluster), skip k8s patching.
     - name: Record mock pause summary
@@ -43,7 +49,7 @@
       when:
         - acm_switchover_argocd_mock_apps is not defined
         - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
-        - ((acm_switchover_argocd | default({})).get('run_id', '') | length) == 0
+        - (_argocd_pause_run_id | default('', true) | length) == 0
 
     # An existing original-sync-policy annotation this run does not own is the
     # only record of a previous pause's original policy; overwriting it with
@@ -70,12 +76,12 @@
         - "'acm-switchover.argoproj.io/original-sync-policy' in (item.metadata.annotations | default({}))"
         - >-
           (item.metadata.annotations | default({}))['acm-switchover.argoproj.io/paused-by'] | default('')
-          != acm_switchover_argocd.run_id
+          != _argocd_pause_run_id
 
     - name: Remove automated sync policy and annotate with run-id
       kubernetes.core.k8s:
-        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig }}"
-        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context }}"
+        kubeconfig: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].kubeconfig }}"
+        context: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].context }}"
         state: patched
         api_version: argoproj.io/v1alpha1
         kind: Application
@@ -84,7 +90,7 @@
         definition:
           metadata:
             annotations:
-              acm-switchover.argoproj.io/paused-by: "{{ acm_switchover_argocd.run_id }}"
+              acm-switchover.argoproj.io/paused-by: "{{ _argocd_pause_run_id }}"
               # Same-run re-pause (e.g. auto-sync re-enabled externally after a
               # pause landed): keep the annotation already recorded by this run —
               # it holds the true original policy, the current one may not.
@@ -115,8 +121,8 @@
     # pause that really landed.
     - name: Re-read Applications after Argo CD pause
       kubernetes.core.k8s_info:
-        kubeconfig: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].kubeconfig }}"
-        context: "{{ acm_switchover_hubs[_argocd_discover_hub | default('primary')].context }}"
+        kubeconfig: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].kubeconfig }}"
+        context: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].context }}"
         api_version: argoproj.io/v1alpha1
         kind: Application
         namespace: "{{ item.metadata.namespace }}"

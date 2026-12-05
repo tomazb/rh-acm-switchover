@@ -136,13 +136,22 @@ class TestVerifyManagedClustersPolling:
 
     def test_preflight_zero_cluster_compatibility_excludes_restore_only(self):
         """A preflight-derived zero count may allow non-restore switchovers, but not restore-only."""
-        assert "not (acm_switchover_operation.restore_only | default(false) | bool)" in self.expectation_content
+        assert (
+            "not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only"
+            " | default(false) | bool)"
+        ) in self.expectation_content
         assert "acm_switchover_expected_managed_cluster_count is defined" in self.expectation_content
 
     def test_explicit_min_zero_allows_empty_hub_like_python_cli(self):
         """Role-level min_managed_clusters=0 must be the CLI-equivalent empty-target opt-in."""
-        assert "acm_switchover_operation.min_managed_clusters is defined" in self.expectation_content
-        assert "(acm_switchover_operation.min_managed_clusters | int) == 0" in self.expectation_content
+        assert (
+            "(_acm_effective_operation | default(acm_switchover_operation | default({}), true))"
+            ".min_managed_clusters is defined"
+        ) in self.expectation_content
+        assert (
+            "((_acm_effective_operation | default(acm_switchover_operation | default({}), true))"
+            ".min_managed_clusters | int) == 0"
+        ) in self.expectation_content
 
 
 # ── Issue 2: Re-verification after klusterlet remediation ──
@@ -222,6 +231,19 @@ class TestKlusterletReverification:
         assert "acm_switchover_cluster_verify_result" in content
         assert "acm_switchover_observability_check_result" in content
         assert "status: \"{{ 'pass' if acm_cluster_verify_result.passed else 'fail' }}\"" not in content
+
+    def test_post_activation_fails_before_cleanup_and_observability_when_clusters_unready(self):
+        """#465: Failed ManagedCluster verification must abort before annotation cleanup or Observability checks."""
+        names = [task.get("name") for task in self.block_tasks]
+        reverify_idx = names.index("Re-verify managed clusters after klusterlet remediation")
+        publish_fail_idx = names.index("Publish failed post activation result before aborting")
+        fail_idx = names.index("Fail if post activation checks did not pass")
+        names_evidence_idx = names.index("Record the post-activation ManagedCluster name evidence")
+        cleanup_idx = names.index("Clean stale disable-auto-import annotations")
+        obs_idx = names.index("Verify observability")
+
+        assert reverify_idx < publish_fail_idx < fail_idx < names_evidence_idx < cleanup_idx < obs_idx
+        assert names.count("Fail if post activation checks did not pass") == 1
 
 
 # ── Issue 4: Negative min_managed_clusters rejection ──

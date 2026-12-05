@@ -179,7 +179,8 @@ def test_switchover_rescue_reset_preserves_argocd_run_id_for_retry():
     checkpoint_args = reset_tasks[0]["tomazb.acm_switchover.checkpoint_phase"]
     operational_data = checkpoint_args.get("operational_data", {})
     assert "argocd_run_id" in operational_data
-    assert "acm_switchover_argocd.run_id" in operational_data["argocd_run_id"]
+    assert "_acm_effective_argocd" in operational_data["argocd_run_id"]
+    assert "acm_switchover_argocd" in operational_data["argocd_run_id"]
 
 
 def test_switchover_rescue_reset_preserves_argocd_discovery_namespaces_for_retry():
@@ -347,31 +348,64 @@ def test_restore_only_rescue_reraises_failure():
     assert len(fail_tasks) >= 1, "rescue must re-raise original failure with ansible.builtin.fail"
 
 
+def _iter_tasks_recursive(tasks: list[dict]) -> list[dict]:
+    flattened: list[dict] = []
+    for task in tasks or []:
+        if not isinstance(task, dict):
+            continue
+        flattened.append(task)
+        for section in ("block", "rescue", "always"):
+            nested = task.get(section)
+            if isinstance(nested, list):
+                flattened.extend(_iter_tasks_recursive(nested))
+    return flattened
+
+
 def test_restore_only_pins_operation_flags():
     """restore_only.yml must enforce restore_only=true, method=full, old_hub_action=none.
 
-    Without pinning, role defaults (restore_only=false, method=passive,
-    old_hub_action=secondary) apply, breaking the restore-only contract.
+    The pins must be play-scoped (play ``vars`` rather than ``set_fact``) so they cannot be
+    overridden by caller ``-e acm_switchover_operation`` extra vars and cannot leak into a
+    subsequent play on ``localhost`` within the same ``ansible-playbook`` run.
     """
     playbook = _load_playbook("restore_only.yml")
     play = playbook[0]
 
-    # The playbook must set operation flags before roles run.
-    # Acceptable locations: pre_tasks or vars.
     pre_tasks = play.get("pre_tasks", [])
     play_vars = play.get("vars", {})
+    all_tasks = _iter_tasks_recursive(pre_tasks) + _iter_tasks_recursive(play.get("tasks", []))
 
-    # Check pre_tasks for set_fact that pins operation flags
-    pins_via_pre_tasks = any(
-        "acm_switchover_operation" in str(t.get("ansible.builtin.set_fact", {})) for t in pre_tasks
+    sets_operation_fact = any(
+        any(
+            key in task.get("ansible.builtin.set_fact", {})
+            for key in ("_acm_effective_operation", "acm_switchover_operation")
+        )
+        for task in all_tasks
+        if isinstance(task.get("ansible.builtin.set_fact"), dict)
     )
-    # Check play-level vars for operation pinning
-    pins_via_vars = "acm_switchover_operation" in play_vars
+    assert not sets_operation_fact, (
+        "restore_only.yml must scope _acm_effective_operation to play vars rather than set_fact "
+        "so pins do not persist across plays on localhost and are not shadowed on acm_switchover_operation"
+    )
+    assert (
+        "_acm_effective_operation" in play_vars
+    ), "restore_only.yml must define _acm_effective_operation in play-level vars"
+    assert (
+        "acm_switchover_operation" not in play_vars
+    ), "restore_only.yml must not shadow acm_switchover_operation in play-level vars"
 
-    assert pins_via_pre_tasks or pins_via_vars, (
-        "restore_only.yml must pin acm_switchover_operation (restore_only, method, "
-        "old_hub_action) via pre_tasks or play-level vars before including roles"
-    )
+    assert_texts = [
+        "\n".join(str(item) for item in task["ansible.builtin.assert"].get("that", []))
+        for task in pre_tasks
+        if isinstance(task.get("ansible.builtin.assert"), dict)
+    ]
+    combined_asserts = "\n".join(assert_texts)
+    assert "acm_switchover_operation is not defined or acm_switchover_operation is mapping" in combined_asserts
+    assert "_acm_effective_operation is mapping" in combined_asserts
+    for required_field in ("restore_only", "method", "old_hub_action"):
+        assert (
+            required_field in combined_asserts
+        ), f"pre_tasks must assert pinned {required_field} on _acm_effective_operation"
 
 
 def test_restore_only_pins_correct_values():
@@ -386,6 +420,39 @@ def test_restore_only_pins_correct_values():
     assert (
         "'old_hub_action': 'none'" in text or "old_hub_action: none" in text
     ), "restore_only.yml must pin old_hub_action to none"
+
+
+def test_restore_only_role_tasks_read_effective_operation():
+    """Restore-only role tasks must consume _acm_effective_operation instead of raw extra_vars."""
+    task_roots = [
+        ROLES_DIR / "preflight" / "tasks",
+        ROLES_DIR / "argocd_manage" / "tasks",
+        ROLES_DIR / "common" / "tasks",
+        ROLES_DIR / "activation" / "tasks",
+        ROLES_DIR / "post_activation" / "tasks",
+        ROLES_DIR / "finalization" / "tasks",
+    ]
+    task_files = [path for root in task_roots for path in sorted(root.rglob("*.yml"))]
+
+    unwrapped_lines = []
+    for path in task_files:
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if "acm_switchover_operation" not in line:
+                continue
+            # Prose lines referencing operator configuration names are intentionally unchanged.
+            if any(
+                marker in line
+                for marker in (
+                    "acm_switchover_operation.min_managed_clusters explicitly",
+                    "acm_switchover_operation.min_managed_clusters must be",
+                    "acm_switchover_operation.migration_cleanup_repair,",
+                )
+            ):
+                continue
+            if "_acm_effective_operation" not in line:
+                unwrapped_lines.append(f"{path.relative_to(ROLES_DIR)}:{lineno}: {line.strip()}")
+
+    assert unwrapped_lines == []
 
 
 # --- resume.yml run_id safety ---

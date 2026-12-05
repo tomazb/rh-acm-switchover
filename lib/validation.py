@@ -17,6 +17,7 @@ Features:
 """
 
 import logging
+import os
 import re
 from collections.abc import Mapping
 from typing import Optional, Pattern, Sequence
@@ -448,6 +449,20 @@ class InputValidator:
         # Validate report directory path if provided
         if hasattr(args, "report_dir") and args.report_dir:
             InputValidator.validate_safe_filesystem_path(args.report_dir, "report-dir")
+
+        selected_report = path_safety.selected_report_filename(args)
+        if (
+            hasattr(args, "state_file")
+            and args.state_file
+            and hasattr(args, "report_dir")
+            and args.report_dir
+            and selected_report is not None
+            and path_safety.report_destination_conflicts_with_state_file(
+                os.path.join(args.report_dir, selected_report),
+                args.state_file,
+            )
+        ):
+            raise ValidationError(path_safety.REPORT_STATE_CONFLICT_MESSAGE)
 
         # Validate minimum managed cluster threshold
         if hasattr(args, "min_managed_clusters") and args.min_managed_clusters is not None:

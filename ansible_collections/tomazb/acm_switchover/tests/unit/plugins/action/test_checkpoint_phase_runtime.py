@@ -22,6 +22,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.artifacts im
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint import (
     build_operation_identity,
+    checkpoint_facts,
     teardown_key,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
@@ -3654,6 +3655,32 @@ def test_standalone_identity_requests_no_secondary_hub(standalone_args):
     assert not any(args.get("context") == "secondary-hub" for args in routed), routed
 
 
+def test_standalone_identity_ignores_the_restore_only_internal_operation_mapping(standalone_args, tmp_path):
+    """#492 review: standalone decommission binds its identity to the configured operation only.
+
+    _acm_effective_operation belongs to restore_only.yml and has no meaning for the
+    one-hub decommission entry point. A changed or stray internal mapping must not
+    alter the durable identity, or a retry after a partial teardown would be refused
+    at checkpoint entry.
+    """
+    configured = {"old_hub_action": "none", "decommission": True}
+    first_vars = {**_standalone_task_vars(), "acm_switchover_operation": configured}
+    first, _ = _run_standalone(standalone_args(), task_vars=first_vars)
+    assert not first.get("failed"), first
+
+    retry_vars = {
+        **first_vars,
+        "_acm_effective_operation": {"restore_only": True, "method": "full", "old_hub_action": "decommission"},
+    }
+    retry, _ = _run_standalone(standalone_args(), task_vars=retry_vars)
+    assert not retry.get("failed"), retry
+
+    stored = json.loads((tmp_path / "checkpoint.json").read_text(encoding="utf-8"))
+    identity = stored["operation_identity"]
+    assert identity["old_hub_action"] == "none"
+    assert identity["restore_only"] is False
+
+
 def test_standalone_identity_builds_a_primary_only_identity_that_cannot_match_a_two_hub_record(
     standalone_args,
 ):
@@ -4666,3 +4693,287 @@ def test_update_refuses_operational_data_beyond_the_journal(tmp_path, mode, chec
     assert result["failed"] is True
     assert "only migration_backups" in result["msg"]
     assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("false_reset", ["false", "False", "no", "0"])
+def test_stringified_false_reset_does_not_reset_existing_checkpoint(tmp_path, false_reset):
+    """#463: Stringified falsy reset values must not wipe an existing checkpoint on preflight enter."""
+    path = _write_phase_checkpoint(tmp_path, phase="activation", completed=("preflight", "primary_prep"))
+    before = _stored(path)
+    action = _make_checkpoint_action(
+        {
+            "phase": "preflight",
+            "checkpoint": {"enabled": True, "backend": "file", "path": str(path), "reset": false_reset},
+            "status": "enter",
+        }
+    )
+
+    result = action.run(task_vars=_task_vars_with_operation_identity())
+
+    assert result.get("failed") is not True, result.get("msg")
+    assert result["skipped_phase"] is True
+    assert _stored(path) == before
+
+
+@pytest.mark.parametrize("false_reset", ["false", "no", "0"])
+def test_standalone_decommission_accepts_stringified_false_reset(standalone_args, false_reset):
+    """#463: Standalone decommission refuses reset=true, not stringified false."""
+    result, execute_module = _run_standalone(standalone_args(checkpoint_extra={"reset": false_reset}))
+
+    assert result.get("failed") is not True, result.get("msg")
+    execute_module.assert_called_once()
+
+
+@pytest.mark.parametrize("disabled_flag", [False, "false", "no", "0"])
+@pytest.mark.parametrize("status", ["enter", "pass", "fail", "reset"])
+def test_direct_transition_honors_disabled_checkpoint_without_disk_io(tmp_path, disabled_flag, status):
+    """#463: Direct checkpoint_phase calls with enabled=False/'false' must neither read nor write disk."""
+    path = tmp_path / "nonexistent" / "checkpoint.json"
+    action = _make_checkpoint_action(
+        {
+            "phase": "activation",
+            "checkpoint": {"enabled": disabled_flag, "backend": "file", "path": str(path)},
+            "status": status,
+        }
+    )
+    with (
+        patch.object(action, "_load_checkpoint", side_effect=AssertionError("must not load when disabled")),
+        patch.object(action, "_save_checkpoint", side_effect=AssertionError("must not save when disabled")),
+    ):
+        result = action.run(task_vars=_task_vars_with_operation_identity())
+
+    assert result.get("failed") is not True, result.get("msg")
+    assert result["changed"] is False
+    assert not path.parent.exists()
+
+
+@pytest.mark.parametrize("disabled_flag", [False, "false", "no", "0"])
+def test_journal_update_refuses_stringified_disabled_checkpoint(tmp_path, disabled_flag):
+    """#463: status=update must refuse stringified disabled checkpoint values."""
+    path = _write_phase_checkpoint(tmp_path)
+    before = _dir_snapshot(tmp_path)
+    result = _update_action(path, enabled=disabled_flag).run(task_vars=_task_vars_with_operation_identity())
+
+    assert result["failed"] is True
+    assert "checkpointing is disabled" in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("disabled_flag", [False, "false", "0"])
+def test_identity_barrier_and_teardown_data_treat_stringified_false_as_disabled(tmp_path, disabled_flag):
+    """#463: _run_identity_barrier and _run_teardown_record_data must honor stringified false."""
+    barrier_args = _identity_barrier_args(tmp_path, enabled=disabled_flag)
+    barrier = _make_checkpoint_action(barrier_args)
+    barrier_res = _run_barrier_with_live_uids(barrier, _task_vars_with_operation_identity())
+    assert barrier_res.get("failed") is not True
+    assert not (tmp_path / "checkpoint.json").exists()
+
+    persisted_dir = tmp_path / "persisted"
+    persisted_dir.mkdir()
+    persisted_path, _ = _write_checkpoint_with_lifecycle(
+        persisted_dir,
+        operational_data={
+            "decommission_teardown_records": {_MCO_KEY: {"expected_uid": "mco-uid-1", "phase": "delete_started"}}
+        },
+    )
+    teardown_action = _make_checkpoint_action(
+        {
+            "checkpoint": {"enabled": disabled_flag, "backend": "file", "path": str(persisted_path)},
+            "read_facts": True,
+        }
+    )
+    teardown_res = teardown_action.run(task_vars=_task_vars_for_mode("execute"))
+    assert teardown_res.get("failed") is not True
+    assert teardown_res["changed"] is False
+    assert teardown_res["checkpoint"] == {}
+    assert teardown_res["facts"] == checkpoint_facts({})
+    assert teardown_res["facts"]["teardown_records"] == {}
+
+
+@pytest.mark.parametrize("flag", ["enabled", "reset"])
+@pytest.mark.parametrize("bad_value", [None, "maybe", "invalid", 123, []])
+def test_checkpoint_flags_reject_non_boolean_values(tmp_path, flag, bad_value):
+    """#463: Invalid checkpoint boolean flags fail closed instead of coercing."""
+    checkpoint = {"enabled": True, "backend": "file", "path": str(tmp_path / "checkpoint.json")}
+    checkpoint[flag] = bad_value
+    action = _make_checkpoint_action({"phase": "preflight", "status": "enter", "checkpoint": checkpoint})
+    result = action.run(task_vars=_task_vars_with_operation_identity())
+
+    assert result["failed"] is True
+    assert f"Invalid checkpoint.{flag}" in result["msg"]
+
+
+def test_resolve_effective_operation_prefers_effective_mapping_and_falls_back():
+    conflicting_extra = {
+        "restore_only": False,
+        "method": "passive",
+        "old_hub_action": "decommission",
+    }
+    pinned = {
+        "restore_only": True,
+        "method": "full",
+        "old_hub_action": "none",
+        "allow_zero_managed_clusters": True,
+    }
+    assert (
+        ActionModule._resolve_effective_operation(
+            {"_acm_effective_operation": pinned, "acm_switchover_operation": conflicting_extra}
+        )
+        == pinned
+    )
+    fallback_values: tuple[Any, ...] = (None, {}, "invalid", ["not-a-dict"])
+    for fallback_value in fallback_values:
+        assert (
+            ActionModule._resolve_effective_operation(
+                {"_acm_effective_operation": fallback_value, "acm_switchover_operation": conflicting_extra}
+            )
+            == conflicting_extra
+        )
+    assert ActionModule._resolve_effective_operation({"acm_switchover_operation": conflicting_extra}) == (
+        conflicting_extra
+    )
+    assert ActionModule._resolve_effective_operation({"acm_switchover_operation": "invalid"}) == {}
+    assert ActionModule._resolve_effective_operation({}) == {}
+
+
+def test_checkpoint_reset_identity_uses_effective_operation_over_conflicting_extra_var(tmp_path):
+    checkpoint_file = _write_phase_checkpoint(tmp_path)
+    task_vars = _task_vars_with_operation_identity(collection_version="9.8.7")
+    task_vars["acm_switchover_operation"] = {
+        "method": "passive",
+        "activation_method": "patch",
+        "restore_only": False,
+        "old_hub_action": "decommission",
+    }
+    task_vars["_acm_effective_operation"] = {
+        "method": "full",
+        "activation_method": "patch",
+        "restore_only": True,
+        "old_hub_action": "none",
+    }
+    action = _make_checkpoint_action(
+        {
+            "phase": "preflight",
+            "checkpoint": {
+                "enabled": True,
+                "backend": "file",
+                "path": str(checkpoint_file),
+                "reset": True,
+            },
+            "status": "enter",
+        }
+    )
+
+    result = action.run(task_vars=task_vars)
+
+    assert result.get("failed") is not True
+    assert _stored(checkpoint_file)["operation_identity"] == build_operation_identity(
+        hubs=task_vars["acm_switchover_hubs"],
+        operation=task_vars["_acm_effective_operation"],
+        collection_version="9.8.7",
+        hub_identities=task_vars["acm_switchover_hub_identities"],
+    )
+
+
+def _load_play_effective_operation_expr(tmp_path: pathlib.Path) -> tuple[Any, Any]:
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.playbook import Playbook
+
+    loader = DataLoader()
+    playbook_path = tmp_path / "play.yml"
+    playbook_path.write_text(
+        """---
+- hosts: localhost
+  gather_facts: false
+  vars:
+    _acm_effective_operation: >-
+      {{
+        (acm_switchover_operation | default({}, true))
+        | combine({
+            'restore_only': true,
+            'method': 'full',
+            'old_hub_action': 'none',
+            'allow_zero_managed_clusters': (acm_switchover_operation | default({}, true)).allow_zero_managed_clusters | default(false)
+          })
+      }}
+  tasks: []
+""",
+        encoding="utf-8",
+    )
+    pb = Playbook.load(str(playbook_path), loader=loader)
+    return loader, pb.get_plays()[0].get_vars()["_acm_effective_operation"]
+
+
+def test_resolve_effective_operation_templates_play_vars_with_real_templar(tmp_path):
+    from ansible.template import Templar
+
+    loader, raw_expr = _load_play_effective_operation_expr(tmp_path)
+    conflicting_extra = {
+        "restore_only": False,
+        "method": "passive",
+        "old_hub_action": "decommission",
+        "allow_zero_managed_clusters": True,
+    }
+    templar = Templar(loader=loader, variables={"acm_switchover_operation": conflicting_extra})
+    resolved = ActionModule._resolve_effective_operation(
+        {"_acm_effective_operation": raw_expr, "acm_switchover_operation": conflicting_extra},
+        templar=templar,
+    )
+    assert resolved == {
+        "restore_only": True,
+        "method": "full",
+        "old_hub_action": "none",
+        "allow_zero_managed_clusters": True,
+    }
+
+    fallback = ActionModule._resolve_effective_operation(
+        {"_acm_effective_operation": "invalid", "acm_switchover_operation": conflicting_extra},
+        templar=templar,
+    )
+    assert fallback == conflicting_extra
+
+
+def test_checkpoint_reset_identity_templates_play_vars_effective_operation(tmp_path):
+    from ansible.template import Templar
+
+    loader, raw_expr = _load_play_effective_operation_expr(tmp_path)
+    checkpoint_file = _write_phase_checkpoint(tmp_path)
+    task_vars = _task_vars_with_operation_identity(collection_version="9.8.7")
+    conflicting_extra = {
+        "method": "passive",
+        "activation_method": "patch",
+        "restore_only": False,
+        "old_hub_action": "decommission",
+    }
+    task_vars["acm_switchover_operation"] = conflicting_extra
+    task_vars["_acm_effective_operation"] = raw_expr
+
+    action = _make_checkpoint_action(
+        {
+            "phase": "preflight",
+            "checkpoint": {
+                "enabled": True,
+                "backend": "file",
+                "path": str(checkpoint_file),
+                "reset": True,
+            },
+            "status": "enter",
+        }
+    )
+    action._templar = Templar(loader=loader, variables=task_vars)
+
+    result = action.run(task_vars=task_vars)
+
+    assert result.get("failed") is not True
+    assert _stored(checkpoint_file)["operation_identity"] == build_operation_identity(
+        hubs=task_vars["acm_switchover_hubs"],
+        operation={
+            "method": "full",
+            "activation_method": "patch",
+            "restore_only": True,
+            "old_hub_action": "none",
+            "allow_zero_managed_clusters": False,
+        },
+        collection_version="9.8.7",
+        hub_identities=task_vars["acm_switchover_hub_identities"],
+    )

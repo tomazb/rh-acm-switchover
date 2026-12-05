@@ -1,5 +1,6 @@
 """Preflight request and result selection contracts against two loopback hubs."""
 
+import json
 import subprocess
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -107,7 +108,36 @@ def test_execute_read_failure_stops_before_the_next_discovery_request(run_prefli
     assert completed.returncode != 0
     assert "fixture LIST failed" in output
     assert "Phase preflight failed" in output
-    assert not report
+    assert report
+    assert report["status"] == "fail"
+    results_by_id = {item["id"]: item for item in report["results"]}
+    for kubeconfig_check_id in (
+        "preflight-kubeconfig-primary-connectivity",
+        "preflight-kubeconfig-primary-token-expiry",
+        "preflight-kubeconfig-secondary-connectivity",
+        "preflight-kubeconfig-secondary-token-expiry",
+    ):
+        assert kubeconfig_check_id in results_by_id
+    runtime_error = results_by_id["preflight-runtime-error"]
+    assert runtime_error["severity"] == "critical"
+    assert runtime_error["status"] == "error"
+    assert runtime_error["details"]["failed_task"]
+    assert runtime_error["details"]["failed_task"] in runtime_error["message"]
+    assert runtime_error["details"]["reason"] in {
+        "runtime_error",
+        "error",
+        "forbidden",
+        "not_found",
+        "timeout",
+        "unreachable",
+        "unverified",
+        "invalid",
+    } or runtime_error["details"]["reason"].startswith("http_")
+    report_json = json.dumps(report)
+    assert "fixture LIST failed" not in report_json
+    assert "HTTP response headers" not in report_json
+    assert "Traceback" not in report_json
+    assert "InternalError" not in report_json
     assert set(_inventory_requests(primary)) == {_PATHS["namespace"]}
     assert _inventory_requests(preflight_hubs["secondary"], _SECONDARY) == []
 

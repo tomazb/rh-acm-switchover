@@ -200,3 +200,13 @@ def test_checked_in_mutating_profiles_declare_secondary_final_primary(profile_na
 
     assert mutating_scenarios
     assert loaded.profile.baseline.final_primary == "secondary"
+
+
+def test_profile_rejects_identical_primary_and_secondary_context(tmp_path: Path) -> None:
+    profile_path = write_profile(
+        tmp_path / "profile.yaml",
+        VALID_PROFILE.replace("context: secondary", "context: primary"),
+    )
+
+    with pytest.raises(ProfileValidationError, match="distinct context names"):
+        load_profile(profile_path)

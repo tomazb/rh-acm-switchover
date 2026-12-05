@@ -123,7 +123,10 @@ def test_the_retry_repause_clears_the_marker_only_after_every_hub_paused():
     # Regardless of acm_switchover_features.argocd.manage (amendment 2.2 rule 3).
     assert "manage" not in _when(block) + _when(pause)
     hubs = _named(tasks, "Resolve the recorded Argo CD re-pause obligation")["ansible.builtin.set_fact"]
-    assert "['secondary'] if (acm_switchover_operation.restore_only" in hubs["_argocd_repause_hubs"]
+    assert (
+        "['secondary'] if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true))"
+        ".restore_only"
+    ) in hubs["_argocd_repause_hubs"]
     assert "['primary', 'secondary']" in hubs["_argocd_repause_hubs"]
     assert [t["name"] for t in block["rescue"]] == [
         "Record the failed Argo CD re-pause",
@@ -214,7 +217,13 @@ def test_each_fail_transition_carries_the_marker_request_and_keeps_the_original_
 def test_the_entry_guard_validates_inputs_waiver_names_and_the_activation_checkpoint():
     tasks = _load(ROLES / "common" / "tasks" / "guard_role_entry.yml")
     assert not [task for task in _walk(tasks) if "ignore_errors" in task]
-    validate = tasks[0]["tomazb.acm_switchover.acm_input_validate"]
+    # #492 review: a caller-supplied restore-only internal mapping is refused before validation.
+    effective_guard = tasks[0]
+    assert effective_guard["name"] == "Refuse an internal effective operation without the restore-only pins"
+    assert "old_hub_action') == 'none'" in effective_guard["ansible.builtin.assert"]["that"][0]
+    validate = _named(tasks, "Validate the operator inputs at the role entry")[
+        "tomazb.acm_switchover.acm_input_validate"
+    ]
     assert set(validate) == {"hubs", "operation", "execution", "features", "decommission"}
     waiver = _named(tasks, "Refuse a ManagedCluster expectation waiver with no expected name to waive")
     assert "waiver_expected_names_empty" in waiver["ansible.builtin.assert"]["fail_msg"]
@@ -222,12 +231,24 @@ def test_the_entry_guard_validates_inputs_waiver_names_and_the_activation_checkp
     # Review finding 3: a direct entry restores the recorded expectation, never defaults it away.
     restore = _named(tasks, "Restore the recorded ManagedCluster expectation at a direct role entry")
     assert "acm_switchover_expected_managed_cluster_names is not defined" in _when(restore)
+    restore_primary_obs = _named(tasks, "Restore the recorded primary Observability fact at a direct role entry")
+    assert "acm_switchover_primary_has_observability is not defined" in _when(restore_primary_obs)
+    assert "_acm_recorded_facts.get('primary_has_observability') is not none" in _when(restore_primary_obs)
+    restore_secondary_obs = _named(tasks, "Restore the recorded secondary Observability fact at a direct role entry")
+    assert "acm_switchover_secondary_has_observability is not defined" in _when(restore_secondary_obs)
+    assert "_acm_recorded_facts.get('secondary_has_observability') is not none" in _when(restore_secondary_obs)
     refuse = _named(tasks, "Refuse a direct role entry without a recorded ManagedCluster expectation")
     assert "['activation', 'post_activation']" in _when(refuse)
     assert "min_managed_clusters" in _when(refuse)
     assert "not ansible_check_mode" in _when(refuse)  # a preview performs no ManagedCluster check
     names = [task.get("name") for task in tasks]
-    assert names.index(restore["name"]) < names.index(refuse["name"]) < names.index(waiver["name"])
+    assert (
+        names.index(restore["name"])
+        < names.index(restore_primary_obs["name"])
+        < names.index(restore_secondary_obs["name"])
+        < names.index(refuse["name"])
+        < names.index(waiver["name"])
+    )
     checkpoint = _named(tasks, "Require the checkpoint that stores the migration journal")
     assert "_acm_role_entry_phase == 'activation'" in _when(checkpoint)
     assert "not ansible_check_mode" in _when(checkpoint)

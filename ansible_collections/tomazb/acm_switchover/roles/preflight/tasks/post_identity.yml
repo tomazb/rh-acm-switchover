@@ -68,6 +68,14 @@
     - name: Check for orphaned auto-import obligation from a prior run
       ansible.builtin.include_tasks: check_auto_import_orphan.yml
 
+    - name: Validate kubeconfig reachability
+      ansible.builtin.include_tasks: validate_kubeconfigs.yml
+      when: acm_switchover_preflight_summary.passed
+
+    - name: Record controller tooling advisory
+      ansible.builtin.include_tasks: validate_tooling.yml
+      when: acm_switchover_preflight_summary.passed
+
     - name: Discover resources needed by later preflight checks
       ansible.builtin.include_tasks: discover_resources.yml
       when: acm_switchover_preflight_summary.passed
@@ -82,7 +90,7 @@
       register: _acm_expected_managed_clusters
       when:
         - acm_switchover_preflight_summary.passed
-        - not (acm_switchover_operation.restore_only | default(false))
+        - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
     - name: Record the expected ManagedCluster derivation result
       ansible.builtin.set_fact:
@@ -109,30 +117,22 @@
           }}
       when:
         - acm_switchover_preflight_summary.passed
-        - not (acm_switchover_operation.restore_only | default(false))
+        - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
     - name: Publish the expected ManagedClusters
       ansible.builtin.set_fact:
         acm_switchover_expected_managed_cluster_names: >-
           {{
             (_acm_expected_managed_clusters.names or [])
-            if not (acm_switchover_operation.restore_only | default(false))
+            if not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
             else []
           }}
         acm_switchover_expected_managed_cluster_count: >-
           {{
             (_acm_expected_managed_clusters.count or 0)
-            if not (acm_switchover_operation.restore_only | default(false))
+            if not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
             else 0
           }}
-      when: acm_switchover_preflight_summary.passed
-
-    - name: Validate kubeconfig reachability
-      ansible.builtin.include_tasks: validate_kubeconfigs.yml
-      when: acm_switchover_preflight_summary.passed
-
-    - name: Record controller tooling advisory
-      ansible.builtin.include_tasks: validate_tooling.yml
       when: acm_switchover_preflight_summary.passed
 
     - name: Validate ACM version compatibility
@@ -151,7 +151,7 @@
       ansible.builtin.set_fact:
         acm_switchover_primary_has_observability: >-
           {{
-            not (acm_switchover_operation.restore_only | default(false) | bool)
+            not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool)
             and not (acm_switchover_features.skip_observability_checks | default(false) | bool)
             and 'open-cluster-management-observability' in (acm_primary_namespace_names | default([]))
           }}
@@ -166,7 +166,7 @@
       ansible.builtin.include_tasks: validate_rbac.yml
       when:
         - acm_switchover_preflight_summary.passed
-        - not (acm_switchover_features.skip_rbac_validation | default(false))
+        - not (acm_switchover_features.skip_rbac_validation | default(false) | bool)
 
     - name: Validate backup, restore, and cluster backup prerequisites
       ansible.builtin.include_tasks: validate_backups.yml
@@ -181,12 +181,70 @@
           critical_failures: "{{ (acm_switchover_validation_results | selectattr('severity', 'equalto', 'critical') | selectattr('status', 'in', ['fail', 'error']) | list | length) | int }}"
           warning_failures: "{{ (acm_switchover_validation_results | selectattr('severity', 'equalto', 'warning') | selectattr('status', 'in', ['fail', 'error']) | list | length) | int }}"
   rescue:
+    - name: Record runtime preflight error details
+      ansible.builtin.set_fact:
+        _acm_preflight_rescue_error: "{{ ansible_failed_result.msg | default('unknown failure') }}"
+        _acm_preflight_rescue_task: "{{ ansible_failed_task.name | default('unknown') }}"
+        _acm_preflight_rescue_reason: >-
+          {{
+            ansible_failed_result.read_status
+            if (
+              (ansible_failed_result.read_status | default(''))
+              in ['error', 'forbidden', 'not_found', 'timeout', 'unreachable', 'unverified', 'invalid']
+            )
+            else (
+              'http_' ~ (ansible_failed_result.status | int | string)
+              if (
+                (ansible_failed_result.status | default(none) | type_debug) == 'int'
+                and (ansible_failed_result.status | int) >= 100
+                and (ansible_failed_result.status | int) <= 599
+              )
+              else 'runtime_error'
+            )
+          }}
+
+    - name: Record structured runtime error in preflight validation results
+      ansible.builtin.set_fact:
+        acm_switchover_validation_results: >-
+          {{
+            (acm_switchover_validation_results | default([]))
+            + [
+              {
+                "id": "preflight-runtime-error",
+                "severity": "critical",
+                "status": "error",
+                "message": "Preflight failed during task '" ~ _acm_preflight_rescue_task ~ "' (" ~ _acm_preflight_rescue_reason ~ "); inspect Ansible execution output for details.",
+                "details": {
+                  "failed_task": _acm_preflight_rescue_task,
+                  "reason": _acm_preflight_rescue_reason
+                },
+                "recommended_action": "Inspect the failed preflight task in Ansible execution output, API connectivity, token validity, and RBAC permissions before retrying."
+              }
+            ]
+          }}
+
+    - name: Recompute aggregate preflight summary on rescue
+      ansible.builtin.set_fact:
+        acm_switchover_preflight_summary:
+          passed: "{{ ((acm_switchover_validation_results | selectattr('severity', 'equalto', 'critical') | selectattr('status', 'in', ['fail', 'error']) | list | length) == 0) | bool }}"
+          critical_failures: "{{ (acm_switchover_validation_results | selectattr('severity', 'equalto', 'critical') | selectattr('status', 'in', ['fail', 'error']) | list | length) | int }}"
+          warning_failures: "{{ (acm_switchover_validation_results | selectattr('severity', 'equalto', 'warning') | selectattr('status', 'in', ['fail', 'error']) | list | length) | int }}"
+
+    - name: Best-effort write preflight report on rescue
+      block:
+        - name: Persist preflight report on rescue
+          ansible.builtin.include_tasks: write_report.yml
+      rescue:
+        - name: Ignore report write error while preserving primary failure
+          ansible.builtin.debug:
+            msg: "Could not write preflight report during rescue; preserving primary preflight failure."
+
     - name: Mark checkpoint failure
       tomazb.acm_switchover.checkpoint_phase:
         phase: preflight
         checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
         status: fail
-        error: "{{ ansible_failed_result.msg | default('unknown failure') }}"
+        error: "{{ _acm_preflight_rescue_error }}"
       when: acm_switchover_execution.checkpoint.enabled | default(false)
 
     - name: Re-raise failure
@@ -213,7 +271,7 @@
   ansible.builtin.assert:
     that:
       - >-
-        not ((acm_switchover_operation.skip_managed_cluster_expectations | default(false)) is sameas true)
+        not (((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).skip_managed_cluster_expectations | default(false)) is sameas true)
         or (
           (
             _acm_waiver_scope not in ['activation', 'both']
@@ -229,11 +287,11 @@
       {{ _acm_waiver_scope }}, but that scope has no expected ManagedCluster name to waive.
   vars:
     _acm_waiver_scope: >-
-      {{ (acm_switchover_operation.managed_cluster_expectation_waiver | default({}, true)).get('scope') }}
+      {{ ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).managed_cluster_expectation_waiver | default({}, true)).get('scope') }}
     _acm_waiver_activation_names: >-
       {{
         []
-        if (acm_switchover_operation.restore_only | default(false) | bool)
+        if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool)
         else (acm_switchover_expected_managed_cluster_names | default([], true))
       }}
     _acm_waiver_post_activation_names: "{{ _acm_waiver_activation_names }}"

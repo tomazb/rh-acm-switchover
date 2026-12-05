@@ -911,7 +911,7 @@ class SecondaryActivation:
                 return
             # Determine current strategy
             cm = self.secondary.get_configmap(MCE_NAMESPACE, IMPORT_CONTROLLER_CONFIG_CM)
-            current = (cm or {}).get("data", {}).get(AUTO_IMPORT_STRATEGY_KEY, "default")
+            current = ((cm or {}).get("data") or {}).get(AUTO_IMPORT_STRATEGY_KEY, "default")
             if current == AUTO_IMPORT_STRATEGY_SYNC:
                 return
             if not self.manage_auto_import_strategy:

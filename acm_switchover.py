@@ -35,6 +35,7 @@ from lib import (
     argocd_resume,
     cli_outcomes,
     operation_runners,
+    path_safety,
     runtime_bootstrap,
     setup_logging,
     validate_decommission_permissions,
@@ -771,17 +772,19 @@ def _run_phase_preflight(
 
     secondary_obs_detected = config["secondary_observability_detected"]
     secondary_obs_enabled = secondary_obs_detected and not args.skip_observability_checks
-    run_record.record_hub_facts(
-        HubFacts(
-            primary_version=primary_version,
-            primary_observability_detected=primary_obs_detected,
-            primary_has_observability=primary_obs_enabled,
-            secondary_version=config["secondary_version"],
-            secondary_observability_detected=secondary_obs_detected,
-            secondary_has_observability=secondary_obs_enabled,
-            has_observability=primary_obs_enabled or secondary_obs_enabled,
+    validate_only = getattr(args, "validate_only", False)
+    if not validate_only:
+        run_record.record_hub_facts(
+            HubFacts(
+                primary_version=primary_version,
+                primary_observability_detected=primary_obs_detected,
+                primary_has_observability=primary_obs_enabled,
+                secondary_version=config["secondary_version"],
+                secondary_observability_detected=secondary_obs_detected,
+                secondary_has_observability=secondary_obs_enabled,
+                has_observability=primary_obs_enabled or secondary_obs_enabled,
+            )
         )
-    )
     if is_restore_only:
         expectation_mode = MANAGED_CLUSTER_EXPECTATION_RESTORE_ONLY
     elif getattr(args, "min_managed_clusters", None) is None:
@@ -790,11 +793,12 @@ def _run_phase_preflight(
         expectation_mode = MANAGED_CLUSTER_EXPECTATION_EXPLICIT_EMPTY_ALLOWED
     else:
         expectation_mode = MANAGED_CLUSTER_EXPECTATION_EXPLICIT_MINIMUM
-    run_record.record_managed_cluster_expectation(
-        names=expected_managed_cluster_names,
-        count=len(expected_managed_cluster_names),
-        mode=expectation_mode,
-    )
+    if not validate_only:
+        run_record.record_managed_cluster_expectation(
+            names=expected_managed_cluster_names,
+            count=len(expected_managed_cluster_names),
+            mode=expectation_mode,
+        )
     _require_waivable_expectation(args, expected_managed_cluster_names)
 
     if not getattr(args, "skip_gitops_check", False):
@@ -1325,11 +1329,12 @@ def _prepare_runtime(
     _reject_dry_run_reset_state(args, logger)
 
     reset = getattr(args, "reset_state", False)
+    validate_only = getattr(args, "validate_only", False)
     try:
         state = StateManager(
             resolved_state_file,
             reset=reset,
-            persist_state=not getattr(args, "dry_run", False),
+            persist_state=not getattr(args, "dry_run", False) and (not validate_only or reset),
         )
     except (StateLoadError, StateLockError) as exc:
         logger.error("")
@@ -1343,7 +1348,7 @@ def _prepare_runtime(
         sys.exit(EXIT_FAILURE)
 
     should_bind_state = not getattr(args, "argocd_resume_only", False) and not getattr(args, "decommission", False)
-    should_record_state_errors = not getattr(args, "decommission", False)
+    should_record_state_errors = not getattr(args, "decommission", False) and not validate_only
 
     if should_bind_state:
         try:
@@ -1427,6 +1432,12 @@ def main():
         logger.error("%s", exc)
         sys.exit(EXIT_FAILURE)
     args.state_file = resolved_state_file
+    selected_report = path_safety.selected_report_filename(args)
+    if getattr(args, "report_dir", None) and selected_report is not None:
+        report_dest = os.path.join(args.report_dir, selected_report)
+        if path_safety.report_destination_conflicts_with_state_file(report_dest, resolved_state_file):
+            logger.error("Validation error: %s", path_safety.REPORT_STATE_CONFLICT_MESSAGE)
+            sys.exit(EXIT_FAILURE)
 
     logger.info("ACM Hub Switchover Automation v%s (%s)", __version__, __version_date__)
     logger.info("Started at: %s", datetime.now(timezone.utc).isoformat())

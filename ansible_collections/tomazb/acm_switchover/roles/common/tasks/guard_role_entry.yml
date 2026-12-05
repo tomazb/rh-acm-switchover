@@ -7,10 +7,26 @@
 #
 # Input: _acm_role_entry_phase, the entering phase.
 
+# _acm_effective_operation is produced only by playbooks/restore_only.yml, always with the
+# restore-only pins. Any other value is caller-supplied and must not become a second
+# authority over the configured operation (for example, selecting old-hub decommission).
+- name: Refuse an internal effective operation without the restore-only pins
+  ansible.builtin.assert:
+    that:
+      - >-
+        _acm_effective_operation is not defined or _acm_effective_operation is none
+        or (_acm_effective_operation is mapping
+            and _acm_effective_operation.get('restore_only') is sameas true
+            and _acm_effective_operation.get('method') == 'full'
+            and _acm_effective_operation.get('old_hub_action') == 'none')
+    fail_msg: >-
+      _acm_effective_operation is an internal play-scoped variable reserved for
+      playbooks/restore_only.yml. Configure acm_switchover_operation, not _acm_effective_operation.
+
 - name: Validate the operator inputs at the role entry
   tomazb.acm_switchover.acm_input_validate:
     hubs: "{{ acm_switchover_hubs }}"
-    operation: "{{ acm_switchover_operation }}"
+    operation: "{{ _acm_effective_operation if (_acm_effective_operation is defined and _acm_effective_operation is not none) else acm_switchover_operation }}"
     execution: "{{ acm_switchover_execution }}"
     features: "{{ acm_switchover_features }}"
     decommission: "{{ acm_switchover_decommission | default({}) }}"
@@ -52,6 +68,24 @@
     - _acm_recorded_facts.get('expected_managed_cluster_names') is not none
     - _acm_recorded_facts.get('expected_managed_cluster_count') is not none
 
+- name: Restore the recorded primary Observability fact at a direct role entry
+  ansible.builtin.set_fact:
+    acm_switchover_primary_has_observability: "{{ _acm_recorded_facts.primary_has_observability | bool }}"
+  vars:
+    _acm_recorded_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
+  when:
+    - acm_switchover_primary_has_observability is not defined
+    - _acm_recorded_facts.get('primary_has_observability') is not none
+
+- name: Restore the recorded secondary Observability fact at a direct role entry
+  ansible.builtin.set_fact:
+    acm_switchover_secondary_has_observability: "{{ _acm_recorded_facts.secondary_has_observability | bool }}"
+  vars:
+    _acm_recorded_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
+  when:
+    - acm_switchover_secondary_has_observability is not defined
+    - _acm_recorded_facts.get('secondary_has_observability') is not none
+
 - name: Refuse a direct role entry without a recorded ManagedCluster expectation
   ansible.builtin.fail:
     msg: >-
@@ -63,7 +97,7 @@
   when:
     - _acm_role_entry_phase in ['activation', 'post_activation']
     - acm_switchover_expected_managed_cluster_names is not defined
-    - (acm_switchover_operation.min_managed_clusters | default(none)) is none
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).min_managed_clusters | default(none)) is none
     - acm_switchover_execution.mode | default('execute') == 'execute'
     - not ansible_check_mode
 
@@ -71,7 +105,7 @@
   ansible.builtin.assert:
     that:
       - >-
-        not ((acm_switchover_operation.skip_managed_cluster_expectations | default(false)) is sameas true)
+        not (((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).skip_managed_cluster_expectations | default(false)) is sameas true)
         or (
           (
             _acm_waiver_scope not in ['activation', 'both']
@@ -87,7 +121,7 @@
       {{ _acm_waiver_scope }}, but that scope has no expected ManagedCluster name to waive.
   vars:
     _acm_waiver_scope: >-
-      {{ (acm_switchover_operation.managed_cluster_expectation_waiver | default({}, true)).get('scope') }}
+      {{ ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).managed_cluster_expectation_waiver | default({}, true)).get('scope') }}
     # Preflight's derived names, else the names the checkpoint recorded for this run.
     _acm_recorded_names: >-
       {{
@@ -96,5 +130,5 @@
         else (((_checkpoint_enter | default({})).get('facts') or {}).get('expected_managed_cluster_names') or [])
       }}
     _acm_waiver_activation_names: >-
-      {{ [] if (acm_switchover_operation.restore_only | default(false) | bool) else _acm_recorded_names }}
+      {{ [] if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool) else _acm_recorded_names }}
     _acm_waiver_post_activation_names: "{{ _acm_waiver_activation_names }}"

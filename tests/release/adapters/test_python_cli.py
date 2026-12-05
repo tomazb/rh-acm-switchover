@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from lib.validation import InputValidator
 from tests.release.adapters.common import ReportArtifact
-from tests.release.adapters.python_cli import PythonCliAdapter
+from tests.release.adapters.python_cli import SUPPORTED_SCENARIO_IDS, PythonCliAdapter
 from tests.release.reporting.artifacts import ReleaseArtifacts
 from tests.release.test_release_certification import execute_python_scenarios
 
@@ -322,7 +323,44 @@ def test_python_decommission_command_uses_decommission_flag(tmp_path: Path) -> N
     assert "--non-interactive" in command
     assert "--secondary-context" not in command
     assert "--primary-context" in command
+    assert command[command.index("--method") + 1] == "passive"
+    assert command[command.index("--old-hub-action") + 1] == "none"
     assert "--report-dir" in command
+
+    full_adapter = PythonCliAdapter(
+        Path("/repo"),
+        "primary",
+        "secondary",
+        "/kube/primary",
+        "/kube/secondary",
+        tmp_path,
+        method="full",
+    )
+    full_command = full_adapter.build_command("decommission")
+    assert full_command[full_command.index("--method") + 1] == "full"
+
+
+@pytest.mark.parametrize("scenario_id", sorted(SUPPORTED_SCENARIO_IDS))
+def test_python_adapter_commands_pass_cli_parser_and_validator(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    scenario_id: str,
+) -> None:
+    import acm_switchover
+
+    adapter = PythonCliAdapter(
+        Path("/repo"),
+        "primary-hub",
+        "secondary-hub",
+        "/kube/primary",
+        "/kube/secondary",
+        tmp_path,
+    )
+    command = adapter.build_command(scenario_id)
+
+    monkeypatch.setattr(sys, "argv", ["acm_switchover.py", *command[2:]])
+    parsed = acm_switchover.parse_args()
+    InputValidator.validate_all_cli_args(parsed)
 
 
 def test_python_adapter_rejects_rbac_bootstrap_release_scenario(tmp_path: Path) -> None:

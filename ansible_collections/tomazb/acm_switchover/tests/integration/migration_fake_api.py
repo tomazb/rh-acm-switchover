@@ -165,6 +165,7 @@ class FakeMigrationHub:
         velero_restores: list[dict] | None = None,
         managed_clusters: list[str] | None = None,
         status_served: bool = True,
+        advertise_apps_v1: bool = False,
         journal_probe: Callable[[], Any] | None = None,
         controller: Callable[["FakeMigrationHub", str, str], None] | None = None,
     ):
@@ -187,6 +188,8 @@ class FakeMigrationHub:
         self.managed_clusters = list(managed_clusters if managed_clusters is not None else ["cluster-a"])
         # ManagedClusters served without the Available condition (all are Available and Joined otherwise).
         self.unavailable_clusters: set[str] = set()
+        # Optional explicit per-cluster status overrides (e.g. None or {"conditions": None}).
+        self.managed_cluster_status_overrides: dict[str, Any] = {}
         # ManagedClusters served with a stale disable-auto-import annotation (the fake never patches them).
         self.annotated_clusters: set[str] = set()
         # Successive ManagedCluster LISTs serve these name lists first, then managed_clusters.
@@ -194,6 +197,7 @@ class FakeMigrationHub:
         # A hub with self-management disabled serves no local-cluster at all.
         self.serve_local_cluster = True
         self.status_served = status_served
+        self.advertise_apps_v1 = advertise_apps_v1
         self.journal_probe = journal_probe or (lambda: None)
         self.controller = controller
         # (method, path prefix) -> HTTP status served instead of the object.
@@ -241,7 +245,7 @@ class FakeMigrationHub:
             "versions": [{"groupVersion": f"{name}/{version}", "version": version} for version in versions],
             "preferredVersion": {"groupVersion": f"{name}/{versions[0]}", "version": versions[0]},
         }
-        return {
+        payload = {
             "/version": {"major": "1", "minor": "28", "gitVersion": "v1.28.0"},
             "/api": {"kind": "APIVersions", "versions": ["v1"], "serverAddressByClientCIDRs": []},
             "/api/v1": {
@@ -260,6 +264,7 @@ class FakeMigrationHub:
                     group("cluster.open-cluster-management.io", ["v1beta1", "v1"]),
                     group("velero.io", ["v1"]),
                     group("operator.open-cluster-management.io", ["v1"]),
+                    *([group("apps", ["v1"])] if self.advertise_apps_v1 else []),
                 ],
             },
             f"/apis/{ACM_GV}": {
@@ -289,6 +294,16 @@ class FakeMigrationHub:
                 "metadata": {"name": "kube-system", "uid": self.cluster_uid, "resourceVersion": "1"},
             },
         }
+        if self.advertise_apps_v1:
+            payload["/apis/apps/v1"] = {
+                "kind": "APIResourceList",
+                "groupVersion": "apps/v1",
+                "resources": [
+                    _resource("deployments", "Deployment", verbs=("get", "list", "patch")),
+                    _resource("statefulsets", "StatefulSet", verbs=("get", "list", "patch")),
+                ],
+            }
+        return payload
 
     def _collection(self, path: str):
         """(store, list kind, api version, item name or None) for an object path, else None."""
@@ -345,15 +360,19 @@ class FakeMigrationHub:
                             else {}
                         ),
                     },
-                    "status": {
-                        "conditions": [
-                            {
-                                "type": "ManagedClusterConditionAvailable",
-                                "status": "False" if name in self.unavailable_clusters else "True",
-                            },
-                            {"type": "ManagedClusterJoined", "status": "True"},
-                        ]
-                    },
+                    "status": (
+                        copy.deepcopy(self.managed_cluster_status_overrides[name])
+                        if name in self.managed_cluster_status_overrides
+                        else {
+                            "conditions": [
+                                {
+                                    "type": "ManagedClusterConditionAvailable",
+                                    "status": "False" if name in self.unavailable_clusters else "True",
+                                },
+                                {"type": "ManagedClusterJoined", "status": "True"},
+                            ]
+                        }
+                    ),
                 }
                 for name in names + (["local-cluster"] if self.serve_local_cluster else [])
             ]

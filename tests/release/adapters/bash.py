@@ -25,6 +25,12 @@ class BashAdapter:
     primary_kubeconfig: str
     secondary_kubeconfig: str
     artifact_dir: Path
+    method: str = "passive"
+
+    def __post_init__(self) -> None:
+        primary = self.primary_context.strip()
+        if primary and primary == self.secondary_context.strip():
+            raise ValueError(f"primary_context and secondary_context must be distinct (got {primary!r})")
 
     @property
     def supported_scenario_ids(self) -> frozenset[str]:
@@ -34,26 +40,44 @@ class BashAdapter:
         return self.artifact_dir / "scenarios" / scenario_id / "bash"
 
     def _build_env(self, extra_env: Mapping[str, str] | None = None) -> dict[str, str]:
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items() if k != "KUBECONFIG"}
         if extra_env:
-            env.update({str(key): str(value) for key, value in extra_env.items()})
+            env.update({str(key): str(value) for key, value in extra_env.items() if str(key) != "KUBECONFIG"})
+        kubeconfig_str = os.pathsep.join(k for k in (self.primary_kubeconfig, self.secondary_kubeconfig) if k)
+        if kubeconfig_str:
+            env["KUBECONFIG"] = kubeconfig_str
         return env
 
     def build_command(self, scenario_id: str, extra_args: tuple[str, ...] = ()) -> list[str]:
         if scenario_id not in SCRIPT_BY_SCENARIO:
             raise ValueError(f"Unknown scenario: {scenario_id!r}. Known scenarios: {sorted(SCRIPT_BY_SCENARIO)}")
         script = SCRIPT_BY_SCENARIO[scenario_id]
-        return [
-            script,
-            "--primary-context",
-            self.primary_context,
-            "--secondary-context",
-            self.secondary_context,
-            "--primary-kubeconfig",
-            self.primary_kubeconfig,
-            "--secondary-kubeconfig",
-            self.secondary_kubeconfig,
-        ] + list(extra_args)
+        if scenario_id == "preflight":
+            base = [
+                script,
+                "--primary-context",
+                self.primary_context,
+                "--secondary-context",
+                self.secondary_context,
+                "--method",
+                self.method,
+            ]
+        elif scenario_id == "bash-discovery":
+            base = [
+                script,
+                "--contexts",
+                f"{self.primary_context},{self.secondary_context}",
+            ]
+        else:
+            # bash-postflight runs post-switchover where initial secondary is the new active hub.
+            base = [
+                script,
+                "--new-hub-context",
+                self.secondary_context,
+                "--old-hub-context",
+                self.primary_context,
+            ]
+        return base + list(extra_args)
 
     def execute(
         self,
@@ -75,5 +99,5 @@ class BashAdapter:
             success_message="Bash script completed",
             failure_message="Bash script returned a non-zero exit code",
             timeout_seconds=timeout_seconds,
-            env=self._build_env(env) if env else None,
+            env=self._build_env(env),
         )

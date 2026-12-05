@@ -5,6 +5,28 @@
   gather_facts: false
 
   pre_tasks:
+    # #449: _acm_effective_hubs carries checkpoint-validated hub routing from
+    # argocd_resume.yml into argocd_manage. Extra vars outrank include_role vars, so an
+    # externally supplied value would route Argo CD reads and writes around hub validation.
+    - name: Reject externally supplied internal effective hubs variable
+      ansible.builtin.assert:
+        that:
+          - _acm_effective_hubs is not defined
+        fail_msg: >-
+          _acm_effective_hubs is an internal variable set only by playbooks/argocd_resume.yml
+          after checkpoint hub identity validation. Configure acm_switchover_hubs instead.
+        quiet: true
+      tags:
+        - always
+
+    - name: Reject externally supplied internal effective operation variable
+      ansible.builtin.assert:
+        that:
+          - _acm_effective_operation is not defined
+        fail_msg: >-
+          _acm_effective_operation is an internal play-scoped variable reserved for
+          playbooks/restore_only.yml. Configure acm_switchover_operation instead.
+
     - name: Reject restore-only mode in switchover playbook
       ansible.builtin.fail:
         msg: >-
@@ -131,7 +153,11 @@
                 checkpoint: "{{ acm_switchover_execution.checkpoint | combine({'reset_from': 'primary_prep'}) }}"
                 status: reset
                 operational_data:
-                  argocd_run_id: "{{ acm_switchover_argocd.run_id | default('') }}"
+                  argocd_run_id: >-
+                    {{
+                      ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+                      or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+                    }}
                   # An empty map means this run neither loaded nor discovered one (an entry refusal
                   # ahead of the rehydration); '' is dropped by checkpoint_phase, so the recorded map stays.
                   argocd_discovery_namespaces: >-
@@ -172,7 +198,12 @@
               schema_version: "1.0"
               source: tomazb.acm_switchover
               argocd:
-                run_id: "{{ acm_switchover_argocd.run_id | default(acm_switchover_execution.run_id | default('')) }}"
+                run_id: >-
+                  {{
+                    ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+                    or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+                    or (acm_switchover_execution.run_id | default('', true))
+                  }}
                 summary: >-
                   {%- set hubs = acm_switchover_argocd_summary_by_hub | default({}) -%}
                   {%- if hubs | length > 0 -%}

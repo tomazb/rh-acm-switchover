@@ -193,6 +193,7 @@ section_header "Generating Individual Kubeconfigs"
 KUBECONFIG_PATHS=""
 GENERATED_COUNT=0
 FAILED_COUNT=0
+ENTRY_INDEX=0
 
 # Build admin kubeconfig args if specified
 if [[ -n "$ADMIN_KUBECONFIG" ]]; then
@@ -210,13 +211,20 @@ for entry in "${CONTEXTS[@]}"; do
     # Trim whitespace
     entry=$(echo "$entry" | xargs)
     
-    # Split by colon
+    # Split by colon (use %:* so OpenShift context names containing ':' / ':6443' are preserved)
     if [[ "$entry" == *":"* ]]; then
-        context="${entry%%:*}"
+        context="${entry%:*}"
         role="${entry##*:}"
     else
         echo "Error: Invalid format '$entry' - expected 'context:role'" >&2
         echo "  Valid roles: operator, validator" >&2
+        ((FAILED_COUNT++)) || true
+        continue
+    fi
+
+    if [[ -z "$context" ]]; then
+        echo "Error: Invalid format '$entry' - context name cannot be empty" >&2
+        echo "  Expected format: 'context:role'" >&2
         ((FAILED_COUNT++)) || true
         continue
     fi
@@ -256,9 +264,11 @@ for entry in "${CONTEXTS[@]}"; do
     # Sanitize context name for safe filesystem usage
     # Replace characters that are problematic in filenames (/, :, etc.) with underscores
     safe_context=$(echo "$context" | tr '/:\\' '_')
+    ((ENTRY_INDEX++)) || true
     
-    # Output file for this kubeconfig
-    output_path="${TEMP_DIR}/${safe_context}-${role}.yaml"
+    # Unique output file per entry so distinct contexts that sanitize identically
+    # (e.g., prod:6443 vs prod_6443) never overwrite each other or collide on cluster rename
+    output_path="${TEMP_DIR}/${ENTRY_INDEX}-${safe_context}-${role}.yaml"
     
     echo ""
     echo "Generating kubeconfig for: $context ($role)"

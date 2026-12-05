@@ -133,6 +133,36 @@ class TestActivationManageFlag:
 
         logger.warning.assert_called_once()
 
+    @pytest.mark.parametrize("manage", [True, False], ids=["manage-enabled", "detect-only"])
+    def test_handles_sdk_to_dict_configmap_with_none_data(self, tmp_path, manage):
+        """#462: Real V1ConfigMap(data=None).to_dict() must not raise AttributeError."""
+        from kubernetes.client import V1ConfigMap, V1ObjectMeta
+
+        state = StateManager(str(tmp_path / "state.json"))
+        RunRecord(state).record_hub_facts(HubFacts(secondary_version="2.14.2"))
+        client = Mock()
+        client.list_custom_resources.return_value = [{"metadata": {"name": "cluster-a"}}]
+        client.get_configmap.return_value = V1ConfigMap(
+            metadata=V1ObjectMeta(name=IMPORT_CONTROLLER_CONFIGMAP),
+            data=None,
+        ).to_dict()
+
+        act = SecondaryActivation(
+            secondary_client=client,
+            state_manager=state,
+            method="passive",
+            manage_auto_import_strategy=manage,
+        )
+        with patch("modules.activation.logger") as logger:
+            act._maybe_set_auto_import_strategy()
+
+        if manage:
+            client.create_or_patch_configmap.assert_called_once()
+        else:
+            client.create_or_patch_configmap.assert_not_called()
+            logger.warning.assert_not_called()
+            assert any("Detect-only" in call_obj.args[0] for call_obj in logger.info.call_args_list)
+
 
 @pytest.mark.unit
 class TestFinalizationReset:

@@ -14,7 +14,17 @@
       Decommission requires explicit confirmation.
       Set acm_switchover_decommission.confirmed: true to proceed.
   when: >-
-    not (acm_switchover_decommission.confirmed | default(false) | bool)
+    not (
+      ((acm_switchover_decommission | default({}, true)).confirmed | default(false) | bool)
+      or (
+        not (acm_switchover_standalone_decommission | default(false) | bool)
+        and ((acm_switchover_operation | default({}, true)).old_hub_action | default('')) == 'decommission'
+        and ((ansible_parent_role_names | default([])) is sequence)
+        and ((ansible_parent_role_names | default([])) is not string)
+        and ('tomazb.acm_switchover.finalization' in (ansible_parent_role_names | default([])))
+        and (_acm_embedded_decommission_confirmed | default(false) | bool)
+      )
+    )
     and (acm_switchover_execution.mode | default('dry_run') != 'dry_run')
 
 - name: Require explicit primary hub target before decommission
@@ -104,7 +114,7 @@
 
 - name: Validate RBAC before decommission
   ansible.builtin.include_tasks: validate_rbac.yml
-  when: not (acm_switchover_features.skip_rbac_validation | default(false))
+  when: not (acm_switchover_features.skip_rbac_validation | default(false) | bool)
 
 - name: Execute decommission substeps
   block:

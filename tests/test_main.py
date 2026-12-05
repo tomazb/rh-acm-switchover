@@ -32,6 +32,7 @@ from acm_switchover import (
     _prepare_runtime,
     _report_argocd_acm_impact,
     _report_target,
+    _resolve_state_file,
     _run_argocd_resume_only,
     _run_phase_activation,
     _run_phase_finalization,
@@ -1254,6 +1255,96 @@ class TestSwitchoverPhaseFlow:
         assert state.get_errors() == original_errors
         assert state.get_last_error_phase() == Phase.POST_ACTIVATION
 
+    def test_run_switchover_validate_only_preserves_recorded_facts_and_writes_report(self, tmp_path):
+        """#445: --validate-only must preserve existing hub_facts/expectations while emitting fresh report results."""
+        from lib import cli_outcomes
+        from lib.run_record import HubFacts, ManagedClusterExpectation, RunRecord
+        from lib.utils import Phase, StateManager
+
+        state_file = tmp_path / "state.json"
+        report_dir = tmp_path / "reports"
+        state = StateManager(str(state_file))
+        state.set_phase(Phase.ACTIVATION)
+        state.mark_step_completed("pause_backup_schedule")
+        existing_record = RunRecord(state)
+        existing_record.record_hub_facts(
+            HubFacts(
+                primary_version="2.14.0",
+                primary_observability_detected=True,
+                primary_has_observability=True,
+                secondary_version="2.14.0",
+                secondary_observability_detected=True,
+                secondary_has_observability=True,
+                has_observability=True,
+            )
+        )
+        existing_record.record_managed_cluster_expectation(
+            names=["spoke-1", "spoke-2"],
+            count=2,
+            mode="derived_from_preflight",
+        )
+        before_bytes = state_file.read_bytes()
+
+        args = SimpleNamespace(
+            force=False,
+            validate_only=True,
+            dry_run=False,
+            decommission=False,
+            restore_only=False,
+            state_file=str(state_file),
+            report_dir=str(report_dir),
+            method="passive",
+            skip_rbac_validation=True,
+            skip_observability_checks=True,
+            skip_gitops_check=True,
+            old_hub_action="secondary",
+            argocd_manage=False,
+            min_managed_clusters=None,
+        )
+        new_config = {
+            "primary_version": "2.15.0",
+            "secondary_version": "2.15.0",
+            "primary_observability_detected": False,
+            "secondary_observability_detected": False,
+            "expected_managed_cluster_names": [],
+        }
+
+        def _fake_validate_all(validator_self):
+            validator_self.reporter.add_result("Mock check", True, "fresh validate-only check", critical=False)
+            return True, new_config
+
+        with patch("acm_switchover.PreflightValidator.validate_all", _fake_validate_all):
+            assert run_switchover(args, state, Mock(), Mock(), Mock()) is True
+
+        assert state_file.read_bytes() == before_bytes
+        expected_facts = HubFacts(
+            primary_version="2.14.0",
+            primary_observability_detected=True,
+            primary_has_observability=True,
+            secondary_version="2.14.0",
+            secondary_observability_detected=True,
+            secondary_has_observability=True,
+            has_observability=True,
+        )
+        expected_clusters = ManagedClusterExpectation(
+            names=("spoke-1", "spoke-2"),
+            count=2,
+            mode="derived_from_preflight",
+        )
+        in_memory_record = RunRecord(state)
+        assert in_memory_record.hub_facts() == expected_facts
+        assert in_memory_record.managed_cluster_expectation() == expected_clusters
+
+        reloaded = StateManager(str(state_file))
+        reloaded_record = RunRecord(reloaded)
+        assert reloaded_record.hub_facts() == expected_facts
+        assert reloaded_record.managed_cluster_expectation() == expected_clusters
+
+        cli_outcomes.write_python_report(args, state, "pass", Mock())
+        report = json.loads((report_dir / "preflight-report.json").read_text(encoding="utf-8"))
+        assert report["status"] == "pass"
+        assert [entry["details"]["check"] for entry in report["results"]] == ["Mock check"]
+
     def test_run_switchover_force_validate_only_preserves_failed_state(self, tmp_path):
         """--force --validate-only must NOT reset/wipe state when the phase is FAILED."""
         from lib.utils import Phase, StateManager
@@ -1288,6 +1379,68 @@ class TestSwitchoverPhaseFlow:
         assert result is True
         assert state.get_current_phase() == Phase.FAILED
         assert len(state.get_errors()) == 1
+
+    def test_run_restore_only_validate_only_preserves_state(self, tmp_path):
+        """#445: --restore-only --validate-only must keep durable state untouched on disk and in memory."""
+        from lib.run_record import HubFacts, ManagedClusterExpectation, RunRecord
+        from lib.utils import Phase, StateManager
+
+        state_file = tmp_path / "restore-state.json"
+        state = StateManager(str(state_file))
+        state.set_phase(Phase.POST_ACTIVATION)
+        state.mark_step_completed("restore_wait")
+        RunRecord(state).record_hub_facts(
+            HubFacts(
+                primary_version="2.14.0",
+                primary_observability_detected=False,
+                primary_has_observability=False,
+                secondary_version="2.14.0",
+                secondary_observability_detected=True,
+                secondary_has_observability=True,
+                has_observability=True,
+            )
+        )
+        RunRecord(state).record_managed_cluster_expectation(
+            names=["spoke-1"],
+            count=1,
+            mode="restore_only",
+        )
+        before_bytes = state_file.read_bytes()
+
+        args = SimpleNamespace(
+            force=False,
+            validate_only=True,
+            dry_run=False,
+            decommission=False,
+            restore_only=True,
+            state_file=str(state_file),
+            method="passive",
+            skip_rbac_validation=True,
+            skip_observability_checks=True,
+            skip_gitops_check=True,
+            old_hub_action="none",
+            argocd_manage=False,
+            min_managed_clusters=None,
+        )
+        new_config = {
+            "primary_version": "unknown",
+            "secondary_version": "2.15.0",
+            "primary_observability_detected": False,
+            "secondary_observability_detected": False,
+            "expected_managed_cluster_names": [],
+        }
+
+        with patch("acm_switchover.PreflightValidator") as validator_class, patch(
+            "acm_switchover._run_phase_activation"
+        ) as activation:
+            validator_class.return_value.validate_all.return_value = (True, new_config)
+            assert run_restore_only(args, state, Mock(), Mock()) is True
+
+        activation.assert_not_called()
+        assert state_file.read_bytes() == before_bytes
+        assert state.get_current_phase() == Phase.POST_ACTIVATION
+        assert RunRecord(state).hub_facts().secondary_version == "2.14.0"
+        assert RunRecord(state).managed_cluster_expectation().names == ("spoke-1",)
 
     def test_run_switchover_rejects_non_runnable_phase(self):
         """Unexpected state phases should fail fast instead of flowing through as success."""
@@ -2009,6 +2162,76 @@ class TestMainGitOpsReporting:
         assert exc_info.value.code == EXIT_SUCCESS
         state.ensure_contexts.assert_called_once_with("primary", "secondary")
 
+    @pytest.mark.parametrize(
+        ("exc_factory", "expected_exit"),
+        [
+            (lambda: RuntimeError("preflight runtime boom"), EXIT_FAILURE),
+            (lambda: KeyboardInterrupt(), EXIT_INTERRUPT),
+        ],
+        ids=["runtime-error", "keyboard-interrupt"],
+    )
+    def test_main_validate_only_abort_does_not_leak_historical_preflight_results(
+        self, tmp_path, monkeypatch, exc_factory, expected_exit
+    ):
+        """#445: main() with --validate-only must keep FAILED checkpoint byte-identical and emit results=[] on abort."""
+        from lib.run_record import RunRecord
+        from lib.utils import Phase, StateManager
+
+        state_file = tmp_path / "failed-state.json"
+        report_dir = tmp_path / "reports"
+        state = StateManager(str(state_file))
+        state.ensure_contexts("primary", "secondary")
+        state.ensure_hub_identities(
+            {
+                "primary": {"context": "primary", "cluster_uid": "uid-primary"},
+                "secondary": {"context": "secondary", "cluster_uid": "uid-secondary"},
+            }
+        )
+        state.set_phase(Phase.POST_ACTIVATION)
+        state.add_error("prior run failure", Phase.POST_ACTIVATION.value)
+        state.set_phase(Phase.FAILED)
+        RunRecord(state).record_preflight_results(
+            [{"check": "historical-only", "passed": True}],
+            passed=True,
+            critical_failures=0,
+        )
+        before_bytes = state_file.read_bytes()
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "acm_switchover.py",
+                "--validate-only",
+                "--primary-context",
+                "primary",
+                "--secondary-context",
+                "secondary",
+                "--method",
+                "passive",
+                "--old-hub-action",
+                "secondary",
+                "--state-file",
+                str(state_file),
+                "--report-dir",
+                str(report_dir),
+                "--skip-gitops-check",
+            ],
+        )
+
+        with patch("acm_switchover._initialize_clients", return_value=self._normal_hub_clients()), patch(
+            "acm_switchover.PreflightValidator.validate_all",
+            side_effect=exc_factory(),
+        ):
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+
+        assert exc_info.value.code == expected_exit
+        assert state_file.read_bytes() == before_bytes
+        report = json.loads((report_dir / "preflight-report.json").read_text(encoding="utf-8"))
+        assert report["status"] == "fail"
+        assert report["results"] == []
+
 
 @pytest.mark.unit
 class TestPrepareRuntime:
@@ -2139,6 +2362,45 @@ class TestPrepareRuntime:
         assert runtime.should_bind_state is True
         state.ensure_contexts.assert_called_once_with("primary", None)
         state.ensure_hub_identities.assert_not_called()
+
+    def test_prepare_runtime_validate_only_disables_state_creation_and_error_recording(self, tmp_path):
+        state_file = tmp_path / "missing-state.json"
+        args = TestMainGitOpsReporting._base_args()
+        args.validate_only = True
+        args.reset_state = False
+
+        with patch("acm_switchover._initialize_clients", return_value=(Mock(), Mock())):
+            runtime = _prepare_runtime(args, Mock(), str(state_file))
+
+        assert not state_file.exists()
+        assert runtime.should_record_state_errors is False
+
+    def test_prepare_runtime_validate_only_with_reset_state_still_disables_error_recording(self, tmp_path):
+        state_file = tmp_path / "reset-state.json"
+        state_file.write_text("{}", encoding="utf-8")
+        args = TestMainGitOpsReporting._base_args()
+        args.validate_only = True
+        args.reset_state = True
+
+        with patch("acm_switchover._initialize_clients", return_value=(Mock(), Mock())):
+            runtime = _prepare_runtime(args, Mock(), str(state_file))
+
+        assert state_file.exists()
+        assert runtime.should_record_state_errors is False
+
+    def test_prepare_runtime_validate_only_corrupt_state_writes_no_forensic_copy(self, tmp_path):
+        state_file = tmp_path / "corrupt-state.json"
+        state_file.write_text("{not-json", encoding="utf-8")
+        args = TestMainGitOpsReporting._base_args()
+        args.validate_only = True
+        args.reset_state = False
+
+        with patch("acm_switchover._initialize_clients", return_value=(Mock(), Mock())):
+            with pytest.raises(SystemExit) as exc_info:
+                _prepare_runtime(args, Mock(), str(state_file))
+
+        assert exc_info.value.code == EXIT_FAILURE
+        assert list(tmp_path.glob("corrupt-state.json.corrupt.*")) == []
 
 
 @pytest.mark.unit
@@ -3862,3 +4124,97 @@ class TestDryRunRefusalWritesNothing:
 
         assert exit_code == EXIT_FAILURE
         assert "waiver_expected_names_empty" in capsys.readouterr().err
+
+
+def test_main_rejects_resolved_state_file_colliding_with_report_dir(tmp_path):
+    """main() must fail fast before _prepare_runtime when resolved state_file collides with --report-dir."""
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
+    report_target_file = report_dir / "preflight-report.json"
+    resolved_state = tmp_path / "resolved-state.json"
+    resolved_state.write_text('{"current_phase": "init"}\n', encoding="utf-8")
+    report_target_file.hardlink_to(resolved_state)
+
+    args = SimpleNamespace(
+        verbose=False,
+        log_format="text",
+        state_file=None,
+        primary_context="primary",
+        secondary_context="secondary",
+        skip_gitops_check=False,
+        validate_only=True,
+        decommission=False,
+        restore_only=False,
+        dry_run=False,
+        argocd_manage=False,
+        setup=False,
+        reset_state=False,
+        argocd_resume_only=False,
+        report_dir=str(report_dir),
+    )
+    logger = Mock()
+
+    with patch("acm_switchover.parse_args", return_value=args), patch(
+        "acm_switchover.setup_logging",
+        return_value=logger,
+    ), patch("acm_switchover.validate_args"), patch(
+        "acm_switchover._resolve_state_file",
+        return_value=str(resolved_state),
+    ), patch(
+        "acm_switchover._prepare_runtime"
+    ) as prepare_runtime:
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+
+    assert exc_info.value.code == EXIT_FAILURE
+    prepare_runtime.assert_not_called()
+    assert resolved_state.read_text(encoding="utf-8") == '{"current_phase": "init"}\n'
+
+
+@pytest.mark.parametrize("explicit_state_file", [True, False], ids=["explicit-state-file", "default-state-file"])
+def test_main_setup_mode_allows_report_dir_collision_for_explicit_and_default_state_file(
+    tmp_path, monkeypatch, explicit_state_file
+):
+    """--setup writes no report artifact and must not reject collisions with switchover-report.json."""
+    monkeypatch.chdir(tmp_path)
+    admin_kubeconfig = tmp_path / "admin.kubeconfig"
+    admin_kubeconfig.write_text("apiVersion: v1\n", encoding="utf-8")
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
+
+    if explicit_state_file:
+        state_file = tmp_path / "state.json"
+    else:
+        state_file = Path(_resolve_state_file(None, "primary-hub", None))
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+
+    checkpoint_bytes = b'{"current_phase": "activation"}\n'
+    state_file.write_bytes(checkpoint_bytes)
+    colliding_report = report_dir / "switchover-report.json"
+    colliding_report.hardlink_to(state_file)
+
+    argv = [
+        "acm_switchover.py",
+        "--setup",
+        "--primary-context",
+        "primary-hub",
+        "--admin-kubeconfig",
+        str(admin_kubeconfig),
+        "--report-dir",
+        str(report_dir),
+    ]
+    if explicit_state_file:
+        argv.extend(["--state-file", str(state_file)])
+    monkeypatch.setattr(sys, "argv", argv)
+
+    logger = Mock()
+    with patch("acm_switchover.setup_logging", return_value=logger), patch(
+        "acm_switchover.run_setup", return_value=True
+    ) as setup_mock:
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+
+    assert exc_info.value.code == EXIT_SUCCESS
+    setup_mock.assert_called_once()
+    assert state_file.read_bytes() == checkpoint_bytes
+    assert list(report_dir.iterdir()) == [colliding_report]

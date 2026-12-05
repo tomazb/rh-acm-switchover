@@ -81,6 +81,13 @@ def _validate_choice(value: str, valid_choices: Sequence[str], field_name: str) 
         raise ValidationError(f"Invalid {field_name} '{value}'. Must be one of: {choices_str}")
 
 
+def _validate_bool(value: object, field_name: str) -> bool:
+    """Validate that a configuration flag is a strict Python bool."""
+    if not isinstance(value, bool):
+        raise ValidationError(f"{field_name} must be a boolean")
+    return value
+
+
 def _validate_observability_acknowledgement(
     *,
     acknowledged: bool,
@@ -248,17 +255,42 @@ def validate_operation_inputs(
         if min_mc < 0:
             raise ValidationError("min_managed_clusters must be a non-negative integer")
 
-    restore_only = operation.get("restore_only", False)
+    restore_only = _validate_bool(operation.get("restore_only", False), "operation.restore_only")
+    standalone_decommission = _validate_bool(operation.get("decommission", False), "operation.decommission")
+    _validate_bool(operation.get("allow_zero_managed_clusters", False), "operation.allow_zero_managed_clusters")
     activation_method = operation.get("activation_method", "patch")
     old_hub_action = operation.get("old_hub_action", "secondary")
-    disable_observability_on_secondary = features.get("disable_observability_on_secondary", False)
+    disable_observability_on_secondary = _validate_bool(
+        features.get("disable_observability_on_secondary", False),
+        "features.disable_observability_on_secondary",
+    )
+    _validate_bool(features.get("skip_rbac_validation", False), "features.skip_rbac_validation")
+    _validate_bool(features.get("skip_gitops_check", False), "features.skip_gitops_check")
+    _validate_bool(features.get("skip_observability_checks", False), "features.skip_observability_checks")
+    _validate_bool(features.get("manage_auto_import_strategy", False), "features.manage_auto_import_strategy")
     argocd = features.get("argocd", {})
     if argocd is None:
         argocd = {}
     if not isinstance(argocd, dict):
         raise ValidationError("features.argocd must be a dictionary")
-    argocd_manage = argocd.get("manage", False)
-    argocd_resume_on_failure = argocd.get("resume_on_failure", False)
+    argocd_manage = _validate_bool(argocd.get("manage", False), "features.argocd.manage")
+    argocd_resume_on_failure = _validate_bool(
+        argocd.get("resume_on_failure", False),
+        "features.argocd.resume_on_failure",
+    )
+    _validate_bool(argocd.get("resume_only", False), "features.argocd.resume_only")
+    checkpoint = execution.get("checkpoint", {})
+    if checkpoint is None:
+        checkpoint = {}
+    if not isinstance(checkpoint, dict):
+        raise ValidationError("execution.checkpoint must be a dictionary")
+    _validate_bool(checkpoint.get("enabled", False), "execution.checkpoint.enabled")
+    _validate_bool(checkpoint.get("reset", False), "execution.checkpoint.reset")
+    acknowledged = _validate_bool(
+        decommission.get("acknowledge_observability_not_migrated", False),
+        "decommission.acknowledge_observability_not_migrated",
+    )
+    _validate_bool(decommission.get("confirmed", False), "decommission.confirmed")
     execution_mode = execution.get("mode", "execute")
 
     _validate_choice(activation_method, VALIDATION_ACTIVATION_METHOD_CHOICES, "activation_method")
@@ -280,17 +312,17 @@ def validate_operation_inputs(
     # decommission entry point's discriminator -- the collection's equivalent of the
     # Python CLI's `--decommission`.
     _validate_observability_acknowledgement(
-        acknowledged=decommission.get("acknowledge_observability_not_migrated", False),
+        acknowledged=acknowledged,
         execution_mode=execution_mode,
         restore_only=restore_only,
         old_hub_action=old_hub_action,
-        standalone_decommission=bool(operation.get("decommission", False)),
+        standalone_decommission=standalone_decommission,
     )
     waiver, repair = _validate_migration_evidence_inputs(
         operation,
         execution_mode=execution_mode,
         restore_only=restore_only,
-        standalone_decommission=bool(operation.get("decommission", False)),
+        standalone_decommission=standalone_decommission,
     )
 
     if restore_only:

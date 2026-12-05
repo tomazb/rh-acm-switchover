@@ -1,5 +1,37 @@
 """Integration tests for switchover execution roles."""
 
+from __future__ import annotations
+
+import copy
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
+from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[5]
+
+
+LIVE_SCHEDULE = {
+    "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+    "kind": "BackupSchedule",
+    "metadata": {
+        "name": "schedule-rhacm",
+        "namespace": "open-cluster-management-backup",
+        "uid": "uid-schedule",
+        "resourceVersion": "11",
+    },
+    "spec": {"veleroSchedule": "0 */2 * * *", "veleroTtl": "120h", "paused": False},
+    "status": {"phase": "Enabled"},
+}
+
 
 def test_execute_mode_primary_prep_without_a_live_cluster_refuses_before_its_plan(
     run_role_fixture,
@@ -18,6 +50,110 @@ def test_execute_mode_primary_prep_without_a_live_cluster_refuses_before_its_pla
     assert "multiclusterhub_unreadable" in completed.stdout
     assert "Plan BackupSchedule pause operation" not in completed.stdout
     assert "Patch BackupSchedule to paused state" not in completed.stdout
+
+
+@pytest.mark.parametrize(
+    "stale_schedules",
+    [
+        [],
+        [
+            {
+                "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+                "kind": "BackupSchedule",
+                "metadata": {"name": "schedule-rhacm", "namespace": "open-cluster-management-backup"},
+                "spec": {"veleroSchedule": "0 */2 * * *", "veleroTtl": "120h", "paused": True},
+            }
+        ],
+    ],
+    ids=["stale-empty-schedules", "stale-paused-schedule"],
+)
+def test_execute_mode_primary_prep_ignores_stale_preseeded_facts_and_patches_live_schedule(
+    tmp_path,
+    stale_schedules,
+):
+    """#454: pre-defined or -e-supplied MCH/BackupSchedule facts never stand in for live
+    discovery or shadow fresh reads in execute mode."""
+    primary = FakeMigrationHub(cluster_uid="LIVE-PRIMARY", version="2.14.3")
+    secondary = FakeMigrationHub(cluster_uid="LIVE-SECONDARY", version="2.14.3")
+    primary.schedules["schedule-rhacm"] = copy.deepcopy(LIVE_SCHEDULE)
+    try:
+        primary_kubeconfig = tmp_path / "primary.kubeconfig"
+        secondary_kubeconfig = tmp_path / "secondary.kubeconfig"
+        write_kubeconfig(primary_kubeconfig, context="primary-hub", server=primary.url, token="fixture-token")
+        write_kubeconfig(secondary_kubeconfig, context="secondary-hub", server=secondary.url, token="fixture-token")
+        variables = {
+            "acm_switchover_hubs": {
+                "primary": {"context": "primary-hub", "kubeconfig": str(primary_kubeconfig)},
+                "secondary": {"context": "secondary-hub", "kubeconfig": str(secondary_kubeconfig)},
+            },
+            "acm_switchover_operation": {
+                "method": "passive",
+                "activation_method": "patch",
+                "old_hub_action": "secondary",
+            },
+            "acm_switchover_execution": {
+                "mode": "execute",
+                "report_dir": str(tmp_path / "artifacts"),
+                "checkpoint": {"enabled": False},
+            },
+            "acm_switchover_features": {
+                "manage_auto_import_strategy": False,
+                "skip_rbac_validation": True,
+                "skip_observability_checks": True,
+                "argocd": {"manage": False},
+            },
+            "acm_switchover_primary_has_observability": False,
+            # Inject stale facts via -e @vars.yml (highest Ansible variable precedence).
+            "acm_primary_prep_mch_info": {
+                "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.11.3"}}]
+            },
+            "acm_primary_prep_backup_schedules_info": {"resources": stale_schedules},
+        }
+        playbook = tmp_path / "primary_prep_454.yml"
+        playbook.write_text(
+            yaml.safe_dump(
+                [
+                    {
+                        "hosts": "localhost",
+                        "connection": "local",
+                        "gather_facts": False,
+                        "tasks": [
+                            {
+                                "name": "Run primary_prep role",
+                                "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.primary_prep"},
+                            }
+                        ],
+                    }
+                ],
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        vars_file = tmp_path / "vars.yml"
+        vars_file.write_text(json.dumps(variables), encoding="utf-8")
+        completed = subprocess.run(
+            ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],
+            cwd=_repo_root(),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_ansible_env(_repo_root(), tmp_path),
+            timeout=300,
+        )
+        primary_writes = primary.writes
+        secondary_writes = secondary.writes
+        primary_schedule_paused = primary.schedules["schedule-rhacm"]["spec"]["paused"]
+    finally:
+        primary.close()
+        secondary.close()
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert secondary_writes == []
+    bs_writes = [req for req in primary_writes if "/backupschedules" in req["path"]]
+    assert {req["method"] for req in bs_writes} == {"PATCH"}
+    assert all(req["path"].endswith("/schedule-rhacm") for req in bs_writes)
+    assert primary_schedule_paused is True
 
 
 def test_primary_prep_and_activation_fixture_pass(run_switchover_fixture):

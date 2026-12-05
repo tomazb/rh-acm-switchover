@@ -10,7 +10,7 @@
       {%- endif -%}
       {%- endfor -%}
       {{ missing }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Record ClusterDeployment preserveOnDelete enforcement
   ansible.builtin.set_fact:
@@ -35,7 +35,7 @@
           }
         ]
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Select joined primary ManagedClusters from the proven inventory
   ansible.builtin.set_fact:
@@ -69,7 +69,7 @@
       {%- endfor -%}
       {%- endif -%}
       {{ {'joined': selected.joined, 'error_code': selected.error_code} }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Record backup checks as errors when the primary ManagedCluster inventory is unusable
   ansible.builtin.set_fact:
@@ -89,7 +89,7 @@
     - preflight-managed-clusters-backup-completed
     - preflight-managed-clusters-after-latest-backup
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - _acm_primary_backup_cluster_inventory.error_code is not none
 
 - name: Identify latest managed-clusters backup artifact
@@ -109,7 +109,7 @@
         else (backups | last | default({}))
       }}
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Record managed-clusters backup completion
@@ -167,7 +167,7 @@
         ]
       }}
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Identify latest completed managed-clusters backup timestamp
@@ -188,7 +188,7 @@
       {%- endfor -%}
       {{ (ns.candidates | sort | last) if (ns.candidates | length) > 0 else '' }}
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Identify joined ManagedClusters created after the latest managed-clusters backup
@@ -203,7 +203,7 @@
       {%- endfor -%}
       {{ after }}
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Record imported-after-latest-backup risk
@@ -232,7 +232,7 @@
         ]
       }}
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - _acm_primary_backup_cluster_inventory.error_code is none
 
 - name: Record primary hub ClusterDeployment and ManagedClusterBackup info
@@ -269,4 +269,4 @@
           }
         ]
       }}
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))

@@ -12,7 +12,7 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_preflight_read_primary_namespace
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - not (_acm_preflight_preview | bool) or acm_primary_namespace_info is not defined
 
 - name: Read secondary hub namespaces
@@ -34,7 +34,7 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_preflight_read_primary_mch
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - not (_acm_preflight_preview | bool) or acm_primary_mch_info is not defined
 
 - name: Read secondary MultiClusterHub
@@ -57,7 +57,7 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_preflight_read_primary_backups
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - not (_acm_preflight_preview | bool) or acm_primary_backups_info is not defined
 
 - name: Read secondary hub backups
@@ -82,7 +82,7 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_preflight_read_primary_velero_pods
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - not (_acm_preflight_preview | bool) or acm_primary_velero_pods_info is not defined
 
 - name: Read secondary hub Velero pods
@@ -107,7 +107,7 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_preflight_read_primary_backup_schedules
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - not (_acm_preflight_preview | bool) or acm_primary_backup_schedules_info is not defined
 
 - name: Read primary hub BackupStorageLocations
@@ -119,7 +119,7 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_preflight_read_primary_bsl
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - not (_acm_preflight_preview | bool) or acm_primary_bsl_info is not defined
 
 - name: Read primary hub DataProtectionApplications
@@ -131,7 +131,7 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_preflight_read_primary_dpa
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - not (_acm_preflight_preview | bool) or acm_primary_dpa_info is not defined
 
 - name: Read secondary hub DataProtectionApplications
@@ -175,7 +175,7 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_preflight_read_primary_cluster_deployments
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - not (_acm_preflight_preview | bool) or acm_primary_cluster_deployments_info is not defined
 
 # #340 E1: the expected ManagedCluster set is derived from this read, so it is one strict LIST
@@ -193,7 +193,7 @@
       resource_name: managedclusters
     _acm_read_allow_fixtures: "{{ _acm_preflight_preview }}"
     _acm_read_fact: _acm_primary_managed_clusters_read
-  when: not (acm_switchover_operation.restore_only | default(false))
+  when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
 - name: Read primary hub ManagedCluster backups
   kubernetes.core.k8s_info:
@@ -204,14 +204,14 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_preflight_read_primary_managed_cluster_backups
   when:
-    - not (acm_switchover_operation.restore_only | default(false))
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - not (_acm_preflight_preview | bool) or acm_primary_managed_cluster_backups_info is not defined
 
 - name: Select discovery results for preflight validation
   ansible.builtin.set_fact:
     _acm_preflight_discovery: >-
       {%- set selected = {} -%}
-      {%- set restore_only = acm_switchover_operation.restore_only | default(false) | bool -%}
+      {%- set restore_only = (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool -%}
       {%- set fixtures = query('ansible.builtin.varnames', '^acm_(primary|secondary)_')
           if (_acm_preflight_preview | bool) else [] -%}
       {%- for key in _acm_preflight_read_keys -%}

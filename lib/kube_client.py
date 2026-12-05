@@ -10,6 +10,7 @@ import functools
 import http
 import json
 import logging
+import math
 import socket
 import ssl
 import sys
@@ -838,7 +839,14 @@ class KubeClient:
                 advertised.add(group_version)
         return api_version not in advertised
 
-    def _discovery_serves(self, group: str, version: str, resource_name: str) -> StrictReadOutcome:
+    def _discovery_serves(
+        self,
+        group: str,
+        version: str,
+        resource_name: str,
+        *,
+        request_timeout: Optional[int] = None,
+    ) -> StrictReadOutcome:
         """Positively determine whether one kind is served, or fail closed.
 
         Kind absence is proven only by a successful, decodable discovery
@@ -854,7 +862,11 @@ class KubeClient:
         requested_group_version = f"{group}/{version}" if group else version
         path = f"/apis/{requested_group_version}" if group else f"/api/{version}"
         try:
-            resources = self._read_discovery_resources(path, requested_group_version)
+            resources = self._read_discovery_resources(
+                path,
+                requested_group_version,
+                request_timeout=request_timeout,
+            )
         except ApiException as exc:
             logger.warning(
                 "Discovery of %s could not be verified: HTTP %s (%s)", path, exc.status, _failure_category_of(exc)
@@ -871,9 +883,16 @@ class KubeClient:
             return StrictReadOutcome.from_items([])
         return StrictReadOutcome.crd_absent(STRICT_READ_REASON_KIND_NOT_SERVED)
 
-    def _read_discovery_resources(self, path: str, requested_group_version: str) -> Optional[List[Dict]]:
+    def _read_discovery_resources(
+        self,
+        path: str,
+        requested_group_version: str,
+        *,
+        request_timeout: Optional[int] = None,
+    ) -> Optional[List[Dict]]:
         """Read a fresh, validated APIResourceList. API and transport failures propagate."""
-        data = self._request_bytes("GET", path, timeout=self.request_timeout)
+        timeout = self.request_timeout if request_timeout is None else request_timeout
+        data = self._request_bytes("GET", path, timeout=timeout)
         try:
             # Decode locally for consistent validation across SDK versions.
             response = json.loads(data.decode("utf-8"))
@@ -1636,15 +1655,46 @@ class KubeClient:
         """Strictly GET one named custom resource, or fail closed.
 
         OBJECT_ABSENT is returned only for a 404 that followed a successful
-        discovery determination that the kind is served. ``request_timeout``
-        bounds the object GET instead of the client default (a caller's
-        remaining deadline).
+        discovery determination that the kind is served. When ``request_timeout``
+        is supplied, it bounds both discovery and the subsequent object GET and
+        aborts before the object GET if discovery exhausts the caller's budget.
+        Otherwise the object GET receives the remaining budget in whole seconds,
+        never less than one, so it may overrun the budget by under one second;
+        callers holding a deadline re-check it after the read.
         """
         self._validate_resource_inputs(namespace, name, "custom resource")
 
-        served = self._discovery_serves(group, version, plural)
+        if request_timeout is not None and request_timeout < 1:
+            logger.warning(
+                "Strict read of %s/%s aborted before discovery: non-positive request timeout (%ss)",
+                plural,
+                name,
+                request_timeout,
+            )
+            return StrictReadOutcome.error(STRICT_READ_REASON_READ_FAILED)
+
+        started = time.monotonic() if request_timeout is not None else None
+        served = (
+            self._discovery_serves(group, version, plural, request_timeout=request_timeout)
+            if request_timeout is not None
+            else self._discovery_serves(group, version, plural)
+        )
         if served.status is not StrictReadStatus.ITEMS:
             return served
+
+        object_timeout = request_timeout
+        if request_timeout is not None and started is not None:
+            elapsed = max(0.0, time.monotonic() - started)
+            remaining = request_timeout - elapsed
+            if remaining <= 0:
+                logger.warning(
+                    "Strict read of %s/%s aborted after discovery: request timeout (%ss) exhausted",
+                    plural,
+                    name,
+                    request_timeout,
+                )
+                return StrictReadOutcome.error(STRICT_READ_REASON_READ_FAILED)
+            object_timeout = request_timeout if elapsed < 1.0 else max(1, math.floor(remaining))
 
         try:
             if namespace:
@@ -1655,7 +1705,7 @@ class KubeClient:
                         namespace=namespace,
                         plural=plural,
                         name=name,
-                        **self._request_timeout_kwargs(request_timeout),
+                        **self._request_timeout_kwargs(object_timeout),
                     )
                 )
             else:
@@ -1665,7 +1715,7 @@ class KubeClient:
                         version=version,
                         plural=plural,
                         name=name,
-                        **self._request_timeout_kwargs(request_timeout),
+                        **self._request_timeout_kwargs(object_timeout),
                     )
                 )
         except ApiException as exc:
@@ -2554,6 +2604,8 @@ class KubeClient:
         name: str,
         namespace: Optional[str] = None,
         timeout_seconds: Optional[int] = None,
+        *,
+        return_false_on_not_found: bool = False,
     ) -> bool:
         """Delete a custom resource.
 
@@ -2565,9 +2617,12 @@ class KubeClient:
             namespace: Namespace (None for cluster-scoped)
             timeout_seconds: Request timeout in seconds. If None, uses client default.
                            Prevents hanging on stuck API calls.
+            return_false_on_not_found: When True, return False if the server reports
+                           404 Not Found instead of mapping 404 to True.
 
         Returns:
-            True if deleted or already absent (idempotent)
+            True if deleted (or already absent when return_false_on_not_found is False),
+            False when return_false_on_not_found is True and the resource returned 404.
 
         Raises:
             ValidationError: If resource name or namespace is invalid
@@ -2583,23 +2638,28 @@ class KubeClient:
         if timeout_seconds is not None:
             kwargs["_request_timeout"] = timeout_seconds
 
-        if namespace:
-            _call_sdk(
-                lambda: self.custom_api.delete_namespaced_custom_object(
-                    group=group,
-                    version=version,
-                    namespace=namespace,
-                    plural=plural,
-                    name=name,
-                    **kwargs,
+        try:
+            if namespace:
+                _call_sdk(
+                    lambda: self.custom_api.delete_namespaced_custom_object(
+                        group=group,
+                        version=version,
+                        namespace=namespace,
+                        plural=plural,
+                        name=name,
+                        **kwargs,
+                    )
                 )
-            )
-        else:
-            _call_sdk(
-                lambda: self.custom_api.delete_cluster_custom_object(
-                    group=group, version=version, plural=plural, name=name, **kwargs
+            else:
+                _call_sdk(
+                    lambda: self.custom_api.delete_cluster_custom_object(
+                        group=group, version=version, plural=plural, name=name, **kwargs
+                    )
                 )
-            )
+        except ApiException as exc:
+            if exc.status == 404 and return_false_on_not_found:
+                return False
+            raise
         return True
 
     def list_managed_clusters(self) -> List[Dict]:
@@ -2710,7 +2770,7 @@ class KubeClient:
         try:
             body = {"spec": {"replicas": replicas}}
             return _call_sdk(
-                lambda: self.apps_v1.patch_namespaced_deployment_scale(
+                lambda: self.apps_v1.patch_namespaced_deployment(
                     name=name,
                     namespace=namespace,
                     body=body,
@@ -2980,9 +3040,13 @@ class KubeClient:
 
             ready_count = 0
             for pod in pods:
-                conditions = pod.get("status", {}).get("conditions", [])
+                conditions = (pod.get("status") or {}).get("conditions") or []
                 for condition in conditions:
-                    if condition.get("type") == "Ready" and condition.get("status") == "True":
+                    if (
+                        isinstance(condition, dict)
+                        and condition.get("type") == "Ready"
+                        and condition.get("status") == "True"
+                    ):
                         ready_count += 1
                         break
 

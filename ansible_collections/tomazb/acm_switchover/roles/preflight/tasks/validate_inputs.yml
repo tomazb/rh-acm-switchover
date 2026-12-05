@@ -2,7 +2,7 @@
 - name: Run collection-native input validation
   tomazb.acm_switchover.acm_input_validate:
     hubs: "{{ acm_switchover_hubs }}"
-    operation: "{{ acm_switchover_operation }}"
+    operation: "{{ _acm_effective_operation if (_acm_effective_operation is defined and _acm_effective_operation is not none) else acm_switchover_operation }}"
     execution: "{{ acm_switchover_execution }}"
     features: "{{ acm_switchover_features }}"
     decommission: "{{ acm_switchover_decommission | default({}) }}"

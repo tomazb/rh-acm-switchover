@@ -103,7 +103,7 @@ The pytest suite drives the Python orchestrator. Key options (CLI or env vars):
 **Failure Injection Options (Phase 3):**
 
 - `--e2e-inject-failure` — Failure scenario to inject: `pause-backup`, `delay-restore`, `kill-observability-pod`, or `random`
-- `--e2e-inject-at-phase` — Phase at which to inject failure (default: `activation`); choices: `preflight`, `primary_prep`, `activation`, `post_activation`, `finalization`
+- `--e2e-inject-at-phase` — Phase at which to inject failure; choices: `preflight`, `primary_prep`, `activation`, `post_activation`, `finalization`. When omitted, defaults to `primary_prep` for `pause-backup`, `activation` for `delay-restore` and `kill-observability-pod`, and the selected scenario's default for `random`. For `pause-backup`, only `preflight` and `primary_prep` are valid (later phases fail before phases run).
 
 Output structure for a run:
 
@@ -225,7 +225,7 @@ pytest -m e2e tests/e2e/test_e2e_resilience.py \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-inject-failure=pause-backup \
-  --e2e-inject-at-phase=activation
+  --e2e-inject-at-phase=primary_prep
 ```
 
 **Kill observability pod during activation:**

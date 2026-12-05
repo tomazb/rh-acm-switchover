@@ -6,6 +6,7 @@ import pathlib
 import pytest
 import yaml
 from jinja2 import Environment
+from jinja2.nativetypes import NativeEnvironment
 from preflight_task_text import validate_backups_text
 from yaml_contract_helpers import _flatten_tasks
 
@@ -234,7 +235,7 @@ def test_collection_identity_barrier_keeps_namespace_evidence_action_local() -> 
         "status": "enter",
         "checkpoint": "{{ acm_switchover_execution.checkpoint | default({}) }}",
         "hubs": "{{ acm_switchover_hubs | default({}) }}",
-        "operation": "{{ acm_switchover_operation | default({}) }}",
+        "operation": "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}",
         "execution": "{{ acm_switchover_execution | default({}) }}",
         "test_overrides": "{{ acm_switchover_test_overrides | default({}) }}",
         "collection_version": "{{ acm_switchover_collection_version | default('') }}",
@@ -413,14 +414,60 @@ def test_preflight_persists_observability_detection_for_later_phases():
 
 
 def test_preflight_rbac_skips_observability_permissions_when_observability_absent():
-    """Collection RBAC checks must mirror Python's automatic Observability absence handling."""
+    """Collection RBAC checks must mirror Python's per-hub automatic Observability absence handling."""
+    tasks = _load_yaml("validate_rbac.yml")
     text = (PREFLIGHT_TASKS / "validate_rbac.yml").read_text()
-    hub_text = (PREFLIGHT_TASKS / "validate_rbac_hub.yml").read_text()
+    hub_tasks = _load_yaml("validate_rbac_hub.yml")
 
-    assert "_rbac_skip_observability" in text
+    assert "_rbac_skip_observability_primary" in text
+    assert "_rbac_skip_observability_secondary" in text
     assert "not (acm_switchover_primary_has_observability | default(false) | bool)" in text
     assert "not (acm_switchover_secondary_has_observability | default(false) | bool)" in text
-    assert 'skip_observability: "{{ _rbac_skip_observability }}"' in hub_text
+
+    table_task = next(t for t in tasks if "_rbac_hub_validations" in t.get("ansible.builtin.set_fact", {}))
+    primary, secondary = table_task["ansible.builtin.set_fact"]["_rbac_hub_validations"]
+    assert primary["skip_observability"] == "{{ _rbac_skip_observability_primary | bool }}"
+    assert secondary["skip_observability"] == "{{ _rbac_skip_observability_secondary | bool }}"
+
+    module_tasks = [t for t in hub_tasks if "tomazb.acm_switchover.acm_rbac_validate" in t]
+    assert len(module_tasks) == 2
+    for module_task in module_tasks:
+        assert module_task["tomazb.acm_switchover.acm_rbac_validate"]["skip_observability"] == (
+            "{{ rbac_hub.skip_observability | bool }}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("primary_has_obs", "secondary_has_obs", "skip_checks", "expected_primary_skip", "expected_secondary_skip"),
+    [
+        (True, True, False, False, False),
+        (True, False, False, False, True),
+        (False, True, False, True, False),
+        (False, False, False, True, True),
+        (True, True, True, True, True),
+    ],
+)
+def test_preflight_rbac_skip_observability_evaluates_independently_per_hub(
+    primary_has_obs,
+    secondary_has_obs,
+    skip_checks,
+    expected_primary_skip,
+    expected_secondary_skip,
+):
+    tasks = _load_yaml("validate_rbac.yml")
+    skip_task = next(t for t in tasks if t.get("name") == "Determine Observability RBAC skip state per hub")
+    facts = skip_task["ansible.builtin.set_fact"]
+    env = NativeEnvironment()
+    env.filters["bool"] = lambda v: v.lower() in ("true", "yes", "1") if isinstance(v, str) else bool(v)
+    context = {
+        "acm_switchover_features": {"skip_observability_checks": skip_checks},
+        "acm_switchover_primary_has_observability": primary_has_obs,
+        "acm_switchover_secondary_has_observability": secondary_has_obs,
+    }
+    assert bool(env.from_string(facts["_rbac_skip_observability_primary"]).render(**context)) is expected_primary_skip
+    assert (
+        bool(env.from_string(facts["_rbac_skip_observability_secondary"]).render(**context)) is expected_secondary_skip
+    )
 
 
 def test_preflight_rbac_validates_hubs_through_shared_hub_loop():
@@ -448,7 +495,10 @@ def test_preflight_rbac_primary_restore_only_skip_expression_is_consistent():
     tasks = _load_yaml("validate_rbac.yml")
     table_task = next(t for t in tasks if "_rbac_hub_validations" in t.get("ansible.builtin.set_fact", {}))
     primary = table_task["ansible.builtin.set_fact"]["_rbac_hub_validations"][0]
-    restore_only_expression = "acm_switchover_operation.restore_only | default(false)"
+    restore_only_expression = (
+        "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only"
+        " | default(false)"
+    )
 
     assert primary["enabled"] == "{{ not (%s) }}" % restore_only_expression
     for field in ("kubeconfig", "context"):
@@ -592,6 +642,8 @@ def test_validate_backups_enforces_backup_and_cluster_parity_checks():
     assert "not required for full restore" not in msa_block
     assert (
         "acm_switchover_operation.method == 'full'" not in msa_block
+        and "(_acm_effective_operation | default(acm_switchover_operation | default({}), true)).method == 'full'"
+        not in msa_block
     ), "useManagedServiceAccount validation must be critical for full and passive non-restore-only switchovers"
 
 
@@ -636,3 +688,25 @@ def test_validate_backups_use_managed_service_account_recommended_action_is_vali
     expression = text[start:end].split('"recommended_action": ', 1)[1].strip()
 
     Environment().compile_expression(expression)
+
+
+def test_validate_versions_coerces_restore_only_to_bool_and_switchover_rejects_external_effective_operation():
+    """validate_versions.yml must coerce restore_only with | bool and switchover.yml must guard internal vars."""
+    tasks = _load_yaml("validate_versions.yml")
+    restore_only_whens = [str(task.get("when", "")) for task in tasks if "restore_only" in str(task.get("when", ""))]
+    assert len(restore_only_whens) == 2
+    assert all("restore_only | default(false) | bool" in expr for expr in restore_only_whens)
+
+    switchover_play = yaml.safe_load((COLLECTION_ROOT / "playbooks" / "switchover.yml").read_text())[0]
+    pre_tasks = switchover_play.get("pre_tasks", [])
+    reject_task = next(
+        task
+        for task in pre_tasks
+        if task.get("name") == "Reject externally supplied internal effective operation variable"
+    )
+    assert "_acm_effective_operation is not defined" in reject_task["ansible.builtin.assert"]["that"]
+    assert pre_tasks.index(reject_task) < next(
+        idx
+        for idx, task in enumerate(pre_tasks)
+        if task.get("name") == "Reject restore-only mode in switchover playbook"
+    )

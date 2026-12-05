@@ -190,7 +190,7 @@ The permissions are defined once in the shipped manifests, not restated here:
 
 [RBAC requirements](../deployment/rbac-requirements.md) documents the full permission matrix and
 [RBAC deployment](../deployment/rbac-deployment.md) covers every supported way to deploy it
-(kubectl, Kustomize, Helm, ACM policy, or the collection `playbooks/rbac_bootstrap.yml`).
+(kubectl, Helm, ACM policy, or the collection `playbooks/rbac_bootstrap.yml`).
 
 The minimal direct apply:
 
@@ -305,7 +305,6 @@ python3 -m py_compile acm_switchover.py lib/*.py modules/*.py
 ```
 rh-acm-switchover/
 ├── acm_switchover.py          # Main script
-├── quick-start.sh             # Interactive wizard
 ├── requirements.txt           # Dependencies
 │
 ├── container-bootstrap/       # Container build resources
@@ -376,7 +375,7 @@ The project includes a production-ready `Containerfile` in `container-bootstrap/
 ```bash
 # Using the published image
 podman run -it --rm \
-  -v ~/.kube:/root/.kube:ro \
+  -v ~/.kube:/app/.kube:ro \
   -v ./state:/var/lib/acm-switchover \
   quay.io/tomazborstnar/acm-switchover:latest --help
 ```
@@ -405,11 +404,19 @@ spec:
         - secondary-hub
         - --method
         - passive
+        - --old-hub-action
+        - secondary
         - --verbose
         volumeMounts:
+        - name: kubeconfig
+          mountPath: /app/.kube
+          readOnly: true
         - name: state
-          mountPath: /.state
+          mountPath: /var/lib/acm-switchover
       volumes:
+      - name: kubeconfig
+        secret:
+          secretName: acm-kubeconfig
       - name: state
         persistentVolumeClaim:
           claimName: acm-switchover-state
@@ -461,7 +468,6 @@ kubectl --context your-context auth can-i get managedclusters
 ```bash
 # Make scripts executable
 chmod +x acm_switchover.py
-chmod +x quick-start.sh
 
 # Or run with python explicitly
 python acm_switchover.py --help

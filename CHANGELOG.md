@@ -363,6 +363,167 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
+  `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
+  `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
+  extra vars ([#449](https://github.com/tomazb/rh-acm-switchover/issues/449)).
+  `argocd_manage` now refuses, before any Argo CD read or write, an effective hub whose
+  kubeconfig and context are not those of `acm_switchover_hubs.primary` or `.secondary`. The
+  check reads only the mapping the live tasks use and `acm_switchover_hubs`, so a
+  caller-supplied internal mapping (`_acm_effective_hubs` or `_argocd_resume_effective_hubs`)
+  is refused through every playbook, tag selection and direct role entry tested. Every
+  playbook that reaches `argocd_manage` also refuses an externally supplied
+  `_acm_effective_hubs` up front, under any tag selection. Residual gaps are tracked in
+  [#515](https://github.com/tomazb/rh-acm-switchover/issues/515).
+
+- Synced the 13 missing long CLI options into `completions/acm_switchover.py` (including `--report-dir`, `--acknowledge-observability-not-migrated`, `--skip-managed-cluster-expectations` with `--managed-cluster-expectation-waiver-*`, and `--repair-migration-cleanup` with `--cleanup-repair-*`), wired both `--flag value` and `--flag=value` completions through the hardened `_acm_completion_lib.sh` helpers, and added parser-parity and interactive bash runtime tests in `tests/test_completions.py` (#479).
+
+- **Restore-only playbook pins are no longer overridden by `-e` extra vars (#448, Collection).**
+  `restore_only.yml` previously used `ansible.builtin.set_fact` on `acm_switchover_operation`, which
+  in `ansible-core` variable precedence cannot override `-e` / AAP `extra_vars`. Passing a partial
+  or conflicting `acm_switchover_operation` mapping via `-e` therefore silently dropped
+  `restore_only: true`, `method: full`, or `old_hub_action: none`.
+  - **Play-scoped effective operation variable.** `restore_only.yml` defines
+    `_acm_effective_operation` in play-level `vars:` (scoped strictly to the restore-only play so
+    it does not persist into later plays on `localhost`), validates that
+    `acm_switchover_operation` is a mapping when supplied, and asserts the enforced
+    `restore_only: true`, `method: full`, and `old_hub_action: none` pins in `pre_tasks` without
+    mutating `acm_switchover_operation`.
+  - **Roles and checkpoint identity.** Consuming role tasks across `preflight`, `argocd_manage`,
+    `common`, `activation`, and `finalization`, as well as `checkpoint_phase` identity
+    construction and validation, now read `_acm_effective_operation` with fallback to
+    `acm_switchover_operation`.
+
+- **Python finalization MultiClusterHub pod health parity (#460)**: `modules/finalization.py` (`_verify_multiclusterhub_health`) now requires a non-empty pod list, verifies `Ready=True` (while preserving the exemption for `Succeeded` job pods), and fails on critical container waiting reasons (`CrashLoopBackOff`, `ImagePullBackOff`, `ErrImagePull`, `CreateContainerConfigError`) in both `container_statuses` and `containerStatuses`.
+- **Python finalization non-journaled Restore deletion wait (#461)**: `modules/finalization.py` (`_cleanup_restore_resources`) now polls via strict GET until all deleted cleanup-candidate `Restore` resources confirm `OBJECT_ABSENT` before enabling `BackupSchedule`, failing closed on read errors or timeout.
+- **Python SDK `to_dict()` nullable field guards (#462)**: Normalized explicit `None` fields (`status.conditions`, `status.container_statuses`/`containerStatuses`, `ConfigMap.data`) in `lib/kube_client.py` (`wait_for_pods_ready`), `modules/post_activation.py` (`_verify_observability_pods`), and `modules/activation.py` (`_maybe_set_auto_import_strategy`).
+
+- **Preflight fails closed when multiple BackupSchedules exist (#478, Python + Collection).**
+  Both `BackupScheduleValidator` in `modules/preflight/backup_validators.py` and the collection's
+  `preflight` role (`roles/preflight/tasks/validate_backups/schedule_storage.yml`) now require
+  `len(schedules) == 1` and report critical failures listing the discovered schedule names when more
+  than one `BackupSchedule` exists in `open-cluster-management-backup`, matching primary preparation's
+  ambiguity refusal contract.
+
+- **Align `tests/e2e/` harness contracts and resilience failure injection (#475, #476):**
+  - Updated `tests/e2e/phase_handlers.py` so `run_preflight()` captures `PreflightConfig`, and `run_all_phases()` persists full `HubFacts` (including `secondary_version`) and `ManagedClusterExpectation` while forwarding `old_hub_action`, expected ManagedCluster count/names/enforcement, and `secondary_version` to activation, post-activation, and finalization matching `acm_switchover.py` (and streams completed `PhaseResult`s incrementally into the caller's list).
+  - Updated `tests/e2e/full_validation_helpers.py` `get_managed_cluster_count()` to parse `kubectl get managedclusters -o json` and exclude `local-cluster`, preventing a primary hub with only `local-cluster` from passing primary-hub assertions.
+  - Updated `tests/e2e/e2e_analyzer.py` to load `summary.json` (with `summary_report.txt` fallback), stream `metrics/metrics.jsonl` snapshots/alerts, separate per-cycle `metrics/metrics_<cycle_id>.json` files, deduplicate alerts, support both current `ResourceSnapshot.to_dict()` and legacy flat trend schemas, reconcile zero-phase failed cycles from `summary.json`, and synthesize cycle results if `cycle_results.csv` is missing.
+  - Fixed `tests/e2e/failure_injection.py` and `tests/e2e/orchestrator.py` so scenarios route to the right hub (`pause-backup` on primary; `delay-restore` and `kill-observability-pod` on secondary), `delay-restore` targets `BACKUP_NAMESPACE` (`open-cluster-management-backup`) and fails closed when Velero is already scaled to `<= 0` replicas, `pause-backup` selects an active unpaused schedule (failing closed when none are unpaused), preserves the old primary's paused schedule whenever `pause_backup_schedule` was checkpointed or `primary_prep`/`activation` succeeded, preserves completed activation phase history when a later fault fails, and fails closed on injection or cleanup failures.
+
+- **`primary_prep` now forces fresh MultiClusterHub and BackupSchedule discovery in execute mode (Collection).**
+  `roles/primary_prep/tasks/discover_resources.yml` previously skipped querying primary `MultiClusterHub`
+  and `BackupSchedule` resources whenever `acm_primary_prep_mch_info` or
+  `acm_primary_prep_backup_schedules_info` was already defined, allowing pre-defined or `-e`-supplied
+  facts to bypass live discovery during execution. Execute mode now always queries live resources,
+  and `roles/primary_prep/tasks/pause_backups.yml` prefers those live results ahead of any caller-defined
+  fact overrides while keeping pre-seeded fixtures restricted to preview modes. Refs
+  [#454](https://github.com/tomazb/rh-acm-switchover/issues/454).
+
+- **Direct role entries now restore checkpointed Observability detection facts (`primary_prep`,
+  `activation`, `post_activation`, and `finalization`, Collection).**
+  Invoking `post_activation` or `primary_prep` directly against a preflight-completed checkpoint
+  previously lost `primary_has_observability` and `secondary_has_observability` (which were previously
+  restored only when full-playbook `preflight` was skipped), causing Observability scale-down or
+  verification to default to
+  `false` and silently skip. `roles/common/tasks/guard_role_entry.yml` and
+  `roles/primary_prep/tasks/main.yml` now restore those checkpoint facts independently when undefined,
+  while continuing to honor explicit caller overrides and `skip_observability_checks: true`. Refs
+  [#456](https://github.com/tomazb/rh-acm-switchover/issues/456).
+
+- **Harden Ansible Collection boolean coercion, disabled checkpoint guard, and input validation (#463):**
+  - Updated `checkpoint_phase` to coerce `checkpoint.enabled` and `checkpoint.reset` via `coerce_bool(...)` across all transition paths, fail closed on non-boolean values, and return without disk I/O (while preserving `status: update` refusal) when `checkpoint.enabled` evaluates false.
+  - Updated `validate_operation_inputs` and `acm_input_validate` to require strict Python booleans across operation, feature, Argo CD, checkpoint, and decommission flags instead of accepting stringified `"false"` / `"true"` or invalid types.
+  - Added `| bool` conversion to `acm_switchover_features.skip_rbac_validation` gates in `roles/decommission/tasks/main.yml` and `roles/preflight/tasks/post_identity.yml`.
+
+- **Argo CD pause/resume `run_id` resolution no longer loses generated or checkpoint-rehydrated IDs when `acm_switchover_argocd` is passed via Ansible `extra_vars` (`-e`) without `run_id` (#458).** Roles and playbooks now record generated and checkpointed IDs in `_acm_effective_argocd.run_id` (and resolve internal pause/resume IDs via block `vars:` so `ansible-core 2.16` `set_fact` never coerces boolean-like string IDs such as `"yes"` or `"no"`) while continuing to honor explicit non-empty caller `acm_switchover_argocd.run_id` values.
+
+- **Ansible preflight now validates kubeconfig reachability, token expiry, and controller tooling
+  before broad resource discovery and emits `preflight-report.json` with `preflight-runtime-error`
+  when discovery or another preflight block task raises an error (#466).** Before, a discovery API
+  or RBAC failure jumped directly to `rescue:`, bypassing kubeconfig/token diagnostics and skipping
+  report persistence.
+
+- **Bundle container RBAC tools, fix CI smoke-test entrypoints, and align container operator docs (#468, #469, #470):**
+  - Updated `container-bootstrap/Containerfile` to copy `check_rbac.py`, `show_state.py`, and `deploy/rbac/` into `/app`, make helper scripts executable, and symlink `/usr/local/bin/python3 -> /usr/bin/python3.12` so in-container `--setup` / `scripts/setup-rbac.sh` finds manifests and runs `check_rbac.py`; added a Python `PyYAML` role-filtering fallback in `scripts/setup-rbac.sh` so default `--role operator` setup works without `yq` and reaches RBAC validation.
+  - Updated `.github/workflows/container-build.yml` `test-container` smoke checks to pass explicit `--entrypoint` overrides when invoking `python3.12`, `sh`, or `id`, and added smoke checks for `/app/check_rbac.py`, `/app/show_state.py`, `/app/deploy/rbac`, and default role-filtered `--setup --dry-run`.
+  - Updated `docs/getting-started/container.md`, `docs/operations/quickref.md`, `docs/development/ci.md`, `docs/getting-started/install.md`, and the release-notes snippet in `.github/workflows/container-build.yml` to use allowed state paths (`/var/lib/acm-switchover`), explicit `--entrypoint` for diagnostic shell commands, kubeconfig volume mount examples, and required `--method` and `--old-hub-action` CLI flags.
+
+- Fixed live-hub release-validation defects across `tests/release/` (#477): baseline discovery now queries `BackupSchedule`, `Restore`, and `BackupStorageLocation` in `open-cluster-management-backup`; spoke name assertions compare order-independently while rejecting duplicates/malformed entries; `BashAdapter` emits per-script CLI flags (`--method` for preflight, `--contexts` for discovery, `--new-hub-context`/`--old-hub-context` for postflight) and always constructs `KUBECONFIG`; `PythonCliAdapter` supplies required `--method` and `--old-hub-action none` for `decommission`; `orchestrator.py` evaluates initial fingerprint discovery once and derives `mandatory_argocd` directly from evaluated Argo CD readiness checks; and `lab_controller/gitops.py` accepts cluster-scoped Argo CD tracking IDs with an empty namespace segment.
+
+- **Integrated finalization decommission honors embedded confirmation even when `acm_switchover_decommission` is passed via `-e` (#457, Collection).** `handle_old_hub.yml` now passes embedded confirmation via internal role parameter `_acm_embedded_decommission_confirmed` instead of overriding `acm_switchover_decommission`, so operator `-e acm_switchover_decommission` extra-vars (such as `acknowledge_observability_not_migrated: true` without `confirmed: true` or with `confirmed: false`) no longer shadow integrated finalization confirmation, while `roles/decommission/tasks/main.yml` restricts `_acm_embedded_decommission_confirmed` strictly to invocations from `tomazb.acm_switchover.finalization` with `old_hub_action: decommission` (so standalone `playbooks/decommission.yml` and direct role calls ignore it).
+
+- **Collection `post_activation` null-safety and fail-fast on ManagedCluster verification failure
+  (#464, #465).**
+  - `plugins/modules/acm_managedcluster_status.py` (`summarize_cluster`) now handles explicit
+    `null` `metadata`, `status`, and `status.conditions` instead of crashing with
+    `TypeError`/`AttributeError` during initial soft-fail polling before klusterlet remediation
+    can run (#464).
+  - `roles/post_activation/tasks/main.yml` now publishes the failed
+    `acm_switchover_post_activation_result` and aborts immediately after klusterlet
+    verification/re-verification when ManagedCluster readiness still has not passed, instead of
+    mutating auto-import annotations or waiting up to 10 minutes on Observability workloads
+    before surfacing the failure (#465).
+
+- **Per-hub asymmetric Observability RBAC preflight across Python CLI and Ansible Collection
+  (#455).** Both form factors now evaluate Observability RBAC skip flags independently per hub
+  (`secondary_skip_observability` in Python `lib/rbac_validator.py:validate_rbac_permissions`
+  and `modules/preflight_coordinator.py`, and `_rbac_skip_observability_primary` /
+  `_rbac_skip_observability_secondary` in Collection
+  `roles/preflight/tasks/validate_rbac.yml` and `validate_rbac_hub.yml`) instead of sharing one
+  OR-ed flag across both hubs. Previously, hubs where only one side ran Observability failed
+  preflight with missing namespace or denied Observability SelfSubjectAccessReview errors on
+  the hub without Observability.
+
+- **Security scan workflow produces `bandit-summary.txt` on findings and avoids TruffleHog `base == head` failures on `main`/schedule (#471, CI).** Captured the Bandit JSON exit code in `.github/workflows/security.yml` so `bandit-summary.txt` is always generated while still surfacing failures, and removed the hardcoded `base`/`head` TruffleHog inputs so scheduled, `workflow_dispatch`, and push runs use event-aware git range resolution.
+
+- **Bash preflight and postflight validation scripts fail closed on API/read errors (#472)**: `scripts/preflight-check.sh` Check 11 now captures `oc` stderr/exit status under `set -euo pipefail`, permits only explicit Hive CRD-absent responses, and fails on API/RBAC errors or invalid JSON; `scripts/postflight-check.sh` Check 1 now distinguishes active, missing, paused, and errored/malformed `BackupSchedule` states instead of reporting a false PASS when restores are absent.
+- **Merged kubeconfig generator preserves colons in OpenShift context names (#473)**: `scripts/generate-merged-kubeconfig.sh` now splits `<context>:<role>` with `${entry%:*}` so contexts like `default/api-cluster:6443/kube:admin` are not truncated, and explicitly rejects empty contexts before `:role`.
+
+- **Python report writer protects active checkpoint files from overwrite across all modes (#453)**: Extending dry-run collision protection (`#407`), CLI validation (`InputValidator.validate_all_cli_args` and default `--state-file` resolution in `acm_switchover.py`) and `write_python_report` now reject and block same-path, symlink, hardlink, and ancestor-directory collisions between `--state-file` and `--report-dir` in execute, `--validate-only`, `--restore-only`, `--decommission`, and `--dry-run` modes.
+
+- **Python preflight token-expiration check now supports newer `kubernetes` `BearerToken`
+  auth layout (#459).** `KubeconfigValidator._check_token_expiration` previously read only
+  `current_config.api_key.get("authorization", "")`, which returned empty on newer `kubernetes`
+  releases (observed by `36.0.3` and `37.0.3`) where kubeconfig bearer tokens are stored under
+  `"BearerToken"` rather than `"authorization"`. It now extracts bearer tokens via
+  `auth_settings().get("BearerToken")` with fallback to `api_key` (`"BearerToken"`, then
+  `"authorization"`) and `api_key_prefix`, verified against both legacy and current `kubernetes`
+  client releases.
+
+- Fixed E2E Phase 0 baseline cleanup in `tests/e2e/test_e2e_full_validation.py` and
+  `tests/e2e/full_validation_helpers.py` to distinguish API failures from missing `BackupSchedule`
+  objects and empty status (`Unknown`), enforce bounded 120s polling deadlines, require
+  `BackupSchedule` `Enabled` on primary before secondary cleanup, validate Restore inventory JSON
+  shapes before deleting failed `Restore` objects individually by name instead of `--all`, and fail
+  explicitly on delete errors ([#452](https://github.com/tomazb/rh-acm-switchover/issues/452)).
+
+- Fixed `container-bootstrap/Containerfile` to set `ACM_SWITCHOVER_STATE_DIR=/var/lib/acm-switchover`
+  instead of unused `STATE_DIR` so persisted checkpoints survive `--rm` container runs when
+  mounting `/var/lib/acm-switchover` ([#450](https://github.com/tomazb/rh-acm-switchover/issues/450)).
+
+- Fixed `.github/workflows/container-build.yml` tag release failures by replacing `prefix={{branch}}-`
+  with `prefix=sha-`, resolving scan/SBOM/release-note tags from published metadata outputs, and
+  granting `security-events: write` for Trivy SARIF uploads
+  ([#451](https://github.com/tomazb/rh-acm-switchover/issues/451)).
+
+- Python `KubeClient.scale_deployment` now patches `spec.replicas` directly on `apps` `deployments`
+  rather than `deployments/scale`, matching the Collection and shipped least-privilege RBAC
+  manifests ([#447](https://github.com/tomazb/rh-acm-switchover/issues/447)).
+
+- Python post-activation Observability pod verification and restart logging now read snake_case
+  `kubernetes` SDK `to_dict()` keys (`container_statuses`, `exit_code`, `start_time`), handle
+  `None` status fields, and format `datetime` pod start timestamps safely
+  ([#446](https://github.com/tomazb/rh-acm-switchover/issues/446)).
+
+- Python `--validate-only` now keeps existing checkpoints untouched on disk (creating no new
+  state file unless `--reset-state` is requested), preserves previously recorded hub facts and
+  ManagedCluster expectations (in memory and on disk) across active checkpoints while still emitting
+  fresh preflight report results, blocks colliding report destinations from overwriting the state
+  file, reports corrupt state files without creating a `.corrupt.*` forensic copy (matching
+  `--dry-run` and non-mutating collection runs), and never appends post-restore error entries on
+  exceptions so `FAILED` states remain resumable. Refs [#445](https://github.com/tomazb/rh-acm-switchover/issues/445).
+
 - **Finalization no longer deletes and re-creates a healthy BackupSchedule (#341, Python +
   Collection).** Before, both form factors deleted and re-created the new hub's schedule on every
   executing finalization, so one failed re-create left the new active hub with no BackupSchedule.
@@ -928,8 +1089,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed release validation helper behavior so required scenarios fail closed on `not_applicable`, dirty certification runs fail fast unless `--allow-dirty` is explicit, configured release metadata files are validated against `release.expected_version`, and emitted manifests/recovery artifacts now reflect live git and release-metadata state instead of hardcoded placeholders.
 - Fixed release validation artifact handling so static gates and stream adapters route captured stdout/stderr through the shared redaction audit, live discovery subprocess failures surface explicitly instead of degrading to empty fingerprints, and paused backup schedules no longer misclassify passive hubs as primary during baseline discovery.
 - Fixed Ansible collection activation role so `activation_method: restore` (Option B) can resume after `restore-acm-passive-sync` was deleted and `restore-acm-activate` was already created. The precheck in `verify_passive_sync.yml` no longer fails with "no passive Restore" in this valid resume state; it now detects the lone-activation-restore condition, skips the passive-sync assertion, and publishes the activation Restore as the selection so the planner returns `action: none` without re-creating it. Python CLI already handled this case.
+- Hardened bash completion context caching and candidate matching in `completions/` by using user-private (`0700`) cache directories, per-`KUBECONFIG` cache keys, `mktemp` staging, ownership/symlink checks with direct uncached fallback, and literal prefix matching.
 
 ### Removed
+
+- **Removed unsupported `deploy/kustomize/` manifests and `quick-start.sh` wizard (#467, #474).**
+  `deploy/kustomize/` failed Kustomize load-restrictor and multi-namespace Role ID validation and
+  `quick-start.sh` predated required 2.0 CLI flags; both and their active documentation/remediation
+  references have been removed. Use `deploy/rbac/`, the Helm chart (`deploy/helm/acm-switchover-rbac/`),
+  ACM Policies (`deploy/acm-policies/`), or the collection `rbac_bootstrap` playbook for RBAC deployment,
+  and invoke `acm_switchover.py` or collection playbooks directly.
 
 - The collection operator variable `acm_switchover_operation.allow_conventional_passive_restore_fallback`
   is no longer read anywhere: preflight and activation require a sync-enabled passive Restore, as

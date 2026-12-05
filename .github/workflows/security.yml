@@ -73,8 +73,14 @@ jobs:
         
     - name: Run Bandit
       run: |
-        bandit --ini .bandit -f json -o bandit-report.json
-        bandit --ini .bandit -ll -f txt -o bandit-summary.txt
+        bandit_status=0
+        bandit --ini .bandit -f json -o bandit-report.json || bandit_status=$?
+        summary_status=0
+        bandit --ini .bandit -ll -f txt -o bandit-summary.txt || summary_status=$?
+        if [ "$bandit_status" -ne 0 ]; then
+          exit "$bandit_status"
+        fi
+        exit "$summary_status"
       continue-on-error: true
         
     - name: Run Semgrep
@@ -124,8 +130,6 @@ jobs:
       uses: trufflesecurity/trufflehog@main
       with:
         path: ./
-        base: ${{ github.event.repository.default_branch }}
-        head: HEAD
         extra_args: --debug --only-verified
       continue-on-error: true
 
