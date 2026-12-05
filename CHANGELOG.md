@@ -363,6 +363,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Collection `post_activation` null-safety and fail-fast on ManagedCluster verification failure
+  (#464, #465).**
+  - `plugins/modules/acm_managedcluster_status.py` (`summarize_cluster`) now handles explicit
+    `null` `metadata`, `status`, and `status.conditions` instead of crashing with
+    `TypeError`/`AttributeError` during initial soft-fail polling before klusterlet remediation
+    can run (#464).
+  - `roles/post_activation/tasks/main.yml` now publishes the failed
+    `acm_switchover_post_activation_result` and aborts immediately after klusterlet
+    verification/re-verification when ManagedCluster readiness still has not passed, instead of
+    mutating auto-import annotations or waiting up to 10 minutes on Observability workloads
+    before surfacing the failure (#465).
+
 - **Per-hub asymmetric Observability RBAC preflight across Python CLI and Ansible Collection
   (#455).** Both form factors now evaluate Observability RBAC skip flags independently per hub
   (`secondary_skip_observability` in Python `lib/rbac_validator.py:validate_rbac_permissions`

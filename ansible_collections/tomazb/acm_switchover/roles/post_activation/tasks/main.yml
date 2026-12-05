@@ -99,6 +99,34 @@
         - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
         - _klusterlet_remediation_attempted | default(false)
 
+    - name: Publish failed post activation result before aborting
+      ansible.builtin.set_fact:
+        acm_switchover_post_activation_result:
+          phase: post_activation
+          status: fail
+          changed: false
+          summary: "{{ acm_switchover_cluster_verify_result }}"
+          klusterlet_probe: "{{ _klusterlet_probe_result | default({}) }}"
+          klusterlet_remediation: "{{ _klusterlet_remediation_result | default({}) }}"
+          cleanup_auto_import: {}
+          observability: {}
+      tags:
+        - post_activation
+        - verify
+      when:
+        - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
+        - not (acm_switchover_cluster_verify_result.passed | default(false) | bool)
+
+    - name: Fail if post activation checks did not pass
+      ansible.builtin.fail:
+        msg: >-
+          Post activation verification failed:
+          {{ acm_switchover_cluster_verify_result.pending | default([]) | join(', ') }} cluster(s) not ready{% if acm_switchover_cluster_verify_result.missing | default([]) | length > 0 %};
+          missing expected ManagedCluster(s): {{ acm_switchover_cluster_verify_result.missing | join(', ') }}{% endif %}
+      when:
+        - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
+        - not (acm_switchover_cluster_verify_result.passed | default(false) | bool)
+
     # post_activation.names_verified_at, or the journaled waiver, from the ready decision
     # that ends the connectivity work; recorded evidence is kept, never rewritten.
     - name: Record the post-activation ManagedCluster name evidence
@@ -155,16 +183,6 @@
         - post_activation
         - verify
       when: acm_switchover_execution.mode | default('dry_run') != 'dry_run'
-
-    - name: Fail if post activation checks did not pass
-      ansible.builtin.fail:
-        msg: >-
-          Post activation verification failed:
-          {{ acm_switchover_cluster_verify_result.pending | default([]) | join(', ') }} cluster(s) not ready{% if acm_switchover_cluster_verify_result.missing | default([]) | length > 0 %};
-          missing expected ManagedCluster(s): {{ acm_switchover_cluster_verify_result.missing | join(', ') }}{% endif %}
-      when:
-        - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
-        - not acm_switchover_cluster_verify_result.passed
 
     # post_activation.completed_at, the last post-activation evidence transition: every
     # required operation above succeeded. A preview reports it and journals nothing.
