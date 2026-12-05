@@ -70,7 +70,7 @@ class RunResult:
         return self
 
 
-def _safe_run(cmd: List[str], timeout: int, **kwargs) -> RunResult:
+def _safe_run(cmd: List[str], timeout: float, **kwargs) -> RunResult:
     """Run subprocess with TimeoutExpired handling."""
     try:
         proc = subprocess.run(
@@ -166,14 +166,14 @@ def run_python_tool(
     return _safe_run(cmd, timeout=timeout, cwd=str(REPO_ROOT))
 
 
-def kubectl(context: str, *args: str, timeout: int = 30) -> RunResult:
+def kubectl(context: str, *args: str, timeout: float = 30) -> RunResult:
     """Run a kubectl command against a specific context."""
     cmd = ["kubectl", "--context", context] + list(args)
     return _safe_run(cmd, timeout=timeout)
 
 
-def get_backup_schedule_phase(context: str, name: str = "acm-hub-backup") -> str:
-    """Return the BackupSchedule .status.phase for a hub."""
+def get_backup_schedule_phase(context: str, name: str = "acm-hub-backup", timeout: float = 30) -> str:
+    """Return the BackupSchedule .status.phase for a hub, 'Unknown' if present without phase, or '' if absent."""
     result = kubectl(
         context,
         "get",
@@ -183,8 +183,15 @@ def get_backup_schedule_phase(context: str, name: str = "acm-hub-backup") -> str
         "open-cluster-management-backup",
         "-o",
         "jsonpath={.status.phase}",
+        timeout=timeout,
     )
-    return result.stdout.strip()
+    if result.ok:
+        return result.stdout.strip() or "Unknown"
+    stderr_lower = result.stderr.lower()
+    if "(notfound)" in stderr_lower and "backupschedule" in stderr_lower and f'"{name.lower()}"' in stderr_lower:
+        return ""
+    detail = result.output.strip() or f"exit code {result.returncode}"
+    raise RuntimeError(f"Failed to query BackupSchedule '{name}' on {context}: {detail}")
 
 
 def get_managed_cluster_count(context: str) -> int:
@@ -230,8 +237,13 @@ def wait_and_assert_hub_is_primary(context: str, timeout: int = 300, poll: int =
     deadline = time.time() + timeout
     last_phase = ""
     while time.time() < deadline:
-        last_phase = get_backup_schedule_phase(context)
-        count = get_managed_cluster_count(context)
+        try:
+            last_phase = get_backup_schedule_phase(context)
+        except RuntimeError as exc:
+            last_phase = f"error: {exc}"
+            count = 0
+        else:
+            count = get_managed_cluster_count(context)
         if last_phase == "Enabled" and count > 0:
             return
         time.sleep(poll)
