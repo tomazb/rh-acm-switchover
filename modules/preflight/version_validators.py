@@ -4,7 +4,7 @@ import base64
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from lib.acm_minor_contract import (
     MULTICLUSTERHUB_NOT_UNIQUE,
@@ -154,29 +154,130 @@ class KubeconfigValidator(BaseValidator):
                 critical=False,
             )
 
+    @staticmethod
+    def _extract_bearer_from_auth_settings(config: Any) -> str:
+        """Read normalized BearerToken value from Configuration.auth_settings() when available."""
+        auth_settings_fn = getattr(config, "auth_settings", None)
+        if not callable(auth_settings_fn):
+            return ""
+        try:
+            auth_settings = auth_settings_fn()
+        except Exception:
+            return ""
+        if not isinstance(auth_settings, dict):
+            return ""
+        bearer_entry = auth_settings.get("BearerToken")
+        value = bearer_entry.get("value") if isinstance(bearer_entry, dict) else None
+        return value if isinstance(value, str) and value else ""
+
+    @staticmethod
+    def _extract_bearer_from_api_key(config: Any) -> str:
+        """Read Bearer token and optional prefix from Configuration.api_key."""
+        api_key = getattr(config, "api_key", None)
+        if not isinstance(api_key, dict):
+            return ""
+        api_key_prefix = getattr(config, "api_key_prefix", None)
+        for key in ("BearerToken", "authorization"):
+            value = api_key.get(key)
+            if not isinstance(value, str) or not value:
+                continue
+            prefix = api_key_prefix.get(key) if isinstance(api_key_prefix, dict) else None
+            if isinstance(prefix, str) and prefix and not value.startswith(f"{prefix} "):
+                return f"{prefix} {value}"
+            return value
+        return ""
+
+    @classmethod
+    def _extract_bearer_auth_header(cls, config: Any) -> str:
+        """Extract the Bearer authorization header across kubernetes client versions.
+
+        Newer kubernetes releases (e.g., >= 36.0.3) store kubeconfig tokens under
+        api_key['BearerToken'], while older releases used api_key['authorization'];
+        Configuration.auth_settings() exposes the normalized 'BearerToken' entry.
+        """
+        return cls._extract_bearer_from_auth_settings(config) or cls._extract_bearer_from_api_key(config)
+
+    @staticmethod
+    def _load_kube_configuration(context: Optional[str]) -> Any:
+        """Load kubeconfig for the target context and return its Configuration."""
+        from kubernetes import client as k8s_client
+        from kubernetes import config as k8s_config
+
+        k8s_config.load_kube_config(context=context)
+        try:
+            return k8s_client.Configuration.get_default_copy()
+        except Exception:
+            # Fallback for older kubernetes client versions
+            current_config = k8s_client.Configuration()
+            k8s_config.load_kube_config(
+                context=context,
+                client_configuration=current_config,
+            )
+            return current_config
+
+    @staticmethod
+    def _decode_jwt_claims(token: str) -> Any:
+        """Decode the payload JSON object from a JWT string."""
+        parts = token.split(".")
+        if len(parts) != 3:
+            raise ValueError("Invalid JWT format")
+        payload = parts[1]
+        padding = len(payload) % 4
+        if padding:
+            payload += "=" * (4 - padding)
+        decoded = base64.urlsafe_b64decode(payload)
+        return json.loads(decoded)
+
+    def _record_jwt_expiration(self, token: str, hub_label: str) -> None:
+        """Record preflight validation status for a Bearer JWT's exp claim."""
+        try:
+            claims = self._decode_jwt_claims(token)
+            if "exp" not in claims:
+                self.add_result(
+                    f"Token Expiration ({hub_label})",
+                    True,
+                    "Token has no expiration claim",
+                    critical=False,
+                )
+                return
+            exp_datetime = datetime.fromtimestamp(claims["exp"], tz=timezone.utc)
+        except (ValueError, json.JSONDecodeError, KeyError) as e:
+            self.add_result(
+                f"Token Expiration ({hub_label})",
+                True,
+                f"Cannot decode token expiration: {e}",
+                critical=False,
+            )
+            return
+
+        hours_until_expiry = (exp_datetime - datetime.now(tz=timezone.utc)).total_seconds() / 3600
+        if hours_until_expiry < 0:
+            self.add_result(
+                f"Token Expiration ({hub_label})",
+                False,
+                f"Token expired {abs(hours_until_expiry):.1f} hours ago",
+                critical=True,
+            )
+        elif hours_until_expiry < self.TOKEN_EXPIRY_WARNING_HOURS:
+            self.add_result(
+                f"Token Expiration ({hub_label})",
+                True,
+                f"Token expires in {hours_until_expiry:.1f} hours (soon) - consider regenerating",
+                critical=False,
+            )
+        else:
+            self.add_result(
+                f"Token Expiration ({hub_label})",
+                True,
+                f"Token valid for {hours_until_expiry:.1f} hours",
+                critical=False,
+            )
+
     def _check_token_expiration(self, client: KubeClient, hub_label: str) -> None:
         """Check service account token expiration."""
         try:
-            # Get current configuration to extract token
-            from kubernetes import client as k8s_client
-            from kubernetes import config as k8s_config
-
-            # Load the current kubeconfig
-            k8s_config.load_kube_config(context=client.context)
-
-            # Get the current configuration
-            try:
-                current_config = k8s_client.Configuration.get_default_copy()
-            except Exception:
-                # Fallback for older kubernetes client versions
-                current_config = k8s_client.Configuration()
-                k8s_config.load_kube_config(
-                    context=client.context,
-                    client_configuration=current_config,
-                )
-
-            # Extract token from Bearer auth
-            auth_header = current_config.api_key.get("authorization", "")
+            current_config = self._load_kube_configuration(client.context)
+            auth_header = self._extract_bearer_auth_header(current_config)
             if not auth_header.startswith("Bearer "):
                 self.add_result(
                     f"Token Expiration ({hub_label})",
@@ -186,70 +287,7 @@ class KubeconfigValidator(BaseValidator):
                 )
                 return
 
-            token = auth_header[7:]  # Remove "Bearer " prefix
-
-            # Try to decode JWT token
-            try:
-                # Split token and decode payload
-                parts = token.split(".")
-                if len(parts) != 3:
-                    raise ValueError("Invalid JWT format")
-
-                # Decode payload (base64url encoded)
-                payload = parts[1]
-                # Add padding if needed
-                padding = len(payload) % 4
-                if padding:
-                    payload += "=" * (4 - padding)
-                decoded = base64.urlsafe_b64decode(payload)
-                claims = json.loads(decoded)
-
-                # Check expiration claim
-                if "exp" in claims:
-                    exp_timestamp = claims["exp"]
-                    exp_datetime = datetime.fromtimestamp(exp_timestamp, tz=timezone.utc)
-                    now = datetime.now(tz=timezone.utc)
-
-                    # Calculate hours until expiration
-                    hours_until_expiry = (exp_datetime - now).total_seconds() / 3600
-
-                    if hours_until_expiry < 0:
-                        self.add_result(
-                            f"Token Expiration ({hub_label})",
-                            False,
-                            f"Token expired {abs(hours_until_expiry):.1f} hours ago",
-                            critical=True,
-                        )
-                    elif hours_until_expiry < self.TOKEN_EXPIRY_WARNING_HOURS:
-                        self.add_result(
-                            f"Token Expiration ({hub_label})",
-                            True,
-                            f"Token expires in {hours_until_expiry:.1f} hours (soon) - consider regenerating",
-                            critical=False,
-                        )
-                    else:
-                        self.add_result(
-                            f"Token Expiration ({hub_label})",
-                            True,
-                            f"Token valid for {hours_until_expiry:.1f} hours",
-                            critical=False,
-                        )
-                else:
-                    self.add_result(
-                        f"Token Expiration ({hub_label})",
-                        True,
-                        "Token has no expiration claim",
-                        critical=False,
-                    )
-
-            except (ValueError, json.JSONDecodeError, KeyError) as e:
-                self.add_result(
-                    f"Token Expiration ({hub_label})",
-                    True,
-                    f"Cannot decode token expiration: {e}",
-                    critical=False,
-                )
-
+            self._record_jwt_expiration(auth_header[7:], hub_label)
         except Exception as exc:
             self.add_result(
                 f"Token Expiration ({hub_label})",

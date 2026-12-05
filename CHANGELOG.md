@@ -363,6 +363,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Python preflight token-expiration check now supports newer `kubernetes` `BearerToken`
+  auth layout (#459).** `KubeconfigValidator._check_token_expiration` previously read only
+  `current_config.api_key.get("authorization", "")`, which returned empty on newer `kubernetes`
+  releases (observed by `36.0.3` and `37.0.3`) where kubeconfig bearer tokens are stored under
+  `"BearerToken"` rather than `"authorization"`. It now extracts bearer tokens via
+  `auth_settings().get("BearerToken")` with fallback to `api_key` (`"BearerToken"`, then
+  `"authorization"`) and `api_key_prefix`, verified against both legacy and current `kubernetes`
+  client releases.
+
 - Fixed E2E Phase 0 baseline cleanup in `tests/e2e/test_e2e_full_validation.py` and
   `tests/e2e/full_validation_helpers.py` to distinguish API failures from missing `BackupSchedule`
   objects and empty status (`Unknown`), enforce bounded 120s polling deadlines, require
