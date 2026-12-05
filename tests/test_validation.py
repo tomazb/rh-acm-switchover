@@ -1706,3 +1706,124 @@ class TestMigrationCleanupRepairInputs:
         message = self._reject(self._args(**overrides))
         assert message.startswith("repair_not_applicable:")
         assert mode in message
+
+
+class TestStateAndReportCollisionValidation:
+    """Tests for #453 state-file vs report-dir collision rejection across CLI modes."""
+
+    @pytest.mark.parametrize(
+        ("mode_overrides", "filename"),
+        [
+            ({}, "switchover-report.json"),
+            ({"dry_run": True}, "switchover-report.json"),
+            ({"validate_only": True}, "preflight-report.json"),
+            ({"decommission": True, "secondary_context": None}, "decommission-report.json"),
+            ({"restore_only": True, "primary_context": None, "method": "full"}, "restore-only-report.json"),
+        ],
+        ids=["execute", "dry-run", "validate-only", "decommission", "restore-only"],
+    )
+    @pytest.mark.parametrize("alias", ["same-path", "hardlink", "symlink", "ancestor"])
+    def test_validate_all_cli_args_rejects_report_checkpoint_collisions(
+        self, tmp_path, mode_overrides, filename, alias
+    ):
+        report_dir = tmp_path / "reports"
+        report_dir.mkdir()
+        target = report_dir / filename
+        if alias == "same-path":
+            state_file = target
+        elif alias == "hardlink":
+            state_file = tmp_path / "state.json"
+            state_file.write_text("{}", encoding="utf-8")
+            target.hardlink_to(state_file)
+        elif alias == "symlink":
+            state_file = tmp_path / "state.json"
+            state_file.write_text("{}", encoding="utf-8")
+            target.symlink_to(state_file)
+        else:
+            state_file = tmp_path / "state.json"
+            report_dir = state_file / "reports"
+
+        args = MockArgs(
+            primary_context="primary-hub",
+            secondary_context="secondary-hub",
+            method="passive",
+            old_hub_action="secondary",
+            log_format="text",
+            state_file=str(state_file),
+            report_dir=str(report_dir),
+            decommission=False,
+            validate_only=False,
+            restore_only=False,
+            dry_run=False,
+        )
+        for key, value in mode_overrides.items():
+            setattr(args, key, value)
+
+        with pytest.raises(ValidationError, match="conflicts with the state file"):
+            InputValidator.validate_all_cli_args(args)
+
+    def test_validate_all_cli_args_allows_distinct_state_file_inside_report_dir(self, tmp_path):
+        report_dir = tmp_path / "reports"
+        report_dir.mkdir()
+        args = MockArgs(
+            primary_context="primary-hub",
+            secondary_context="secondary-hub",
+            method="passive",
+            old_hub_action="secondary",
+            log_format="text",
+            state_file=str(report_dir / "state.json"),
+            report_dir=str(report_dir),
+            decommission=False,
+        )
+        InputValidator.validate_all_cli_args(args)
+
+    def test_validate_all_cli_args_ignores_unselected_report_filename_collision(self, tmp_path):
+        """Mode-scoped check rejects only the active operation's selected report filename."""
+        report_dir = tmp_path / "reports"
+        report_dir.mkdir()
+        state_file = tmp_path / "state.json"
+        state_file.write_text("{}", encoding="utf-8")
+        (report_dir / "switchover-report.json").hardlink_to(state_file)
+
+        args = MockArgs(
+            primary_context="primary-hub",
+            secondary_context="secondary-hub",
+            method="passive",
+            old_hub_action="secondary",
+            log_format="text",
+            state_file=str(state_file),
+            report_dir=str(report_dir),
+            validate_only=True,
+            decommission=False,
+            restore_only=False,
+        )
+        InputValidator.validate_all_cli_args(args)
+
+        (report_dir / "preflight-report.json").hardlink_to(state_file)
+        with pytest.raises(ValidationError, match="conflicts with the state file"):
+            InputValidator.validate_all_cli_args(args)
+
+    def test_validate_all_cli_args_skips_report_collision_for_setup_mode(self, tmp_path):
+        """--setup writes no report artifact and must allow a colliding switchover-report.json."""
+        report_dir = tmp_path / "reports"
+        report_dir.mkdir()
+        state_file = tmp_path / "state.json"
+        state_file.write_text("{}", encoding="utf-8")
+        (report_dir / "switchover-report.json").hardlink_to(state_file)
+
+        args = MockArgs(
+            setup=True,
+            primary_context="primary-hub",
+            secondary_context=None,
+            admin_kubeconfig="/tmp/kubeconfig",
+            role="operator",
+            token_duration="24h",
+            log_format="text",
+            state_file=str(state_file),
+            report_dir=str(report_dir),
+            validate_only=False,
+            decommission=False,
+            restore_only=False,
+            dry_run=False,
+        )
+        InputValidator.validate_all_cli_args(args)

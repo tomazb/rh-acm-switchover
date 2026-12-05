@@ -363,6 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Python report writer protects active checkpoint files from overwrite across all modes (#453)**: Extending dry-run collision protection (`#407`), CLI validation (`InputValidator.validate_all_cli_args` and default `--state-file` resolution in `acm_switchover.py`) and `write_python_report` now reject and block same-path, symlink, hardlink, and ancestor-directory collisions between `--state-file` and `--report-dir` in execute, `--validate-only`, `--restore-only`, `--decommission`, and `--dry-run` modes.
+
 - **Python preflight token-expiration check now supports newer `kubernetes` `BearerToken`
   auth layout (#459).** `KubeconfigValidator._check_token_expiration` previously read only
   `current_config.api_key.get("authorization", "")`, which returned empty on newer `kubernetes`

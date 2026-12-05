@@ -3,8 +3,10 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import PurePath
 from typing import Any, Callable, Optional
 
+from lib import path_safety
 from lib.constants import (
     REPORT_FILENAME_DECOMMISSION,
     REPORT_FILENAME_PREFLIGHT,
@@ -66,15 +68,30 @@ def fallback_phase_for_step(step_name: str) -> Optional[str]:
     )
 
 
+_REPORT_TYPE_BY_FILENAME = {
+    REPORT_FILENAME_PREFLIGHT: REPORT_TYPE_PREFLIGHT,
+    REPORT_FILENAME_DECOMMISSION: REPORT_TYPE_DECOMMISSION,
+    REPORT_FILENAME_RESTORE_ONLY: REPORT_TYPE_RESTORE,
+    REPORT_FILENAME_SWITCHOVER: REPORT_TYPE_SWITCHOVER,
+}
+
+
 def report_target(args: Any) -> tuple[str, str]:
     """Return report type and filename for the current Python CLI operation."""
-    if getattr(args, "validate_only", False):
-        return REPORT_TYPE_PREFLIGHT, REPORT_FILENAME_PREFLIGHT
-    if getattr(args, "decommission", False):
-        return REPORT_TYPE_DECOMMISSION, REPORT_FILENAME_DECOMMISSION
-    if getattr(args, "restore_only", False):
-        return REPORT_TYPE_RESTORE, REPORT_FILENAME_RESTORE_ONLY
-    return REPORT_TYPE_SWITCHOVER, REPORT_FILENAME_SWITCHOVER
+    filename = path_safety.selected_report_filename(args)
+    if filename is None:
+        raise ValueError("Current CLI operation does not produce a report artifact.")
+    return _REPORT_TYPE_BY_FILENAME[filename], filename
+
+
+def _resolve_valid_state_path(value: object) -> Optional[str]:
+    """Return a non-empty string path for str or PurePath values."""
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, PurePath):
+        resolved = os.fspath(value)
+        return resolved or None
+    return None
 
 
 def phase_report_from_state(state_snapshot: dict) -> dict[str, dict[str, Any]]:
@@ -133,22 +150,17 @@ def write_python_report(
         return
 
     try:
+        if path_safety.selected_report_filename(args) is None:
+            return
         report_type, filename = report_target(args)
         destination = os.path.join(report_dir, filename)
-        dry_run = getattr(args, "dry_run", False)
-        validate_only = getattr(args, "validate_only", False)
-        protect_checkpoint = bool(dry_run or validate_only)
-        if protect_checkpoint:
-            state_file = state.state_file
-            checkpoint_path = os.path.realpath(state_file)
-            report_path = os.path.realpath(destination)
-            if os.path.commonpath((report_path, checkpoint_path)) == checkpoint_path or (
-                os.path.exists(destination) and os.path.exists(state_file) and os.path.samefile(destination, state_file)
-            ):
-                mode_label = "Dry-run" if dry_run else "Validate-only"
-                raise ValueError(
-                    f"{mode_label} report destination conflicts with the state file. Choose a different --report-dir."
-                )
+        protected_path = _resolve_valid_state_path(getattr(state, "state_file", None)) or _resolve_valid_state_path(
+            getattr(args, "state_file", None)
+        )
+        if protected_path is None:
+            raise ValueError("Cannot safely write report artifact without a valid state file path to protect.")
+        if path_safety.report_destination_conflicts_with_state_file(destination, protected_path):
+            raise ValueError(path_safety.REPORT_STATE_CONFLICT_MESSAGE)
         state_snapshot = state.capture_state_snapshot()
         report = build_operation_report(
             report_type=report_type,
@@ -160,10 +172,7 @@ def write_python_report(
             refusal_message=refusal_message,
             redact_identity_inputs=redact_identity_inputs,
         )
-        if protect_checkpoint:
-            written_path = write_json_report_artifact(report, destination, protected_path=state.state_file)
-        else:
-            written_path = write_json_report_artifact(report, destination)
+        written_path = write_json_report_artifact(report, destination, protected_path=protected_path)
         logger.info("Wrote report artifact: %s", written_path)
     except Exception as exc:
         logger.error("Failed to write report artifact: %s", exc)

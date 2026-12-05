@@ -32,6 +32,7 @@ from acm_switchover import (
     _prepare_runtime,
     _report_argocd_acm_impact,
     _report_target,
+    _resolve_state_file,
     _run_argocd_resume_only,
     _run_phase_activation,
     _run_phase_finalization,
@@ -4123,3 +4124,97 @@ class TestDryRunRefusalWritesNothing:
 
         assert exit_code == EXIT_FAILURE
         assert "waiver_expected_names_empty" in capsys.readouterr().err
+
+
+def test_main_rejects_resolved_state_file_colliding_with_report_dir(tmp_path):
+    """main() must fail fast before _prepare_runtime when resolved state_file collides with --report-dir."""
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
+    report_target_file = report_dir / "preflight-report.json"
+    resolved_state = tmp_path / "resolved-state.json"
+    resolved_state.write_text('{"current_phase": "init"}\n', encoding="utf-8")
+    report_target_file.hardlink_to(resolved_state)
+
+    args = SimpleNamespace(
+        verbose=False,
+        log_format="text",
+        state_file=None,
+        primary_context="primary",
+        secondary_context="secondary",
+        skip_gitops_check=False,
+        validate_only=True,
+        decommission=False,
+        restore_only=False,
+        dry_run=False,
+        argocd_manage=False,
+        setup=False,
+        reset_state=False,
+        argocd_resume_only=False,
+        report_dir=str(report_dir),
+    )
+    logger = Mock()
+
+    with patch("acm_switchover.parse_args", return_value=args), patch(
+        "acm_switchover.setup_logging",
+        return_value=logger,
+    ), patch("acm_switchover.validate_args"), patch(
+        "acm_switchover._resolve_state_file",
+        return_value=str(resolved_state),
+    ), patch(
+        "acm_switchover._prepare_runtime"
+    ) as prepare_runtime:
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+
+    assert exc_info.value.code == EXIT_FAILURE
+    prepare_runtime.assert_not_called()
+    assert resolved_state.read_text(encoding="utf-8") == '{"current_phase": "init"}\n'
+
+
+@pytest.mark.parametrize("explicit_state_file", [True, False], ids=["explicit-state-file", "default-state-file"])
+def test_main_setup_mode_allows_report_dir_collision_for_explicit_and_default_state_file(
+    tmp_path, monkeypatch, explicit_state_file
+):
+    """--setup writes no report artifact and must not reject collisions with switchover-report.json."""
+    monkeypatch.chdir(tmp_path)
+    admin_kubeconfig = tmp_path / "admin.kubeconfig"
+    admin_kubeconfig.write_text("apiVersion: v1\n", encoding="utf-8")
+    report_dir = tmp_path / "reports"
+    report_dir.mkdir()
+
+    if explicit_state_file:
+        state_file = tmp_path / "state.json"
+    else:
+        state_file = Path(_resolve_state_file(None, "primary-hub", None))
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+
+    checkpoint_bytes = b'{"current_phase": "activation"}\n'
+    state_file.write_bytes(checkpoint_bytes)
+    colliding_report = report_dir / "switchover-report.json"
+    colliding_report.hardlink_to(state_file)
+
+    argv = [
+        "acm_switchover.py",
+        "--setup",
+        "--primary-context",
+        "primary-hub",
+        "--admin-kubeconfig",
+        str(admin_kubeconfig),
+        "--report-dir",
+        str(report_dir),
+    ]
+    if explicit_state_file:
+        argv.extend(["--state-file", str(state_file)])
+    monkeypatch.setattr(sys, "argv", argv)
+
+    logger = Mock()
+    with patch("acm_switchover.setup_logging", return_value=logger), patch(
+        "acm_switchover.run_setup", return_value=True
+    ) as setup_mock:
+        with pytest.raises(SystemExit) as exc_info:
+            main()
+
+    assert exc_info.value.code == EXIT_SUCCESS
+    setup_mock.assert_called_once()
+    assert state_file.read_bytes() == checkpoint_bytes
+    assert list(report_dir.iterdir()) == [colliding_report]

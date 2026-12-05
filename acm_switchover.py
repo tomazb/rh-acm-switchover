@@ -35,6 +35,7 @@ from lib import (
     argocd_resume,
     cli_outcomes,
     operation_runners,
+    path_safety,
     runtime_bootstrap,
     setup_logging,
     validate_decommission_permissions,
@@ -1431,6 +1432,12 @@ def main():
         logger.error("%s", exc)
         sys.exit(EXIT_FAILURE)
     args.state_file = resolved_state_file
+    selected_report = path_safety.selected_report_filename(args)
+    if getattr(args, "report_dir", None) and selected_report is not None:
+        report_dest = os.path.join(args.report_dir, selected_report)
+        if path_safety.report_destination_conflicts_with_state_file(report_dest, resolved_state_file):
+            logger.error("Validation error: %s", path_safety.REPORT_STATE_CONFLICT_MESSAGE)
+            sys.exit(EXIT_FAILURE)
 
     logger.info("ACM Hub Switchover Automation v%s (%s)", __version__, __version_date__)
     logger.info("Started at: %s", datetime.now(timezone.utc).isoformat())
