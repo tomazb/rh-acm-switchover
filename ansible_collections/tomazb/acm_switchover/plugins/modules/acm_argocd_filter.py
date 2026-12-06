@@ -20,6 +20,13 @@ options:
     elements: dict
 """
 
+EXAMPLES = r"""
+- name: Identify Argo CD applications that manage ACM resources
+  tomazb.acm_switchover.acm_argocd_filter:
+    applications: "{{ application_info.resources }}"
+  register: acm_applications
+"""
+
 from ansible.module_utils.basic import AnsibleModule
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.argocd import (

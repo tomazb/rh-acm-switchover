@@ -17,7 +17,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.preflight_fake_
 )
 
 _ROOT = Path(__file__).resolve().parents[5]
-_PATHS = {key: resource_path(api, plural, namespace) for key, api, _, plural, namespace in PREFLIGHT_RESOURCES}
+_PATHS = {key: resource_path(api, plural, namespace) for key, api, _kind, plural, namespace in PREFLIGHT_RESOURCES}
 _PRIMARY = (
     "namespace",
     "mch",

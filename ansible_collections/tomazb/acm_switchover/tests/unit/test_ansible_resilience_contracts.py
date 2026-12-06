@@ -143,7 +143,7 @@ def test_decommission_asserts_explicit_primary_hub_before_kubernetes_operations(
     ]
 
     assert assert_tasks, "decommission/main.yml must assert primary hub inputs before Kubernetes calls"
-    assert_text = "\n".join(str(task["ansible.builtin.assert"]) for _, task in assert_tasks)
+    assert_text = "\n".join(str(task["ansible.builtin.assert"]) for _index, task in assert_tasks)
     assert "acm_switchover_hubs.primary.kubeconfig" in assert_text
     assert "acm_switchover_hubs.primary.context" in assert_text
     assert "| length) > 0" in assert_text

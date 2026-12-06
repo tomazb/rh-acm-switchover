@@ -1,5 +1,7 @@
 """Tests for the acm_backup_schedule collection module."""
 
+from __future__ import annotations
+
 import pytest
 
 from ansible_collections.tomazb.acm_switchover.plugins.modules.acm_backup_schedule import (

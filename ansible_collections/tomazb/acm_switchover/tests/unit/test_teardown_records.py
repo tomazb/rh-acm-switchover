@@ -73,8 +73,6 @@ def _ns_absent(namespace_key):
 
 def _record_completed(checkpoint, key, **overrides):
     """Write a valid completed record, defaulting to the MCO namespace-present mode."""
-    # Annotated because the literal mixes strings with mappings: without it the popped
-    # expected_uid/phase infer as Collection[str] and fail the repository mypy gate.
     fields: dict[str, Any] = {
         "expected_uid": "u",
         "phase": "completed",
@@ -83,9 +81,7 @@ def _record_completed(checkpoint, key, **overrides):
         "absence_proofs": {"target_cr": _cr_absent(key)},
     }
     fields.update(overrides)
-    expected_uid = fields.pop("expected_uid")
-    phase = fields.pop("phase")
-    record_teardown_phase(checkpoint, key, expected_uid, phase, **fields)
+    record_teardown_phase(checkpoint, key, **fields)
 
 
 def _identity(**overrides):
@@ -123,8 +119,7 @@ def _record_mch(checkpoint, **overrides):
     # A non-completed record carries NO completion evidence at all (10.2.1a).
     fields: dict[str, Any] = {"phase": "delete_started", "operator_deployment": _identity()}
     fields.update(overrides)
-    phase = fields.pop("phase")
-    record_teardown_phase(checkpoint, MCH_KEY, "uid-mch", phase, **fields)
+    record_teardown_phase(checkpoint, MCH_KEY, "uid-mch", **fields)
 
 
 # --- round trip -------------------------------------------------------------------
@@ -426,7 +421,7 @@ _VECTOR_KEYS = {
 @pytest.mark.parametrize(
     "vector_id, stored",
     MALFORMED_COMPLETION_RECORDS,
-    ids=[vector_id for vector_id, _ in MALFORMED_COMPLETION_RECORDS],
+    ids=[vector_id for vector_id, _record in MALFORMED_COMPLETION_RECORDS],
 )
 def test_malformed_completion_evidence_fails_closed_on_read(vector_id, stored):
     key = _VECTOR_KEYS.get(vector_id, MCO_KEY)
@@ -436,7 +431,7 @@ def test_malformed_completion_evidence_fails_closed_on_read(vector_id, stored):
 
 def test_the_mirrored_vector_set_is_the_same_size_as_the_python_one():
     """A silently shortened mirror would weaken this lane without failing it."""
-    ids = [vector_id for vector_id, _ in MALFORMED_COMPLETION_RECORDS]
+    ids = [vector_id for vector_id, _record in MALFORMED_COMPLETION_RECORDS]
     assert len(ids) == 36
     assert len(set(ids)) == 36
 
@@ -690,7 +685,7 @@ def test_deployment_revision_rejected_in_the_namespace_absent_mode():
             ("v1", "Namespace", "", "open-cluster-management-observability"),
         ),
         (
-            "operator.open-cluster-management.io/v1/MultiClusterHub/" "open-cluster-management/multiclusterhub",
+            "operator.open-cluster-management.io/v1/MultiClusterHub/open-cluster-management/multiclusterhub",
             ("operator.open-cluster-management.io/v1", "MultiClusterHub", "open-cluster-management", "multiclusterhub"),
         ),
     ],

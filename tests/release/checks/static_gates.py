@@ -6,9 +6,11 @@ import signal
 import subprocess
 import time
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tests.release.checks.collection_sanity import SANITY_GATE_ID, SanityStagingError, staged_sanity_collection
 from tests.release.reporting.artifacts import write_capture_artifact
 from tests.release.reporting.redaction import RedactionError, sanitize_text
 
@@ -178,10 +180,18 @@ def run_gate_command(
     run_dir = artifact_dir.parent if (artifact_dir.parent / "redaction.json").exists() else artifact_dir
 
     try:
-        completed = _run_captured(command.command, cwd=command.cwd, env=env, timeout=command.timeout_seconds)
+        with ExitStack() as stack:
+            work_dir = command.cwd
+            if command.gate_id == SANITY_GATE_ID:
+                work_dir = stack.enter_context(staged_sanity_collection(command.cwd, env))
+                # Prevent ansible-test from selecting a Git source provider above the disposable stage.
+                env = {**(os.environ if env is None else env), "ANSIBLE_TEST_CONTENT_ROOT": str(work_dir)}
+            completed = _run_captured(command.command, cwd=work_dir, env=env, timeout=command.timeout_seconds)
         stdout_text = completed.stdout
         stderr_text = completed.stderr
         returncode = completed.returncode
+    except SanityStagingError as exc:
+        stdout_text, stderr_text, returncode = "", f"{exc}\n", 1
     except subprocess.TimeoutExpired as exc:
         stdout_text = _text_output(exc.output)
         stderr_text = _text_output(exc.stderr)
@@ -311,7 +321,7 @@ def build_default_gate_commands(
         gates.extend(
             [
                 GateCommand(
-                    "collection-ansible-test-sanity",
+                    SANITY_GATE_ID,
                     "ansible-test-sanity",
                     ["ansible-test", "sanity", "--docker", "default", "-v"],
                     collection_root,

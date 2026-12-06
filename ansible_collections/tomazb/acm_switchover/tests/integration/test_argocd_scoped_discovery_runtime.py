@@ -716,7 +716,7 @@ def test_direct_argocd_manage_requires_named_connection(
 
 
 def test_standalone_resume_does_not_read_ambient_checkpoint_identity(tmp_path, direct_argocd_hubs):
-    _, run_id, hubs, servers = direct_argocd_hubs
+    _playbook, run_id, hubs, servers = direct_argocd_hubs
     checkpoint_path = tmp_path / "standalone-identity-checkpoint.json"
     checkpoint_path.write_text(json.dumps(_checkpoint(run_id, hubs)), encoding="utf-8")
     del hubs["secondary"]["kubeconfig"]
@@ -798,9 +798,7 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
     try:
         hubs = _write_hub_inputs(tmp_path, primary, secondary)
         checkpoint_path = tmp_path / "primary-prep-checkpoint.json"
-        playbook = (
-            "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/" "argocd_primary_prep_retry.yml"
-        )
+        playbook = "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/argocd_primary_prep_retry.yml"
 
         first = _run_playbook(
             tmp_path,
@@ -1249,7 +1247,7 @@ def test_argocd_never_reaches_a_hub_outside_the_configured_pair(tmp_path, way):
         rogue_kubeconfig = tmp_path / "rogue.kubeconfig"
         write_kubeconfig(rogue_kubeconfig, context="rogue-hub", server=rogue.url)
         rogue_hub = {"kubeconfig": str(rogue_kubeconfig), "context": "rogue-hub", "cluster_uid": rogue.cluster_uid}
-        base_way, _, override = way.partition("+")
+        base_way, _separator, override = way.partition("+")
         playbook, variables, run_kwargs = _unconfigured_hub_entry(base_way, tmp_path, hubs, rogue_hub)
         # A caller can also try to replace either operand of the hub check itself.
         if override == "override-configured-targets":

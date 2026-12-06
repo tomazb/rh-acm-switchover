@@ -18,8 +18,6 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from typing import Callable, Protocol
 
-import yaml
-
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import (
     BOOTSTRAP_HUB_KUBECONFIG_SECRET_NAME,
     HUB_KUBECONFIG_SECRET_NAME,
@@ -72,7 +70,7 @@ class AppsV1Client(Protocol):
 
 
 # The secondary-hub client, built from the hub kubeconfig path.
-CoreClientFactory = Callable[[str, str | None], CoreV1Client]
+CoreClientFactory = Callable[[str, "str | None"], CoreV1Client]
 # A spoke client, built from a cluster's snapshot alone: (snapshot, material_dir, api_url, request_timeout).
 SpokeClientFactory = Callable[[SpokeSnapshot, str, str, "int | float | None"], object]
 # A ManagedCluster object by name; None when the hub answers 404. Any other error raises.
@@ -258,6 +256,8 @@ def hub_server_from_b64(kubeconfig_b64: str) -> tuple[bool, object]:
     """
     if not kubeconfig_b64:
         return False, None
+    import yaml
+
     kubeconfig = yaml.safe_load(decode_b64_text(kubeconfig_b64))
     if not isinstance(kubeconfig, dict):
         return False, None
@@ -273,6 +273,8 @@ def hub_server_from_b64(kubeconfig_b64: str) -> tuple[bool, object]:
 def import_manifest_docs(import_yaml_b64: str) -> list[dict]:
     if not import_yaml_b64:
         return []
+    import yaml
+
     return [doc for doc in yaml.safe_load_all(decode_b64_text(import_yaml_b64)) if isinstance(doc, dict)]
 
 

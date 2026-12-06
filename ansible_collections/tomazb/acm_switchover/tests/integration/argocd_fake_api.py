@@ -419,7 +419,7 @@ class FakeArgoCDHub:
                         with hub._lock:
                             items = [
                                 copy.deepcopy(app)
-                                for (app_namespace, _), app in hub._applications.items()
+                                for (app_namespace, _name), app in hub._applications.items()
                                 if app_namespace == namespace
                             ]
                         return self._application_list(items)

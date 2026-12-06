@@ -353,7 +353,7 @@ def test_a_later_invocation_rewind_over_the_journal_is_still_refused(tmp_path):
         data={"migration_backups": _first_journal()},
     )
     before = _dir_snapshot(tmp_path)
-    results, _ = _run_invocation(path, [("preflight", "enter", {})])
+    results, _facts = _run_invocation(path, [("preflight", "enter", {})])
     assert results[-1]["failed"] is True
     assert "full checkpoint reset" in results[-1]["msg"]
     assert _dir_snapshot(tmp_path) == before
@@ -461,11 +461,11 @@ def test_a_cached_fence_with_a_recycled_parent_pid_does_not_suppress_a_later_rew
         tmp_path, phase="activation", completed=("preflight", "primary_prep", "activation"), data={}
     )
     _controller(monkeypatch, start="boot-a:100")
-    _, cached = _run_invocation(path, [("preflight", "enter", {}), ("primary_prep", "enter", {})])
+    _results, cached = _run_invocation(path, [("preflight", "enter", {}), ("primary_prep", "enter", {})])
     _run_invocation(path, [("primary_prep", "pass", {})], pid_facts={REWIND_FENCE_FACT: cached[REWIND_FENCE_FACT]})
     assert _stored(path)["completed_phases"] == ["preflight", "primary_prep"]
     _controller(monkeypatch, start="boot-a:900")
-    results, _ = _run_invocation(
+    results, _facts = _run_invocation(
         path, [("preflight", "enter", {})], pid_facts={REWIND_FENCE_FACT: cached[REWIND_FENCE_FACT]}
     )
     assert results[-1].get("failed") is not True, results[-1]
@@ -488,7 +488,7 @@ def test_the_resume_summary_is_recorded_once_per_invocation_across_task_workers(
 
     # A new process that recycles the PID, with the cached sentinel, records its own start.
     _controller(monkeypatch, start="boot-a:900")
-    results, _ = _run_invocation(path, [("post_activation", "enter", {})], pid_facts=task_vars, reset_from=None)
+    results, _facts = _run_invocation(path, [("post_activation", "enter", {})], pid_facts=task_vars, reset_from=None)
     assert results[-1].get("failed") is not True, results[-1]
     assert _stored(path)["operational_data"]["resume_summary"] == {"resume_start_phase": "post_activation"}
 
@@ -552,7 +552,7 @@ def test_an_unreadable_invocation_identity_fails_the_enter_closed(tmp_path, monk
         tmp_path, phase="activation", completed=("preflight", "primary_prep", "activation"), data={}
     )
     before = _dir_snapshot(tmp_path)
-    results, _ = _run_invocation(path, [("preflight", "enter", {})])
+    results, _facts = _run_invocation(path, [("preflight", "enter", {})])
     assert results[-1]["failed"] is True
     assert "Cannot read the start time" in results[-1]["msg"]
     assert _dir_snapshot(tmp_path) == before

@@ -269,7 +269,7 @@ def find_passive_sync_restore(restores_read: Any, namespace: str = BACKUP_NAMESP
             candidates.append((created, item))
     if not candidates:
         return None
-    newest = max(created for created, _ in candidates)
+    newest = max(created for created, _restore in candidates)
     winners = [item for created, item in candidates if created == newest]
     if len(winners) > 1:
         raise ActivationRefused(f"{len(winners)} sync-enabled passive Restores share the newest creationTimestamp")
@@ -428,7 +428,9 @@ def freeze(
     else:
         concrete = _select_full_restore_backups(inventory)
         backups = _evidence(freeze_one_shot_backups, kind, contract, inventory, BACKUP_NAMESPACE, concrete)
-        backup_fields = {field: concrete[category]["name"] for _, category, field in _FULL_RESTORE_SELECTIONS}
+        backup_fields = {
+            field: concrete[category]["name"] for _resource_type, category, field in _FULL_RESTORE_SELECTIONS
+        }
     if kind == "passive_patch":
         _evidence(predict_passive_patch_child_names, contract, restore_name, backups)
     else:
@@ -472,7 +474,7 @@ def freeze(
 def _select_full_restore_backups(inventory: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """The controller's direct `latest` choice for the three concrete full_restore fields, one generation."""
     concrete = {}
-    for resource_type, category, _ in _FULL_RESTORE_SELECTIONS:
+    for resource_type, category, _field in _FULL_RESTORE_SELECTIONS:
         decision, evidence = _evidence(select_latest_evidence, inventory, resource_type, BACKUP_NAMESPACE)
         if decision != "selected" or evidence is None:
             raise ActivationRefused(f"No {resource_type} Backup can be selected for the full restore")

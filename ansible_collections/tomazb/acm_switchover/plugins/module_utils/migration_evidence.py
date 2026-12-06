@@ -292,7 +292,8 @@ def _counter(status: Dict[str, Any], key: str) -> int:
     if key not in status:
         return 0
     value = status[key]
-    if type(value) is not int or value < 0:
+    # The persisted integer must have the exact JSON scalar type, excluding bool and other subclasses.
+    if type(value) is not int or value < 0:  # pylint: disable=unidiomatic-typecheck
         raise MigrationEvidenceError("malformed_backup_counter", f"Backup status.{key} must be a non-negative integer")
     return value
 
@@ -310,7 +311,7 @@ def _inventory(inventory: Any) -> List[Tuple[str, Dict[str, Any]]]:
     entries = []
     for item in inventory:
         try:
-            metadata, _ = _backup_parts(item)
+            metadata, status = _backup_parts(item)
         except MigrationEvidenceError as exc:
             raise MigrationEvidenceError("malformed_inventory", str(exc)) from exc
         name = metadata.get("name")
@@ -318,10 +319,10 @@ def _inventory(inventory: Any) -> List[Tuple[str, Dict[str, Any]]]:
             raise MigrationEvidenceError("malformed_inventory", "an inventory Backup has no metadata.name")
         # A non-string phase fails the controller's typed decode of the whole LIST;
         # an absent or null phase decodes to "" and is merely not a candidate.
-        if _status(item).get("phase") is not None and not isinstance(_status(item)["phase"], str):
+        if status.get("phase") is not None and not isinstance(status["phase"], str):
             raise MigrationEvidenceError("malformed_inventory", f"Backup {name} status.phase is not a string")
         entries.append((name, item))
-    if len({name for name, _ in entries}) != len(entries):
+    if len({name for name, _backup in entries}) != len(entries):
         raise MigrationEvidenceError("malformed_inventory", "the Backup inventory repeats a name")
     return entries
 

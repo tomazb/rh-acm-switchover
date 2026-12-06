@@ -146,8 +146,8 @@ def canonical_host(endpoint: Endpoint) -> str:
 
 
 def normalized_equal(left: Any, right: Any) -> bool:
-    left_endpoint, _ = parse_endpoint(left)
-    right_endpoint, _ = parse_endpoint(right)
+    left_endpoint, _reason = parse_endpoint(left)
+    right_endpoint, _reason = parse_endpoint(right)
     return left_endpoint is not None and left_endpoint == right_endpoint
 
 
@@ -171,10 +171,10 @@ def classify_hub(expected: Any, observed: Any) -> tuple[str, str | None]:
 
     An absent observation is the caller's documented skip and never reaches this function.
     """
-    expected_endpoint, _ = parse_endpoint(expected)
+    expected_endpoint, _reason = parse_endpoint(expected)
     if expected_endpoint is None:
         return RESULT_UNVERIFIED, REASON_EXPECTED_ENDPOINT_MALFORMED
-    observed_endpoint, _ = parse_endpoint(observed)
+    observed_endpoint, _reason = parse_endpoint(observed)
     if observed_endpoint is None:
         return RESULT_UNVERIFIED, REASON_ENDPOINT_MALFORMED
     if expected_endpoint == observed_endpoint:
@@ -217,8 +217,8 @@ def prove_target_identity(url: Any, mapped_server: Any) -> str | None:
     ``endpoint_mismatch_unverified`` (same canonical host, different scheme, port or path)
     or ``target_identity_mismatch`` (a different host).
     """
-    url_endpoint, _ = parse_endpoint(url)
-    server_endpoint, _ = parse_endpoint(mapped_server)
+    url_endpoint, _reason = parse_endpoint(url)
+    server_endpoint, _reason = parse_endpoint(mapped_server)
     if url_endpoint is None or server_endpoint is None:
         return REASON_ENDPOINT_MALFORMED
     if url_endpoint == server_endpoint:

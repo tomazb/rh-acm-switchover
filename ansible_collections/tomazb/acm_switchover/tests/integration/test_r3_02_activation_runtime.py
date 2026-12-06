@@ -18,8 +18,8 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.r3_02_fake_api 
     status_payload,
 )
 
-FAILURE_MESSAGE = "Unable to verify autoImportStrategy on the destination hub; " "verify API access and retry."
-CONFIGMAP_PATH = "/api/v1/namespaces/multicluster-engine/configmaps/" "import-controller-config"
+FAILURE_MESSAGE = "Unable to verify autoImportStrategy on the destination hub; verify API access and retry."
+CONFIGMAP_PATH = "/api/v1/namespaces/multicluster-engine/configmaps/import-controller-config"
 MANAGED_CLUSTER_LIST_PATH = "/apis/cluster.open-cluster-management.io/v1/managedclusters"
 
 
@@ -63,7 +63,7 @@ def _run_role(
     )
     command = [
         "ansible-playbook",
-        "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/" "run_r3_02_activation.yml",
+        "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/run_r3_02_activation.yml",
         "-i",
         "localhost,",
         "-e",

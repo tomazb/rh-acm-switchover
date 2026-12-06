@@ -1,5 +1,7 @@
 """Tests for the acm_cluster_verify collection module."""
 
+from __future__ import annotations
+
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import (
     NO_MANAGED_CLUSTERS_PENDING_REASON,
 )

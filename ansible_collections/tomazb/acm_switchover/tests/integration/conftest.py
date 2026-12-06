@@ -577,7 +577,7 @@ def run_argocd_scoped_validation(tmp_path):
         return subprocess.run(
             [
                 "ansible-playbook",
-                "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/" "argocd_scoped_validation.yml",
+                "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/argocd_scoped_validation.yml",
                 "-i",
                 "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
                 "-e",

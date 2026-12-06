@@ -3665,14 +3665,14 @@ def test_standalone_identity_ignores_the_restore_only_internal_operation_mapping
     """
     configured = {"old_hub_action": "none", "decommission": True}
     first_vars = {**_standalone_task_vars(), "acm_switchover_operation": configured}
-    first, _ = _run_standalone(standalone_args(), task_vars=first_vars)
+    first, _execute = _run_standalone(standalone_args(), task_vars=first_vars)
     assert not first.get("failed"), first
 
     retry_vars = {
         **first_vars,
         "_acm_effective_operation": {"restore_only": True, "method": "full", "old_hub_action": "decommission"},
     }
-    retry, _ = _run_standalone(standalone_args(), task_vars=retry_vars)
+    retry, _execute = _run_standalone(standalone_args(), task_vars=retry_vars)
     assert not retry.get("failed"), retry
 
     stored = json.loads((tmp_path / "checkpoint.json").read_text(encoding="utf-8"))
@@ -3759,7 +3759,7 @@ def test_standalone_identity_writes_nothing_outside_the_configured_checkpoint_pa
     """
     args = standalone_args()
     configured = pathlib.Path(args["checkpoint"]["path"])
-    result, _ = _run_standalone(args)
+    result, _execute = _run_standalone(args)
     assert result.get("failed") is not True
     assert configured.exists(), "the execute transition must persist to the configured path"
     assert configured.parent == tmp_path
@@ -4770,7 +4770,7 @@ def test_identity_barrier_and_teardown_data_treat_stringified_false_as_disabled(
 
     persisted_dir = tmp_path / "persisted"
     persisted_dir.mkdir()
-    persisted_path, _ = _write_checkpoint_with_lifecycle(
+    persisted_path, _checkpoint = _write_checkpoint_with_lifecycle(
         persisted_dir,
         operational_data={
             "decommission_teardown_records": {_MCO_KEY: {"expected_uid": "mco-uid-1", "phase": "delete_started"}}

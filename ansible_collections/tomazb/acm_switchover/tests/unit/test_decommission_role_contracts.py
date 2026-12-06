@@ -12,6 +12,7 @@ These tests verify the structural safety contracts of decommission role tasks:
 
 import copy
 import json
+import operator
 import os
 import pathlib
 import re
@@ -1236,7 +1237,7 @@ class TestDeleteMultiClusterHubPhaseTable:
         # to use them, so the shim supplies them rather than failing to render.
         environment.filters["bool"] = lambda value: bool(value) and str(value).lower() not in ("false", "no", "0")
         environment.filters["ternary"] = lambda condition, yes, no=None: yes if condition else no
-        environment.tests["truthy"] = lambda value: bool(value)
+        environment.tests["truthy"] = operator.truth
         environment.tests["falsy"] = lambda value: not value
 
         for clause in clauses:
@@ -1603,7 +1604,7 @@ class FakeDecommissionAPI:
                             "version": version,
                         },
                     }
-                    for group, (version, _) in self.api_resources_by_group.items()
+                    for group, (version, _resources) in self.api_resources_by_group.items()
                 ],
             }
         for group, (version, resources) in [*self.api_resources_by_group.items(), *self.extra_group_versions.items()]:
@@ -1750,6 +1751,7 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import json
+import operator
 import os
 
 from ansible.plugins.callback import CallbackBase

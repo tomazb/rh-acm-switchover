@@ -6,16 +6,17 @@ from datetime import datetime
 
 import pytest
 
-from ansible_collections.tomazb.acm_switchover.tests.integration.test_backup_cleanup_retry_runtime import (  # noqa: F401
-    hub,
-    run_activation,
-    run_finalization,
-)
+from ansible_collections.tomazb.acm_switchover.tests.integration import test_backup_cleanup_retry_runtime as cleanup
 from ansible_collections.tomazb.acm_switchover.tests.integration.test_backup_continuity_runtime import BACKUPS
 from ansible_collections.tomazb.acm_switchover.tests.integration.test_finalization_cleanup_runtime import (
     REPAIR,
     completed_journal,
 )
+
+# Register the shared fixtures for pytest in this module.
+hub = cleanup.hub
+run_activation = cleanup.run_activation
+run_finalization = cleanup.run_finalization
 
 RESTORES = "/apis/cluster.open-cluster-management.io/v1beta1/namespaces/open-cluster-management-backup/restores"
 
@@ -26,7 +27,7 @@ RESTORES = "/apis/cluster.open-cluster-management.io/v1beta1/namespaces/open-clu
 @pytest.mark.parametrize("evidence", ["fresh", "no-schedule"])
 def test_generated_terminal_retry_requires_new_backup(
     run_activation, run_finalization, hub, restore, terminal, window, evidence
-):  # noqa: F811
+):
     journal = completed_journal(run_activation, "full_restore", hub)
     options = {"restore": restore, "old_action": "none", "entry": "main"}
     extra = {"acm_switchover_features": {"skip_observability_checks": True}}

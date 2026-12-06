@@ -225,7 +225,7 @@ def absence_poll(*, journal: Any, live: Any, now: Any) -> Dict[str, Any]:
     journal = _require_state(journal, ("delete_accepted",))
     if live is None:
         return {"state": "absent"}
-    uid, _ = _identity(journal, live)
+    uid, _revision = _identity(journal, live)
     if uid == journal["cleanup"]["uid"]:
         return {"state": "pending"}
     return {"state": "recover", "candidate": _recovery(journal, "replacement_during_poll", live, now)}
@@ -239,7 +239,7 @@ def final_absence(*, journal: Any, live: Any, now: Any) -> Dict[str, Any]:
     """
     journal = _require_state(journal, ("delete_accepted",))
     if live is not None:
-        uid, _ = _identity(journal, live)
+        uid, _revision = _identity(journal, live)
         if uid == journal["cleanup"]["uid"]:
             raise MigrationEvidenceError("absence_not_confirmed", "the final read still finds the deleted Restore")
         return {"state": "recover", "candidate": _recovery(journal, "replacement_during_poll", live, now)}
@@ -377,7 +377,8 @@ def _require_projection(journal: Dict[str, Any], live: Dict[str, Any]) -> None:
     restore = journal["restore"]
     metadata, spec = live["metadata"], live["spec"]
     generation = metadata.get("generation")
-    if type(generation) is not int or generation != restore["generation"]:
+    # The persisted integer must have the exact JSON scalar type, excluding bool and other subclasses.
+    if type(generation) is not int or generation != restore["generation"]:  # pylint: disable=unidiomatic-typecheck
         raise MigrationEvidenceError("restore_spec_drift", f"{restore['name']} generation drifted")
     if any(field not in spec or spec[field] != value for field, value in _owned_spec(restore).items()):
         raise MigrationEvidenceError("restore_spec_drift", f"{restore['name']} no longer holds the journaled spec")
@@ -421,7 +422,8 @@ def _is_number(value: Any) -> bool:
 
 
 def _positive_int(value: Any) -> bool:
-    return type(value) is int and value >= 1
+    # The persisted integer must have the exact JSON scalar type, excluding bool and other subclasses.
+    return type(value) is int and value >= 1  # pylint: disable=unidiomatic-typecheck
 
 
 def _non_empty_str(value: Any) -> bool:

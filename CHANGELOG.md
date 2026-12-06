@@ -363,6 +363,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The collection release sanity gate now runs with the installed `kubernetes.core` dependency in a private
+  directory and leaves its test output outside the checkout. See [#426](https://github.com/tomazb/rh-acm-switchover/issues/426).
+
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`

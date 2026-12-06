@@ -240,11 +240,14 @@ class FakeMigrationHub:
         restores = [_resource("restores", "Restore", verbs=("get", "list", "create", "patch", "delete"))]
         if self.status_served:
             restores.append(_resource("restores/status", "Restore", verbs=("get", "patch")))
-        group = lambda name, versions: {  # noqa: E731
-            "name": name,
-            "versions": [{"groupVersion": f"{name}/{version}", "version": version} for version in versions],
-            "preferredVersion": {"groupVersion": f"{name}/{versions[0]}", "version": versions[0]},
-        }
+
+        def group(name, versions):
+            return {
+                "name": name,
+                "versions": [{"groupVersion": f"{name}/{version}", "version": version} for version in versions],
+                "preferredVersion": {"groupVersion": f"{name}/{versions[0]}", "version": versions[0]},
+            }
+
         payload = {
             "/version": {"major": "1", "minor": "28", "gitVersion": "v1.28.0"},
             "/api": {"kind": "APIVersions", "versions": ["v1"], "serverAddressByClientCIDRs": []},

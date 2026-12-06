@@ -140,10 +140,10 @@ def test_the_retry_repause_clears_the_marker_only_after_every_hub_paused():
 
 
 def test_both_playbooks_repause_after_the_identity_barrier_and_before_phase_work():
-    outer, _ = _switchover_rescue()
-    _, _, sw_recovery, _ = _workflow_entry_sections(outer)
+    outer, _rescue = _switchover_rescue()
+    _assessment, _identity, sw_recovery, _phases = _workflow_entry_sections(outer)
     restore_outer = _restore_only_outer()
-    _, _, restore_recovery, restore_phases = _workflow_entry_sections(restore_outer)
+    _assessment, _identity, restore_recovery, restore_phases = _workflow_entry_sections(restore_outer)
     assert next(t for t in restore_phases["block"] if t.get(INCLUDE_ROLE, {}).get("tasks_from") == "post_identity")[
         INCLUDE_ROLE
     ] == {

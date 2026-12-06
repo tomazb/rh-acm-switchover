@@ -1162,19 +1162,15 @@ def test_module_entrypoints_map_unexpected_errors_to_fail_json(monkeypatch):
             raise _FailJson(kwargs)
 
     monkeypatch.setattr(probe_module, "AnsibleModule", FakeModule)
-    monkeypatch.setattr(
-        probe_module,
-        "probe_klusterlet_connections",
-        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
-    )
+
+    def fail_unexpectedly(**kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(probe_module, "probe_klusterlet_connections", fail_unexpectedly)
     with pytest.raises(_FailJson, match="boom"):
         probe_module.main()
 
     monkeypatch.setattr(remediate_module, "AnsibleModule", FakeModule)
-    monkeypatch.setattr(
-        remediate_module,
-        "remediate_klusterlets",
-        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
-    )
+    monkeypatch.setattr(remediate_module, "remediate_klusterlets", fail_unexpectedly)
     with pytest.raises(_FailJson, match="boom"):
         remediate_module.main()

@@ -194,7 +194,7 @@ def hub():
 
 
 def _mutations(run):
-    return [(kind, name) for kind, name, _ in run.hub.mutations]
+    return [(kind, name) for kind, name, _journal in run.hub.mutations]
 
 
 def test_passive_patch_journals_then_patches_once_under_the_guard(run_activation, hub):
@@ -245,7 +245,7 @@ def test_passive_restore_journals_deletes_by_uid_then_creates_latest_skip_skip(r
     run = run_activation("passive_restore", hub)
     assert run.completed.returncode == 0, run.output
     assert _mutations(run) == [("delete", PASSIVE), ("create", "restore-acm-activate")]
-    assert all(journal is not None and journal["restore"]["uid"] is None for _, _, journal in hub.mutations)
+    assert all(journal is not None and journal["restore"]["uid"] is None for _kind, _name, journal in hub.mutations)
     created = hub.acm["restore-acm-activate"]["spec"]
     assert created == {
         "veleroManagedClustersBackupName": "latest",
@@ -728,7 +728,7 @@ def _run_whole_role(
 
 def test_direct_entry_enforces_the_recorded_expectation(tmp_path):
     """Review finding 3: preflight's public facts are absent; the checkpoint records cluster-a."""
-    completed, stored, _ = _run_whole_role(
+    completed, stored, _hub = _run_whole_role(
         tmp_path,
         "passive_patch",
         operational_data={"expected_managed_cluster_names": ["cluster-a"], "expected_managed_cluster_count": 1},
@@ -749,7 +749,7 @@ def test_direct_entry_without_a_recorded_expectation_is_refused_before_any_mutat
 
 
 def test_direct_entry_with_an_explicit_minimum_needs_no_recorded_expectation(tmp_path):
-    completed, stored, _ = _run_whole_role(
+    completed, stored, _hub = _run_whole_role(
         tmp_path,
         "passive_patch",
         operational_data={},
@@ -761,7 +761,7 @@ def test_direct_entry_with_an_explicit_minimum_needs_no_recorded_expectation(tmp
 
 
 def test_direct_restore_only_entry_keeps_its_recorded_empty_expectation(tmp_path):
-    completed, stored, _ = _run_whole_role(
+    completed, stored, _hub = _run_whole_role(
         tmp_path,
         "full_restore",
         operational_data={"expected_managed_cluster_names": [], "expected_managed_cluster_count": 0},

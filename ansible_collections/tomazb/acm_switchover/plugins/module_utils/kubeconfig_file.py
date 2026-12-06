@@ -20,9 +20,9 @@ Every failure is a stable reason for that cluster only; the file is never partia
 from __future__ import annotations
 
 import datetime
+import math
+from functools import lru_cache
 from typing import Any
-
-import yaml
 
 KUBECONFIG_SIZE_LIMIT = 10 * 1024 * 1024
 REASON_KUBECONFIG_PATH_UNSUPPORTED = "kubeconfig_path_unsupported"
@@ -68,28 +68,32 @@ class _SetValue(Exception):
         self.mark = mark
 
 
-class _UniqueKeyLoader(yaml.SafeLoader):
-    """SafeLoader refusing repeated mapping keys, ``<<`` merge keys and ``!!set``."""
+@lru_cache(maxsize=1)
+def _unique_key_loader():
+    import yaml
 
-    def construct_mapping(self, node, deep=False):
-        seen = set()
-        for key_node, _value_node in node.value:
-            if key_node.tag == _MERGE_TAG:
-                raise _MergeKey(key_node.start_mark)
-            key = self.construct_object(key_node, deep=deep)
-            try:
-                if key in seen:
-                    raise _DuplicateKey(key_node.start_mark)
-                seen.add(key)
-            except TypeError:
-                pass  # an unhashable key is refused by the base constructor
-        return super().construct_mapping(node, deep=deep)
+    class _UniqueKeyLoader(yaml.SafeLoader):
+        """SafeLoader refusing repeated mapping keys, ``<<`` merge keys and ``!!set``."""
 
-    def construct_yaml_set(self, node):
-        raise _SetValue(node.start_mark)
+        def construct_mapping(self, node, deep=False):
+            seen = set()
+            for key_node, _value_node in node.value:
+                if key_node.tag == _MERGE_TAG:
+                    raise _MergeKey(key_node.start_mark)
+                key = self.construct_object(key_node, deep=deep)
+                try:
+                    if key in seen:
+                        raise _DuplicateKey(key_node.start_mark)
+                    seen.add(key)
+                except TypeError:
+                    pass  # an unhashable key is refused by the base constructor
+            return super().construct_mapping(node, deep=deep)
 
+        def construct_yaml_set(self, node):
+            raise _SetValue(node.start_mark)
 
-_UniqueKeyLoader.add_constructor(_SET_TAG, _UniqueKeyLoader.construct_yaml_set)
+    _UniqueKeyLoader.add_constructor(_SET_TAG, _UniqueKeyLoader.construct_yaml_set)
+    return _UniqueKeyLoader
 
 
 def _position(mark: Any) -> str:
@@ -123,6 +127,8 @@ def _read_bounded(path: str, size_limit: int) -> bytes:
 
 def parse_kubeconfig_text(raw: bytes) -> dict:
     """Parse and validate one kubeconfig document, or raise ``KubeconfigFileError``."""
+    import yaml
+
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -133,7 +139,7 @@ def parse_kubeconfig_text(raw: bytes) -> dict:
     # Mark buffer can hold key material - is never attached as __context__.
     failure: KubeconfigFileError | None = None
     try:
-        document = yaml.load(text, Loader=_UniqueKeyLoader)  # nosec B506 - SafeLoader subclass
+        document = yaml.load(text, Loader=_unique_key_loader())  # nosec B506 - SafeLoader subclass
     except _DuplicateKey as exc:
         failure = _load_failure("duplicate_yaml_key", _position(exc.mark))
     except _MergeKey as exc:
@@ -221,7 +227,7 @@ class CanonicalForms:
         if isinstance(value, int):
             return self._intern(("int", value))
         if isinstance(value, float):
-            return self._intern(("float", 1, 0.0) if value != value else ("float", 0, value))
+            return self._intern(("float", 1, 0.0) if math.isnan(value) else ("float", 0, value))
         if isinstance(value, str):
             return self._intern(("str", value))
         if isinstance(value, bytes):

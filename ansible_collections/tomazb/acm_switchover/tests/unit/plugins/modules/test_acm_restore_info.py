@@ -1,5 +1,7 @@
 """Tests for the acm_restore_info collection module."""
 
+from __future__ import annotations
+
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import (
     PASSIVE_RESTORE_CONVENTIONAL_NAME_FALLBACK_REASON,
 )

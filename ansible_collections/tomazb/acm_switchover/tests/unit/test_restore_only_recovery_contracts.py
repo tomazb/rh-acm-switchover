@@ -62,7 +62,7 @@ def test_switchover_identity_refusal_cannot_use_restore_recovery_shape():
     outer = next(task for task in tasks if task.get("name") == "Run switchover phases with reporting")
 
     assert "rescue" not in outer
-    _, identity, recovery, phases = _workflow_entry_sections(outer)
+    _assessment, identity, recovery, phases = _workflow_entry_sections(outer)
     assert identity["ansible.builtin.include_role"]["tasks_from"] == "identity_barrier"
     assert recovery["ansible.builtin.include_role"]["tasks_from"] == "repause_recovery"
     assert "rescue" not in recovery and "rescue" in phases

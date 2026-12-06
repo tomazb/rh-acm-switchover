@@ -5,9 +5,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
-
 DOCUMENTATION = r"""
 ---
 module: acm_pod_owner_classify
@@ -161,6 +158,9 @@ blocking_count:
   returned: when operation is classify
 """
 
+from datetime import datetime, timezone
+from typing import Any
+
 from ansible.module_utils.basic import AnsibleModule  # noqa: E402
 from ansible_collections.kubernetes.core.plugins.module_utils.k8s.client import (  # noqa: E402
     get_api_client,
@@ -183,7 +183,7 @@ def _argument_spec() -> dict[str, Any]:
         "kubeconfig": {"type": "str", "required": True},
         "context": {"type": "str", "required": True},
         "namespace": {"type": "str", "required": True},
-        "mch_teardown_key": {"type": "str", "required": False},
+        "mch_teardown_key": {"type": "str", "required": False, "no_log": False},
         "mch_expected_uid": {"type": "str", "required": False},
         "operator_deployment": {"type": "dict", "required": False},
         "operator_identity_unavailable": {"type": "dict", "required": False},

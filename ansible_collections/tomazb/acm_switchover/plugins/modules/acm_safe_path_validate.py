@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-
 DOCUMENTATION = r"""
 ---
 module: acm_safe_path_validate
@@ -34,6 +32,8 @@ EXAMPLES = r"""
     path: "{{ _argocd_resume_checkpoint_path_abs }}"
     path_type: artifact
 """
+
+import os
 
 from ansible.module_utils.basic import AnsibleModule  # noqa: E402
 

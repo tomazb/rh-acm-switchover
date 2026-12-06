@@ -785,9 +785,13 @@ def test_run_module_maps_value_error_to_fail_json(monkeypatch):
         "ansible_collections.tomazb.acm_switchover.plugins.modules.acm_kubeconfig_inspect.AnsibleModule",
         FakeModule,
     )
+
+    def fail_inspection(*args, **kwargs):
+        raise ValueError("bad kubeconfig")
+
     monkeypatch.setattr(
         "ansible_collections.tomazb.acm_switchover.plugins.modules.acm_kubeconfig_inspect.inspect_kubeconfig_auth",
-        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("bad kubeconfig")),
+        fail_inspection,
     )
 
     run_module()

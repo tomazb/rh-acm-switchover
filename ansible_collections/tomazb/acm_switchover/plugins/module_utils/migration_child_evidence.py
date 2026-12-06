@@ -200,7 +200,7 @@ def is_owned_by(raw: Any, owner_name: str, owner_uid: str) -> bool:
     UID. This is the client-side membership filter; a child named by a status
     locator is validated directly, so an impostor there still blocks.
     """
-    _, _, _, refs = _child_parts(raw)
+    refs = _child_parts(raw)[3]
     return any(ref.get("controller") is True and _is_acm_restore(ref, owner_name, owner_uid) for ref in refs)
 
 
@@ -243,7 +243,7 @@ def passive_patch_cohort(controller_contract: Any, owner_children: Any, status_n
     children = _owner_children(owner_children)
     current = {name for name in names.values() if name}
     if controller_contract == _LEGACY or not current:
-        return [raw for _, raw in children]
+        return [raw for _name, raw in children]
     bases = {_trim_active(name) for name in current}
     return [raw for name, raw in children if name in current or _trim_active(name) in bases]
 
@@ -380,7 +380,7 @@ def require_no_credential_variant_children(
     _require_contract(controller_contract)
     if not _non_empty_str(acm_restore_name) or not _non_empty_str(acm_restore_uid):
         raise MigrationEvidenceError("malformed_child_expectation", "the owner identity must be non-empty")
-    _, members = _namespace_restores(namespace_restores, acm_restore_name, acm_restore_uid)
+    _by_name, members = _namespace_restores(namespace_restores, acm_restore_name, acm_restore_uid)
     if controller_contract == _ACTIVE:
         return
     tokens = [SCHEDULE_TOKENS[resource_type] for resource_type in _CREDENTIAL_VARIANTS]
@@ -436,7 +436,7 @@ def one_shot_completion(
             published_child = entries[_ACTIVE_PUBLISHED_ROLE[role]][1]["name"]
             raw = _unpublished_child(members, backup_name, published_child, role)
         entries[role] = (category, _child_entry(raw, *owner, backup_name))
-    if len({entry["name"] for _, entry in entries.values()}) != len(entries):
+    if len({entry["name"] for _category, entry in entries.values()}) != len(entries):
         raise MigrationEvidenceError("role_child_collision", "two required roles resolve to one child")
     frozen_names = {backup["name"] for backup in frozen_backups.values()}
     for name, raw in members:
@@ -504,7 +504,7 @@ def passive_patch_completion(
         if after[field]:
             raw = _published_child(by_name, after, field)
             _check_child(consumed, raw, owner, frozen_backups, _PATCH_CATEGORIES[field] if field in bound else None)
-    cohort = passive_patch_cohort(controller_contract, [raw for _, raw in members], after)
+    cohort = passive_patch_cohort(controller_contract, [raw for _name, raw in members], after)
     if controller_contract == _ACTIVE:
         for raw, category in _patch_active_children(cohort, members, after, frozen_backups):
             _check_child(consumed, raw, owner, frozen_backups, category)
@@ -654,9 +654,9 @@ def _owner_children(owner_children: Any) -> List[Tuple[str, Dict[str, Any]]]:
         raise MigrationEvidenceError("malformed_owner_children", "the owner-filtered children must be a list")
     pairs = []
     for raw in owner_children:
-        metadata, _, _, _ = _child_parts(raw)
+        metadata = _child_parts(raw)[0]
         pairs.append((metadata.get("name"), raw))
-    names = [name for name, _ in pairs]
+    names = [name for name, _raw in pairs]
     if not all(_non_empty_str(name) for name in names) or len(set(names)) != len(names):
         raise MigrationEvidenceError("malformed_owner_children", "owner children need unique non-empty names")
     return pairs
@@ -779,7 +779,7 @@ def _child_parts(raw: Any) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, An
 
 
 def _child_backup_name(raw: Any) -> Any:
-    _, spec, _, _ = _child_parts(raw)
+    spec = _child_parts(raw)[1]
     return spec.get("backupName")
 
 
@@ -801,7 +801,7 @@ def _is_acm_restore(ref: Dict[str, Any], owner_name: str, owner_uid: str) -> boo
 
 
 def _require_owner(raw: Any, owner_name: str, owner_uid: str) -> None:
-    _, _, _, refs = _child_parts(raw)
+    refs = _child_parts(raw)[3]
     controllers = [ref for ref in refs if ref.get("controller") is True]
     if not controllers:
         raise MigrationEvidenceError("velero_restore_owner_missing", "the Velero Restore has no controller owner")
@@ -824,7 +824,7 @@ def _child_entry(
     """
     if not all(_non_empty_str(value) for value in (namespace, owner_name, owner_uid)):
         raise MigrationEvidenceError("malformed_child_expectation", "namespace and owner identity must be non-empty")
-    metadata, spec, status, _ = _child_parts(raw)
+    metadata, spec, status, _refs = _child_parts(raw)
     if metadata.get("namespace") != namespace:
         raise MigrationEvidenceError("velero_restore_namespace_mismatch", f"a child is not in namespace {namespace!r}")
     name = metadata.get("name")

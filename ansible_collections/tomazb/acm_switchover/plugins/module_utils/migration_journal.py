@@ -140,7 +140,8 @@ def _non_empty_str(value: Any) -> bool:
 
 
 def _is_int(value: Any) -> bool:
-    return type(value) is int
+    # The persisted integer must have the exact JSON scalar type, excluding bool and other subclasses.
+    return type(value) is int  # pylint: disable=unidiomatic-typecheck
 
 
 def _is_timestamp(value: Any) -> bool:

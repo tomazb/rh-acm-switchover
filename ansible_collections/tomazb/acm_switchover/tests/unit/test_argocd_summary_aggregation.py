@@ -122,7 +122,7 @@ def test_resume_global_and_per_hub_summaries_share_one_exact_boolean_delta():
 
 def test_sameas_true_counts_only_boolean_true():
     template = NativeEnvironment().from_string(
-        "{{ results | selectattr('changed', 'defined') " "| selectattr('changed', 'sameas', true) | list | length }}"
+        "{{ results | selectattr('changed', 'defined') | selectattr('changed', 'sameas', true) | list | length }}"
     )
     results = [
         {"changed": True},
