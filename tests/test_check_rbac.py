@@ -130,6 +130,30 @@ class TestMain:
     @patch("check_rbac.KubeClient")
     @patch("check_rbac.RBACValidator")
     @patch("check_rbac.setup_logging")
+    def test_managed_cluster_with_both_hub_contexts_rejected(self, mock_logging, mock_rbac_cls, mock_kube_cls, capsys):
+        """--managed-cluster with both hub flags took the dual-hub branch and exited 0 unchecked (#433)."""
+        mock_validator = MagicMock()
+        mock_validator.validate_all_permissions.return_value = (True, {})
+        mock_validator.generate_permission_report.return_value = ""
+        mock_rbac_cls.return_value = mock_validator
+
+        with patch(
+            "sys.argv",
+            ["check_rbac.py", "--managed-cluster", "--primary-context", "hub1", "--secondary-context", "hub2"],
+        ):
+            from check_rbac import main
+
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+
+        assert exc_info.value.code == 1
+        assert "--managed-cluster cannot be combined with both" in capsys.readouterr().err
+        mock_kube_cls.assert_not_called()
+        mock_validator.validate_managed_cluster_permissions.assert_not_called()
+
+    @patch("check_rbac.KubeClient")
+    @patch("check_rbac.RBACValidator")
+    @patch("check_rbac.setup_logging")
     def test_managed_cluster_mode(self, mock_logging, mock_rbac_cls, mock_kube_cls, capsys):
         """Test managed cluster validation path."""
         mock_validator = MagicMock()

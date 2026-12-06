@@ -372,8 +372,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-apply it on the hub that governs the managed clusters only where the policy already runs
   in enforce mode. In inform mode, or for Roles created by hand, do not re-apply the file,
   which would switch the policy to enforce; add the rule, without `resourceNames`, to both
-  Roles on each managed cluster instead (see `docs/deployment/rbac-requirements.md`). Hub RBAC
-  (`deploy/rbac/`, the Helm chart) is unchanged. Refs
+  Roles on each managed cluster instead (see `docs/deployment/rbac-requirements.md`).
+  `check_rbac.py --managed-cluster` with both `--primary-context` and `--secondary-context` now
+  exits 1 with an error; it used to check the two hubs, skip the managed cluster and could exit
+  0. Hub RBAC (`deploy/rbac/`, the Helm chart) is unchanged. Refs
   [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
 
 ### Fixed

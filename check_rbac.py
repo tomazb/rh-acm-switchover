@@ -108,6 +108,16 @@ def main():
         )
         sys.exit(1)
 
+    # --managed-cluster checks one spoke. With both hub flags the dual-hub branch ran instead,
+    # skipped the spoke check and could exit 0 (#433).
+    if args.managed_cluster and args.primary_context and args.secondary_context:
+        print(
+            "Error: --managed-cluster cannot be combined with both --primary-context and "
+            "--secondary-context. Use --context <managed-cluster-context>.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     # Set up logging
     setup_logging(verbose=args.verbose, log_format="text")
     logger = logging.getLogger("acm_switchover")
