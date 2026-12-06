@@ -1294,6 +1294,29 @@ class TestManagedClusterPolicyMatchesMatrix:
         assert set(table) == {MANAGED_CLUSTER_AGENT_NAMESPACE}
         assert _permission_tuples(agent_role["rules"]) == expected
 
+    def test_policy_and_every_template_enforce_musthave(self):
+        """The operator texts rest on the shipped file being enforce and musthave throughout (#433).
+
+        A mustnothave template would make an enforcing controller delete the object, and an
+        inform template would stop the re-apply from adding the rule.
+        """
+        policy = next(
+            doc
+            for doc in yaml.safe_load_all(_MANAGED_CLUSTER_POLICY_PATH.read_text(encoding="utf-8"))
+            if doc and doc["kind"] == "Policy"
+        )
+        templates = [template["objectDefinition"] for template in policy["spec"]["policy-templates"]]
+
+        assert policy["spec"]["remediationAction"] == "enforce"
+        assert policy["spec"]["disabled"] is False
+        assert templates
+        for template in templates:
+            assert template["spec"]["remediationAction"] == "enforce", template["metadata"]["name"]
+            object_templates = template["spec"]["object-templates"]
+            assert object_templates, template["metadata"]["name"]
+            for object_template in object_templates:
+                assert object_template["complianceType"] == "musthave", template["metadata"]["name"]
+
     def test_policy_grants_only_through_the_two_agent_role_bindings(self):
         """No ClusterRole and no cross-wired binding: each SA is bound to its own Role only (#433)."""
         top_level_kinds = sorted(

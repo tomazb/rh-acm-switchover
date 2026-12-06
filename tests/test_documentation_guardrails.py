@@ -503,7 +503,10 @@ def test_policies_readme_direct_apply_role_grants_the_operator_matrix():
 
     content = _read("deploy/acm-policies/README.md")
     heredoc = content.split("kubectl --context <managed-cluster-context> apply -f - <<EOF\n", 1)[1].split("\nEOF", 1)[0]
-    role = next(doc for doc in yaml.safe_load_all(heredoc) if doc and doc["kind"] == "Role")
+    docs = [doc for doc in yaml.safe_load_all(heredoc) if doc]
+    role = next(doc for doc in docs if doc["kind"] == "Role")
+    binding = next(doc for doc in docs if doc["kind"] == "RoleBinding")
+    service_account = next(doc for doc in docs if doc["kind"] == "ServiceAccount")
     granted = {
         (group, resource, verb)
         for rule in role["rules"]
@@ -516,6 +519,16 @@ def test_policies_readme_direct_apply_role_grants_the_operator_matrix():
     assert role["metadata"]["namespace"] == MANAGED_CLUSTER_AGENT_NAMESPACE
     assert [rule for rule in role["rules"] if "resourceNames" in rule] == []
     assert granted == {(group, resource, verb) for group, resource, verbs in table for verb in verbs}
+    # The example binding must grant that Role to the example service account.
+    assert binding["metadata"]["namespace"] == MANAGED_CLUSTER_AGENT_NAMESPACE
+    assert (binding["roleRef"]["kind"], binding["roleRef"]["name"]) == ("Role", role["metadata"]["name"])
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": service_account["metadata"]["name"],
+            "namespace": service_account["metadata"]["namespace"],
+        }
+    ]
 
 
 def test_rbac_deployment_recommends_collection_bootstrap_before_deprecated_script():
