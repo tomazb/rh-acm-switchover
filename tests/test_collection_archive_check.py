@@ -5,7 +5,9 @@ list. These tests write their archives with tarfile, so they need neither Ansibl
 collection build and run in the root lane.
 """
 
+import gzip
 import io
+import os
 import subprocess
 import sys
 import tarfile
@@ -45,7 +47,7 @@ def _write_archive(path, files, directories=(), members=(), mode="w:gz"):
 
 def _problems(tmp_path, expected, files, **members):
     archive = _write_archive(tmp_path / "collection.tar.gz", files, **members)
-    return checker.find_problems(checker.archive_entries(archive), expected)
+    return checker.find_problems(checker.read_archive(archive), expected)
 
 
 def test_archive_with_exactly_the_tracked_files_passes(tmp_path, expected):
@@ -229,6 +231,102 @@ def test_main_fails_for_a_gzip_stream_with_a_damaged_end(tmp_path, expected, cap
 
     assert checker.main([str(archive)]) == 2
     assert capsys.readouterr().err.startswith("error: ")
+
+
+def _tar_bytes(files):
+    """Return the member blocks of a tar of empty files, and the whole tar as tarfile writes it."""
+    buffer = io.BytesIO()
+    archive = tarfile.open(fileobj=buffer, mode="w:")
+    for name in sorted(files):
+        archive.addfile(tarfile.TarInfo(name), io.BytesIO(b""))
+    members = buffer.getvalue()
+    archive.close()
+    return members, buffer.getvalue()
+
+
+_END_BLOCKS = bytes(2 * tarfile.BLOCKSIZE)
+_EXTRA_TAR = _tar_bytes({"tests/evil.py"})[1]
+
+# Each archive holds every expected file and a valid gzip trailer, but is not one complete tar.
+_NOT_ONE_COMPLETE_TAR = {
+    "end blocks removed": lambda members, whole: gzip.compress(members),
+    "non-zero bytes after the end": lambda members, whole: gzip.compress(members + _END_BLOCKS + b"x" + bytes(511)),
+    "second tar as a second gzip member": lambda members, whole: gzip.compress(whole) + gzip.compress(_EXTRA_TAR),
+    "second tar in the same gzip member": lambda members, whole: gzip.compress(whole + _EXTRA_TAR),
+    "one zero block, then a tests member": lambda members, whole: gzip.compress(members + bytes(512) + _EXTRA_TAR),
+    "a block that is not a header, then a tests member": lambda members, whole: gzip.compress(
+        members + b"\xff" * 512 + _EXTRA_TAR
+    ),
+    "second gzip member that holds text": lambda members, whole: gzip.compress(whole) + gzip.compress(b"not a tar\n"),
+}
+
+
+@pytest.mark.parametrize("damage", list(_NOT_ONE_COMPLETE_TAR))
+def test_main_reports_an_archive_that_is_not_one_complete_tar(tmp_path, expected, capsys, damage):
+    """tarfile stops at the first block that is not a header, so what follows the last member is checked too."""
+    archive = tmp_path / "collection.tar.gz"
+    archive.write_bytes(_NOT_ONE_COMPLETE_TAR[damage](*_tar_bytes(expected)))
+
+    assert checker.main([str(archive)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2 and lines[0].startswith("tar end: "), lines
+    assert lines[1] == "collection archive check failed: 1 problem"
+
+
+@pytest.mark.parametrize("padding", [0, 7680 - len(_END_BLOCKS)], ids=["end blocks only", "real build padding"])
+def test_main_accepts_the_end_blocks_and_zero_padding(tmp_path, expected, padding):
+    """A real build ends with the two end blocks, then pads its last 10,240-byte record with zero bytes."""
+    members, _ = _tar_bytes(expected)
+    archive = tmp_path / "collection.tar.gz"
+    archive.write_bytes(gzip.compress(members + _END_BLOCKS + bytes(padding)))
+
+    assert checker.main([str(archive)]) == 0
+
+
+def test_zero_bytes_after_the_gzip_stream_are_accepted(tmp_path, expected):
+    """A limit, not a goal: Python's gzip reader itself skips zero bytes after the last gzip member."""
+    archive = tmp_path / "collection.tar.gz"
+    archive.write_bytes(gzip.compress(_tar_bytes(expected)[1]) + bytes(64))
+
+    assert checker.main([str(archive)]) == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("x\ncollection archive ok: 198 files", "x\\ncollection archive ok: 198 files"),
+        ("x\x1b[2K\x1b[1Ax", "x\\x1b[2K\\x1b[1Ax"),
+        ("roles/bad\udcff.yml", "roles/bad\\xff.yml"),
+        ("roles/back\\slash", "roles/back\\\\slash"),
+    ],
+    ids=["newline", "escape sequence", "not UTF-8", "backslash"],
+)
+def test_problem_lines_show_member_names_escaped(tmp_path, expected, name, shown):
+    """A name must not add a line to the log, rewrite the terminal or stop the output with an encoding error."""
+    archive = _write_archive(tmp_path / "collection.tar.gz", expected | {name})
+
+    result = subprocess.run([sys.executable, str(SCRIPT), str(archive)], cwd=tmp_path, capture_output=True, check=False)
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.decode("ascii").splitlines() == [
+        f"unexpected: {shown}",
+        "collection archive check failed: 1 problem",
+    ]
+
+
+def test_tracked_name_that_is_not_utf8_is_compared_and_shown(tmp_path, monkeypatch, capsys):
+    """git can track a file name that is not valid UTF-8; it is decoded as the file system does, not refused."""
+    prefix = checker.COLLECTION_PATH.encode() + b"/"
+    tracked = [prefix + f"roles/r/f{index}.yml".encode() for index in range(120)] + [prefix + b"roles/bad\xff.yml"]
+    listing = subprocess.CompletedProcess([], 0, stdout=b"\0".join(tracked) + b"\0", stderr=b"")
+    monkeypatch.setattr(checker.subprocess, "run", lambda *args, **kwargs: listing)
+
+    expected = checker.expected_files(tmp_path)
+    assert os.fsdecode(b"roles/bad\xff.yml") in expected
+
+    archive = _write_archive(tmp_path / "collection.tar.gz", expected - {os.fsdecode(b"roles/bad\xff.yml")})
+    assert checker.main([str(archive)]) == 1
+    assert capsys.readouterr().out.splitlines()[0] == "missing: roles/bad\\xff.yml"
 
 
 def test_main_fails_for_a_file_that_is_not_an_archive(tmp_path, capsys):
