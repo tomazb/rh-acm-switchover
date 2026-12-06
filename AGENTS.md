@@ -31,7 +31,8 @@ validation. They are independent codebases and cannot import from each other.
 repository front page shows and what a plain `git clone` checks out.
 
 - `main` moves only by fast-forward to a release commit: the commit on the release branch
-  that the release's `vX.Y.Z` tag points at. The move is a publishing step of that release.
+  that the release's `vX.Y.Z` tag will point at. The move is a publishing step of that
+  release.
 - The release coordinator pushes it, after the owner confirms that push at the time. Nobody
   else pushes to `main`, and no PR targets it.
 - `main` follows the newest release line only. A patch release on an older line does not
@@ -899,10 +900,10 @@ release/version-bump work.
   version surfaces. Promote accumulated `[Unreleased]` entries into a
   `## [X.Y.Z] - YYYY-MM-DD` heading, and keep the reference-link block current.
 - Update `scripts/README.md` when script features or checks changed.
-- Run the release gates after all release metadata is synchronized, then create and push a
-  matching `vX.Y.Z` tag for the exact release commit.
-- Fast-forward `main` to that same commit as part of publishing, under the `main` rule in
-  [Repository Identity and Primary Branch](#repository-identity-and-primary-branch).
+- Run the release gates after all release metadata is synchronized.
+- Fast-forward `main` to the exact release commit as part of publishing, under the `main`
+  rule in [Repository Identity and Primary Branch](#repository-identity-and-primary-branch).
+- Then create and push a matching `vX.Y.Z` tag for that same commit.
 - **A partial metadata bump, a version bump without the matching release tag, or a
   newest-line release that `main` does not point at, is an incomplete release.**
 

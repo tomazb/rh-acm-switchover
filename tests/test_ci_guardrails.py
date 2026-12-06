@@ -1036,16 +1036,23 @@ def test_validation_workflows_run_on_every_policy_branch():
 
 
 def test_agents_documents_the_main_branch_rule():
-    text = " ".join(AGENT_INSTRUCTIONS.read_text().split())
+    raw = AGENT_INSTRUCTIONS.read_text()
+    text = " ".join(raw.split())
 
     assert "`main` is the default branch and always points at the latest release" in text
-    assert "`main` moves only by fast-forward to a release commit" in text
+    assert "the commit on the release branch that the release's `vX.Y.Z` tag will point at" in text
     assert "The release coordinator pushes it, after the owner confirms that push at the time" in text
     assert "Nobody else pushes to `main`, and no PR targets it" in text
     assert "`main` follows the newest release line only" in text
     assert "`main` is never force-pushed, rebased or deleted" in text
     assert "merged back into `ansible` with a merge commit" in text
-    assert "Fast-forward `main` to that same commit as part of publishing" in text
+
+    # Owner decision: `main` moves before the tag exists, so the fast-forward bullet comes first.
+    release = " ".join(raw.split("### Explicit Release Work", 1)[1].split("\n#", 1)[0].split())
+    fast_forward = "Fast-forward `main` to the exact release commit as part of publishing"
+    tag = "Then create and push a matching `vX.Y.Z` tag for that same commit"
+    assert fast_forward in release and tag in release
+    assert release.index(fast_forward) < release.index(tag), "the release steps must fast-forward main before the tag"
 
 
 def test_agents_documents_the_release_branch_exception():

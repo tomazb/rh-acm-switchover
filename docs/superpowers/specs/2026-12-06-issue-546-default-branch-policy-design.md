@@ -16,6 +16,24 @@ One change at approval, to stay clear of #545, which was approved first:
 `docs/development/ci.md:102-118`, including the correction of `:116`, is
 changed by #545 and not here.
 
+Amended on 2026-12-06, after review round 1, with the owner's approval
+("i agree, make both changes"). Two reviewers read the "Explicit Release
+Work" bullets as tag first, while decision 2 is that `main` moves before
+the tag. Two changes to the `AGENTS.md` wording, and the blocks below
+carry them:
+
+- "Repository Identity and Primary Branch": the release commit is the
+  commit "that the release's `vX.Y.Z` tag will point at", not "points
+  at", because the tag does not exist yet when `main` moves.
+- "Explicit Release Work": the bullet "Run the release gates after all
+  release metadata is synchronized, then create and push a matching
+  `vX.Y.Z` tag for the exact release commit." and the fast-forward bullet
+  become three bullets, in this order: "Run the release gates after all
+  release metadata is synchronized.", "Fast-forward `main` to the exact
+  release commit as part of publishing, under the `main` rule in
+  [Repository Identity and Primary Branch]", and "Then create and push a
+  matching `vX.Y.Z` tag for that same commit."
+
 ## Scope
 
 `main` is the default branch and still holds 1.6.3. This design decides what
@@ -210,7 +228,8 @@ unchanged. The second bullet under `main` is decision 3.
 repository front page shows and what a plain `git clone` checks out.
 
 - `main` moves only by fast-forward to a release commit: the commit on the release branch
-  that the release's `vX.Y.Z` tag points at. The move is a publishing step of that release.
+  that the release's `vX.Y.Z` tag will point at. The move is a publishing step of that
+  release.
 - The release coordinator pushes it, after the owner confirms that push at the time. Nobody
   else pushes to `main`, and no PR targets it.
 - `main` follows the newest release line only. A patch release on an older line does not
@@ -224,10 +243,10 @@ repository front page shows and what a plain `git clone` checks out.
 **`AGENTS.md`, "Explicit Release Work".** Replace lines 889-892 with:
 
 ```markdown
-- Run the release gates after all release metadata is synchronized, then create and push a
-  matching `vX.Y.Z` tag for the exact release commit.
-- Fast-forward `main` to that same commit as part of publishing, under the `main` rule in
-  [Repository Identity and Primary Branch](#repository-identity-and-primary-branch).
+- Run the release gates after all release metadata is synchronized.
+- Fast-forward `main` to the exact release commit as part of publishing, under the `main`
+  rule in [Repository Identity and Primary Branch](#repository-identity-and-primary-branch).
+- Then create and push a matching `vX.Y.Z` tag for that same commit.
 - **A partial metadata bump, a version bump without the matching release tag, or a
   newest-line release that `main` does not point at, is an incomplete release.**
 ```
