@@ -23,7 +23,8 @@
     {{
       (
         _acm_primary_backup_wait_info.resources | default([])
-        | selectattr('status.phase', 'in', _acm_velero_backup_in_flight_phases)
+        | map(attribute='status.phase', default='')
+        | select('in', _acm_velero_backup_in_flight_phases)
         | list
         | length
       ) == 0
@@ -115,7 +116,8 @@
     {{
       (
         _acm_secondary_backup_wait_info.resources | default([])
-        | selectattr('status.phase', 'in', _acm_velero_backup_in_flight_phases)
+        | map(attribute='status.phase', default='')
+        | select('in', _acm_velero_backup_in_flight_phases)
         | list
         | length
       ) == 0

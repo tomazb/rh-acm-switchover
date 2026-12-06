@@ -683,8 +683,11 @@ def test_progress_tasks_name_no_single_phase():
 
     assert "InProgress" not in text
     assert text.count(".get('phase') in _acm_velero_backup_in_flight_phases") == 4
-    # 'in' raises on a Backup without status exactly where 'equalto' did, so that case is unchanged.
-    assert text.count("selectattr('status.phase', 'in', _acm_velero_backup_in_flight_phases)") == 2
+    # A Backup without status (Velero has not written one yet) must not abort the wait:
+    # selectattr('status.phase', ...) raises on it, map(..., default='') does not.
+    assert "selectattr('status.phase'" not in text
+    assert text.count("| map(attribute='status.phase', default='')") == 2
+    assert text.count("| select('in', _acm_velero_backup_in_flight_phases)") == 2
 
 
 def test_validate_backups_records_remaining_in_progress_backups_after_wait():

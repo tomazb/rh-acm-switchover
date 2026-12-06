@@ -373,13 +373,11 @@ def test_preflight_success_fixture_passes(
     assert any(item["id"] == "preflight-version-compatibility" for item in report["results"])
 
 
-def _velero_backup(name: str, phase: str) -> dict:
-    return {
-        "apiVersion": "velero.io/v1",
-        "kind": "Backup",
-        "metadata": {"name": name},
-        "status": {"phase": phase},
-    }
+def _velero_backup(name: str, phase: str | None) -> dict:
+    backup = {"apiVersion": "velero.io/v1", "kind": "Backup", "metadata": {"name": name}}
+    if phase is not None:  # None: Velero has not written a status yet
+        backup["status"] = {"phase": phase}
+    return backup
 
 
 @pytest.mark.parametrize("playbook", ["switchover", "restore_only"])
@@ -432,6 +430,18 @@ def _velero_backup(name: str, phase: str) -> dict:
             "still-running",
             "ReadyToStart",
             id="queued-stuck",
+        ),
+        pytest.param(
+            [
+                [_velero_backup("discovered", "Queued")],
+                [_velero_backup("waited", "Queued"), _velero_backup("phaseless", None)],
+                [_velero_backup("waited", "Completed"), _velero_backup("phaseless", None)],
+                [_velero_backup("refreshed", "Completed"), _velero_backup("phaseless", None)],
+            ],
+            2,
+            "phaseless",
+            "missing",
+            id="queued-beside-phaseless",
         ),
         pytest.param(
             [
