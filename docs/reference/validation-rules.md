@@ -202,6 +202,7 @@ validates the path before writing `preflight-report.json`, `switchover-report.js
 - `--restore-only` cannot be used with `--old-hub-action` (no old hub to manage)
 - `--restore-only` cannot be used with `--decommission`
 - In `check_rbac.py`, `--include-decommission` is only valid with `--role operator`; combining it with `--role validator` is rejected with an explicit error (decommission permissions are operator-only)
+- In `check_rbac.py`, `--managed-cluster` cannot be combined with both `--primary-context` and `--secondary-context`; the combination is rejected with an explicit error, because it would check the two hubs and skip the managed cluster. Use `--context <managed-cluster-context>`
 - With `--validate-only`, `--argocd-manage` has no effect (management is not performed during validation); a warning is emitted if both are set
 - Preflight automatically checks whether the Argo CD Application API is served. `--skip-gitops-check` disables GitOps detection, including Argo CD discovery.
 - `--report-dir`, when set, must be a safe filesystem path for schema-versioned JSON report artifacts

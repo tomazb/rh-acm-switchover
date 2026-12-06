@@ -429,8 +429,8 @@ COL_CUR="env PYTHONPATH=. uv run --quiet --no-project --python 3.12 --with-requi
   read failed or in restore-only.
 - New: `_validate_managed_cluster_rbac() -> None`, called before `print_summary()`. It
   does the following:
+  - in restore-only, calls `record_restore_only()` and returns;
   - returns if `skip_rbac_validation` is set or the inventory is `None`;
-  - in restore-only, calls `record_restore_only()`;
   - otherwise calls `load_spoke_kubeconfig`. On a `SwitchoverError` it records
     `Kubeconfig load` critical failed with the loader's text and stops. On success it
     records `Kubeconfig load` passed and runs the validator.

@@ -353,12 +353,23 @@ namespaces, so no ClusterRole is needed. Keep the rule without `resourceNames`: 
 review for the read names no object, and a rule limited to names denies it.
 
 When the read does not return the Namespace, collection preflight records one denial,
-`get namespaces`, with a fixed reason and skips the access reviews for that cluster:
+`get namespaces`, with one of three fixed reasons, and skips the access reviews for that
+cluster. Any other failure of the read, such as a 401 or a 500, fails the task and is reported
+as `preflight-runtime-error` instead.
 
-- `agent_namespace_forbidden`: the read returned 403. The identity's Role lacks the rule.
-- `agent_namespace_missing`: the read returned no Namespace.
-- `agent_namespace_api_unavailable`: the cluster's API discovery does not serve the
-  Namespace kind, so the read could not be made.
+- `agent_namespace_forbidden`: the read was forbidden (403). A Role that predates the rule is
+  the likely cause, not the only one: an identity without the rule gets the same answer when
+  the namespace does not exist, because the request is authorized before the Namespace is
+  looked up.
+- `agent_namespace_missing`: the read returned an empty result. A missing namespace gives
+  this, and so does a 400, for which `kubernetes.core` returns an empty result.
+- `agent_namespace_api_unavailable`: the Namespace kind was not found in the cluster's API
+  discovery, so no read was made. `kubernetes.core` also gives this when the `/api/v1`
+  discovery call answers 503, because it reads that answer as an empty resource list.
+
+For the missing and the unavailable outcomes, check that the managed cluster's kubeconfig
+points at its API server and that the server's `/api/v1` discovery lists `namespaces` before
+you conclude that the namespace is absent.
 
 **Upgrading:** a Role applied before the `namespaces` read was added lacks it. Collection
 preflight and `check_rbac.py --managed-cluster` then report `agent_namespace_forbidden`.
