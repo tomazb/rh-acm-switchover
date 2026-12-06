@@ -517,7 +517,7 @@ The image also verifies `jq` during the build. Override `JQ_VERSION` only togeth
 - **[CI/CD Setup](../development/ci.md)** - Guide for setting up the build pipeline
 - **[Usage Guide](../operations/usage.md)** - General usage scenarios and examples
 - **[Changelog](../../CHANGELOG.md)** - Release history
-- **[Releases](https://github.com/tomazb/rh-acm-switchover/releases)** - Published releases, each with the image's SBOM
+- **[Releases](https://github.com/tomazb/rh-acm-switchover/releases)** - Published releases
 
 
 ## Support
