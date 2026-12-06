@@ -55,14 +55,18 @@ and the dependency files (`requirements.yml`, `requirements.txt`, `bindep.txt`,
 `ansible-galaxy` does not read `.gitignore`, so any other untracked file in the
 collection directory is packed too. Build a release archive from a clean
 checkout of the release commit, and check that same file before it is
-published:
+published. Run the check from the root of that checkout, with the archive in
+the same directory; the pattern must match exactly one file:
 
 ```bash
-python scripts/release/check_collection_archive.py tomazb-acm_switchover-<version>.tar.gz
+python scripts/release/check_collection_archive.py tomazb-acm_switchover-*.tar.gz
 ```
 
-The check fails on any member under `tests/`, any file git does not track, and
-any tracked file that is missing. It compares with the checkout that holds the
+The check fails when the file is not a complete gzip tar, and on any member
+under `tests/`, any file git does not track, any tracked file that is missing,
+any link or other member that is not a regular file or directory, any
+directory that holds no shipped file, and any duplicate or non-canonical member
+name. It compares with the checkout that holds the
 script, so run it from the checkout the archive was built from. Both collection
 CI lanes run it on the archive they build, then install that archive and
 syntax-check every playbook from the installed copy.

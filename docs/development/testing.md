@@ -125,10 +125,11 @@ fi
 # The check fails on any archive member under tests/, any file git does not track and any
 # tracked file that is missing. The syntax check keeps the checkout off the collections path;
 # kubernetes.core comes from the dependency install, which argocd_resume.yml needs to parse.
+# The install runs only after the check passes; without `&&` a failed check would not stop it.
 dist="$(mktemp -d)"; installed="$(mktemp -d)"
 ansible-galaxy collection build --output-path "${dist}" \
   ansible_collections/tomazb/acm_switchover
-python scripts/release/check_collection_archive.py "${dist}"/tomazb-acm_switchover-*.tar.gz
+python scripts/release/check_collection_archive.py "${dist}"/tomazb-acm_switchover-*.tar.gz &&
 (
   export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"
   ansible-galaxy collection install "${dist}"/tomazb-acm_switchover-*.tar.gz -p "${installed}"

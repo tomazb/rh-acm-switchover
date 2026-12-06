@@ -266,7 +266,7 @@ done
 dist="$(mktemp -d)"; installed="$(mktemp -d)"
 (cd ansible_collections/tomazb/acm_switchover && \
    ansible-galaxy collection build --output-path "$dist")
-python scripts/release/check_collection_archive.py "$dist"/tomazb-acm_switchover-*.tar.gz
+python scripts/release/check_collection_archive.py "$dist"/tomazb-acm_switchover-*.tar.gz &&
 (export ANSIBLE_COLLECTIONS_PATH="$installed:$HOME/.ansible/collections"
  ansible-galaxy collection install "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed"
  cd "$installed"
