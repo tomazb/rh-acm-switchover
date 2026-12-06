@@ -83,59 +83,136 @@ build it locally as the [container guide](../getting-started/container.md) descr
 ### Publishing a Release
 
 `main` is the default branch and always points at the latest release. The rule is in
-[`AGENTS.md`](../../AGENTS.md#repository-identity-and-primary-branch). At each release the release
-coordinator fast-forwards `main` to the release commit before the tag is pushed, and only after the
-owner confirms that push. The `main` run of `container-build.yml` is the only run with the
-`Test Container Image` job, so it rehearses the image build on the release commit before the tag
-exists.
+[`AGENTS.md`](../../AGENTS.md#repository-identity-and-primary-branch). At each release on the newest
+release line, the release coordinator fast-forwards `main` to the release commit before the tag is
+pushed, and only after the owner confirms that push. A patch release on an older line skips steps 1
+to 3. The `main` run of `container-build.yml` is the only run with the `Test Container Image` job,
+so it rehearses the image build on the release commit before the tag exists.
 
-1. **Preflight** (read-only). Run after the release pull request is merged into the release branch
-   and its CI is green. Set `RELEASE_BRANCH` and `VERSION` to the release being published.
+Each block runs on its own, in a fresh shell, from a clone of this repository whose `origin` is
+GitHub. It sets the values it uses, runs in a subshell that exits at the first failed command, and
+stops when a value is empty. Steps 2 and 3 start with an empty `R=`: fill in the full SHA from the
+`PREFLIGHT PASSED` line of step 1.
 
-   ```bash
-   REPO=tomazb/rh-acm-switchover
-   RELEASE_BRANCH=release-2.0
-   VERSION=2.0.0
-   git fetch origin --prune --tags
-   R=$(git rev-parse "origin/${RELEASE_BRANCH}")
-   git merge-base --is-ancestor origin/main "$R" || echo "STOP: not a fast-forward"
-   git show "$R:lib/__init__.py" | grep -q "__version__ = \"${VERSION}\"" || echo "STOP: not the release commit"
-   gh run list --repo "$REPO" --commit "$R" --json workflowName,headBranch,conclusion
-   # Open issues that the push would close. Expected: no output.
-   git log --format=%B "origin/main..$R" \
-     | grep -ioE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#[0-9]+' | grep -oE '[0-9]+$' | sort -un \
-     | while read -r n; do gh issue view "$n" --repo "$REPO" --json number,state,title \
-         --jq 'select(.state == "OPEN") | "#\(.number) \(.title)"'; done
-   ```
-
-   Any `STOP`, a run that is not `success`, or a listed issue that should stay open goes back to the
-   owner.
-
-2. **Push**, after the owner confirms it. Never with `--force`. Git refuses anything that is not a
-   fast-forward.
+1. **Preflight** (release coordinator; read-only). Run after the release pull request is merged into
+   the release branch. Set `RELEASE_BRANCH` and `VERSION` to the release being published. The block
+   checks that the head of the release branch declares `VERSION` and is a fast-forward from `main`;
+   that its push runs on the release branch passed; and that the push would close no open issue.
+   `CI/CD Pipeline` and `ansible-collection-foundation` must have run. `Security Scan` runs only when
+   its `paths` filter matches, and `container-build.yml` does not run on a release branch. No run, a
+   run that has not finished, or any conclusion other than `success` is a `STOP`. The block prints
+   `PREFLIGHT PASSED` and the full SHA only when every check passed.
 
    ```bash
-   git push origin "$R:refs/heads/main"
+   (
+     set -euo pipefail
+     REPO=tomazb/rh-acm-switchover
+     RELEASE_BRANCH=release-2.0
+     VERSION=2.0.0
+     stop() { echo "STOP: $*" >&2; exit 1; }
+     : "${REPO:?}" "${RELEASE_BRANCH:?}" "${VERSION:?}"
+     git fetch --no-prune origin
+     R=$(git rev-parse --verify "refs/remotes/origin/${RELEASE_BRANCH}^{commit}")
+     main_sha=$(git rev-parse --verify "refs/remotes/origin/main^{commit}")
+     init_py=$(git show "${R}:lib/__init__.py")
+     grep -qxF "__version__ = \"${VERSION}\"" <<<"$init_py" || stop "$R is not version ${VERSION}"
+     [ "$main_sha" != "$R" ] || stop "origin/main is already $R: step 2 is done, go to step 3"
+     git merge-base --is-ancestor "$main_sha" "$R" || stop "$R is not a fast-forward from origin/main"
+     runs=$(gh run list --repo "$REPO" --branch "$RELEASE_BRANCH" --commit "$R" --event push --limit 50 \
+       --json workflowName,status,conclusion --jq '.[] | [.workflowName, .status, .conclusion] | @tsv')
+     for wf in "CI/CD Pipeline" ansible-collection-foundation; do
+       awk -F'\t' -v wf="$wf" '$1 == wf { f = 1 } END { exit !f }' <<<"$runs" || stop "no ${wf} run for $R"
+     done
+     unfinished=$(awk -F'\t' 'NF && ($2 != "completed" || $3 != "success")' <<<"$runs")
+     [ -z "$unfinished" ] || stop "runs that have not passed:"$'\n'"$unfinished"
+     # Open issues that the push would close.
+     log=$(git log --format=%B "${main_sha}..${R}")
+     nums=$(grep -ioE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#[0-9]+' <<<"$log" | grep -oE '[0-9]+$' | sort -un || true)
+     open=$(for n in $nums; do
+       gh api "repos/${REPO}/issues/${n}" --jq 'select(.state == "open" and .pull_request == null) | "#\(.number) \(.title)"' || exit 1
+     done)
+     [ -z "$open" ] || stop "pushing $R would close these open issues:"$'\n'"$open"
+     echo "PREFLIGHT PASSED: R=$R"
+   )
    ```
 
-3. **Verify** (read-only). The second command prints the README's version line for the new release.
+   Every `STOP` goes back to the owner, with one exception: `origin/main is already ...` means step 2
+   already ran for this commit, so go on to step 3. For open issues that the push would close, the
+   owner decides whether each one may close.
+
+2. **Push** (release coordinator, after the owner confirms this push of `R` at the time). Never with
+   `--force`: without it, git refuses to move `main` to a commit that is not a fast-forward. Git does
+   not refuse a delete, and an empty `R` would turn this push into one, so the block stops unless
+   `R` is the full SHA of a commit in this clone. `--no-follow-tags` keeps a `push.followTags`
+   setting from pushing local tags with it. On the server, the `main` ruleset blocks deletion and
+   non-fast-forward updates. The owner creates that ruleset (tracked in #419); until then it does
+   not exist, and the checks in this block are the only guard.
 
    ```bash
-   git fetch origin && test "$(git rev-parse origin/main)" = "$R" && echo "main is at the release commit"
-   gh api "repos/$REPO/readme" --jq .content | base64 -d | sed -n 3p
-   gh run list --repo "$REPO" --branch main --commit "$R" --event push --json workflowName,status,conclusion
+   (
+     set -euo pipefail
+     R=                    # the full SHA from the PREFLIGHT PASSED line of step 1
+     stop() { echo "STOP: $*" >&2; exit 1; }
+     : "${R:?set R to the full SHA that step 1 printed}"
+     [[ "$R" =~ ^[0-9a-f]{40}$ ]] || stop "R is not a full 40-character SHA: $R"
+     git rev-parse --quiet --verify "${R}^{commit}" >/dev/null || stop "$R is not a commit in this clone"
+     git push --no-follow-tags origin "${R:?}:refs/heads/main"
+   )
    ```
 
-   Wait for the four workflows. `Build and Push Container Image` must succeed, including its
-   `Test Container Image` job. If it fails there is no tag: the fix lands on `ansible`, is
-   cherry-picked to the release branch, and steps 1 to 3 run again on the new commit. `main` is not
-   rewound.
+3. **Verify** (release coordinator; read-only). The block checks that `main` on GitHub is `R`,
+   prints the README's version line, and checks the push runs on `main` for `R`.
+   `CI/CD Pipeline`, `ansible-collection-foundation` and `Build and Push Container Image` must run
+   and succeed, and the container run must include a successful `Test Container Image` job.
+   `Security Scan` runs only when its `paths` filter matches the push; when it runs, it must
+   succeed. The block ends with `VERIFIED`, `NOT YET` or a `STOP`.
 
-The tag push follows. The release branch is then merged back into `ansible` with a merge commit,
-never a squash or a rebase, and this check must succeed:
+   ```bash
+   (
+     set -euo pipefail
+     REPO=tomazb/rh-acm-switchover
+     R=                    # the full SHA from the PREFLIGHT PASSED line of step 1
+     stop() { echo "STOP: $*" >&2; exit 1; }
+     : "${REPO:?}" "${R:?set R to the full SHA that step 1 printed}"
+     [[ "$R" =~ ^[0-9a-f]{40}$ ]] || stop "R is not a full 40-character SHA: $R"
+     main_sha=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+     [ "$main_sha" = "$R" ] || stop "main on origin is ${main_sha}, not $R"
+     gh api "repos/${REPO}/readme" --jq .content | base64 -d | sed -n 3p
+     runs=$(gh run list --repo "$REPO" --branch main --commit "$R" --event push --limit 50 \
+       --json workflowName,status,conclusion,databaseId \
+       --jq '.[] | [.workflowName, .status, .conclusion, .databaseId] | @tsv')
+     failed=$(awk -F'\t' '$2 == "completed" && $3 != "success"' <<<"$runs")
+     [ -z "$failed" ] || stop "failed runs:"$'\n'"$failed"
+     nl=$'\n'
+     todo=$(awk -F'\t' 'NF && $2 != "completed" { print $1 ": " $2 }' <<<"$runs")
+     for wf in "CI/CD Pipeline" ansible-collection-foundation "Build and Push Container Image"; do
+       awk -F'\t' -v wf="$wf" '$1 == wf { f = 1 } END { exit !f }' <<<"$runs" \
+         || todo="${todo}${todo:+$nl}${wf}: not started"
+     done
+     if [ -n "$todo" ]; then echo "NOT YET:${nl}${todo}"; exit 1; fi
+     id=$(awk -F'\t' '$1 == "Build and Push Container Image" { print $4; exit }' <<<"$runs")
+     job=$(gh run view "$id" --repo "$REPO" --json jobs \
+       --jq '.jobs[] | select(.name == "Test Container Image") | .conclusion')
+     [ "$job" = success ] || stop "Test Container Image in run ${id}: ${job:-missing}"
+     echo "VERIFIED: main is at $R and its push runs passed"
+   )
+   ```
+
+   On `NOT YET`, run the block again a few minutes later. A required run that has not started ten
+   minutes after the push is a `STOP`. Pushing a commit that `main` already has starts no runs (git
+   prints `Everything up-to-date`), so repeating step 2 retries nothing. If a run failed for a
+   reason outside the commit, such as a registry outage, re-run it with
+   `gh run rerun <run-id> --failed --repo tomazb/rh-acm-switchover` after the owner confirms,
+   because a `main` run publishes images. If the failure is in the commit there is no tag: the fix
+   lands on `ansible`, is cherry-picked to the release branch, and steps 1 to 3 run again on the new
+   commit. `main` is not rewound.
+
+The tag push follows, on the same commit `$R`, as the release tracker's tag step. Once the release
+branch is merged back into `ansible` with a merge commit, never a squash or a rebase, the release
+coordinator runs this read-only check, which must succeed:
 
 ```bash
-git fetch origin && git merge-base --is-ancestor origin/main origin/ansible && echo "main is an ancestor of ansible"
+git fetch --no-prune origin && git merge-base --is-ancestor origin/main origin/ansible && echo "main is an ancestor of ansible"
 ```
 
 ### Test Full Pipeline (With Publishing)
