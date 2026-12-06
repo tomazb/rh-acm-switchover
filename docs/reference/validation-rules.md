@@ -309,10 +309,15 @@ This is a live preflight check, not an input check.
   as absent.
 - `--skip-observability-checks` and `acm_switchover_features.skip_observability_checks` do not
   bypass it.
+- It runs whenever preflight runs. A run that resumes past a completed preflight does not repeat
+  it, in either form factor, as for every other preflight check.
 - Python reports it as `Observability object storage secret`; the collection as
   `preflight-observability-object-storage-secret` with `details.read_status`.
 - The run identity needs `get` on Secrets in that namespace on the secondary hub. The operator and
   validator roles grant it.
+- `scripts/preflight-check.sh` differs today: it checks the Secret only when the primary hub also
+  has the observability namespace
+  ([#571](https://github.com/tomazb/rh-acm-switchover/issues/571)).
 
 ## Error Handling
 

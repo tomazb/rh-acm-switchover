@@ -97,13 +97,13 @@ Each line has its test in Task 3.
   `secret_exists` false. Assert the run returns false and the recorded results contain the
   check, failed, critical, message `thanos-object-storage missing on secondary hub`.
 - [ ] **Step 3: Run both; record the result.**
-  Run: `uv run --with-requirements requirements.txt --with-requirements requirements-dev.txt pytest tests/test_preflight_validators_unit.py -k ObservabilityPrereq tests/test_main.py -k "skip_observability_flag" -n 0 -p no:cacheprovider -q`
+  Run: `uv run --with-requirements requirements.txt --with-requirements requirements-dev.txt pytest tests/test_preflight_validators_unit.py tests/test_main.py -k "ObservabilityPrereq or skip_observability_flag" -n 0 -p no:cacheprovider -q`
   Expected: the unreadable cases FAIL (the exception escapes `run`); the flag case PASSES
   on base (decision 1A keeps Python's behaviour; recorded as characterization).
 - [ ] **Step 4: Wrap only the `secret_exists` call** in `try/except Exception as exc:`;
   log `logger.warning("Unable to read the Observability object storage secret on the secondary hub (%s).", type(exc).__name__)`,
   record the result above, return.
-- [ ] **Step 5: Run Step 3's command.** Expected: all PASS.
+- [ ] **Step 5: Run Step 3's command** (`uv run --with-requirements requirements.txt --with-requirements requirements-dev.txt pytest tests/test_preflight_validators_unit.py tests/test_main.py -k "ObservabilityPrereq or skip_observability_flag" -n 0 -p no:cacheprovider -q`). Expected: all PASS.
 - [ ] **Step 6: Commit** `fix(preflight): record an unreadable thanos-object-storage read as a critical result (#432)`.
 
 ## Task 2. `return_resources` withholds read content inside the module

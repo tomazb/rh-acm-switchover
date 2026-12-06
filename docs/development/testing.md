@@ -227,7 +227,7 @@ For what a result proves about a claim, see
 `.github/workflows/ci-cd.yml` and `./run_tests.sh` run a separate probe after installing and
 before pytest that fails if `ansible` is importable.
 
-Two root parity files compare the form factors through the real Ansible engine: Ansible's
+Root parity files compare the form factors through the real Ansible engine: Ansible's
 templar renders a role task file, and a real `AnsibleModule` runs the collection module. They
 live in `tests/ansible_engine/`, which the root lane excludes with
 `--ignore=tests/ansible_engine`. The `ansible-engine-parity` job in `ci-cd.yml` runs exactly that
