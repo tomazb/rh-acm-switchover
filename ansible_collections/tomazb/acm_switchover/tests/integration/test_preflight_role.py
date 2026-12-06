@@ -1377,8 +1377,10 @@ def test_spoke_rbac_unserved_namespace_kind_is_not_reported_as_a_missing_namespa
 ):
     """A spoke whose discovery does not serve the Namespace kind gets its own reason (#433).
 
-    kubernetes.core returns api_found false with no resources and makes no read; before this
-    case had its own reason it was recorded as agent_namespace_missing.
+    kubernetes.core returns api_found false with no resources and makes no read. On the base
+    branch the missing-namespace record took kubernetes.core's free text as its reason
+    ('Failed to find API for resource with apiVersion "v1" and kind "Namespace"'); after the
+    fixed reasons came in, and before this case had its own, it was agent_namespace_missing.
     """
     completed, report, spoke = _run_spoke_rbac_preflight(
         run_preflight_fixture,
