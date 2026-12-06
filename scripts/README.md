@@ -345,7 +345,7 @@ graph TD
     L5 --> L6{Nodes Ready,<br/>ClusterOps Healthy,<br/>No Upgrade?}
     L6 -->|No| L7[FAIL: Cluster Unhealthy<br/>or Upgrade in Progress]
     L6 -->|Yes| M[Check Backup Status]
-    M --> M2[Wait for in-progress backups<br/>within timeout]
+    M --> M2[Wait for in-flight backups<br/>New, Queued, ReadyToStart, InProgress,<br/>WaitingForPluginOperations, Finalizing<br/>within timeout]
     M2 --> M3[Check latest backup phase,<br/>age/cadence, and cluster coverage]
     M3 --> M4{Backups OK?}
     M4 -->|No| M5[FAIL: Backup Issues]
@@ -524,7 +524,7 @@ graph TD
     Q --> R[Verify BackupSchedule Enabled]
     R --> S{BackupSchedule<br/>Enabled?}
     S -->|No| T[FAIL: Backups Not Enabled]
-    S -->|Yes| S2[Check BackupSchedule status,<br/>collision, recent backups,<br/>backup age, and Velero logs]
+    S -->|Yes| S2[Check BackupSchedule status,<br/>collision, recent backups,<br/>backup age, and Velero logs;<br/>in-flight latest backup warns]
     S2 --> S3[Check BackupStorageLocation]
     S3 --> S4{BSL Available?}
     S4 -->|No| S5[FAIL: Storage Inaccessible]

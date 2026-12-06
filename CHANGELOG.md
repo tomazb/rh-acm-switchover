@@ -364,16 +364,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Velero 1.18 (OADP 1.6) Backup phases `Queued` and `ReadyToStart` no longer stop a healthy
-  switchover. Finalization in both form factors follows a Backup through them to `Completed`,
-  Python, Collection and Bash preflight wait for them as for `InProgress`, the e2e soak
-  stability wait treats them as running, and Bash postflight warns instead of failing. One
-  in-flight set (`New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`) is shared by every site, mirrored in
-  `lib/constants.py`, the Collection's `plugins/module_utils/constants.py` and
-  `scripts/constants.sh`, and held to `tests/fixtures/velero_backup_phases.json`, which
-  records the reviewed upstream `backup_types.go` (Velero v1.18.4). `FailedValidation`, the
-  `PartiallyFailed` phases, `Failed`, `Deleting`, unknown and empty phases still refuse. The
-  Collection preflight messages now read "still in progress after waiting"; result IDs are
-  unchanged ([#429](https://github.com/tomazb/rh-acm-switchover/issues/429)).
+  switchover. Finalization in both form factors follows a Backup through them to `Completed`.
+  Python, Collection and Bash preflight wait for them, as for `InProgress`, up to the existing
+  bound, so a Backup stuck in one of them fails preflight after the wait rather than at once.
+  The e2e soak stability wait treats them as running, and Bash postflight warns instead of
+  failing. One in-flight set (`New`, `Queued`, `ReadyToStart`, `InProgress`,
+  `WaitingForPluginOperations`, `Finalizing`) is mirrored in `lib/constants.py`, the
+  Collection's `plugins/module_utils/constants.py` and `scripts/constants.sh`, and held to
+  `tests/fixtures/velero_backup_phases.json`, which records the reviewed upstream
+  `backup_types.go` (Velero v1.18.4). Finalization still refuses a selected or recorded Backup
+  in any other phase with `backup_not_completed` (`invalid_backup_status` when it has no
+  status); Python selection skips such a Backup, so finalization can instead end at the
+  verification timeout. Collection preflight now keeps waiting past a Backup that has no status
+  yet, and Bash preflight no longer takes a Backup named `error` for a failed query. The
+  Collection wait messages now read "still in progress after waiting"; result IDs are unchanged
+  ([#429](https://github.com/tomazb/rh-acm-switchover/issues/429)).
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
