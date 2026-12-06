@@ -368,11 +368,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one of three fixed reasons: `agent_namespace_forbidden` (403), `agent_namespace_missing`
   (the read returned no Namespace; previously a free-text reason) and
   `agent_namespace_api_unavailable` (the cluster does not serve the Namespace kind).
-  `deploy/acm-policies/policy-managed-cluster-rbac.yaml` sets `remediationAction: enforce`, so
-  re-apply it on the hub that governs the managed clusters only where the policy already runs
-  in enforce mode. In inform mode, or for Roles created by hand, do not re-apply the file,
-  which would switch the policy to enforce; add the rule, without `resourceNames`, to both
-  Roles on each managed cluster instead (see `docs/deployment/rbac-requirements.md`).
+  Re-apply `deploy/acm-policies/policy-managed-cluster-rbac.yaml` on the hub that governs the
+  managed clusters only where the policy there is the shipped file, unchanged: re-applying
+  resets a changed mode, a disabled policy or a changed placement. Otherwise add the rule,
+  without `resourceNames`, through the configuration you maintain or by hand on each managed
+  cluster. `docs/deployment/rbac-requirements.md` gives the check.
   `check_rbac.py --managed-cluster` with both `--primary-context` and `--secondary-context` now
   exits 1 with an error; it used to check the two hubs, skip the managed cluster and could exit
   0. Hub RBAC (`deploy/rbac/`, the Helm chart) is unchanged. Refs

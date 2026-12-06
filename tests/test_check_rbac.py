@@ -211,13 +211,15 @@ class TestMain:
         out = capsys.readouterr().out
         assert "PERMISSION VALIDATION FAILED" in out
         assert "get core/namespaces (agent_namespace_forbidden)" in out
-        # The policy runs on the governing hub and its file sets enforce (#433 review round 1).
+        # The policy runs on the governing hub; re-applying the shipped file is safe only where
+        # the policy there is that file, unchanged (#433 review rounds 1 and 2).
         assert "on the hub that governs this managed cluster" in out
         assert "kubectl --context <governing-hub> apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml" in out
-        assert "re-apply it where the policy already runs in enforce mode" in out
-        assert "In inform mode, or for Roles created by hand" in out
+        assert "re-apply it only where the policy there is this file, unchanged" in out
+        assert out.index("only where the policy there is this file, unchanged") < out.index("kubectl --context")
         assert "without resourceNames" in out
         assert "re-apply after upgrading" not in out
+        assert "already runs in enforce mode" not in out
         assert "docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac" in out
         assert "rbac-deployment.md#managed-cluster-rbac" not in out
         assert not [record for record in caplog.records if "Error during RBAC validation" in record.getMessage()]

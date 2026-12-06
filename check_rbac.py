@@ -211,19 +211,22 @@ def main():
                     report.append("")
                     report.append("REMEDIATION:")
                     report.append("")
-                    # The policy runs on the governing hub, and its file sets enforce (#433).
+                    # The policy runs on the governing hub. Re-applying the shipped file resets the
+                    # policy's mode, enablement and placement, so the condition comes first (#433).
                     report.extend(
                         [
                             "Deploy or update managed cluster RBAC using one of:",
-                            "  1. ACM Policy, on the hub that governs this managed cluster "
-                            "(not on the managed cluster):",
+                            "  1. ACM Policy, on the hub that governs this managed cluster (not on the managed",
+                            "     cluster). Apply it to deploy the policy, or",
+                            "     re-apply it only where the policy there is this file, unchanged",
+                            "     (re-applying resets a changed mode, a disabled policy or a changed placement):",
                             "     kubectl --context <governing-hub> apply -f "
                             "deploy/acm-policies/policy-managed-cluster-rbac.yaml",
-                            "     The file sets remediationAction: enforce. Apply it to deploy the policy, or",
-                            "     re-apply it where the policy already runs in enforce mode.",
-                            "  2. In inform mode, or for Roles created by hand: on this managed cluster, add the",
-                            "     missing rules, without resourceNames, to the Roles in open-cluster-management-agent",
-                            "     listed in docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac",
+                            "  2. Otherwise add the missing rules, without resourceNames, to the Roles in",
+                            "     open-cluster-management-agent, through the configuration you maintain or by hand",
+                            "     on this managed cluster.",
+                            "  docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac gives the check that",
+                            "  shows what re-applying would change, and the rules.",
                         ]
                     )
 

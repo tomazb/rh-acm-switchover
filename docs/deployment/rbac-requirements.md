@@ -362,23 +362,34 @@ When the read does not return the Namespace, collection preflight records one de
 
 **Upgrading:** a Role applied before the `namespaces` read was added lacks it. Collection
 preflight and `check_rbac.py --managed-cluster` then report `agent_namespace_forbidden`.
-The shipped `deploy/acm-policies/policy-managed-cluster-rbac.yaml` sets
-`remediationAction: enforce`, so re-apply it only where the policy already runs in enforce
-mode. Check the mode on the hub that governs the managed clusters:
+
+Re-apply `deploy/acm-policies/policy-managed-cluster-rbac.yaml` only where the policy on the
+hub was deployed as shipped and not changed since: the policy and its templates in `enforce`,
+enabled, with the shipped placement. The file sets all of these, so re-applying it resets a
+policy changed in any of them, for example templates set to `inform` or `InformOnly`, a
+disabled policy or a narrowed placement. To see what re-applying would change, run this on the
+hub that governs the managed clusters. It changes nothing, and it exits 1 when it finds a
+difference:
 
 ```bash
-kubectl --context <governing-hub> get policy policy-switchover-mc-rbac \
-  -n open-cluster-management-policies -o jsonpath='{.spec.remediationAction}'
+kubectl --context <governing-hub> diff -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
 ```
 
-- `enforce`: re-apply the file on that hub. The policy adds the rule to the existing Roles
-  on every placed cluster.
-- In inform mode, or for Roles created by hand (the command finds no policy), do not
-  re-apply the file: it would switch the policy to enforce and rewrite the Roles on every
-  placed cluster. On each managed cluster, add the rule, without `resourceNames`, to the
-  Roles `acm-switchover-operator` and `acm-switchover-validator` in
+- If the only differences are the `namespaces` rule added to the two Role templates and the
+  policy's description annotation, apart from bookkeeping fields such as
+  `metadata.generation`, re-apply the file on that hub with
+  `kubectl --context <governing-hub> apply -f` and the same path. The policy then adds the rule
+  to the existing Roles on every placed cluster.
+- Otherwise (the policy was changed, runs in inform mode, or the Roles were created by hand),
+  do not re-apply the shipped file. Add the rule, without `resourceNames`, through the
+  configuration you already maintain, such as your own copy of the policy, or by hand on each
+  managed cluster to the Roles `acm-switchover-operator` and `acm-switchover-validator` in
   `open-cluster-management-agent`: `apiGroups: [""]`, `resources: ["namespaces"]`,
   `verbs: ["get"]`.
+
+A rule added only by hand is not in the policy's own template. A `musthave` template keeps
+rules it does not list, so the policy leaves the added rule in place and its compliance does
+not change, but it does not check that rule or restore it if it is removed.
 
 ## Security Considerations
 

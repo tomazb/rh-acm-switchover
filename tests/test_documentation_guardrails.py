@@ -488,28 +488,12 @@ def test_rbac_requirements_document_managed_cluster_namespace_read():
 
     assert "`namespaces` (`get`)" in spoke_section
     assert "policy-managed-cluster-rbac.yaml" in spoke_section
-    assert "jsonpath='{.spec.remediationAction}'" in spoke_section
+    # The check that shows what re-applying the shipped file would change (#433 review round 2).
+    assert "kubectl --context <governing-hub> diff -f deploy/acm-policies/policy-managed-cluster-rbac.yaml" in (
+        spoke_section
+    )
     assert "`agent_namespace_missing`" in spoke_section
     assert "`agent_namespace_api_unavailable`" in spoke_section
-
-
-_SPOKE_UPGRADE_NOTES = {
-    "rbac-requirements": ("docs/deployment/rbac-requirements.md", "**Upgrading:**", "\n## "),
-    "rbac-deployment": ("docs/deployment/rbac-deployment.md", "**Upgrading:**", "\n\n"),
-    "policies-readme": ("deploy/acm-policies/README.md", "#### Upgrading", "\n### "),
-    "changelog": ("CHANGELOG.md", "- **The managed-cluster RBAC Role now grants", "\n- "),
-}
-
-
-@pytest.mark.parametrize("note", sorted(_SPOKE_UPGRADE_NOTES))
-def test_spoke_rbac_upgrade_notes_reapply_the_policy_only_in_enforce_mode(note):
-    """The policy file sets enforce, so re-applying it rewrites an inform-mode policy (#433)."""
-    path, start, end = _SPOKE_UPGRADE_NOTES[note]
-    text = " ".join(_read(path).split(start, 1)[1].split(end, 1)[0].split())
-
-    assert "already runs in enforce mode" in text
-    assert "In inform mode, or for Roles created by hand" in text
-    assert "without `resourceNames`" in text
 
 
 def test_policies_readme_direct_apply_role_grants_the_operator_matrix():

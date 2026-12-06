@@ -202,7 +202,7 @@ def test_managed_cluster_rbac_records_forbidden_agent_namespace():
 
 
 def test_managed_cluster_rbac_summary_says_when_to_reapply_the_policy():
-    """The shipped policy file sets enforce: re-apply it only where it already enforces (#433)."""
+    """Re-applying the shipped policy file is safe only where the policy is that file, unchanged (#433)."""
     tasks = yaml.safe_load((PREFLIGHT_TASKS / "validate_rbac.yml").read_text(encoding="utf-8"))
     summary = next(
         task for task in tasks if task.get("name") == "Summarize RBAC validation results for managed clusters"
@@ -211,9 +211,10 @@ def test_managed_cluster_rbac_summary_says_when_to_reapply_the_policy():
 
     assert action.startswith("On the hub that governs the managed cluster, apply ")
     assert "deploy/acm-policies/policy-managed-cluster-rbac.yaml from the project repository" in action
-    assert "re-apply it where the policy already runs in enforce mode" in action
-    assert "In inform mode, or for Roles created by hand" in action
+    assert "re-apply it only where the policy there is that file, unchanged" in action
+    assert "already runs in enforce mode" not in action
     assert "without resourceNames" in action
+    assert "docs/deployment/rbac-requirements.md in the project repository gives the check" in action
 
 
 def test_run_ssar_omits_empty_context_for_managed_cluster_kubeconfigs():

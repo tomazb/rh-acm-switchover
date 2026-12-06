@@ -303,20 +303,24 @@ kubectl get policy policy-acm-switchover-rbac \
 
 Managed clusters take their own policy, applied on the hub that governs them. It creates the
 Roles in `open-cluster-management-agent` that klusterlet remediation and managed-cluster RBAC
-preflight need:
+preflight need.
+
+**Upgrading:** read this before you apply the file to a hub where the policy already exists.
+The policy's Roles now also grant `get` on the `open-cluster-management-agent` Namespace; a
+Role applied before this change lacks the rule, and managed-cluster RBAC preflight reports
+`agent_namespace_forbidden`. Re-apply the shipped file only where the policy on the hub was
+deployed as shipped and not changed since: policy and templates in `enforce`, enabled, with the
+shipped placement. Re-applying resets any change to those. Where the policy was changed, runs
+in inform mode, or the Roles were created by hand, add the rule, without `resourceNames`,
+through the configuration you already maintain or by hand on each managed cluster.
+[rbac-requirements.md](rbac-requirements.md#managed-cluster-spoke-rbac) gives a `kubectl diff`
+check that shows what re-applying would change, and the rule.
+
+To deploy the policy, or to re-apply it where that check allows:
 
 ```bash
-kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
+kubectl --context <governing-hub> apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
 ```
-
-**Upgrading:** the policy's Roles now also grant `get` on the `open-cluster-management-agent`
-Namespace. A Role applied before this change lacks the rule, and managed-cluster RBAC preflight
-reports `agent_namespace_forbidden`. The policy file sets `remediationAction: enforce`, so
-re-apply it on the governing hub only where the policy already runs in enforce mode. In inform
-mode, or for Roles created by hand, do not re-apply the file, which would switch the policy to
-enforce; add the rule, without `resourceNames`, to both Roles on each managed cluster instead.
-[rbac-requirements.md](rbac-requirements.md#managed-cluster-spoke-rbac) shows how to check the
-mode and gives the rule.
 
 For detailed ACM Policy usage, see [deploy/acm-policies/README.md](../../deploy/acm-policies/README.md).
 

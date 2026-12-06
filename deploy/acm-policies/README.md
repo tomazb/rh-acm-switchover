@@ -78,6 +78,19 @@ kubectl get policy -n open-cluster-management-policies
 
 ### Deploy Managed Cluster Policy
 
+**Upgrading:** read this before you apply the file to a hub where the policy already exists.
+Both agent Roles now also grant `get` on the `open-cluster-management-agent` Namespace, which
+preflight reads before it checks the other permissions. A Role without the rule makes
+Collection preflight and `check_rbac.py --managed-cluster` report `agent_namespace_forbidden`.
+Re-apply `policy-managed-cluster-rbac.yaml` only where the policy on the hub was deployed as
+shipped and not changed since: policy and templates in `enforce`, enabled, with the shipped
+placement. The file sets all of these, so re-applying it resets a changed mode, a disabled
+policy or a changed placement. Where the policy was changed, runs in inform mode, or the Roles
+were created by hand, add the rule, without `resourceNames`, through the configuration you
+already maintain or by hand on each managed cluster.
+[rbac-requirements.md](../../docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac)
+gives a `kubectl diff` check that shows what re-applying would change, and the rule.
+
 ```bash
 # Apply the managed cluster RBAC policy (for klusterlet operations)
 kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
@@ -90,20 +103,6 @@ kubectl get placementrule placement-policy-switchover-mc-rbac \
   -n open-cluster-management-policies \
   -o jsonpath='{.status.decisions[*].clusterName}'
 ```
-
-#### Upgrading
-
-Both agent Roles now also grant `get` on the `open-cluster-management-agent` Namespace, which
-preflight reads before it checks the other permissions. A Role without the rule makes
-Collection preflight and `check_rbac.py --managed-cluster` report `agent_namespace_forbidden`.
-
-`policy-managed-cluster-rbac.yaml` sets `remediationAction: enforce`, so re-apply it only where
-the policy already runs in enforce mode; the policy then adds the rule to the existing Roles.
-In inform mode, or for Roles created by hand, do not re-apply the file, which would switch the
-policy to enforce and rewrite the Roles on every placed cluster. Add the rule, without
-`resourceNames`, to both Roles on each managed cluster instead.
-[rbac-requirements.md](../../docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac)
-shows how to check the mode and gives the rule.
 
 ### Check Policy Status
 
