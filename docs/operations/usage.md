@@ -1695,11 +1695,14 @@ set -e  # Exit on error
 
 PRIMARY="prod-acm-primary"
 SECONDARY="prod-acm-secondary"
-# Each step passes --method (passive or full) and --old-hub-action (secondary, decommission or none).
+METHOD="passive"  # Options: passive, full
+OLD_HUB_ACTION="secondary"  # Options: secondary, decommission, none
 STATE_FILE=".state/prod-switchover-$(date +%Y%m%d-%H%M%S).json"
 
 echo "=== ACM Production Switchover ==="
 echo "Started at: $(date)"
+echo "Method: $METHOD"
+echo "Old hub action: $OLD_HUB_ACTION"
 echo ""
 
 # Step 1: Validation
@@ -1708,8 +1711,8 @@ python acm_switchover.py \
   --validate-only \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
-  --method passive \
-  --old-hub-action secondary \
+  --method "$METHOD" \
+  --old-hub-action "$OLD_HUB_ACTION" \
   --verbose
 
 read -p "Validation passed. Continue with dry-run? (y/N): " confirm
@@ -1721,8 +1724,8 @@ python acm_switchover.py \
   --dry-run \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
-  --method passive \
-  --old-hub-action secondary \
+  --method "$METHOD" \
+  --old-hub-action "$OLD_HUB_ACTION" \
   --state-file "$STATE_FILE" \
   --verbose
 
@@ -1734,8 +1737,8 @@ echo "Step 3: Executing switchover..."
 python acm_switchover.py \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
-  --method passive \
-  --old-hub-action secondary \
+  --method "$METHOD" \
+  --old-hub-action "$OLD_HUB_ACTION" \
   --state-file "$STATE_FILE" \
   --verbose
 
@@ -1743,6 +1746,8 @@ echo ""
 echo "=== Switchover Completed ==="
 echo "Completed at: $(date)"
 echo "State file: $STATE_FILE"
+echo "Method: $METHOD"
+echo "Old hub action: $OLD_HUB_ACTION"
 echo ""
 echo "Next steps:"
 echo "  1. Verify clusters on new hub"
