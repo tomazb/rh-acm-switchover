@@ -355,8 +355,8 @@ gh api repos/tomazb/rh-acm-switchover/rules/branches/main --jq '.[].type'
 
 **P1. Preflight (release coordinator, read-only).** `ci.md` step 1. Run
 it once the release pull request is merged into `release-2.0` and its push
-runs have finished. Any `STOP` goes back to the owner, except the two that
-the step names as "run again" cases.
+runs have finished. What to do on each `STOP` is in the instructions of
+step 1.
 
 **P2. The push (decisions 2 and 3; release coordinator, after the owner
 confirms it).** `ci.md` step 2. Read back the ruleset from P0 first.
