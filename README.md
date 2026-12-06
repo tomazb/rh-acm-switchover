@@ -153,6 +153,9 @@ cd rh-acm-switchover
 pip install -r requirements.txt
 ```
 
+A plain clone checks out `main`, which is always the latest release. Development happens on the
+`ansible` branch; do not run a switchover from it. To install a chosen release, see the
+[installation guide](docs/getting-started/install.md#installation-methods).
 
 ## Usage
 

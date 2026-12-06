@@ -199,6 +199,90 @@ def test_contributing_names_primary_branch_and_start_gate():
     ), "CONTRIBUTING.md must identify `ansible` as the primary development branch"
 
 
+OPERATOR_DOC_DIRS = ("docs/getting-started", "docs/operations", "docs/deployment")
+_GIT_COMMAND = re.compile(r"\bgit\s+[a-z]")
+
+
+def _operator_docs() -> list:
+    in_dirs = (path for directory in OPERATOR_DOC_DIRS for path in (REPO_ROOT / directory).glob("*.md"))
+    return ["README.md"] + sorted(str(path.relative_to(REPO_ROOT)) for path in in_dirs)
+
+
+def _policy_branch_names() -> set:
+    """Ref-shaped names the AGENTS.md branch policy section puts in backticks."""
+    names = re.findall(r"`([^`\n]+)`", _agents_section(r"repository identity"))
+    return {name for name in names if re.fullmatch(r"[a-z][a-z0-9.-]*", name)}
+
+
+def _command_texts(markdown: str):
+    """Yield (line number, text) for fenced code lines and for inline code spans."""
+    in_fence = False
+    for number, line in enumerate(markdown.splitlines(), start=1):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+        elif in_fence:
+            yield number, line
+        else:
+            for span in re.findall(r"`([^`]+)`", line):
+                yield number, span
+
+
+def _branch_install_offenders(name: str, markdown: str, branches: set) -> list:
+    """Lines that download a branch ref, and git commands that name a policy branch."""
+    offenders = [
+        (number, f"downloads or names a branch ref: {line.strip()}")
+        for number, line in enumerate(markdown.splitlines(), start=1)
+        if "refs/heads/" in line
+    ]
+    for number, text in _command_texts(markdown):
+        named = branches.intersection(re.split(r"[\s/:\"'`]+", text))
+        if _GIT_COMMAND.search(text) and named:
+            offenders.append((number, f"git command names branch {sorted(named)}: {text.strip()}"))
+    return [f"{name}:{number} {reason}" for number, reason in sorted(offenders)]
+
+
+def test_branch_install_guardrail_flags_fenced_and_inline_commands():
+    sample = "\n".join(
+        [
+            "```bash",
+            "wget https://github.com/tomazb/rh-acm-switchover/archive/refs/heads/main.zip",
+            "git pull origin main",
+            "```",
+            "Then run `git checkout ansible` to follow development.",
+        ]
+    )
+
+    offenders = _branch_install_offenders("sample.md", sample, {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2", "sample.md:3", "sample.md:5"]
+
+
+def test_branch_install_guardrail_accepts_tag_pins_and_prose():
+    sample = "\n".join(
+        [
+            "A plain `git clone` checks out `main`, the latest release. Development is on `ansible`.",
+            "```bash",
+            "git clone https://github.com/tomazb/rh-acm-switchover.git",
+            'git clone --branch "v${VERSION}" https://github.com/tomazb/rh-acm-switchover.git',
+            "git fetch --tags origin",
+            'git checkout "v${VERSION}"',
+            "```",
+        ]
+    )
+
+    assert _branch_install_offenders("sample.md", sample, {"main", "ansible"}) == []
+
+
+def test_operator_docs_do_not_install_or_upgrade_from_a_branch():
+    """Operators install a release: no branch archive, no git command that names a policy branch (#546)."""
+    branches = _policy_branch_names()
+    docs = _operator_docs()
+    assert branches and INSTALL_DOC in docs, "the guardrail found no policy branch or no install guide to check"
+
+    offenders = [entry for path in docs for entry in _branch_install_offenders(path, _read(path), branches)]
+    assert not offenders, "\n".join(offenders)
+
+
 def test_removed_kustomize_and_quick_start_are_absent_and_unreferenced():
     """Removed deploy/kustomize and quick-start.sh entrypoints must not stay or drift back into docs."""
     assert not (REPO_ROOT / "deploy" / "kustomize").exists(), "deploy/kustomize must remain removed (#467)"
