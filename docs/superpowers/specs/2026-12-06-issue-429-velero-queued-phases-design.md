@@ -1,8 +1,15 @@
 # Velero 1.18 Backup phases `Queued` and `ReadyToStart`
 
-Draft for operator approval. Not approved.
+Approved by the operator on 2026-12-06.
 Governing issue [#429](https://github.com/tomazb/rh-acm-switchover/issues/429)
 (2.0 milestone, tracker #419 Workstream C).
+
+Decisions taken, as recommended: 1A (one in-flight set everywhere), 2A (the shared fixture
+`tests/fixtures/velero_backup_phases.json` records the reviewed Velero version;
+`PINNED_CONTROLLER_SHAS` is not touched), 3A (the three protected passages are not edited;
+their locations and proposed text go into the pull request body for #422's protected-file
+pull request), 4A (no change to the stuck-in-`Queued` refusal) and 5A (an empty phase stays
+refused; the orchestrator files a separate issue).
 
 ## Scope
 
@@ -12,7 +19,7 @@ Velero Restore phases and the activation path are outside it.
 
 The branch `fix/429-velero-queued-phases` starts at head, base and merge base
 `5d47f42fbca2b61c1eb063fec9873777012d405b` (`origin/ansible`, fetched 2026-12-06). The
-tree was clean and the protected-file diff empty. This document is the only change.
+tree was clean and the protected-file diff empty.
 
 The issue was verified at `6750b137`. Rechecked at `5d47f42f`, it needs these corrections:
 
