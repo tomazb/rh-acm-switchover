@@ -2618,7 +2618,8 @@ def test_container_docs_state_dirs_and_cli_examples_are_valid(monkeypatch: pytes
 
 
 CONTAINER_BUILD_WORKFLOW = ".github/workflows/container-build.yml"
-UPSTREAM_REPOSITORY_OWNER = "tomazb"
+UPSTREAM_REPOSITORY = "tomazb/rh-acm-switchover"
+UPSTREAM_REPOSITORY_OWNER = UPSTREAM_REPOSITORY.split("/")[0]
 PUBLISHED_IMAGE_STATEMENT_DOCS = (
     "docs/getting-started/container.md",
     "docs/getting-started/install.md",
@@ -2628,12 +2629,30 @@ OPERATOR_IMAGE_DOCS = (*PUBLISHED_IMAGE_STATEMENT_DOCS, "deploy/helm/acm-switcho
 CI_SETUP_DOC = "docs/development/ci.md"
 LOCAL_IMAGE_NAME = "localhost/acm-switchover"
 SIGNING_ISSUER = "https://token.actions.githubusercontent.com"
+# The Fulcio certificate identity of an image signed by a run of container-build.yml for a release tag.
+_WORKFLOW_PATH_PATTERN = CONTAINER_BUILD_WORKFLOW.replace(".", "\\.")
+SIGNING_IDENTITY_REGEXP = (
+    rf"^https://github\.com/{UPSTREAM_REPOSITORY}/{_WORKFLOW_PATH_PATTERN}@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$"
+)
+# The documents say "cosign 2.0 or later". That holds while the workflow signs with cosign 2.x, which stores the
+# signature under the legacy `sha256-<digest>.sig` tag; cosign 3 `verify` falls back to that tag when the image has
+# no Sigstore bundle. A cosign 3 signer stores a bundle instead, which cosign 2 `verify` does not read by default.
+COSIGN_INSTALLER = "sigstore/cosign-installer@v3"
 _PUBLISHED_IMAGE_HEADING = re.compile(r"^#{2,4} Published image\n", re.MULTILINE)
-# `[registry/path/]acm-switchover:<tag>`. The lookbehind keeps `system:serviceaccount:acm-switchover:<name>`
-# and the `/var/lib/acm-switchover:Z` volume option from being read as image references.
-_IMAGE_REFERENCE = re.compile(r"(?<![\w./:-])((?:[\w.-]+/)*acm-switchover):(\w[\w.-]*)")
+# A registry-qualified reference, optionally behind a transport such as `docker://`, or an unqualified name that
+# starts with `acm`, so that a misspelled project image cannot escape the allowlist. The lookbehind keeps
+# `system:serviceaccount:acm-switchover:<name>` and the `/var/lib/acm-switchover:Z` volume option out.
+_IMAGE_REFERENCE = re.compile(
+    r"(?:(?<=://)|(?<![\w./:@-]))"
+    r"(?P<name>(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|localhost)(?:/[\w.-]*[\w-])+|acm[\w.-]*[\w-])"
+    r"(?P<pin>:\w[\w.-]*(?:@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})?"
+)
+_PINNED_IMAGE = re.compile(r"(?P<name>[\w./-]+?)(?::(?P<tag>\w[\w.-]*))?(?:@sha256:(?P<digest>[0-9a-f]{64}))?")
 # The tags the workflow's semver patterns produce. No image was published below 2.0.0.
 _RELEASE_TAG = re.compile(r"(?:[2-9]|[1-9]\d+)(?:\.\d+){0,2}")
+_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_COSIGN_VERIFY = re.compile(r"\bcosign\s+verify\b")
+_ENV_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*")
 
 
 def _published_image_names() -> tuple[str, ...]:
@@ -2644,12 +2663,23 @@ def _published_image_names() -> tuple[str, ...]:
         "container-build.yml no longer names the GHCR image after the repository owner; "
         "update this guardrail and the documents together"
     )
-    steps = {step.get("id"): step for step in workflow["jobs"]["build-and-push"]["steps"]}
-    tag_rules = [line.strip() for line in steps["meta"]["with"]["tags"].splitlines()]
+    steps = workflow["jobs"]["build-and-push"]["steps"]
+    tag_rules = [line.strip() for line in {step.get("id"): step for step in steps}["meta"]["with"]["tags"].splitlines()]
     for pattern in ("{{version}}", "{{major}}.{{minor}}", "{{major}}"):
         assert (
             f"type=semver,pattern={pattern}" in tag_rules
         ), f"container-build.yml no longer publishes the {pattern} release tag that the documents describe"
+
+    named = {step.get("name"): step for step in steps}
+    installer, signer = named["Install cosign"], named["Sign container image"]
+    assert installer["uses"] == COSIGN_INSTALLER and "cosign-release" not in (installer.get("with") or {}), (
+        "container-build.yml changed the cosign it signs with; re-check the documents' 'cosign 2.0 or later' "
+        "and the signature format before updating this guardrail"
+    )
+    assert "cosign sign --yes" in signer["run"] and "new-bundle-format" not in signer["run"], (
+        "container-build.yml changed how it signs; re-check the documents' 'cosign 2.0 or later' "
+        "and the signature format before updating this guardrail"
+    )
     return (
         f"{env['QUAY_REGISTRY']}/{env['QUAY_IMAGE_NAME']}",
         f"{env['GHCR_REGISTRY']}/{UPSTREAM_REPOSITORY_OWNER}/acm-switchover",
@@ -2665,37 +2695,88 @@ def _published_image_statement(path: str, problems: list[str]) -> str:
         return ""
     rest = content[headings[0].end() :]
     following = _ANY_HEADING.search(rest)
-    return (rest[: following.start()] if following else rest).strip()
+    body = (rest[: following.start()] if following else rest).strip()
+    if not body:
+        problems.append(f"{path}: the 'Published image' section is empty")
+    return body
 
 
-def _cosign_verify_commands(text: str) -> list[str]:
-    """Return every `cosign verify` command in the bash blocks of `text`, with continuations joined."""
+def _fenced_commands(text: str) -> list[tuple[int, str]]:
+    """Return `(line, command)` for every command in every fenced code block, whatever its language or indent."""
     commands = []
-    for block in _BASH_FENCE.findall(text):
-        for line in _LINE_CONTINUATION.sub(" ", block).splitlines():
-            if line.strip().startswith("cosign verify"):
-                commands.append(line.strip())
+    fence, pending, start = "", "", 0
+    for number, line in enumerate(text.splitlines(), 1):
+        opening = _FENCE.match(line)
+        if not fence:
+            fence = opening.group(1) if opening else ""
+            continue
+        stripped = line.strip()
+        if stripped.startswith(fence) and not stripped.strip("`~"):
+            fence, pending = "", ""
+            continue
+        start = start if pending else number
+        if stripped.endswith("\\"):
+            pending += stripped[:-1] + " "
+            continue
+        commands.append((start, pending + stripped))
+        pending = ""
     return commands
 
 
+def _is_release_image(reference: str, published: tuple[str, ...]) -> bool:
+    """True for a published name pinned to a release tag, a digest, or both."""
+    parts = _PINNED_IMAGE.fullmatch(reference)
+    if not parts or parts["name"] not in published:
+        return False
+    return bool(parts["digest"]) or bool(parts["tag"] and _RELEASE_TAG.fullmatch(parts["tag"]))
+
+
+def _cosign_verify_problems(where: str, command: str, published: tuple[str, ...]) -> list[str]:
+    """Check one `cosign verify` command against the identity the release workflow signs with."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return [f"{where}: cannot parse `{command}`"]
+    while words and (words[0] in {"$", "env", "sudo"} or _ENV_ASSIGNMENT.fullmatch(words[0])):
+        words = words[1:]
+    if words[:2] != ["cosign", "verify"]:
+        return [f"{where}: `{command}` is not a plain cosign verify command"]
+
+    flags: dict[str, list[str]] = {}
+    images = []
+    arguments = iter(words[2:])
+    for word in arguments:
+        if word.startswith("-"):
+            flag, separator, value = word.partition("=")
+            flags.setdefault(flag, []).append(value if separator else next(arguments, ""))
+        else:
+            images.append(word)
+
+    problems = []
+    expected = {
+        "--certificate-identity-regexp": [SIGNING_IDENTITY_REGEXP],
+        "--certificate-oidc-issuer": [SIGNING_ISSUER],
+    }
+    if flags != expected:
+        problems.append(f"{where}: cosign verify must pass exactly {expected}, found {flags}")
+    if len(images) != 1 or not _is_release_image(images[0], published):
+        problems.append(f"{where}: cosign verify must name one published image with a release tag, found {images}")
+    return problems
+
+
 def _statement_problems(path: str, statement: str, reference: str, published: tuple[str, ...]) -> list[str]:
-    """Check one copy of the statement against the reference copy and the signing contract."""
+    """Check one copy of the statement against the reference copy and the registries it must name."""
     problems = []
     if statement != reference:
         problems.append(f"{path}: 'Published image' statement differs from {PUBLISHED_IMAGE_STATEMENT_DOCS[0]}")
     for name in published:
-        if name not in statement:
-            problems.append(f"{path}: 'Published image' statement does not name {name}")
-    commands = _cosign_verify_commands(statement)
-    if len(commands) != 1:
-        problems.append(f"{path}: 'Published image' statement needs one cosign verify command, found {len(commands)}")
-    for command in commands:
-        required = ("--certificate-identity", f"--certificate-oidc-issuer {SIGNING_ISSUER}", "@refs/tags/v")
-        for text in required:
-            if text not in command:
-                problems.append(f"{path}: the statement's cosign verify command lacks {text}")
-        if CONTAINER_BUILD_WORKFLOW not in command.replace("\\", ""):
-            problems.append(f"{path}: the statement's cosign verify command does not name {CONTAINER_BUILD_WORKFLOW}")
+        if f"- `{name}`" not in statement.splitlines():
+            problems.append(f"{path}: 'Published image' statement does not list {name}")
+    verify_commands = [command for _, command in _fenced_commands(statement) if _COSIGN_VERIFY.search(command)]
+    if len(verify_commands) != 1:
+        problems.append(
+            f"{path}: 'Published image' statement needs one cosign verify command, found {len(verify_commands)}"
+        )
     return problems
 
 
@@ -2703,28 +2784,33 @@ def _reference_problems(path: str, statement: str, published: tuple[str, ...]) -
     """Check every image reference and cosign command in one document."""
     content = _read(path)
     problems = []
+    registries = {name.split("/")[0] for name in published} | {LOCAL_IMAGE_NAME.split("/")[0]}
+    start = content.find(statement) if statement else -1
+    statement_span = range(start, start + len(statement)) if start >= 0 else range(0)
 
     for match in _IMAGE_REFERENCE.finditer(content):
-        name, tag = match.groups()
+        name, pin = match["name"], match["pin"]
+        line = content.count("\n", 0, match.start()) + 1
         if name == LOCAL_IMAGE_NAME:
             continue
-        release = name in published and _RELEASE_TAG.fullmatch(tag)
-        development = name in published and path == CI_SETUP_DOC and (tag == "latest" or tag.startswith("sha-"))
+        if pin is None:
+            # An untagged name on a registry the images live on pulls `latest`. The statement's registry list,
+            # links to registry pages, other registries and Kubernetes label keys are not image references.
+            line_text = content.splitlines()[line - 1].strip()
+            listed = match.start() in statement_span and line_text == f"- `{name}`" and name in published
+            link = content[: match.start()].endswith(("http://", "https://"))
+            pullable = name.split("/")[0] in registries
+            if path in OPERATOR_IMAGE_DOCS and pullable and not (listed or link):
+                problems.append(f"{path}:{line}: {name} carries no tag, which pulls latest")
+            continue
+        release = _is_release_image(name + pin, published)
+        development = name in published and path == CI_SETUP_DOC and (pin == ":latest" or pin.startswith(":sha-"))
         if not (release or development):
-            line = content.count("\n", 0, match.start()) + 1
             problems.append(f"{path}:{line}: {match.group(0)} is not an image the release workflow publishes")
 
-    if path in OPERATOR_IMAGE_DOCS:
-        # The statement lists the bare registry names; anywhere else a name without a tag pulls `latest`.
-        outside = content.replace(statement, "\n" * statement.count("\n")) if statement else content
-        for name in published:
-            for match in re.finditer(re.escape(name) + r"(?!:\w)", outside):
-                line = outside.count("\n", 0, match.start()) + 1
-                problems.append(f"{path}:{line}: {name} carries no tag, which pulls latest")
-
-    for command in _cosign_verify_commands(content):
-        if "--certificate-identity" not in command:
-            problems.append(f"{path}: `{command}` names no signer; the image is signed without a stored key")
+    for line, command in _fenced_commands(content):
+        if _COSIGN_VERIFY.search(command) and not command.startswith("#"):
+            problems.extend(_cosign_verify_problems(f"{path}:{line}", command, published))
     if "cosign download sbom" in content:
         problems.append(f"{path}: `cosign download sbom` finds nothing; the SBOM is attached to the GitHub Release")
     return problems
