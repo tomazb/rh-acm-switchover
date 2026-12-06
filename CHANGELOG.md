@@ -372,12 +372,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WaitingForPluginOperations`, `Finalizing`) is mirrored in `lib/constants.py`, the
   Collection's `plugins/module_utils/constants.py` and `scripts/constants.sh`, and held to
   `tests/fixtures/velero_backup_phases.json`, which records the reviewed upstream
-  `backup_types.go` (Velero v1.18.4). Finalization still refuses a selected or recorded Backup
-  in any other phase with `backup_not_completed` (`invalid_backup_status` when it has no
-  status); Python selection skips such a Backup, so finalization can instead end at the
-  verification timeout. Collection preflight now keeps waiting past a Backup that has no status
-  yet, and Bash preflight no longer takes a Backup named `error` for a failed query. The
-  Collection wait messages now read "still in progress after waiting"; result IDs are unchanged
+  `backup_types.go` (Velero v1.18.4). A clean `Completed` remains the only accepted outcome:
+  finalization still refuses a selected or recorded Backup in a phase that is neither in this
+  set nor `Completed` with `backup_not_completed`, and one with no status with
+  `invalid_backup_status`. Python selection skips a Backup in any other phase, including a
+  status without a phase, so finalization can instead end at the verification timeout; it
+  refuses an ACM-owned Backup with no status at once with `invalid_backup_status`. Collection
+  preflight now keeps waiting past a Backup that has no status yet, and Bash preflight no
+  longer takes a Backup named `error` for a failed query. The Collection wait messages now
+  read "still in progress after waiting"; result IDs are unchanged
   ([#429](https://github.com/tomazb/rh-acm-switchover/issues/429)).
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
