@@ -1,10 +1,13 @@
 # Collection preflight: thanos-object-storage Secret check
 
-Draft for operator approval. Not approved.
+Approved by the operator on 2026-12-06.
 Governing issue [#432](https://github.com/tomazb/rh-acm-switchover/issues/432).
 
-Scope through Decisions is the operator's part, about five minutes. The rest is for the
-builder.
+Decisions taken: 1A (the skip flag does not bypass the check, in either form factor),
+2A (an unreadable Secret read is a named critical result in both; in Python only the
+Secret read is wrapped), and 3 yes (the two findings under Scope are filed as separate
+parity issues by the orchestrator and are not fixed here). See
+[Decisions for the operator](#decisions-for-the-operator).
 
 ## Scope
 
@@ -46,7 +49,7 @@ granted to and validated for the operator and validator roles on every surface:
 and the Helm `templates/role.yaml:41-51,143-153`. `list` is not granted, so the read is
 a named GET.
 
-Found and left out (not filed; this phase may not edit GitHub):
+Found and left out (filed as separate parity issues per decision 3):
 
 - With the flag set, the Collection skips Observability RBAC self-validation
   (`roles/preflight/tasks/validate_rbac.yml:30-40`). Python skips it only when the
@@ -134,6 +137,8 @@ the freshness rules with no new mechanism.
   `Unexpected error`. Both refuse the run, in different shapes.
 
 **3. File the two findings under Scope?** Recommended: yes, as separate parity issues.
+
+Taken on 2026-12-06: 1A, 2A, 3 yes.
 
 ## Behaviour in detail
 
