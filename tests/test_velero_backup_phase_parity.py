@@ -93,3 +93,50 @@ def test_validate_backup_classifies_every_upstream_phase(owner, phase, kind):
         assert refused.value.reason == "backup_not_completed"
     else:
         assert owner.validate_backup(backup, enabled_at=boundary, observed_at=observed)["phase"] == phase
+
+
+def test_bash_phase_helper_classifies_every_phase():
+    cases = [(entry["phase"], entry["class"]) for entry in phase_fixture()["phases"]]
+    cases += [("Paused", "refused"), ("", "refused")]
+    proc = _bash(
+        'for p in "$@"; do if velero_backup_phase_in_flight "$p"; then echo yes; else echo no; fi; done',
+        *[phase for phase, _ in cases],
+    )
+    assert proc.stderr == ""
+    assert proc.stdout.splitlines() == ["yes" if kind == "in_flight" else "no" for _, kind in cases]
+
+
+@pytest.mark.parametrize(
+    "listing,expected",
+    [
+        ("a\\tQueued\\nb\\tCompleted\\nc\\t\\nd\\tReadyToStart\\ne\\tFailedValidation\\n", "a d"),
+        ("", ""),
+    ],
+    ids=["mixed", "empty"],
+)
+def test_bash_lister_reports_only_in_flight_names(tmp_path, listing, expected):
+    args_file = tmp_path / "args"
+    cli = tmp_path / "fake-cli"
+    cli.write_text(f"#!/bin/bash\nprintf '%s\\n' \"$@\" > '{args_file}'\nprintf '{listing}'\n")
+    cli.chmod(0o755)
+    proc = _bash(f"set -euo pipefail; CLUSTER_CLI_BIN='{cli}'; list_in_flight_velero_backups primary")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == expected
+    assert args_file.read_text().splitlines() == [
+        "--context=primary",
+        "get",
+        "backup.velero.io",
+        "-n",
+        "open-cluster-management-backup",
+        "-o",
+        'jsonpath={range .items[*]}{.metadata.name}{"\\t"}{.status.phase}{"\\n"}{end}',
+    ]
+
+
+def test_bash_lister_fails_when_the_cli_fails(tmp_path):
+    cli = tmp_path / "fake-cli"
+    cli.write_text("#!/bin/bash\necho 'list refused' >&2\nexit 1\n")
+    cli.chmod(0o755)
+    proc = _bash(f"set -euo pipefail; CLUSTER_CLI_BIN='{cli}'; list_in_flight_velero_backups primary")
+    assert proc.returncode != 0
+    assert "list refused" in proc.stderr

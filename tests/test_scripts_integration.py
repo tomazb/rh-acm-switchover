@@ -685,8 +685,8 @@ BACKUPSCHEDULE_JSON
         echo "backup-20241124   Finished"
         exit 0
         ;;
-    *"InProgress"*)
-        echo ""
+    *"get "*"backup"*"range .items"*)
+        # In-flight Backup LIST (name<TAB>phase per line): none
         exit 0
         ;;
     *"--sort-by=.metadata.creationTimestamp"*"items[-1:].metadata.name"*)
@@ -909,7 +909,7 @@ NEWHUB_BS_JSON
         ;;
     *"--context=new-hub"*"get "*"backup"*"-n open-cluster-management-backup"*"--sort-by"*)
         NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-        echo "backup-3 Completed $NOW"
+        echo "backup-3 ${MOCK_LATEST_BACKUP_PHASE:-Completed} $NOW"
         exit 0
         ;;
     *"--context=new-hub"*"logs"*"-n open-cluster-management-backup"*"deployment/velero"*)
@@ -1023,7 +1023,7 @@ case "$*" in
     *"get dpa"*"metadata.name"*) exit 0 ;;
     # Backup checks - return empty output with exit 0 to avoid pipefail
     *"get "*"backup"*"--no-headers"*) exit 0 ;;
-    *"InProgress"*) exit 0 ;;
+    *"get "*"backup"*"range .items"*) exit 0 ;;
     # Passive restore checks
     *"get restore"*"-o json"*) echo '{"items":[]}'; exit 0 ;;
     *"get restore restore-acm-passive-sync"*) exit 1 ;;
@@ -1055,8 +1055,8 @@ esac
 
 
 @pytest.fixture
-def mock_oc_backup_in_progress(tmp_path):
-    """Create mocked oc that simulates backup in progress."""
+def mock_oc_backup_in_progress(tmp_path, request):
+    """Create mocked oc that simulates a Backup in an in-flight phase (default InProgress)."""
     mock_bin = tmp_path / "bin"
     mock_bin.mkdir()
 
@@ -1080,12 +1080,12 @@ case "$*" in
     *"get dpa"*"metadata.name"*) echo "dpa-config"; exit 0 ;;
     *"get dpa"*"Reconciled"*) echo "True"; exit 0 ;;
     *"get "*"backup"*"--no-headers"*)
-        echo "backup-ongoing   InProgress"
+        echo "backup-ongoing   ${MOCK_IN_FLIGHT_PHASE:-InProgress}"
         exit 0
         ;;
-    *"get "*"backup"*"jsonpath"*"InProgress"*)
-        # Return backup name for in-progress check
-        echo "backup-ongoing"
+    *"get "*"backup"*"range .items"*)
+        # In-flight Backup LIST: one name<TAB>phase line
+        printf 'backup-ongoing\t%s\n' "${MOCK_IN_FLIGHT_PHASE:-InProgress}"
         exit 0
         ;;
     *"get "*"backup"*"sort-by"*)
@@ -1095,7 +1095,7 @@ case "$*" in
         ;;
     *"get "*"backup"*"backup-ongoing"*"jsonpath"*"phase"*)
         # Latest backup phase check
-        echo "InProgress"
+        echo "${MOCK_IN_FLIGHT_PHASE:-InProgress}"
         exit 0
         ;;
     # ClusterDeployment
@@ -1164,6 +1164,7 @@ esac
     # Set short wait times so test doesn't timeout waiting for backup completion
     env["BACKUP_IN_PROGRESS_WAIT_SECONDS"] = "2"
     env["BACKUP_IN_PROGRESS_POLL_SECONDS"] = "1"
+    env["MOCK_IN_FLIGHT_PHASE"] = getattr(request, "param", "InProgress")
     return env
 
 
@@ -1306,6 +1307,36 @@ def test_postflight_success(mock_oc_success):
 
 
 @pytest.mark.integration
+def test_postflight_warns_for_queued_latest_backup(mock_oc_success):
+    """A queued latest Backup is a warning that names its phase, not a failure (#429)."""
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_LATEST_BACKUP_PHASE": "Queued"},
+    )
+
+    assert code in (0, 1), out
+    assert "Latest backup: 'backup-3' is Queued" in out, out
+    assert "Failed:          0" in out, out
+
+
+@pytest.mark.integration
+def test_postflight_fails_for_unknown_latest_phase(mock_oc_success):
+    """A phase outside the in-flight set still fails postflight (#429)."""
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_LATEST_BACKUP_PHASE": "Paused"},
+    )
+
+    assert code != 0, out
+    assert "Latest backup: 'backup-3' failed or in unexpected state: Paused" in out, out
+    assert "Failed:          0" not in out, out
+
+
+@pytest.mark.integration
 def test_postflight_prefers_newest_passive_restore(mock_oc_postflight_newest_restore):
     """Postflight should report the newest passive restore when several candidates exist."""
     code, out = run_script(
@@ -1346,8 +1377,9 @@ def test_preflight_version_mismatch_fails(mock_oc_version_mismatch, method):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("mock_oc_backup_in_progress", ["InProgress", "Queued", "ReadyToStart"], indirect=True)
 def test_preflight_backup_in_progress_fails(mock_oc_backup_in_progress):
-    """Test that backup in progress causes validation failure."""
+    """A Backup in any in-flight phase is waited for, then fails after the bound (#429)."""
     code, out = run_script(
         "preflight-check.sh",
         "--primary-context",
@@ -1361,7 +1393,7 @@ def test_preflight_backup_in_progress_fails(mock_oc_backup_in_progress):
 
     assert code == 1, f"Expected exit 1 (failure), got {code}"
     assert "VALIDATION FAILED" in out
-    assert "in progress" in out.lower() or "InProgress" in out
+    assert "Backup(s) in progress after waiting 2s: backup-ongoing" in out, out
 
 
 @pytest.mark.integration

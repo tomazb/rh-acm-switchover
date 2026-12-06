@@ -406,8 +406,8 @@ if [[ $BACKUP_SCHEDULE -gt 0 ]]; then
         
         if [[ "$LATEST_PHASE" == "Completed" ]] || [[ "$LATEST_PHASE" == "Finished" ]]; then
             check_pass "Latest backup: '$LATEST_BACKUP' (Phase: $LATEST_PHASE, Created: $LATEST_TIME)"
-        elif [[ "$LATEST_PHASE" == "InProgress" ]]; then
-            check_warn "Latest backup: '$LATEST_BACKUP' is InProgress (Created: $LATEST_TIME)"
+        elif velero_backup_phase_in_flight "$LATEST_PHASE"; then
+            check_warn "Latest backup: '$LATEST_BACKUP' is $LATEST_PHASE (Created: $LATEST_TIME)"
         else
             check_fail "Latest backup: '$LATEST_BACKUP' failed or in unexpected state: $LATEST_PHASE"
         fi
@@ -425,7 +425,7 @@ if [[ $BACKUP_SCHEDULE -gt 0 ]]; then
                 fi
 
                 if [[ $AGE_SECONDS -gt $EFFECTIVE_BACKUP_AGE_MAX_SECONDS ]]; then
-                    if [[ "$LATEST_PHASE" == "InProgress" ]]; then
+                    if velero_backup_phase_in_flight "$LATEST_PHASE"; then
                         check_warn "Backup '$LATEST_BACKUP' running longer than expected: $AGE_DISPLAY"
                     elif [[ -n "$INTERVAL_SECONDS" ]]; then
                         check_fail "Latest backup is too old: $AGE_DISPLAY (schedule: $SCHEDULE_EXPR, interval: $INTERVAL_DISPLAY, threshold: $THRESHOLD_DISPLAY)"
