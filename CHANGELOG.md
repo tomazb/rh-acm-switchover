@@ -178,6 +178,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `--decommission` no longer requires `--method` and `--old-hub-action`. A
+  standalone decommission never read either value. Both are still accepted,
+  and `decommission-report.json` records `null` for a value that was not
+  given. `--primary-context` stays required (#543).
 - CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,
   `ansible-collection-foundation.yml`, `security.yml`) and on pull requests that target it
   (`ci-cd.yml`; the collection workflow already runs on every pull request).

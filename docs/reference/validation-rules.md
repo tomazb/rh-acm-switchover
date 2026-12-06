@@ -177,6 +177,7 @@ validates the path before writing `preflight-report.json`, `switchover-report.js
 
 - `--activation-method=restore` is only valid with `--method passive`
 - `--secondary-context` is required for switchover operations (unless `--decommission` or `--setup`)
+- `--method` and `--old-hub-action` are required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only` is set
 - `--non-interactive` is only valid with `--decommission`
 - `--disable-observability-on-secondary` is deprecated/redundant, but if supplied it still requires `--old-hub-action secondary` and is not valid with `--decommission`
 - `--acknowledge-observability-not-migrated` requires `--old-hub-action decommission` (the destination-observability gate runs only where an integrated switchover tears the old hub down)
