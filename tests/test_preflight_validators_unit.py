@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 import pytest
+from kubernetes.client.rest import ApiException
+from urllib3.exceptions import MaxRetryError
 
 from lib.constants import ACM_BACKUP_SCHEDULE_TYPE_LABEL
 from lib.strict_read import StrictReadOutcome
@@ -1091,6 +1093,36 @@ class TestObservabilityPrereqValidator:
         # Should not add any results when namespace doesn't exist
         results = reporter.results
         assert len(results) == 0
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                ApiException(
+                    http_resp=Mock(status=403, reason="Forbidden", data=b"secret-read-sentinel", getheaders=dict)
+                ),
+                id="forbidden",
+            ),
+            pytest.param(MaxRetryError(pool=None, url="/api/v1", reason="secret-read-sentinel"), id="transport"),
+        ],
+    )
+    def test_unreadable_secret_is_a_critical_failure(self, reporter, mock_kube_client, error):
+        """A Secret read that proves neither presence nor absence fails critically (#432)."""
+        validator = ObservabilityPrereqValidator(reporter)
+        mock_kube_client.namespace_exists.return_value = True
+        mock_kube_client.secret_exists.side_effect = error
+
+        validator.run(mock_kube_client)
+
+        assert reporter.results == [
+            {
+                "check": "Observability object storage secret",
+                "passed": False,
+                "message": "thanos-object-storage could not be read on secondary hub",
+                "critical": True,
+            }
+        ]
+        assert "secret-read-sentinel" not in repr(reporter.results)
 
 
 class TestToolingValidator:

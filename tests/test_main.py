@@ -2899,6 +2899,49 @@ class TestDecommissionAndSetupHelpers:
 
 @pytest.mark.unit
 class TestPreflightPhase:
+    def test_skip_observability_flag_does_not_bypass_object_storage_secret_check(self, tmp_path):
+        """--skip-observability-checks never reaches the thanos-object-storage check (#432, decision 1A)."""
+        from unittest.mock import MagicMock
+
+        from lib.utils import StateManager
+        from modules.preflight_coordinator import PreflightValidator
+
+        created = []
+
+        class RecordingValidator(PreflightValidator):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.kubeconfig_validator = Mock()  # keep the run off the local kubeconfig
+                created.append(self)
+
+        args = SimpleNamespace(
+            method="passive",
+            old_hub_action="none",
+            skip_rbac_validation=True,
+            argocd_manage=False,
+            skip_gitops_check=True,
+            skip_observability_checks=True,
+            validate_only=False,
+            restore_only=True,
+            min_managed_clusters=None,
+        )
+        state = StateManager(str(tmp_path / "state.json"))
+        secondary = MagicMock()
+        secondary.namespace_exists.return_value = True
+        secondary.secret_exists.return_value = False
+
+        with patch("acm_switchover.PreflightValidator", RecordingValidator):
+            result = _run_phase_preflight(args, state, None, secondary, logging.getLogger("test"))
+
+        assert result is False
+        (check,) = [r for r in created[0].reporter.results if r["check"] == "Observability object storage secret"]
+        assert check == {
+            "check": "Observability object storage secret",
+            "passed": False,
+            "message": "thanos-object-storage missing on secondary hub",
+            "critical": True,
+        }
+
     def test_preflight_records_critical_result_when_expected_cluster_inventory_fails(
         self,
     ):
