@@ -109,8 +109,9 @@ because of an untracked file.
   `--syntax-check` with exit 4 without it. `ansible-galaxy collection install
   <archive> -p <new dir>` does not copy a dependency that is already
   installed elsewhere.
-- The installed syntax check is weak by itself. Seven of eight playbooks load
-  roles with `include_role`, which a syntax check does not open:
+- The installed syntax check is weak by itself. Five of eight playbooks load
+  roles with `include_role`, which a syntax check does not open (`discovery.yml`,
+  `preflight.yml` and `rbac_bootstrap.yml` use a static `roles:` list):
   `switchover.yml` still passes with `roles/activation` deleted. The content
   check is what proves the files are there.
 - `ansible-test sanity` is unaffected: it reads the source tree, and PR #531
