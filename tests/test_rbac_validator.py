@@ -918,6 +918,27 @@ class TestRBACValidator:
         assert len(errors) > 0
         assert any("does not exist" in error for error in errors)
 
+    def test_validate_managed_cluster_permissions_forbidden_namespace_read_is_named(self, validator):
+        """A 403 on the agent Namespace read is a named RBAC failure, not an exception (#433)."""
+        validator.client.namespace_exists.side_effect = ApiException(status=403, reason="Forbidden")
+        validator.check_permission = MagicMock(return_value=(True, ""))
+
+        all_valid, errors = validator.validate_managed_cluster_permissions()
+
+        assert all_valid is False
+        assert errors == [
+            "Missing permission in open-cluster-management-agent: get core/namespaces (agent_namespace_forbidden)"
+        ]
+        validator.check_permission.assert_not_called()
+
+    def test_validate_managed_cluster_permissions_other_namespace_errors_still_raise(self, validator):
+        """Only a 403 is an RBAC answer; any other API error still raises."""
+        validator.client.namespace_exists.side_effect = ApiException(status=500, reason="Internal Server Error")
+        validator.check_permission = MagicMock(return_value=(True, ""))
+
+        with pytest.raises(ApiException):
+            validator.validate_managed_cluster_permissions()
+
     def test_validate_managed_cluster_permissions_failure(self, validator):
         """Test validate_managed_cluster_permissions when some permissions missing."""
         validator.client.namespace_exists.return_value = True

@@ -167,6 +167,31 @@ class TestMain:
             assert "PERMISSION VALIDATION FAILED" in captured.out
             assert "missing get on pods" in captured.out
 
+    @patch("check_rbac.KubeClient")
+    @patch("check_rbac.setup_logging")
+    def test_managed_cluster_forbidden_namespace_read_reports_reapply(
+        self, mock_logging, mock_kube_cls, capsys, caplog
+    ):
+        """An identity whose Role predates the Namespace read gets a report, not a runtime error (#433)."""
+        from kubernetes.client.rest import ApiException
+
+        mock_kube_cls.return_value.namespace_exists.side_effect = ApiException(status=403, reason="Forbidden")
+
+        with patch("sys.argv", ["check_rbac.py", "--managed-cluster"]):
+            from check_rbac import main
+
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+
+        assert exc_info.value.code == 1
+        out = capsys.readouterr().out
+        assert "PERMISSION VALIDATION FAILED" in out
+        assert "get core/namespaces (agent_namespace_forbidden)" in out
+        assert "re-apply after upgrading" in out
+        assert "docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac" in out
+        assert "rbac-deployment.md#managed-cluster-rbac" not in out
+        assert not [record for record in caplog.records if "Error during RBAC validation" in record.getMessage()]
+
     @patch("check_rbac.KubeClient", side_effect=Exception("connection refused"))
     @patch("check_rbac.setup_logging")
     def test_exception_during_validation(self, mock_logging, mock_kube_cls):

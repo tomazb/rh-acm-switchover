@@ -201,11 +201,15 @@ def main():
                     report.append("")
                     report.append("REMEDIATION:")
                     report.append("")
-                    report.append("Deploy managed cluster RBAC using one of:")
+                    report.append("Deploy or update managed cluster RBAC using one of:")
                     report.append(
-                        "  1. ACM Policy: kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml"
+                        "  1. ACM Policy (re-apply after upgrading): "
+                        "kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml"
                     )
-                    report.append("  2. Direct apply: See docs/deployment/rbac-deployment.md#managed-cluster-rbac")
+                    report.append(
+                        "  2. Direct apply: grant the Roles listed in "
+                        "docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac"
+                    )
 
                 report.append("=" * 80)
                 print("\n".join(report))

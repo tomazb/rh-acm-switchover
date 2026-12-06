@@ -192,6 +192,8 @@ MCE_NAMESPACE = "multicluster-engine"
 GLOBAL_SET_NAMESPACE = "open-cluster-management-global-set"
 # Managed cluster agent namespace (on spoke clusters)
 MANAGED_CLUSTER_AGENT_NAMESPACE = "open-cluster-management-agent"
+# Fixed reason: the identity may not read the agent Namespace object (#433)
+AGENT_NAMESPACE_FORBIDDEN = "agent_namespace_forbidden"
 
 # Secrets (these are Kubernetes secret names, not passwords)
 THANOS_OBJECT_STORAGE_SECRET = "thanos-object-storage"  # nosec B105
