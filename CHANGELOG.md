@@ -375,9 +375,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pushes a version tag. A documentation guardrail checks the code blocks and inline code of these documents: a
   reference to the project's image must be a published image at a release tag or digest (`ci.md` may also show
   `latest`, `sha-<commit>` and the names without a tag), and code that names `cosign` must be the statement's
-  verify command. A second check fails when `.github/workflows/container-build.yml` changes its cosign installer
-  step, the script of its signing step, the `COSIGN_*` variables in its `env` maps or the job's `id-token`
-  permission.
+  verify command. A second check fails when `.github/workflows/container-build.yml` changes the cosign installer's
+  `uses:` reference or `cosign-release` input, the whole `run` script of the signing step, the `if` of either step,
+  the `COSIGN_*` names in the workflow, job and signing-step `env` maps, or the job's `id-token: write`.
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
