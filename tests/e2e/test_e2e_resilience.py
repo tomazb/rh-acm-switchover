@@ -362,8 +362,9 @@ class TestOrchestratorWithInjection:
         assert orchestrator.config.inject_failure == "pause-backup"
         assert orchestrator.config.inject_at_phase == "activation"
 
+    @patch("tests.e2e.orchestrator.E2EOrchestrator._create_clients")
     @pytest.mark.resilience
-    def test_orchestrator_injects_failure_at_correct_phase(self, tmp_path, mocker):
+    def test_orchestrator_injects_failure_at_correct_phase(self, mock_clients, tmp_path, mocker):
         """The cycle injects once, just before primary preparation, and succeeds."""
         config = RunConfig(
             primary_context="hub1",
@@ -376,7 +377,7 @@ class TestOrchestratorWithInjection:
             state_dir=tmp_path,
         )
         orchestrator = E2EOrchestrator(config)
-        mocker.patch.object(orchestrator, "_create_clients", return_value=(MagicMock(), MagicMock()))
+        mock_clients.return_value = (MagicMock(), MagicMock())
         inject = mocker.spy(FailureInjector, "inject")
         injected_at = []
 
