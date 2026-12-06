@@ -316,6 +316,10 @@ Expected: `placeholder exit: 2`, `real tag exit: 0`,
     what stops the procedure and on a failed container run. A closing
     paragraph: the tag follows; the release branch is then merged back into
     `ansible` with a merge commit, and the spec's P5 check must succeed.
+  - Superseded on 2026-12-06: review rounds 1 and 2 replaced the spec's
+    draft P1, P2, P3 and P5 commands with the blocks now in `ci.md`, which
+    is where they live. The spec no longer holds them, and they repeat
+    only at releases on the newest release line.
   - "### Test Full Pipeline (With Publishing)" keeps its heading. Item 1
     becomes "**Fast-forward `main` to a release commit**, as described in
     [Publishing a Release](#publishing-a-release). Never push a test commit

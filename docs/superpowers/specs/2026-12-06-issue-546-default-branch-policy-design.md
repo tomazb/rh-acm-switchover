@@ -98,7 +98,7 @@ Goals:
 - No operator document names a branch in an install or upgrade command.
 - `AGENTS.md` states what `main` is, who moves it and how. CI triggers name
   only branches that the policy names.
-- The same steps work at every later release.
+- The same steps work at every later release on the newest release line.
 
 Non-goals: changing what `container-build.yml` publishes (#545 owns the
 container documents); the tag, the GitHub Release, Galaxy and the `v1.7.x`
@@ -329,14 +329,15 @@ seven plain clones, the runbook and the skills.
 ### Publishing-time steps
 
 The pull request runs none of these. P1 to P3 repeat at every later
-release, before its tag, with that release's branch and version.
+release on the newest release line, before its tag, with that release's
+branch and version. A patch release on an older line skips them.
 
-Superseded on 2026-12-06 by review round 1: the P1 to P3 commands below
-are the approved draft and are not safe to copy. An unset `R` turns the
-P2 push into a delete of `main`, and P1 does not stop on a failed command
-or an empty run list. Run steps 1 to 3 of "Publishing a Release" in
-`docs/development/ci.md` instead. Those blocks run on their own in a
-fresh shell and stop on any failure or empty value.
+The commands for P1, P2, P3 and P5 are not repeated here: they are steps 1
+to 3 and the closing ancestor check of "Publishing a Release" in
+`docs/development/ci.md`. Review rounds 1 and 2 (2026-12-06) replaced the
+draft commands this design first held. Those did not stop on a failed
+command, an empty run list or a stale ref, and an unset `R` turned the
+push into a delete of `main`.
 
 **P0. Ruleset (decision 4; owner, once, before P2; a settings change).**
 This command has not been run. Its shape is from the GitHub REST
@@ -352,61 +353,25 @@ EOF
 gh api repos/tomazb/rh-acm-switchover/rules/branches/main --jq '.[].type'
 ```
 
-**P1. Preflight (release coordinator, read-only).** Run after the release
-pull request is merged into `release-2.0` and its CI is green. Every
-command was run on 2026-12-06 against `5d47f42f`. The version check stops
-there, as it should before the release pull request exists.
-
-```bash
-REPO=tomazb/rh-acm-switchover
-RELEASE_BRANCH=release-2.0
-VERSION=2.0.0
-git fetch origin --prune --tags
-R=$(git rev-parse "origin/${RELEASE_BRANCH}")
-git merge-base --is-ancestor origin/main "$R" || echo "STOP: not a fast-forward"
-git show "$R:lib/__init__.py" | grep -q "__version__ = \"${VERSION}\"" || echo "STOP: not the release commit"
-gh run list --repo "$REPO" --commit "$R" --json workflowName,headBranch,conclusion
-# Open issues that the push would close. Expected: no output.
-git log --format=%B "origin/main..$R" \
-  | grep -ioE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#[0-9]+' | grep -oE '[0-9]+$' | sort -un \
-  | while read -r n; do gh issue view "$n" --repo "$REPO" --json number,state,title \
-      --jq 'select(.state == "OPEN") | "#\(.number) \(.title)"'; done
-```
-
-Any `STOP`, a run that is not `success`, or a listed issue that should
-stay open goes back to the owner.
+**P1. Preflight (release coordinator, read-only).** `ci.md` step 1. Run
+it once the release pull request is merged into `release-2.0` and its push
+runs have finished. Any `STOP` goes back to the owner, except the two that
+the step names as "run again" cases.
 
 **P2. The push (decisions 2 and 3; release coordinator, after the owner
-confirms it).** Never with `--force`. Git refuses anything that is not a
-fast-forward.
+confirms it).** `ci.md` step 2. Read back the ruleset from P0 first.
 
-```bash
-git push origin "$R:refs/heads/main"
-```
-
-**P3. Verify (release coordinator, read-only).** The second command prints
-`**Version 2.0.0**` and the release date.
-
-```bash
-git fetch origin && test "$(git rev-parse origin/main)" = "$R" && echo "main is at the release commit"
-gh api "repos/$REPO/readme" --jq .content | base64 -d | sed -n 3p
-gh run list --repo "$REPO" --branch main --commit "$R" --event push --json workflowName,status,conclusion
-```
-
-Wait for the four workflows. `Build and Push Container Image` must
-succeed, including its `Test Container Image` job. If it fails there is no
-tag: the fix lands on `ansible`, is cherry-picked to `release-2.0`, and P1
-to P3 run again on the new commit. `main` is not rewound.
+**P3. Verify (release coordinator, read-only).** `ci.md` step 3. If a run
+fails in the commit there is no tag: the fix lands on `ansible`, is
+cherry-picked to `release-2.0`, and P1 to P3 run again on the new commit.
+`main` is not rewound.
 
 **P4. Tag `v2.0.0` on `$R`.** Owned by #419 and unchanged. This design
 only places it after P3.
 
 **P5. Merge `release-2.0` back into `ansible` with a merge commit.**
-Existing policy. Then check:
-
-```bash
-git fetch origin && git merge-base --is-ancestor origin/main origin/ansible && echo "main is an ancestor of ansible"
-```
+Existing policy. Then run the ancestor check at the end of "Publishing a
+Release" in `ci.md`; it must succeed.
 
 **P6. Record.** Tick the #546 line in #419, post the P3 output on #546
 and close it.
