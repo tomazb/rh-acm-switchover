@@ -22,7 +22,7 @@ This document owns the commands.
 | 4 | Collection integration tests | Local, fake-backed | Nothing about real cluster responses |
 | 5 | Collection scenario tests | Local, fixture-backed | Nothing about live timing or live partial failure. Interruption and resume are exercised, but only against checked-in fixtures |
 | 6 | Playbook syntax check | Local | Only that playbooks parse and resolve — no behaviour at all |
-| 7 | Collection archive build | Local | Only that the archive builds — not that it works |
+| 7 | Collection archive build, content check and installed-copy syntax check | Local | Only that the archive holds exactly the tracked collection files outside `tests/` and that its playbooks parse from an installed copy — nothing from the archive is executed |
 | 8 | On-demand E2E | Live, real hubs | Not certification evidence. Running it under a release profile does not promote its results to certification evidence |
 | 9 | Profile-driven live release certification | Live, certification-eligible | Bounded by the supplied profile. Driven by the profile-based release orchestrator, not gated by the lab controller |
 
@@ -121,9 +121,27 @@ if grep -qE "does not support Ansible version" "${log}"; then
   exit 1
 fi
 
-# 7. Collection archive build
-ansible-galaxy collection build --output-path /tmp/dist \
+# 7. Collection archive build, content check and installed-copy syntax check
+# The check fails on any archive member under tests/, any file git does not track and any
+# tracked file that is missing. The syntax check keeps the checkout off the collections path;
+# kubernetes.core comes from the dependency install, which argocd_resume.yml needs to parse.
+dist="$(mktemp -d)"; installed="$(mktemp -d)"
+ansible-galaxy collection build --output-path "${dist}" \
   ansible_collections/tomazb/acm_switchover
+python scripts/release/check_collection_archive.py "${dist}"/tomazb-acm_switchover-*.tar.gz
+(
+  export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"
+  ansible-galaxy collection install "${dist}"/tomazb-acm_switchover-*.tar.gz -p "${installed}"
+  cd "${installed}"
+  status=0
+  for playbook in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
+    ansible-playbook "${playbook}" --syntax-check || status=1
+  done
+  if [ "${status}" -ne 0 ]; then
+    echo "playbook syntax check failed on the installed archive"
+    exit 1
+  fi
+)
 ```
 
 #### Collection sanity in the release gates
@@ -900,9 +918,10 @@ open htmlcov/index.html
 - Release certification sequencing and remaining framework work: [#121](https://github.com/tomazb/rh-acm-switchover/issues/121) and the [release framework authority](release-validation-framework.md).
 
 These are links to pending work, not active gates or authorization to implement the tracked
-slices. Issue trackers own current disposition. Installed-archive and execution-environment
-smoke testing are also not part of the current foundation workflow: it tests the checkout
-and builds an archive. The [compatibility authority](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md)
+slices. Issue trackers own current disposition. Execution-environment smoke testing is also
+not part of the current foundation workflow. It tests the checkout, builds an archive, checks
+the archive's contents and syntax-checks the playbooks from an installed copy; nothing from the
+installed copy is executed. The [compatibility authority](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md)
 states the execution environment's evidence tier.
 
 ### Test Environment Setup

@@ -1935,6 +1935,7 @@ COLLECTION_VERIFICATION_TOKENS = (
     "ansible_collections/tomazb/acm_switchover/tests/scenario/",
     "--syntax-check",
     "ansible-galaxy collection build",
+    "scripts/release/check_collection_archive.py",
     "tests/e2e",
     "tests/release",
     "certification",

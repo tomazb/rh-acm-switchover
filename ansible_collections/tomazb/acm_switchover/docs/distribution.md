@@ -35,6 +35,38 @@ the standalone teardown performs before deletion and again for the final absence
 proof, listed here so the extension is self-consistent with the calls that teardown
 makes.
 
+## Archive contents
+
+The archive that `ansible-galaxy collection build` produces holds exactly the
+collection files that git tracks outside `tests/`, without `galaxy.yml`, plus
+the `MANIFEST.json` and `FILES.json` that the build generates: the roles,
+plugins, playbooks, examples, these documents, `meta/runtime.yml`, the README,
+and the dependency files (`requirements.yml`, `requirements.txt`, `bindep.txt`,
+`execution-environment.yml`).
+
+`build_ignore` in `galaxy.yml` keeps these out:
+
+- `tests/`. The tests run from a repository checkout only; they are in the
+  repository at the release tag.
+- `.state/`, `artifacts/` and `kubeconfigs/`, the default output directories of
+  the collection's own playbooks when they are run from the collection
+  directory. `kubeconfigs/` holds generated service-account credentials.
+
+`ansible-galaxy` does not read `.gitignore`, so any other untracked file in the
+collection directory is packed too. Build a release archive from a clean
+checkout of the release commit, and check that same file before it is
+published:
+
+```bash
+python scripts/release/check_collection_archive.py tomazb-acm_switchover-<version>.tar.gz
+```
+
+The check fails on any member under `tests/`, any file git does not track, and
+any tracked file that is missing. It compares with the checkout that holds the
+script, so run it from the checkout the archive was built from. Both collection
+CI lanes run it on the archive they build, then install that archive and
+syntax-check every playbook from the installed copy.
+
 ## AAP Contract
 
 - same playbooks as local CLI usage

@@ -178,6 +178,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The collection archive no longer ships `tests/` (#544).** `galaxy.yml` now sets
+  `build_ignore` for `tests` and for the playbooks' default output directories (`.state`,
+  `artifacts`, `kubeconfigs`), so `ansible-galaxy collection build` packs 198 files instead of
+  376. `scripts/release/check_collection_archive.py ARCHIVE` fails when an archive holds any
+  member under `tests/`, any file git does not track, or misses a tracked file. Both collection
+  CI lanes run it on the archive they build, then install the archive into a new directory and
+  syntax-check every playbook from the installed copy with the checkout off the collections path.
+  Refs [#544](https://github.com/tomazb/rh-acm-switchover/issues/544).
+
 - CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,
   `ansible-collection-foundation.yml`, `security.yml`) and on pull requests that target it
   (`ci-cd.yml`; the collection workflow already runs on every pull request).
