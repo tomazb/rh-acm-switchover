@@ -9,7 +9,7 @@ import io
 import subprocess
 import sys
 import tarfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -25,19 +25,21 @@ def expected():
     return checker.expected_files(REPO_ROOT)
 
 
-def _write_archive(path, files, directories=(), symlinks=()):
-    with tarfile.open(path, "w:gz") as archive:
+def _member(name, kind, linkname="meta/runtime.yml"):
+    member = tarfile.TarInfo(name)
+    member.type = kind
+    member.linkname = linkname
+    return member
+
+
+def _write_archive(path, files, directories=(), members=(), mode="w:gz"):
+    with tarfile.open(path, mode) as archive:
         for name in directories:
-            member = tarfile.TarInfo(name)
-            member.type = tarfile.DIRTYPE
-            archive.addfile(member)
+            archive.addfile(_member(name, tarfile.DIRTYPE))
         for name in sorted(files):
             archive.addfile(tarfile.TarInfo(name), io.BytesIO(b""))
-        for name in symlinks:
-            member = tarfile.TarInfo(name)
-            member.type = tarfile.SYMTYPE
-            member.linkname = "README.md"
-            archive.addfile(member)
+        for member in members:
+            archive.addfile(member, io.BytesIO(b"") if member.isreg() else None)
     return path
 
 
@@ -74,21 +76,64 @@ def test_galaxy_yml_in_the_archive_is_unexpected(tmp_path, expected):
     assert _problems(tmp_path, expected, expected | {"galaxy.yml"}) == ["unexpected: galaxy.yml"]
 
 
-def test_nested_tests_directory_is_judged_by_the_tracked_list_only():
+def test_nested_tests_directory_is_judged_by_the_tracked_list_only(tmp_path, expected):
     """Only the top-level tests directory is excluded; a role's own tests directory may ship."""
-    assert checker.find_problems([("roles/x/tests/a.yml", False)], {"roles/x/tests/a.yml"}) == []
+    nested = "roles/x/tests/a.yml"
 
-
-def test_symlink_member_counts_as_a_file(tmp_path, expected):
-    assert _problems(tmp_path, expected, expected, symlinks=["plugins/link"]) == ["unexpected: plugins/link"]
+    assert _problems(tmp_path, expected | {nested}, expected | {nested}) == []
 
 
 def test_dot_slash_member_names_do_not_match(tmp_path, expected):
-    """An archive that spells its members differently must fail, not pass by normalisation."""
+    """ansible-galaxy writes no leading ./, so a name spelled with one is a problem, not normalised away."""
     problems = _problems(tmp_path, expected, {f"./{name}" for name in expected})
 
-    assert "unexpected: ./README.md" in problems
+    assert "invalid name: ./README.md" in problems
     assert "missing: README.md" in problems
+
+
+@pytest.mark.parametrize("name", ["/tests", "./tests", "roles/../tests", "plugins/./modules", "roles//activation"])
+def test_member_name_that_is_not_canonical_is_reported(tmp_path, expected, name):
+    """A name must be relative, without an empty, . or .. component, whatever the member's type."""
+    assert _problems(tmp_path, expected, expected, directories=[name]) == [f"invalid name: {name}"]
+
+
+def test_untracked_empty_directory_is_reported(tmp_path, expected):
+    """ansible-galaxy packs an empty untracked directory; no shipped file needs it."""
+    problems = _problems(tmp_path, expected, expected, directories=["roles/scratch"])
+
+    assert problems == ["unexpected directory: roles/scratch"]
+
+
+def test_directories_that_hold_expected_files_are_accepted(tmp_path, expected):
+    """ansible-galaxy writes a member for every directory it packs."""
+    parents = {str(parent) for name in expected for parent in PurePosixPath(name).parents} - {"."}
+
+    assert "roles/rbac_bootstrap/files/scripts" in parents
+    assert _problems(tmp_path, expected, expected, directories=sorted(parents)) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "label"),
+    [(tarfile.SYMTYPE, "symbolic link"), (tarfile.LNKTYPE, "hard link"), (tarfile.FIFOTYPE, "fifo")],
+    ids=["symbolic-link", "hard-link", "fifo"],
+)
+def test_special_member_at_an_expected_path_does_not_count_as_the_file(tmp_path, expected, kind, label):
+    problems = _problems(tmp_path, expected, expected - {"README.md"}, members=[_member("README.md", kind)])
+
+    assert problems == [f"not a regular file: README.md ({label})", "missing: README.md"]
+
+
+def test_symbolic_link_at_an_unexpected_path_is_reported(tmp_path, expected):
+    problems = _problems(tmp_path, expected, expected, members=[_member("plugins/link", tarfile.SYMTYPE)])
+
+    assert problems == ["not a regular file: plugins/link (symbolic link)"]
+
+
+def test_duplicate_member_is_reported(tmp_path, expected):
+    """Two members with one name extract as one file, so the archive does not hold what it lists."""
+    problems = _problems(tmp_path, expected, expected, members=[_member("README.md", tarfile.REGTYPE)])
+
+    assert problems == ["duplicate: README.md"]
 
 
 def test_expected_files_hold_runtime_assets_and_nothing_under_tests(expected):
@@ -97,6 +142,36 @@ def test_expected_files_hold_runtime_assets_and_nothing_under_tests(expected):
 
     assert "galaxy.yml" not in expected
     assert not [name for name in expected if name.split("/", 1)[0] == "tests"]
+
+
+@pytest.fixture
+def galaxy_only_repository(tmp_path):
+    """A repository whose collection directory tracks galaxy.yml, README.md and one test, and nothing else."""
+    collection = tmp_path / checker.COLLECTION_PATH
+    (collection / "tests").mkdir(parents=True)
+    for name in ("galaxy.yml", "README.md", "tests/test_x.py"):
+        (collection / name).write_text("x\n")
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "redirect",
+    [{"GIT_INDEX_FILE": ".git/index"}, {"GIT_DIR": ".git", "GIT_WORK_TREE": "."}],
+    ids=["GIT_INDEX_FILE", "GIT_DIR"],
+)
+def test_git_environment_cannot_redirect_the_listing(galaxy_only_repository, expected, monkeypatch, redirect):
+    """The expected list comes from the checkout that holds the script, whatever git variables the caller set."""
+    for variable, relative in redirect.items():
+        monkeypatch.setenv(variable, str(galaxy_only_repository / relative))
+
+    assert checker.expected_files(REPO_ROOT) == expected
+
+
+def test_expected_files_fail_when_too_few_files_would_ship(galaxy_only_repository):
+    with pytest.raises(checker.ArchiveCheckError):
+        checker.expected_files(galaxy_only_repository)
 
 
 def test_expected_files_fail_outside_a_git_repository(tmp_path):
@@ -133,6 +208,26 @@ def test_main_names_every_problem_and_exits_1(tmp_path, expected, capsys):
 
 def test_main_fails_for_a_missing_archive(tmp_path, capsys):
     assert checker.main([str(tmp_path / "absent.tar.gz")]) == 2
+    assert capsys.readouterr().err.startswith("error: ")
+
+
+def test_main_fails_for_an_uncompressed_tar(tmp_path, expected, capsys):
+    """ansible-galaxy writes a gzip archive; a plain tar is not the file it built."""
+    archive = _write_archive(tmp_path / "collection.tar.gz", expected, mode="w:")
+
+    assert checker.main([str(archive)]) == 2
+    assert capsys.readouterr().err.startswith("error: ")
+
+
+@pytest.mark.parametrize("damage", ["trailer removed", "wrong checksum"])
+def test_main_fails_for_a_gzip_stream_with_a_damaged_end(tmp_path, expected, capsys, damage):
+    """The member list ends before the gzip trailer, so the trailer must be read and checked as well."""
+    archive = _write_archive(tmp_path / "collection.tar.gz", expected)
+    data = archive.read_bytes()
+    inverted_checksum = bytes(byte ^ 0xFF for byte in data[-8:-4])
+    archive.write_bytes(data[:-8] if damage == "trailer removed" else data[:-8] + inverted_checksum + data[-4:])
+
+    assert checker.main([str(archive)]) == 2
     assert capsys.readouterr().err.startswith("error: ")
 
 
