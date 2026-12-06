@@ -6,6 +6,7 @@
 # The open-cluster-management-agent namespace exists on managed clusters (not hubs)
 # and contains the klusterlet agent that connects the managed cluster to the hub.
 # During switchover, the tool may need to:
+# - Read the open-cluster-management-agent Namespace (preflight checks that it exists)
 # - Patch or create the bootstrap-hub-kubeconfig secret
 # - Restart the klusterlet deployment to pick up new hub connection
 #
@@ -21,7 +22,8 @@ metadata:
     policy.open-cluster-management.io/description: >-
       Deploys RBAC resources for ACM Switchover klusterlet reconnection on managed clusters.
       This policy creates Role and RoleBinding in the open-cluster-management-agent namespace
-      to allow the switchover tool to manage klusterlet bootstrap secrets and restart deployments.
+      to allow the switchover tool to read that namespace, manage klusterlet bootstrap secrets
+      and restart deployments.
 spec:
   remediationAction: enforce
   disabled: false
@@ -128,6 +130,11 @@ spec:
                     app.kubernetes.io/component: operator
                     app.kubernetes.io/role: operator
                 rules:
+                  # Namespace - preflight confirms the agent namespace exists. A Role in this
+                  # namespace authorizes GET of this one Namespace object only (#433).
+                  - apiGroups: [""]
+                    resources: ["namespaces"]
+                    verbs: ["get"]
                   # Secrets - for managing bootstrap-hub-kubeconfig during reconnection
                   - apiGroups: [""]
                     resources: ["secrets"]
@@ -162,6 +169,11 @@ spec:
                     app.kubernetes.io/component: validator
                     app.kubernetes.io/role: validator
                 rules:
+                  # Namespace - preflight confirms the agent namespace exists. A Role in this
+                  # namespace authorizes GET of this one Namespace object only (#433).
+                  - apiGroups: [""]
+                    resources: ["namespaces"]
+                    verbs: ["get"]
                   # Secrets - read-only for validation
                   - apiGroups: [""]
                     resources: ["secrets"]

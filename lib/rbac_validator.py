@@ -220,6 +220,7 @@ class RBACValidator:
     # These are only needed when connecting to managed clusters for klusterlet operations
     OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS = {
         MANAGED_CLUSTER_AGENT_NAMESPACE: [
+            ("", "namespaces", ["get"]),  # Preflight confirms the agent namespace exists
             ("", "secrets", ["get", "create", "patch"]),  # For klusterlet reconnection
             ("apps", "deployments", ["get", "patch"]),  # For klusterlet restart
         ],
@@ -228,6 +229,7 @@ class RBACValidator:
     # Required namespace-scoped permissions for VALIDATOR role on MANAGED clusters (read-only)
     VALIDATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS = {
         MANAGED_CLUSTER_AGENT_NAMESPACE: [
+            ("", "namespaces", ["get"]),  # Preflight confirms the agent namespace exists
             ("", "secrets", ["get"]),  # Read-only for validation
             ("apps", "deployments", ["get"]),  # Read-only for validation
         ],

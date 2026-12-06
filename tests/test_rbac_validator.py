@@ -935,6 +935,14 @@ class TestRBACValidator:
         assert len(errors) > 0
         assert any("secrets" in error for error in errors)
 
+    def test_managed_cluster_tables_grant_get_on_the_agent_namespace(self):
+        """Preflight reads the agent Namespace before the reviews; both roles need that read (#433)."""
+        for table in (
+            RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS,
+            RBACValidator.VALIDATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS,
+        ):
+            assert ("", "namespaces", ["get"]) in table[MANAGED_CLUSTER_AGENT_NAMESPACE]
+
     def test_operator_managed_cluster_secret_permissions_patch_without_delete(self):
         """Operator remediation should patch or create bootstrap secrets, not delete them."""
         perms = RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS[MANAGED_CLUSTER_AGENT_NAMESPACE]

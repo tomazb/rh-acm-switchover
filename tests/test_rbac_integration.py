@@ -950,6 +950,7 @@ _BUNDLED_RBAC_DIR = (
 )
 _HELM_CHART_DIR = _REPO_ROOT / "deploy" / "helm" / "acm-switchover-rbac"
 _POLICY_PATH = _REPO_ROOT / "deploy" / "acm-policies" / "policy-rbac.yaml"
+_MANAGED_CLUSTER_POLICY_PATH = _REPO_ROOT / "deploy" / "acm-policies" / "policy-managed-cluster-rbac.yaml"
 
 _DECOMMISSION_EXTENSION_SUBDIR = Path("extensions") / "decommission"
 
@@ -1115,10 +1116,8 @@ def _load_manifest_dir(directory: Path, include_extension: bool) -> dict:
     return _index_objects(docs)
 
 
-def _load_policy_objects() -> dict:
-    policy = next(
-        doc for doc in yaml.safe_load_all(_POLICY_PATH.read_text(encoding="utf-8")) if doc.get("kind") == "Policy"
-    )
+def _load_policy_objects(path: Path = _POLICY_PATH) -> dict:
+    policy = next(doc for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")) if doc.get("kind") == "Policy")
     return _index_objects(
         object_template["objectDefinition"]
         for template in policy["spec"]["policy-templates"]
@@ -1265,3 +1264,32 @@ class TestHelmRenderMatchesRawManifests:
                 continue
             granted = _permission_tuples(obj["rules"])
             assert ("operator.open-cluster-management.io", "multiclusterhubs", "delete") not in granted
+
+
+class TestManagedClusterPolicyMatchesMatrix:
+    """The ACM policy's two agent Roles grant exactly the managed-cluster matrix (#433).
+
+    The policy is the only shipped manifest for spoke RBAC; nothing else ties it to the
+    tables both validators check.
+    """
+
+    @pytest.mark.parametrize(
+        "role, table",
+        [
+            ("operator", RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS),
+            ("validator", RBACValidator.VALIDATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS),
+        ],
+    )
+    def test_agent_roles_equal_the_permission_matrix(self, role, table):
+        objects = _load_policy_objects(_MANAGED_CLUSTER_POLICY_PATH)
+        agent_role = objects[("Role", MANAGED_CLUSTER_AGENT_NAMESPACE, f"acm-switchover-{role}")]
+        expected = frozenset(
+            (group, resource, verb)
+            for group, resource, verbs in table[MANAGED_CLUSTER_AGENT_NAMESPACE]
+            for verb in verbs
+        )
+
+        # A name-restricted rule would deny the nameless access reviews both validators send.
+        assert [rule for rule in agent_role["rules"] if "resourceNames" in rule] == []
+        assert set(table) == {MANAGED_CLUSTER_AGENT_NAMESPACE}
+        assert _permission_tuples(agent_role["rules"]) == expected
