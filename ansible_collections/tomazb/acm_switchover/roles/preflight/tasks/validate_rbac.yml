@@ -109,7 +109,10 @@
     result_id: preflight-rbac-managed-clusters
     failure_message: missing required RBAC permissions on configured managed clusters
     success_message: all required RBAC permissions validated on configured managed clusters
-    recommended_action: Grant the documented managed-cluster RBAC role before running preflight again
+    recommended_action: >-
+      Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml on the hub that governs the managed
+      clusters, or grant the documented managed-cluster Role, which now includes get on the
+      open-cluster-management-agent Namespace; then run preflight again
   register: acm_managed_cluster_rbac_validation
   when: (_rbac_managed_cluster_targets | default([]) | length) > 0
 

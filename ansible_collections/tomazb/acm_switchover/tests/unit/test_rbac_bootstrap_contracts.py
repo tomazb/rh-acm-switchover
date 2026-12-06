@@ -115,7 +115,11 @@ def test_preflight_validates_configured_managed_cluster_rbac():
     assert namespace_args["name"] == "open-cluster-management-agent"
     assert namespace_args["kubeconfig"] == "{{ managed_cluster_target.value.kubeconfig }}"
     assert "managed_cluster_target.value.context | default('', true)" in namespace_args["context"]
-    assert "failed_when" not in namespace_check
+    # Only a 403 is tolerated (#433); 401, 5xx and connection errors still fail the task.
+    failed_when = " ".join(namespace_check["failed_when"])
+    assert "_rbac_managed_cluster_agent_namespace.failed" in failed_when
+    assert "^Exception '403(?![0-9])" in failed_when
+    assert "401" not in failed_when
 
     expansion_args = expansion["tomazb.acm_switchover.acm_rbac_validate"]
     assert expansion_args["hub"] == "managed-cluster {{ managed_cluster_target.key }}"
@@ -144,10 +148,48 @@ def test_managed_cluster_rbac_records_missing_agent_namespace():
     denied_expr = missing_namespace["ansible.builtin.set_fact"]["_rbac_denied_permissions_managed_clusters"]
 
     assert "managed_cluster_target.key" in denied_expr
-    assert "open-cluster-management-agent" in denied_expr
     assert '"resource": "namespaces"' in denied_expr
-    assert "_rbac_managed_cluster_agent_namespace.msg" in denied_expr
-    assert "not (_rbac_managed_cluster_agent_namespace.failed | default(false))" in str(missing_namespace["when"])
+    assert '"reason": "agent_namespace_missing"' in denied_expr
+    assert "_rbac_managed_cluster_agent_namespace.msg" not in denied_expr
+    assert "not (_rbac_managed_cluster_agent_namespace_forbidden | bool)" in str(missing_namespace["when"])
+
+
+def test_managed_cluster_rbac_records_forbidden_agent_namespace():
+    """A forbidden agent Namespace read is a named denial, not a runtime error (#433)."""
+    helper_tasks = yaml.safe_load((PREFLIGHT_TASKS / "validate_managed_cluster_rbac.yml").read_text(encoding="utf-8"))
+    names = [task.get("name") for task in helper_tasks]
+    classify = next(
+        task for task in helper_tasks if task.get("name") == "Classify a forbidden managed cluster agent namespace read"
+    )
+    forbidden = next(
+        task for task in helper_tasks if task.get("name") == "Record forbidden managed cluster agent namespace read"
+    )
+    denied_expr = forbidden["ansible.builtin.set_fact"]["_rbac_denied_permissions_managed_clusters"]
+
+    assert names.index("Verify managed cluster agent namespace exists") < names.index(
+        "Classify a forbidden managed cluster agent namespace read"
+    )
+    assert (
+        "^Exception '403(?![0-9])"
+        in classify["ansible.builtin.set_fact"]["_rbac_managed_cluster_agent_namespace_forbidden"]
+    )
+    assert "managed_cluster_target.key" in denied_expr
+    assert '"resource": "namespaces"' in denied_expr
+    assert '"verb": "get"' in denied_expr
+    assert '"reason": "agent_namespace_forbidden"' in denied_expr
+    assert "_rbac_managed_cluster_agent_namespace.msg" not in denied_expr
+    assert str(forbidden["when"]) == "_rbac_managed_cluster_agent_namespace_forbidden | bool"
+
+
+def test_managed_cluster_rbac_summary_names_the_policy_reapply():
+    tasks = yaml.safe_load((PREFLIGHT_TASKS / "validate_rbac.yml").read_text(encoding="utf-8"))
+    summary = next(
+        task for task in tasks if task.get("name") == "Summarize RBAC validation results for managed clusters"
+    )
+
+    assert summary["tomazb.acm_switchover.acm_rbac_validate"]["recommended_action"].startswith(
+        "Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml"
+    )
 
 
 def test_run_ssar_omits_empty_context_for_managed_cluster_kubeconfigs():

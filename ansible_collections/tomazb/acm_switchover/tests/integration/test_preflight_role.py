@@ -1346,21 +1346,32 @@ def test_spoke_rbac_missing_agent_namespace_is_a_critical_rbac_failure(
     denied = result["details"]["denied_permissions"]
     assert len(denied) == 1
     assert (denied[0]["target"], denied[0]["resource"], denied[0]["verb"]) == (SPOKE_NAME, "namespaces", "get")
+    assert denied[0]["reason"] == "agent_namespace_missing"
     assert spoke.ssar_requests == []
     assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests
 
 
-def test_spoke_rbac_forbidden_agent_namespace_read(run_preflight_fixture, connectivity_api_factory, tmp_path):
-    """Pinned base behaviour (#433): a 403 on the probe stops preflight with a runtime error."""
+def test_spoke_rbac_forbidden_agent_namespace_read_is_a_named_rbac_failure(
+    run_preflight_fixture, connectivity_api_factory, tmp_path
+):
+    """A Role applied before the Namespace read was granted gets a named RBAC failure (#433).
+
+    Before #433 this stopped preflight with preflight-runtime-error (reason runtime_error).
+    """
     completed, report, spoke = _run_spoke_rbac_preflight(
         run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status=403
     )
 
     assert completed.returncode != 0
     results = _results_by_id(report)
-    runtime_error = results["preflight-runtime-error"]
-    assert runtime_error["details"] == {"failed_task": SPOKE_PROBE_TASK, "reason": "runtime_error"}
-    assert "preflight-rbac-managed-clusters" not in results
+    assert "preflight-runtime-error" not in results
+    result = results["preflight-rbac-managed-clusters"]
+    assert (result["status"], result["severity"]) == ("fail", "critical")
+    assert result["recommended_action"].startswith("Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml")
+    denied = result["details"]["denied_permissions"]
+    assert [{key: entry[key] for key in ("target", "resource", "verb", "reason")} for entry in denied] == [
+        {"target": SPOKE_NAME, "resource": "namespaces", "verb": "get", "reason": "agent_namespace_forbidden"}
+    ]
     assert spoke.ssar_requests == []
     assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests
 

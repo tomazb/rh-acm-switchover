@@ -13,6 +13,35 @@
       }}
   register: _rbac_managed_cluster_agent_namespace
   changed_when: false
+  # A 403 is an RBAC answer (#433): the identity's Role predates the matrix's get on this
+  # Namespace. kubernetes.core reports it as a message starting "Exception '403". Only that
+  # is tolerated; 401, 5xx, TLS and connection errors still fail the task.
+  failed_when:
+    - _rbac_managed_cluster_agent_namespace.failed | default(false)
+    - >-
+      not ((_rbac_managed_cluster_agent_namespace.msg | default('') | string)
+      is regex("^Exception '403(?![0-9])"))
+
+- name: Classify a forbidden managed cluster agent namespace read
+  ansible.builtin.set_fact:
+    _rbac_managed_cluster_agent_namespace_forbidden: >-
+      {{ (_rbac_managed_cluster_agent_namespace.msg | default('') | string) is regex("^Exception '403(?![0-9])") }}
+
+- name: Record forbidden managed cluster agent namespace read
+  ansible.builtin.set_fact:
+    _rbac_denied_permissions_managed_clusters: >-
+      {{
+        (_rbac_denied_permissions_managed_clusters | default([]))
+        + [{
+          "target": managed_cluster_target.key,
+          "api_group": "",
+          "resource": "namespaces",
+          "verb": "get",
+          "namespace": none,
+          "reason": "agent_namespace_forbidden"
+        }]
+      }}
+  when: _rbac_managed_cluster_agent_namespace_forbidden | bool
 
 - name: Record missing managed cluster agent namespace
   ansible.builtin.set_fact:
@@ -25,12 +54,11 @@
           "resource": "namespaces",
           "verb": "get",
           "namespace": none,
-          "reason": _rbac_managed_cluster_agent_namespace.msg
-            | default("Namespace open-cluster-management-agent does not exist on managed cluster")
+          "reason": "agent_namespace_missing"
         }]
       }}
   when:
-    - not (_rbac_managed_cluster_agent_namespace.failed | default(false))
+    - not (_rbac_managed_cluster_agent_namespace_forbidden | bool)
     - (_rbac_managed_cluster_agent_namespace.resources | default([]) | length) == 0
 
 - name: Expand required RBAC permissions for managed cluster
