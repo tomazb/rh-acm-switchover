@@ -337,24 +337,6 @@ class TestRunConfigWithInjection:
 class TestOrchestratorWithInjection:
     """Tests for E2EOrchestrator with failure injection."""
 
-    def test_orchestrator_creates_injector_when_configured(self, tmp_path):
-        """Test that orchestrator creates a FailureInjector when configured."""
-        config = RunConfig(
-            primary_context="hub1",
-            secondary_context="hub2",
-            inject_failure="pause-backup",
-            inject_at_phase="activation",
-            dry_run=True,
-            cycles=1,
-            output_dir=tmp_path,
-        )
-
-        orchestrator = E2EOrchestrator(config)
-
-        # Verify config is stored
-        assert orchestrator.config.inject_failure == "pause-backup"
-        assert orchestrator.config.inject_at_phase == "activation"
-
     @patch("tests.e2e.orchestrator.E2EOrchestrator._create_clients")
     @patch("tests.e2e.orchestrator.E2EOrchestrator._create_state_manager")
     def test_orchestrator_injects_failure_at_correct_phase(self, mock_state, mock_clients, tmp_path):

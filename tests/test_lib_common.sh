@@ -232,21 +232,6 @@ test_detect_cluster_cli_sets_cluster_cli_bin() {
     fi
 }
 
-test_print_summary_function_exists() {
-    local result
-    result=$(bash -c "
-        source '$CONSTANTS'
-        source '$LIB_COMMON'
-        type print_summary >/dev/null 2>&1 && echo 'exists' || echo 'missing'
-    " 2>/dev/null)
-    
-    if [[ "$result" == "exists" ]]; then
-        test_pass "print_summary function is defined"
-    else
-        test_fail "print_summary function is not defined"
-    fi
-}
-
 test_print_summary_preflight_mode() {
     local output
     output=$(bash -c "
@@ -308,21 +293,6 @@ test_print_summary_returns_failure_when_has_failures() {
         test_pass "print_summary returns 1 when there are failures"
     else
         test_fail "print_summary returned 0 when there were failures"
-    fi
-}
-
-test_exit_codes_defined() {
-    source "$CONSTANTS"
-    
-    local missing=""
-    [[ -z "${EXIT_SUCCESS:-}" ]] && missing="$missing EXIT_SUCCESS"
-    [[ -z "${EXIT_FAILURE:-}" ]] && missing="$missing EXIT_FAILURE"
-    [[ -z "${EXIT_INVALID_ARGS:-}" ]] && missing="$missing EXIT_INVALID_ARGS"
-    
-    if [[ -z "$missing" ]]; then
-        test_pass "All exit code constants are defined in constants.sh"
-    else
-        test_fail "Missing exit code constants:$missing"
     fi
 }
 
@@ -409,12 +379,10 @@ run_test "check_warn appends to array" test_check_warn_appends_to_warning_messag
 run_test "section_header produces output" test_section_header_produces_output
 run_test "detect_cluster_cli exists" test_detect_cluster_cli_function_exists
 run_test "detect_cluster_cli sets bin" test_detect_cluster_cli_sets_cluster_cli_bin
-run_test "print_summary exists" test_print_summary_function_exists
 run_test "print_summary preflight mode" test_print_summary_preflight_mode
 run_test "print_summary postflight mode" test_print_summary_postflight_mode
 run_test "print_summary success return" test_print_summary_returns_success_when_no_failures
 run_test "print_summary failure return" test_print_summary_returns_failure_when_has_failures
-run_test "exit codes defined" test_exit_codes_defined
 run_test "exit codes values" test_exit_codes_values
 run_test "multiple sourcing prevented" test_multiple_sourcing_prevented
 run_test "auto import strategy returns zero on oc error" test_get_auto_import_strategy_returns_zero_on_error

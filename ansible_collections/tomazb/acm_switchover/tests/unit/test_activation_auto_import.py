@@ -11,19 +11,6 @@ CONSTANTS_FILE = pathlib.Path(__file__).resolve().parents[2] / "plugins" / "modu
 AUTO_IMPORT_SUPPORT_TASK = ACTIVATION_TASKS / "resolve_auto_import_support.yml"
 
 
-def test_manage_auto_import_file_exists():
-    """manage_auto_import.yml must exist in activation tasks."""
-    assert (ACTIVATION_TASKS / "manage_auto_import.yml").exists()
-
-
-def test_reset_auto_import_in_finalization():
-    """reset_auto_import.yml must exist in finalization tasks (not activation)."""
-    assert (FINALIZATION_TASKS / "reset_auto_import.yml").exists(), (
-        "reset_auto_import.yml must live in finalization — the reset must happen "
-        "after the post_activation cleanup_auto_import_annotations window closes"
-    )
-
-
 def test_main_includes_manage_after_passive_verification_before_activation():
     """activation/main.yml must verify passive sync before temporary ImportAndSync management."""
     main = yaml.safe_load((ACTIVATION_TASKS / "main.yml").read_text())

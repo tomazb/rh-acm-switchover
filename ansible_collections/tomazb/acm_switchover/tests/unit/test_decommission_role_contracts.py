@@ -340,9 +340,6 @@ class TestDecommissionMain:
         # the failed outcome and whose always publishes the summary artifact.
         self.tasks = _flatten_tasks(yaml.safe_load(DECOMMISSION_MAIN.read_text()) or [])
 
-    def test_file_exists(self):
-        assert DECOMMISSION_MAIN.exists(), "decommission/tasks/main.yml must exist"
-
     def test_confirmation_gate_exists(self):
         """A fail task must exist to block unconfirmed decommission operations.
 
@@ -452,9 +449,6 @@ class TestDeleteObservability:
 
     def setup_method(self):
         self.tasks = yaml.safe_load(DELETE_OBSERVABILITY.read_text()) or []
-
-    def test_file_exists(self):
-        assert DELETE_OBSERVABILITY.exists(), "decommission/tasks/delete_observability.yml must exist"
 
     def test_delete_goes_through_one_uid_guarded_module(self):
         """A name-only delete can remove a replacement object under the same name."""
@@ -602,9 +596,6 @@ class TestDestinationObservabilityGate:
         self.tasks = yaml.safe_load(DESTINATION_OBSERVABILITY_GATE.read_text()) or []
         self.text = DESTINATION_OBSERVABILITY_GATE.read_text()
 
-    def test_file_exists(self):
-        assert DESTINATION_OBSERVABILITY_GATE.exists()
-
     def test_the_gate_is_included_at_the_ruled_position(self):
         """After the no-record clean-skip classification, before the delete_started writer.
 
@@ -737,10 +728,6 @@ class TestDeleteManagedClusters:
         self.one = _load_tasks(TEARDOWN_ONE_MANAGED_CLUSTER) if TEARDOWN_ONE_MANAGED_CLUSTER.exists() else []
         self.text = DELETE_MANAGED_CLUSTERS.read_text()
         self.one_text = TEARDOWN_ONE_MANAGED_CLUSTER.read_text() if TEARDOWN_ONE_MANAGED_CLUSTER.exists() else ""
-
-    def test_file_exists(self):
-        assert DELETE_MANAGED_CLUSTERS.exists(), "decommission/tasks/delete_managed_clusters.yml must exist"
-        assert TEARDOWN_ONE_MANAGED_CLUSTER.exists(), "per-target ManagedCluster teardown include must exist"
 
     def test_delete_goes_through_uid_guarded_module(self):
         """A name-only delete can remove a replacement object under the same name."""
@@ -979,9 +966,6 @@ class TestDeleteMultiClusterHubPhaseTable:
 
     def _module_tasks(self, module: str) -> list:
         return [task for task in self.tasks if module in _task_actions(task)]
-
-    def test_file_exists(self):
-        assert DELETE_MCH.exists(), "decommission/tasks/delete_multiclusterhub.yml must exist"
 
     def test_no_generic_multiclusterhub_discovery_or_delete_remains(self):
         """§5: a name-only delete can remove a replacement; k8s_info cannot fail closed."""
