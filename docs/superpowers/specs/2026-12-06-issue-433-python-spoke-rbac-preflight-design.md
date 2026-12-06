@@ -1,6 +1,6 @@
 # Python preflight managed-cluster (spoke) RBAC check
 
-Revised 2026-12-06 after operator decisions; awaiting orchestrator check.
+Approved by the operator on 2026-12-06.
 Governing issue [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
 Related: [#350](https://github.com/tomazb/rh-acm-switchover/issues/350),
 [#419](https://github.com/tomazb/rh-acm-switchover/issues/419), PR #431.
@@ -40,8 +40,8 @@ additions:
   (`tests/unit/test_rbac_bootstrap_contracts.py:80-150`). It loops clusters sequentially.
 - **The namespace probe needs a permission the matrix does not grant.** Decision 2 fixes
   that.
-- **Post-activation stops on a spoke it cannot prove.** This bears on decision 3; see
-  "Premise check on decision 3".
+- **Post-activation stops on a spoke it cannot prove.** This is the reason for decision
+  3; see "Why decision 3 is critical".
 - **`check_rbac.py:208` points to an anchor that does not exist**
   (`rbac-deployment.md#managed-cluster-rbac`). Delivery A fixes it.
 - **The documented spoke identity is not the policy's identity.**
@@ -65,8 +65,8 @@ that this difference is fixed before 2.0, so the capability can be `dual-support
 Goals:
 
 - Before any mutation, Python proves the operator managed-cluster permission set on every
-  spoke it can reach through a usable context. A proven denial or a missing agent
-  namespace fails preflight.
+  spoke it has a kubeconfig context for. Preflight fails wherever post-activation would
+  stop; only a spoke with no context is skipped, as post-activation skips it.
 - One permission matrix, which the least-privilege Role grants in full. A forbidden
   Namespace read is a named RBAC failure in both form factors and in `check_rbac.py`,
   never a runtime error.
@@ -74,9 +74,8 @@ Goals:
   exception text appears in a Python preflight log line or stored message.
 
 Non-goals: a new CLI flag or per-cluster opt-out; changing post-activation klusterlet
-behaviour; sanitising Python hub RBAC logging; a state or report schema change; repeating
-warnings in the reporter summary block; reconciling the merged-kubeconfig script's spoke
-identity with the policy's (follow-up).
+behaviour; sanitising Python hub RBAC logging; a state or report schema change;
+reconciling the merged-kubeconfig script's spoke identity with the policy's (follow-up).
 
 Anti-goals: a second way to pick or open a spoke kubeconfig; reporting a cluster as
 validated when it was not looked at; failing preflight over a cluster the run has no
@@ -117,17 +116,26 @@ kubeconfig context for; a ClusterRole for the namespace read.
 2. **Option b.** Grant `get` on the agent Namespace so the probe is permitted for a
    least-privilege identity. This is a cross-surface RBAC change, and deployed policies
    must be re-applied (delivery A).
-3. **Not checked, not critical.** A context that exists but cannot be used is reported as
-   not checked. Critical is reserved for a proven denial and a missing agent namespace.
-   The Collection keeps failing on an unusable mapped kubeconfig (declared input). The
-   parity matrix records this as part of the input-model difference.
+3. **Critical (revised 2026-12-06).** Preflight fails wherever post-activation would
+   stop. Only a spoke with no kubeconfig context (`no_context`) is skipped, as
+   post-activation skips it. Critical, each with its existing reason:
+   - an ambiguous or near-matching context, an unverified or mismatched endpoint;
+   - no usable URL;
+   - a refused credential or TLS setting (the `REASON_*` set);
+   - unreachable, `http_<status>`;
+   - a review that errors or returns no status;
+   - a worker timeout.
+
+   There is no "not checked" class and no warning result: the result is pass or critical
+   failure. `credential_cleanup_failed` stays critical.
 4. **Restore-only** does not run the check. It records a passing, non-critical result
    with reason `no_inventory`.
 
-### Premise check on decision 3
+### Why decision 3 is critical
 
-Decision 3 rests on "Python post-activation classifies such a spoke as unverified and
-continues". At the base it does not continue.
+The first wording of decision 3 ("not checked") rested on post-activation classifying
+such a spoke as unverified and continuing. At the base it does not continue; the
+orchestrator confirmed this at `modules/post_activation.py:1283-1294`.
 
 - `PostActivationVerification._verify_klusterlet_targets` (`modules/post_activation.py:1264-1294`)
   puts `unverified`, `failed` and timed-out clusters into `blocking` and raises
@@ -135,18 +143,14 @@ continues". At the base it does not continue.
   (`:1215-1228`) states this.
 - Unusable contexts are classified `unverified` at `:928, 933, 942, 947` and `:1711`.
 - Connection errors, 401 and 5xx are classified `failed` at `:952` and `:1714-1747`.
-- Only `no_context` and `unreachable` are non-fatal. `unreachable` means the klusterlet
-  secret is absent or carries no readable hub (`:1735, 1752`).
+- Only `no_context` and `unreachable` are non-fatal. `unreachable` there means the
+  klusterlet secret is absent or carries no readable hub (`:1735, 1752`), which preflight
+  does not read.
 
-The consequence follows directly. Under decision 3, a spoke with an ambiguous or
-near-matching context, a refused credential, no answer, or a timeout passes preflight with
-a warning. The run then pauses backups and activates the restore, and post-activation
-stops on that same spoke. That is the failure #433 exists to move ahead of the first
-mutation.
-
-This design implements decision 3 as given. Making those outcomes critical, the earlier
-recommendation, changes only the severity column of the outcome table below. **The
-orchestrator should put this to the operator before the plan is written.**
+A preflight that let these through would pause backups and activate the restore, and
+post-activation would then stop on the same spoke. That is the failure #433 exists to
+move ahead of the first mutation. Making them critical closes it and brings Python to the
+Collection's verdict wherever the Collection already fails.
 
 ## A. Spoke RBAC grant (decision 2b)
 
@@ -353,16 +357,15 @@ Workers finish before the credential directory is removed, as in post-activation
 | Namespace absent (404) | critical, `agent_namespace_missing` | critical, `agent_namespace_missing` |
 | Namespace read forbidden (403) | critical, `agent_namespace_forbidden`; reviews skipped | critical, `agent_namespace_forbidden`; reviews skipped |
 | Review denied | critical; the API reason stays in report details | critical, `permission_denied` plus `verb group/resource`; API reason dropped |
-| Review errors or has no status | counted as denied, critical (unchanged) | not checked, `review_failed` (decision 3) |
-| Unusable context: `context_ambiguous`, `endpoint_mismatch_unverified`, `client_endpoint_mismatch`, snapshot refusal; no usable URL: `endpoint_unavailable`, `endpoint_malformed` | discovery n/a; a mapped kubeconfig or context that cannot be used fails the probe task: `preflight-runtime-error` (unchanged) | not checked, with that reason (decision 3) |
-| Unreachable, 401, 5xx on the probe or a review | `preflight-runtime-error` on the probe; preflight stops there (unchanged) | not checked: `unreachable` or `http_<status>`; other clusters and checks still run |
-| Batch timeout | n/a (sequential, module defaults) | not checked, `worker_timeout` |
+| Review errors or has no status | counted as denied, critical (unchanged) | critical, `review_failed`. The form factors agree |
+| Unusable context: `context_ambiguous`, `endpoint_mismatch_unverified`, `client_endpoint_mismatch`, snapshot refusal; no usable URL: `endpoint_unavailable`, `endpoint_malformed` | discovery n/a; a mapped kubeconfig or context that cannot be used fails the probe task: `preflight-runtime-error` (unchanged) | critical, with that reason (decision 3). Both fail; which contexts exist to fail is the input-model difference |
+| Unreachable, 401, 5xx on the probe or a review | `preflight-runtime-error` on the probe; preflight stops there (unchanged) | critical: `unreachable` or `http_<status>`; other clusters and checks still run. Both fail |
+| Batch timeout | n/a (sequential, module defaults) | critical, `worker_timeout` |
 | Credential cleanup fails | n/a | critical, `credential_cleanup_failed` |
-| Result | `preflight-rbac-managed-clusters`, critical fail or info pass | `RBAC Permissions (managed clusters)`: pass, warning (non-critical fail) or critical fail |
+| Result | `preflight-rbac-managed-clusters`, critical fail or info pass | `RBAC Permissions (managed clusters)`: pass or critical fail |
 | Concurrency and timeouts | sequential | `CLUSTER_VERIFY_MAX_WORKERS` (10); `KLUSTERLET_API_READ_TIMEOUT` (30 s) per request; `KLUSTERLET_WORKER_TIMEOUT` (180 s) per batch |
 
-`credential_cleanup_failed` stays critical. That is my reading of decision 3, flagged
-for the orchestrator: it concerns credential files left on the operator's disk, not a
+`credential_cleanup_failed` concerns credential files left on the operator's disk, not a
 spoke. Post-activation also fails its step on it (`_discard_spoke_material`).
 
 ### Fixed reasons and severity
@@ -372,40 +375,31 @@ spoke. Post-activation also fails its step on it (`_discard_spoke_material`).
 | Validated | `validated` | counts toward pass |
 | Skipped | `no_context` | named; does not affect the result |
 | Not run | `no_inventory` (restore-only) | passing, non-critical result |
-| Not checked | `endpoint_unavailable`, `endpoint_malformed`, `context_ambiguous`, `endpoint_mismatch_unverified`, `client_endpoint_mismatch`, the `REASON_*` set of `lib/kubeconfig_snapshot.py`, `unreachable`, `http_<status>` (any status but 403/404 on the probe; any status on a review), `review_failed`, `worker_timeout` | non-critical failure (warning) |
-| Critical | `permission_denied`, `agent_namespace_missing`, `agent_namespace_forbidden`, `credential_cleanup_failed` | critical failure |
+| Critical | `permission_denied`, `agent_namespace_missing`, `agent_namespace_forbidden`, `review_failed`, `endpoint_unavailable`, `endpoint_malformed`, `context_ambiguous`, `endpoint_mismatch_unverified`, `client_endpoint_mismatch`, the `REASON_*` set of `lib/kubeconfig_snapshot.py`, `unreachable`, `http_<status>` (any status but 403/404 on the probe; any status on a review), `worker_timeout`, `credential_cleanup_failed` | critical failure |
 
-The one result `RBAC Permissions (managed clusters)` is:
-
-- critical failure if any cluster is critical;
-- otherwise a warning (`passed=False, critical=False`) if any cluster is not checked;
-- otherwise passing.
+The one result `RBAC Permissions (managed clusters)` is a critical failure if any cluster
+has a critical reason, and passing otherwise. There is no warning result.
 
 `Kubeconfig load` is its own critical result (decision 1).
 
 ### Reporting
 
-- **Log, reporter line.** Category only, per `051ef43f`: `✓ RBAC permissions: passed`,
-  `⚠ RBAC permissions: warning`, or `✗ RBAC permissions: failed`. A name starting
-  `RBAC Permissions (` already maps to that category. `Kubeconfig load` needs one entry in
+- **Log, reporter line.** Category only, per `051ef43f`: `✓ RBAC permissions: passed`
+  or `✗ RBAC permissions: failed`. A name starting `RBAC Permissions (` already maps to
+  that category. `Kubeconfig load` needs one entry in
   `PREFLIGHT_PUBLIC_CHECK_CATEGORIES` (`lib/constants.py:325-349`).
 - **Log, validator lines.**
-  - One ERROR line per critical cluster: cluster name, reason and matrix-derived
-    `verb group/resource`.
-  - One WARNING line per not-checked cluster:
-    `Managed cluster <name>: RBAC not checked (<reason>); post-activation stops on a
-    managed cluster it cannot verify`.
+  - One ERROR line per failed cluster: cluster name, reason and, for a denial,
+    matrix-derived `verb group/resource`.
   - One INFO line of counts.
   - Cluster names are those the strict inventory read already validated.
-- **Summary block.** `Validation Summary: N/M checks passed` counts a warning as not
-  passed. `All critical validations passed!` still prints, and preflight proceeds. The
-  block lists only critical failures. It does that for every check today; not changed.
+- **Summary block.** A failure is listed under `Failed checks:` as
+  `✗ RBAC permissions: failed`, and preflight stops before any mutation.
 - **Report.** `RunRecord.record_preflight_results` (`lib/run_record.py:274-281`) stores
   the entry with `check`, `passed`, `critical` and `message`. It reaches
   `preflight-report.json` with no schema change. Message examples:
   - pass: `validated on 4 managed cluster(s). Skipped (no kubeconfig context): c3`
-  - warning: `validated on 3 of 5 managed cluster(s). Not checked: c2 (context_ambiguous); c5 (unreachable). Post-activation stops on a managed cluster it cannot verify. Skipped (no kubeconfig context): c3`
-  - critical: `not proven on 2 of 5 managed cluster(s): c1 (permission_denied: patch apps/deployments); c4 (agent_namespace_forbidden: get namespaces). Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml: a Role applied from an earlier release lacks get on the open-cluster-management-agent Namespace. Not checked: c2 (context_ambiguous)`
+  - critical: `not proven on 3 of 5 managed cluster(s): c1 (permission_denied: patch apps/deployments); c2 (context_ambiguous); c4 (agent_namespace_forbidden: get namespaces). Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml: a Role applied from an earlier release lacks get on the open-cluster-management-agent Namespace. Skipped (no kubeconfig context): c3`
   - restore-only: `not run in restore-only (no_inventory)`
 - A load failure keeps the loader's sanitized text:
   `kubeconfig_load_failed (<code>): <path>`.
@@ -431,13 +425,13 @@ Delivery B:
 Parity matrix, replace line 99 with:
 
 ```markdown
-| Managed-cluster (spoke) RBAC validation | implemented | dual-supported | 2 | Both preflights check the operator managed-cluster permission set (`open-cluster-management-agent`: `namespaces` get, `secrets` get/create/patch, `deployments` get/patch) on each managed cluster they have a kubeconfig for, as a check that `--skip-rbac-validation` or `skip_rbac_validation` turns off. A denied permission, a missing agent namespace or a forbidden read of it fails preflight in both. The rest follows the recorded input-model difference (operator decision 2026-12-06). The Collection checks the `acm_switchover_managed_clusters` entries with a `kubeconfig`; a mapped kubeconfig it cannot use or a cluster it cannot reach stops preflight, because the operator declared that input, and an access review without a status counts as denied. Python checks the non-local ManagedClusters whose API URL selects a context in the validated `KUBECONFIG` merge; a cluster it cannot prove (unusable or ambiguous context, no usable URL, no answer, a review without a status, a timeout) is reported as not checked, a non-critical warning, and post-activation still stops on it. Python does not run the check in restore-only (#433) |
+| Managed-cluster (spoke) RBAC validation | implemented | dual-supported | 2 | Both preflights check the operator managed-cluster permission set (`open-cluster-management-agent`: `namespaces` get, `secrets` get/create/patch, `deployments` get/patch) on each managed cluster they have a kubeconfig for, as a critical check that `--skip-rbac-validation` or `skip_rbac_validation` turns off. Both fail preflight on a denied permission, a missing agent namespace, a forbidden read of it, an access review that errors or returns no status, and a kubeconfig that cannot be used or a cluster that cannot be reached. The recorded input-model difference remains in which clusters are checked: the Collection takes the `acm_switchover_managed_clusters` entries with a `kubeconfig`; Python takes the non-local ManagedClusters whose API URL selects a context in the validated `KUBECONFIG` merge, fails on a context it cannot prove (ambiguous or near-matching, no usable URL), and skips a cluster with no matching context, as its post-activation does. The Collection stops at the first such failure with `preflight-runtime-error`; Python names each failed cluster in one result. Python does not run the check in restore-only (#433) |
 ```
 
 Add to the parity-test table of the same file:
 
 ```markdown
-| `tests/ansible_engine/test_managed_cluster_rbac_preflight_parity.py` | Python and Collection spoke RBAC preflight reach the same verdict and severity over the same fake managed clusters for every outcome both form factors share: all granted, one denied, namespace 404, namespace 403 (#433) |
+| `tests/ansible_engine/test_managed_cluster_rbac_preflight_parity.py` | Python and Collection spoke RBAC preflight reach the same verdict and severity over the same fake managed clusters for every outcome both form factors share: all granted, one denied, namespace 404, namespace 403, an unreachable spoke (#433) |
 ```
 
 Changelog, last bullet of `[Unreleased]` → `### Added`:
@@ -448,9 +442,10 @@ Changelog, last bullet of `[Unreleased]` → `### Added`:
   preflight proves the operator permissions in `open-cluster-management-agent` (`namespaces`
   get, `secrets` get/create/patch, `deployments` get/patch) and reports
   `RBAC Permissions (managed clusters)`, including under `--dry-run` and `--validate-only`. A
-  denied permission, a missing agent namespace or a forbidden read of it fails preflight; a
-  cluster whose context cannot be used or which does not answer is reported as not checked (a
-  warning), and post-activation still stops on it. A cluster with no matching context is skipped;
+  denied permission, a missing agent namespace or a forbidden read of it fails preflight, and so
+  does every spoke post-activation would stop on: a context that cannot be used or proven, a
+  cluster that does not answer, a review without a status, a timeout. A cluster with no matching
+  context is skipped;
   `--skip-rbac-validation` skips the check; restore-only does not run it. A `KUBECONFIG` that fails
   the fail-closed load now fails preflight (`Kubeconfig load`) instead of first failing in
   post-activation. Refs [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
@@ -460,7 +455,7 @@ Changelog, last bullet of `[Unreleased]` → `### Added`:
 input-model table (`:285-292`):
 
 ```markdown
-| Preflight spoke RBAC, a cluster that cannot be proven | not checked, a non-critical warning; post-activation still stops on it | a mapped kubeconfig that cannot be used or reached stops preflight (`preflight-runtime-error`); a review without a status counts as denied |
+| Preflight spoke RBAC, a cluster that cannot be proven | critical, named with its reason in `RBAC Permissions (managed clusters)`; other clusters are still checked | critical: a mapped kubeconfig that cannot be used or reached stops preflight (`preflight-runtime-error`); a review without a status counts as denied |
 | Preflight spoke RBAC in restore-only | not run; passing result `no_inventory` | runs for the mapped clusters |
 ```
 
@@ -472,7 +467,7 @@ Other documents:
   and severity tables above.
 - **`docs/operations/usage.md`.** A paragraph `**Preflight managed-cluster RBAC:**`
   directly before `**Post-activation klusterlet remediation:**`, stating which clusters
-  are checked, the three severity classes, and the skip flag.
+  are checked, that every outcome but a skipped cluster is critical, and the skip flag.
 - **`docs/deployment/rbac-requirements.md:343-347`.** "The collection preflight
   validates" becomes both form factors.
 - **`README.md:298`.** `--skip-rbac-validation` covers hub and managed-cluster checks.
@@ -491,10 +486,10 @@ Delivery B:
 - **Python, `tests/test_preflight_managed_cluster_rbac.py` (new).** Cases:
   - all granted; one denied; namespace 404; namespace 403 (the re-apply sentence appears
     once);
-  - cluster with no context; no usable URL; unusable context; unreachable; `http_500`;
-    review without status; worker timeout. Each of these gives a warning, not a critical
-    failure;
-  - mixed critical and not checked (critical wins, and both lists are named);
+  - cluster with no context (skipped, the result still passes);
+  - no usable URL; unusable context; unreachable; `http_500`; review without status;
+    worker timeout. Each is critical with its reason;
+  - several failed clusters at once (each is named, and other clusters are still checked);
   - load failure; restore-only; `--skip-rbac-validation`;
   - no API text in any message or log record;
   - credential directory removed on success and on failure.
