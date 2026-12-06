@@ -178,6 +178,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `main` follows releases. `AGENTS.md` now defines `main` as the default branch that always points
+  at the latest release: it moves only by fast-forward to a release commit, as a publishing step of
+  that release, and is never force-pushed. `ansible` stays the development branch.
+  `docs/getting-started/install.md` no longer downloads the `main` branch archive as the "latest
+  release" or upgrades with `git pull origin main`; it installs and upgrades from a release tag that
+  the operator picks. `docs/development/ci.md` holds the per-release fast-forward procedure and no
+  longer says to push a test commit to `main`. `ci-cd.yml` no longer names the nonexistent `develop`
+  branch. Three guardrails hold this: workflow branch filters name only branches in the `AGENTS.md`
+  branch policy, `AGENTS.md` states the `main` rule, and operator documents contain no branch-ref
+  download and no git command that names a policy branch. Refs
+  [#546](https://github.com/tomazb/rh-acm-switchover/issues/546).
+
 - CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,
   `ansible-collection-foundation.yml`, `security.yml`) and on pull requests that target it
   (`ci-cd.yml`; the collection workflow already runs on every pull request).

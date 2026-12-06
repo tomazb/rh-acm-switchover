@@ -75,25 +75,73 @@ Ensure the GitHub Actions workflow has required permissions:
 
 ## Testing the Setup
 
-### Test Container Build (Without Publishing)
+`container-build.yml` runs on three triggers only: a push to `main`, a push of a `v*.*.*` tag, and a
+manual run (`workflow_dispatch`). No other branch push and no pull request runs it, and every run
+publishes the image tags it generates. To check that the image builds without publishing anything,
+build it locally as the [container guide](../getting-started/container.md) describes.
 
-Create a test branch and push:
+### Publishing a Release
+
+`main` is the default branch and always points at the latest release. The rule is in
+[`AGENTS.md`](../../AGENTS.md#repository-identity-and-primary-branch). At each release the release
+coordinator fast-forwards `main` to the release commit before the tag is pushed, and only after the
+owner confirms that push. The `main` run of `container-build.yml` is the only run with the
+`Test Container Image` job, so it rehearses the image build on the release commit before the tag
+exists.
+
+1. **Preflight** (read-only). Run after the release pull request is merged into the release branch
+   and its CI is green. Set `RELEASE_BRANCH` and `VERSION` to the release being published.
+
+   ```bash
+   REPO=tomazb/rh-acm-switchover
+   RELEASE_BRANCH=release-2.0
+   VERSION=2.0.0
+   git fetch origin --prune --tags
+   R=$(git rev-parse "origin/${RELEASE_BRANCH}")
+   git merge-base --is-ancestor origin/main "$R" || echo "STOP: not a fast-forward"
+   git show "$R:lib/__init__.py" | grep -q "__version__ = \"${VERSION}\"" || echo "STOP: not the release commit"
+   gh run list --repo "$REPO" --commit "$R" --json workflowName,headBranch,conclusion
+   # Open issues that the push would close. Expected: no output.
+   git log --format=%B "origin/main..$R" \
+     | grep -ioE '\b(close[sd]?|fix(e[sd])?|resolve[sd]?):? +#[0-9]+' | grep -oE '[0-9]+$' | sort -un \
+     | while read -r n; do gh issue view "$n" --repo "$REPO" --json number,state,title \
+         --jq 'select(.state == "OPEN") | "#\(.number) \(.title)"'; done
+   ```
+
+   Any `STOP`, a run that is not `success`, or a listed issue that should stay open goes back to the
+   owner.
+
+2. **Push**, after the owner confirms it. Never with `--force`. Git refuses anything that is not a
+   fast-forward.
+
+   ```bash
+   git push origin "$R:refs/heads/main"
+   ```
+
+3. **Verify** (read-only). The second command prints the README's version line for the new release.
+
+   ```bash
+   git fetch origin && test "$(git rev-parse origin/main)" = "$R" && echo "main is at the release commit"
+   gh api "repos/$REPO/readme" --jq .content | base64 -d | sed -n 3p
+   gh run list --repo "$REPO" --branch main --commit "$R" --event push --json workflowName,status,conclusion
+   ```
+
+   Wait for the four workflows. `Build and Push Container Image` must succeed, including its
+   `Test Container Image` job. If it fails there is no tag: the fix lands on `ansible`, is
+   cherry-picked to the release branch, and steps 1 to 3 run again on the new commit. `main` is not
+   rewound.
+
+The tag push follows. The release branch is then merged back into `ansible` with a merge commit,
+never a squash or a rebase, and this check must succeed:
 
 ```bash
-git checkout -b test-container-build
-git push origin test-container-build
+git fetch origin && git merge-base --is-ancestor origin/main origin/ansible && echo "main is an ancestor of ansible"
 ```
-
-This will trigger the workflow without publishing (PR builds don't push images).
 
 ### Test Full Pipeline (With Publishing)
 
-1. **Commit to main branch**:
-   ```bash
-   git checkout main
-   git commit --allow-empty -m "Test container build"
-   git push origin main
-   ```
+1. **Fast-forward `main` to a release commit**, as described in
+   [Publishing a Release](#publishing-a-release). Never push a test commit to `main`.
    
    This will build and push to `ghcr.io/tomazb/acm-switchover:latest`
 
