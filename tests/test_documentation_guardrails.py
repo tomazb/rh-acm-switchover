@@ -2641,6 +2641,7 @@ COSIGN_VERIFY = ("cosign", "verify", *_SIGNER_FLAGS)
 # signature under the legacy `sha256-<digest>.sig` tag; cosign 3 `verify` falls back to that tag when the image has
 # no Sigstore bundle. A cosign 3 signer stores a bundle instead, which cosign 2 `verify` does not read by default.
 COSIGN_INSTALLER = "sigstore/cosign-installer@v3"
+SIGNING_CONDITION = "github.event_name != 'pull_request'"
 # The whole `run` script of the signing step.
 SIGNING_SCRIPT = """set -euo pipefail
 while IFS= read -r tag; do
@@ -2649,16 +2650,18 @@ while IFS= read -r tag; do
 done <<< "${META_TAGS}"
 """
 _PUBLISHED_IMAGE_HEADING = re.compile(r"^#{2,4} Published image\n", re.MULTILINE)
-# A run of the characters an image reference can hold, so quotes, `=`, `$(` and `*` end a word.
-_CODE_WORD = re.compile(r"[\w.:/@-]+")
+# A run of the characters an image reference can hold, so quotes, `=`, `$(` and `*` end a word. One `*` directly
+# after a `:` belongs to the word: `name:*` names a tag set.
+_CODE_WORD = re.compile(r"[\w.:/@-]+(?:(?<=:)\*)?")
 # An image name: a registry host with an optional port, or a first path component, then more path components.
 _IMAGE_NAME = re.compile(r"[\w.-]+(?::\d+)?(?:/[\w.-]+)*")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-# The tags the workflow's semver patterns produce. No release is below 2.0.0 or has a major of 10 or more.
-_RELEASE_TAG = re.compile(r"[2-9](?:\.\d+){0,2}")
-_DEVELOPMENT_TAG = re.compile(rf"{_RELEASE_TAG.pattern}|latest|sha-[\w.-]*")
+# The tags the workflow's semver patterns produce. No release is below 2.0.0.
+_RELEASE_TAG = re.compile(r"(?:[2-9]|[1-9]\d+)(?:\.\d+){0,2}")
+_DEVELOPMENT_TAG = re.compile(rf"{_RELEASE_TAG.pattern}|latest|sha-[\w.-]*|\*")
 # A shell word as written: unquoted characters, escapes and quoted strings. An unclosed quote runs to the end.
-_SHELL_WORD = re.compile(r"""(?:[^\s"'\\]|\\.|'[^']*'?|"(?:[^"\\]|\\.)*"?)+""")
+# The operators `;`, `&`, `|`, `(`, `)`, `<` and `>` end a word, so a `#` after one starts a comment.
+_SHELL_WORD = re.compile(r"""(?:[^\s"'\\;&|()<>]|\\.|'[^']*'?|"(?:[^"\\]|\\.)*"?)+""")
 # `cosign` as a name of its own, not inside a longer name such as `cosign-installer`.
 _COSIGN = re.compile(r"(?<![\w.-])cosign(?![\w.-])")
 
@@ -2695,12 +2698,12 @@ def _signing_problem(workflow_text: str) -> str:
     environments = [workflow.get("env"), job.get("env"), *(step.get("env") for step in signers)]
     variables = {name for env in environments for name in env or {} if name.startswith("COSIGN_")}
     found = (
-        [(step["uses"], (step.get("with") or {}).get("cosign-release")) for step in installers],
-        [step["run"] for step in signers],
+        [(step["uses"], (step.get("with") or {}).get("cosign-release"), step.get("if")) for step in installers],
+        [(step["run"], step.get("if")) for step in signers],
         sorted(variables - {"COSIGN_EXPERIMENTAL"}),
         (job.get("permissions") or {}).get("id-token"),
     )
-    expected = ([(COSIGN_INSTALLER, None)], [SIGNING_SCRIPT], [], "write")
+    expected = ([(COSIGN_INSTALLER, None, SIGNING_CONDITION)], [(SIGNING_SCRIPT, SIGNING_CONDITION)], [], "write")
     return "" if found == expected else f"found {found}, expected {expected}"
 
 
@@ -2777,7 +2780,7 @@ def _image_problem(word: str, published: tuple[str, ...], development: bool, unp
         name, colon, tag = reference, "", ""
     if not _IMAGE_NAME.fullmatch(name) or name.split("/")[-1] != "acm-switchover" or not ("/" in name or colon or at):
         return None
-    if name == LOCAL_IMAGE_NAME or (unpinned and not (tag or at)):
+    if name == LOCAL_IMAGE_NAME or (unpinned and not (colon or at)):
         return None
     tags = _DEVELOPMENT_TAG if development else _RELEASE_TAG
     if name in published and (tags.fullmatch(tag) if colon else at) and (not at or _DIGEST.fullmatch(digest)):
@@ -2792,13 +2795,15 @@ def _document_problems(path: str, statement: str, published: tuple[str, ...]) ->
     problems: list[str] = []
     code, commands = _code(path, content, problems)
     development = path == CI_SETUP_DOC
-    # The statement's registry list names the published images without a tag; only those lines may.
+    # The statement's registry list names the published images without a tag; only those spans may. A span reports
+    # the line its paragraph starts on, so a second span on a list item's continuation line carries the item's line.
     first = content.count("\n", 0, content.find(statement)) + 1
     bullets = {f"- `{name}`" for name in published}
     listed = {first + offset for offset, text in enumerate(statement.splitlines()) if text in bullets}
     for line, text in code:
         for word in _CODE_WORD.findall(text):
-            problem = _image_problem(word, published, development, development or line in listed)
+            unpinned = development or (line in listed and text in published)
+            problem = _image_problem(word, published, development, unpinned)
             if problem:
                 problems.append(f"{path}:{line}: {problem}")
     for line, words in _cosign_commands(commands):
@@ -2859,7 +2864,8 @@ def _fenced(body: str, info: str = "bash") -> str:
 _CONTAINER, _INSTALL, _QUICKREF = PUBLISHED_IMAGE_STATEMENT_DOCS
 _HELM = OPERATOR_IMAGE_DOCS[-1]
 _QUAY = "quay.io/tomazborstnar/acm-switchover"
-_GHCR_BULLET = "- `ghcr.io/tomazb/acm-switchover`\n"
+_GHCR = "ghcr.io/tomazb/acm-switchover"
+_GHCR_BULLET = f"- `{_GHCR}`\n"
 _HEX = "a" * 64
 _GOOD_VERIFY = shlex.join(COSIGN_VERIFY)
 _STATEMENT = _published_image_statement(_CONTAINER, [])
@@ -2931,6 +2937,13 @@ _IMAGE_GUARD_PROBES = [
     ("A v-prefixed tag before a digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:v1.0.0@sha256:{_HEX}"), True),
     ("A empty tag before a digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:@sha256:{_HEX}"), True),
     ("A empty tag on the bare name", (_CONTAINER,), "", _fenced('podman run acm-switchover:"latest"'), True),
+    ("A empty tag on a published name in ci.md", (CI_SETUP_DOC,), "", _fenced(f"podman pull {_GHCR}:${{TAG}}"), True),
+    ("A empty tag on another name in ci.md", (CI_SETUP_DOC,), "", "\nSee `evil.io/x/acm-switchover:`.\n", True),
+    ("A tag set of the other published name in ci.md", (CI_SETUP_DOC,), f"`{_QUAY}:*`", f"`{_GHCR}:*`", False),
+    ("A tag set of another name in ci.md", (CI_SETUP_DOC,), f"`{_QUAY}:*`", "`evil.io/x/acm-switchover:*`", True),
+    ("A tag set in an operator document", (_CONTAINER,), "", f"\nSee `{_QUAY}:*`.\n", True),
+    ("A major of 10", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:10.0.1 --help", False),
+    ("A name followed by an asterisk", (_CONTAINER,), "", _fenced(f"podman images {_QUAY}*"), True),
     ("A short digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2.0.0@sha256:abcd1234"), True),
     ("A 63-hex digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}@sha256:{_HEX[1:]}"), True),
     ("A 65-hex digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}@sha256:{_HEX}a"), True),
@@ -2994,13 +3007,6 @@ _IMAGE_GUARD_PROBES = [
     ("A limit: a Kubernetes resource", (_CONTAINER,), "", _fenced("oc logs job/acm-switchover"), True),
     ("A limit: a period after a reference", (_CONTAINER,), "", _fenced(f"# Pull {_QUAY}:2."), True),
     (
-        "A limit: ci.md name with an empty tag",
-        (CI_SETUP_DOC,),
-        "",
-        _fenced("podman pull ghcr.io/tomazb/acm-switchover:${TAG}"),
-        False,
-    ),
-    (
         "A limit: another transport",
         (_CONTAINER,),
         "",
@@ -3015,6 +3021,20 @@ _IMAGE_GUARD_PROBES = [
         PUBLISHED_IMAGE_STATEMENT_DOCS,
         _GHCR_BULLET,
         _GHCR_BULLET + "- `docker.io/tomazb/acm-switchover`\n",
+        True,
+    ),
+    (
+        "S second name on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + "  `docker.io/tomazb/acm-switchover`\n",
+        True,
+    ),
+    (
+        "S untagged pull on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + f"  `podman pull {_GHCR}`\n",
         True,
     ),
     ("S heading renamed [3f]", (_QUICKREF,), "### Published image\n", "### Published Image\n", True),
@@ -3135,6 +3155,8 @@ _IMAGE_GUARD_PROBES = [
     ),
     ("C quoted name", (_CONTAINER,), "", _fenced(f'co"sign" verify {_QUAY}:2'), True),
     ("C path to the binary", (_CONTAINER,), "", _fenced(f"/usr/local/bin/{_GOOD_VERIFY} {_QUAY}:2"), True),
+    ("C comment after a semicolon", (_CONTAINER,), "", _fenced("echo ready;# cosign verify"), False),
+    ("C cosign after a semicolon", (_CONTAINER,), "", _fenced(f"echo ready;cosign verify {_QUAY}:2"), True),
     ("C trailing comment", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2  # checks the signer"), False),
     ("C comment attached to the image", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2#typo"), True),
     ("C piped into jq", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2 | jq ."), True),
@@ -3215,10 +3237,16 @@ _SIGNING_PROBES = [
     ("B job renamed", "\n  build-and-push:\n", "\n  build:\n", True),
     ("B steps renamed", "- name: Install cosign", "- name: Install Cosign", False),
     (
-        "B limit: if on the signing step",
+        "B if on the signing step",
         "Sign container image\n        if: github",
         "Sign container image\n        if: false && github",
-        False,
+        True,
+    ),
+    (
+        "B if on the installer step",
+        "Install cosign\n        if: github",
+        "Install cosign\n        if: false && github",
+        True,
     ),
 ]
 
@@ -3235,9 +3263,11 @@ def test_container_image_guard_probes(monkeypatch, documents, old, new, rejected
     read = _read
     monkeypatch.setattr(sys.modules[__name__], "_read", lambda path: texts[path] if path in texts else read(path))
     try:
-        problems = _container_image_problems()
+        _published_image_names()
     except AssertionError as error:  # the workflow no longer publishes what the documents describe
         problems = [str(error)]
+    else:
+        problems = _container_image_problems()
     assert bool(problems) is rejected, "\n".join(problems) or "the guard found nothing"
 
 
