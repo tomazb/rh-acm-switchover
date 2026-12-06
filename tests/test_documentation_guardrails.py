@@ -2623,15 +2623,29 @@ CLI_EXAMPLE_DOCS = ("README.md", "docs/getting-started/*.md", "docs/operations/*
 # 85 examples on 2026-12-06. The floor stops the guard passing while it parses nothing.
 CLI_EXAMPLE_MIN_CHECKED = 80
 
-_FENCE_LINE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+# A fence may be indented, as in a list item, or sit in a blockquote.
+_FENCE_LINE = re.compile(r"^((?:[ \t]*>)*)[ \t]*(`{3,}|~{3,})(.*)$")
+_BLOCKQUOTE_MARKERS = re.compile(r"^(?:[ \t]*>[ \t]?)+")
 _CLI_PLACEHOLDER = re.compile(r"<[A-Za-z][^<>\n]*>")
-# Only literal values: one holding `$` or a backtick is computed at run time and stays unresolved.
-_SHELL_ASSIGNMENT = re.compile(
-    r"""^[ \t]*([A-Za-z_]\w*)=("[^"$`\n]*"|'[^'$`\n]*'|[^\s"'$`]+)[ \t]*(?:#.*)?$""", re.MULTILINE
-)
 _SHELL_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
-_PYTHON_LAUNCHERS = {"python", "python3"}
-_DIRECT_SCRIPT_NAMES = {"acm_switchover.py", "./acm_switchover.py"}
+_SHELL_ASSIGNMENT_WORD = re.compile(r"^[A-Za-z_]\w*=")
+# Lines worth splitting into words: they assign a variable or mention the CLI.
+_CLI_LINE_HINT = re.compile(r"^[ \t]*(?:export[ \t]+)?[A-Za-z_]\w*=|acm_switchover|acm-switchover")
+# A file descriptor written against a redirection, as in `2>&1`; shlex would split it off as a word.
+_REDIRECTED_FD = re.compile(r"(?<!\S)\d+(?=[<>])")
+_SHELL_OPERATOR_CHARS = ";&|<>"
+_PYTHON_LAUNCHER = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
+_CLI_ENTRY_POINTS = {"acm_switchover.py", "acm-switchover"}
+# Commands that name the CLI entry point without running it: copying, marking or removing the script, the
+# RBAC objects named after it, image builds and other-entrypoint container runs, and file trees.
+_CLI_NON_INVOCATIONS = {"alias", "chmod", "cp", "docker", "kubectl", "oc", "podman", "rm", "├──", "└──"}
+# Fences in these languages hold data or code, not shell commands.
+_NON_SHELL_FENCE_LANGUAGES = {"json", "mermaid", "python", "yaml", "yml"}
+_UNSPLITTABLE = "cannot be split into shell words"
+_UNRECOGNISED_SHAPE = (
+    "names the CLI entry point but is not a recognised way to run it; teach _cli_example_argv this shape "
+    "or add its command to _CLI_NON_INVOCATIONS"
+)
 # What an abbreviated example (`acm_switchover.py ... --flag`) stands for.
 _ELLIPSIS_SWITCHOVER_ARGS = (
     "--primary-context",
@@ -2645,32 +2659,36 @@ _ELLIPSIS_SWITCHOVER_ARGS = (
 )
 
 
-def _fenced_blocks(content: str) -> list[tuple[int, list[str]]]:
-    """Every fenced block as (1-based line of its first body line, body lines), at any indentation."""
+def _fenced_blocks(content: str) -> list[tuple[int, str, list[str]]]:
+    """Every fenced block as (1-based line of its first body line, language, body lines).
+
+    Blockquote markers are dropped from the body of a quoted fence. A backtick fence whose info string holds
+    a backtick is not a fence (CommonMark).
+    """
     lines = content.splitlines()
-    blocks: list[tuple[int, list[str]]] = []
+    blocks: list[tuple[int, str, list[str]]] = []
     index = 0
     while index < len(lines):
         opener = _FENCE_LINE.match(lines[index])
         index += 1
-        if not opener:
+        if not opener or (opener.group(2)[0] == "`" and "`" in opener.group(3)):
             continue
-        fence = opener.group(1)
+        quoted, fence, info = opener.groups()
         first_line = index + 1
         body: list[str] = []
         while index < len(lines):
             closer = _FENCE_LINE.match(lines[index])
             if (
                 closer
-                and closer.group(1)[0] == fence[0]
-                and len(closer.group(1)) >= len(fence)
-                and not closer.group(2).strip()
+                and closer.group(2)[0] == fence[0]
+                and len(closer.group(2)) >= len(fence)
+                and not closer.group(3).strip()
             ):
                 break
-            body.append(lines[index])
+            body.append(_BLOCKQUOTE_MARKERS.sub("", lines[index]) if quoted else lines[index])
             index += 1
         index += 1
-        blocks.append((first_line, body))
+        blocks.append((first_line, (info.split() or [""])[0].lower(), body))
     return blocks
 
 
@@ -2693,49 +2711,159 @@ def _logical_lines(first_line: int, body: list[str]) -> list[tuple[int, str]]:
     return logical
 
 
-def _cli_example_argv(tokens: list[str]) -> list[str] | None:
-    """The parser argv of a direct, aliased or container invocation, or None for any other command."""
-    if tokens[:1] == ["$"]:
-        tokens = tokens[1:]
-    script = tokens[1:] if tokens[:1] and tokens[0] in _PYTHON_LAUNCHERS else tokens
-    if script[:1] and script[0] in _DIRECT_SCRIPT_NAMES:
-        args = script[1:]
-    elif tokens[:1] == ["acm-switchover"]:
-        args = tokens[1:]
-    elif tokens[:2] in (["podman", "run"], ["docker", "run"]):
-        invocation = _extract_container_run_invocation(tokens)
+def _shell_words(line: str) -> list[str]:
+    """Split a line as a POSIX shell does: quotes, `#` comments, and `;&|<>` operators as words of their own."""
+    lexer = shlex.shlex(_REDIRECTED_FD.sub("", line), posix=True, punctuation_chars=_SHELL_OPERATOR_CHARS)
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def _simple_commands(words: list[str]) -> list[list[str]]:
+    """The words of each simple command, split at control operators, with redirections and their targets removed."""
+    commands: list[list[str]] = [[]]
+    redirect_target = False
+    for word in words:
+        if redirect_target:
+            redirect_target = False
+        elif word and set(word) <= set(_SHELL_OPERATOR_CHARS):
+            if "<" in word or ">" in word:
+                redirect_target = True
+            else:
+                commands.append([])
+        else:
+            commands[-1].append(word)
+    return [command for command in commands if command]
+
+
+def _basename(word: str) -> str:
+    return word.rsplit("/", 1)[-1]
+
+
+def _command_words(words: list[str]) -> list[str]:
+    """A simple command without its shell prompt, environment assignments, and `sudo`, `env`, `time` or `uv run`."""
+    index = 1 if words[:1] == ["$"] else 0
+    while index < len(words):
+        if _SHELL_ASSIGNMENT_WORD.match(words[index]):
+            index += 1
+        elif words[index] in ("sudo", "env", "time"):
+            index += 1
+            while index < len(words) and words[index].startswith("-"):
+                index += 2 if words[index] in ("-u", "-g") else 1
+        elif words[index : index + 2] == ["uv", "run"]:
+            index += 2
+        else:
+            break
+    return words[index:]
+
+
+def _cli_example_argv(words: list[str]) -> list[str] | None:
+    """The parser argv of a simple command that runs the CLI directly, through Python or in a container.
+
+    None when the command runs something else, including `python -m ...` and a container run with another
+    entrypoint.
+    """
+    words = _command_words(words)
+    if words and _PYTHON_LAUNCHER.match(_basename(words[0])):
+        index = 1
+        while index < len(words) and words[index].startswith("-") and words[index] not in ("-m", "-c"):
+            index += 2 if words[index] in ("-W", "-X") else 1
+        words = words[index:]
+        if words[:1] and _basename(words[0]) != "acm_switchover.py":
+            return None
+    if words[:2] in (["podman", "run"], ["docker", "run"]):
+        invocation = _extract_container_run_invocation(words)
         if invocation is None or invocation[0]:
             return None
         args = invocation[1]
+    elif words and _basename(words[0]) in _CLI_ENTRY_POINTS:
+        args = words[1:]
     else:
         return None
-    return [arg for token in args for arg in (_ELLIPSIS_SWITCHOVER_ARGS if token == "..." else (token,))]
+    return [arg for word in args for arg in (_ELLIPSIS_SWITCHOVER_ARGS if word == "..." else (word,))]
 
 
-def _extract_cli_examples(content: str) -> list[tuple[int, str, list[str] | None]]:
-    """(line, command, argv) for every CLI example in a fenced block; argv is None when shlex cannot split it.
+def _names_cli_entry_point(word: str) -> bool:
+    """The script under any path, or the installed command bare or in a `bin` directory (not a state directory)."""
+    return _basename(word) == "acm_switchover.py" or word == "acm-switchover" or word.endswith("/bin/acm-switchover")
 
-    Placeholders such as `<run ID from the error>` become one word, and `$NAME` takes the literal value the
-    same block assigns to NAME.
+
+def _names_cli_in_unrecognised_shape(words: list[str]) -> bool:
+    """True when a command that `_cli_example_argv` rejected still names the CLI entry point and is not one
+    of the known commands that only name it."""
+    words = _command_words(words)
+    if not any(_names_cli_entry_point(word) for word in words):
+        return False
+    command = _basename(words[0])
+    if command in _CLI_NON_INVOCATIONS:
+        return False
+    return not (_PYTHON_LAUNCHER.match(command) and {"-m", "-c"} & set(words))
+
+
+def _extract_cli_examples(content: str) -> list[tuple[int, str, list[str] | str]]:
+    """(line, command, argv or problem) for every command in a fenced block that runs or names the CLI.
+
+    Each simple command on a line is read on its own, so `cd x && python acm_switchover.py ...` and
+    `... | tee run.log` keep only the CLI call. A placeholder such as `<run ID from the error>` becomes one
+    word, and `$NAME` takes the literal value the block last assigned to NAME above the command. The problem
+    is a message for a CLI line that cannot be split into words, or for a command that names the CLI in a
+    shape the guard cannot check.
     """
-    examples: list[tuple[int, str, list[str] | None]] = []
-    for first_line, body in _fenced_blocks(content):
-        variables = {name: shlex.split(value)[0] for name, value in _SHELL_ASSIGNMENT.findall("\n".join(body))}
+    examples: list[tuple[int, str, list[str] | str]] = []
+    for first_line, language, body in _fenced_blocks(content):
+        variables: dict[str, str] = {}
         for line_number, line in _logical_lines(first_line, body):
-            if "acm_switchover.py" not in line and "acm-switchover" not in line:
+            if not _CLI_LINE_HINT.search(line):
                 continue
             command = " ".join(line.split())
             normalised = _CLI_PLACEHOLDER.sub(lambda m: "-".join(re.findall(r"[A-Za-z0-9]+", m.group(0))), line)
             normalised = _SHELL_VARIABLE.sub(lambda m: variables.get(m.group(1) or m.group(2), m.group(0)), normalised)
             try:
-                tokens = shlex.split(normalised, comments=True)
+                simple_commands = _simple_commands(_shell_words(normalised))
             except ValueError:
-                examples.append((line_number, command, None))
+                if any(_cli_example_argv(words) is not None for words in _simple_commands(normalised.split())):
+                    examples.append((line_number, command, _UNSPLITTABLE))
                 continue
-            argv = _cli_example_argv(tokens)
-            if argv is not None:
-                examples.append((line_number, command, argv))
+            for words in simple_commands:
+                assignments = words[1:] if words[0] == "export" else words
+                if assignments and all(_SHELL_ASSIGNMENT_WORD.match(word) for word in assignments):
+                    for name, value in (word.split("=", 1) for word in assignments):
+                        if "$" in value or "`" in value:
+                            variables.pop(name, None)
+                        else:
+                            variables[name] = value
+                    continue
+                argv = _cli_example_argv(words)
+                if argv is not None:
+                    examples.append((line_number, command, argv))
+                elif language not in _NON_SHELL_FENCE_LANGUAGES and _names_cli_in_unrecognised_shape(words):
+                    examples.append((line_number, command, _UNRECOGNISED_SHAPE))
     return examples
+
+
+def _cli_example_failures(
+    relative: str, content: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> tuple[int, list[str]]:
+    """(examples checked, failures) for one document.
+
+    Parser only: no input validation, kubeconfig or cluster. `--help` passes; any other exit fails with the
+    example's file, line and argparse's message.
+    """
+    failures: list[str] = []
+    examples = _extract_cli_examples(content)
+    for line_number, command, argv in examples:
+        if isinstance(argv, str):
+            failures.append(f"{relative}:{line_number}: {command}\n    {argv}")
+            continue
+        monkeypatch.setattr(sys, "argv", ["acm_switchover.py", *argv])
+        try:
+            acm_switchover.parse_args()
+        except SystemExit as exc:
+            if exc.code != 0:
+                errors = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+                message = errors[-1] if errors else f"exit {exc.code}"
+                failures.append(f"{relative}:{line_number}: {command}\n    {message}")
+        capsys.readouterr()
+    return len(examples), failures
 
 
 def test_cli_example_extractor_normalises_documented_shapes():
@@ -2750,8 +2878,8 @@ def test_cli_example_extractor_normalises_documented_shapes():
             "python acm_switchover.py --validate-only \\",  # 6: continuation starts here
             "  --primary-context <primary hub> \\",
             "  --secondary-context two  # trailing comment",
-            "sudo cp acm_switchover.py /usr/local/bin/acm-switchover",  # 9: does not run it
-            "python3 -m py_compile acm_switchover.py",  # 10: does not run it
+            "sudo cp acm_switchover.py /usr/local/bin/acm-switchover",  # 9: names the CLI, does not run it
+            "python3 -m py_compile acm_switchover.py",  # 10: names the CLI, does not run it
             "alias acm-switchover='podman run'",  # 11: does not run it
             "$ python3 acm_switchover.py --help",  # 12: shell prompt
             "```",
@@ -2762,18 +2890,38 @@ def test_cli_example_extractor_normalises_documented_shapes():
             "   ```",
             "",
             "```bash",  # 20
-            'METHOD="passive"  # Options: passive, full',
-            'STATE="x-$(date +%s)"',
-            './acm_switchover.py ... --method "$METHOD" --state-file "$STATE"',  # 23
-            "podman run --rm -v a:/b acm-switchover:latest --help",  # 24
-            "podman run --entrypoint /bin/bash acm-switchover:latest",  # 25: no CLI arguments
-            "python acm_switchover.py --cleanup-repair-run-id <run ID from the error>",  # 26
+            "podman run --rm -v a:/b acm-switchover:latest --help",  # 21
+            "podman run --entrypoint /bin/bash acm-switchover",  # 22: another entrypoint, not the CLI
+            "python acm_switchover.py --cleanup-repair-run-id <run ID from the error>",  # 23
             "```",
             "",
-            "```text",  # 29: METHOD is not assigned in this block
-            'python acm_switchover.py --method "$METHOD"',  # 30
-            'python acm_switchover.py --reason "unbalanced',  # 31
+            "```bash",  # 26
+            "KUBECONFIG=~/.kube/config python acm_switchover.py --validate-only",  # 27: environment prefix
+            "sudo -u ops env FOO=1 time -p uv run python3.12 -u -W ignore /opt/x/acm_switchover.py --help",  # 28
+            "./acm_switchover.py --setup && /usr/local/bin/acm-switchover --help",  # 29: two commands
+            "cd /opt/x && python acm_switchover.py --dry-run | tee run.log 2>&1",  # 30
+            "python acm_switchover.py --help >run.log; echo done",  # 31
+            "nice -n 5 python acm_switchover.py --help",  # 32: runs the CLI in a shape the guard does not know
+            "kubectl get sa -n acm-switchover",  # 33: an RBAC object named after the CLI
+            "├── acm_switchover.py          # Main script",  # 34: a file tree
+            "It's what acm-switchover prints",  # 35: not a command, and shlex cannot split it
+            'python acm_switchover.py --reason "unbalanced',  # 36
             "```",
+            "",
+            "> ```bash",  # 39: fence in a blockquote
+            "> python acm_switchover.py --help",  # 40
+            "> ```",
+            "",
+            "```yaml",  # 43: data, not shell
+            "- name: acm-switchover",
+            "```",
+            "",
+            "```not`a-fence",  # 47: a backtick in a backtick fence's info string makes it text
+            "python acm_switchover.py --after-a-false-fence",  # 48
+            "",
+            "~~~",  # 50
+            "acm-switchover --help",  # 51
+            "~~~",
         ]
     )
 
@@ -2781,36 +2929,81 @@ def test_cli_example_extractor_normalises_documented_shapes():
         (6, ["--validate-only", "--primary-context", "primary-hub", "--secondary-context", "two"]),
         (12, ["--help"]),
         (17, ["--help"]),
-        (
-            23,
-            [
-                "--primary-context",
-                "primary-hub",
-                "--secondary-context",
-                "secondary-hub",
-                "--method",
-                "passive",
-                "--old-hub-action",
-                "secondary",
-                "--method",
-                "passive",
-                "--state-file",
-                "$STATE",
-            ],
-        ),
-        (24, ["--help"]),
-        (26, ["--cleanup-repair-run-id", "run-ID-from-the-error"]),
-        (30, ["--method", "$METHOD"]),
-        (31, None),
+        (21, ["--help"]),
+        (23, ["--cleanup-repair-run-id", "run-ID-from-the-error"]),
+        (27, ["--validate-only"]),
+        (28, ["--help"]),
+        (29, ["--setup"]),
+        (29, ["--help"]),
+        (30, ["--dry-run"]),
+        (31, ["--help"]),
+        (32, _UNRECOGNISED_SHAPE),
+        (36, _UNSPLITTABLE),
+        (40, ["--help"]),
+        (51, ["--help"]),
+    ]
+
+
+def test_cli_example_extractor_resolves_variables_in_order():
+    """`$NAME` takes the literal value assigned above the command in the same block, as a shell would."""
+    markdown = "\n".join(
+        [
+            "```bash",  # 1
+            'METHOD="invalid"',
+            'python acm_switchover.py --method "$METHOD"',  # 3
+            "export METHOD=passive ACTION='secondary'  # later value",
+            "python acm_switchover.py --method $METHOD --old-hub-action ${ACTION}",  # 5
+            'METHOD="$1"',  # computed at run time: unresolved from here on
+            'python acm_switchover.py --method "$METHOD"',  # 7
+            'STATE=.state/run.json python acm_switchover.py --state-file "$STATE"',  # 8: prefix is not set yet
+            'python acm_switchover.py --state-file "$STATE"',  # 9: and does not persist
+            "```",
+            "",
+            "```bash",  # 12
+            'python acm_switchover.py --method "$METHOD"',  # 13: a new block starts with no variables
+            "```",
+        ]
+    )
+
+    assert [(line, argv) for line, _command, argv in _extract_cli_examples(markdown)] == [
+        (3, ["--method", "invalid"]),
+        (5, ["--method", "passive", "--old-hub-action", "secondary"]),
+        (7, ["--method", "$METHOD"]),
+        (8, ["--state-file", "$STATE"]),
+        (9, ["--state-file", "$STATE"]),
+        (13, ["--method", "$METHOD"]),
+    ]
+
+
+def test_cli_example_failures_name_each_failing_example(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """`--help` and a complete command pass; each failing example is reported once, with its line and reason."""
+    valid = "python acm_switchover.py --validate-only --primary-context a --secondary-context b --method passive"
+    markdown = "\n".join(
+        [
+            "```bash",  # 1
+            "python acm_switchover.py --help",
+            f"{valid} --old-hub-action secondary",
+            valid,  # 4: --old-hub-action missing
+            "nice python acm_switchover.py --help",  # 5
+            "```",
+        ]
+    )
+
+    checked, failures = _cli_example_failures("doc.md", markdown, monkeypatch, capsys)
+
+    assert checked == 4
+    assert failures == [
+        f"doc.md:4: {valid}\n    acm_switchover.py: error: the following arguments are required: --old-hub-action",
+        f"doc.md:5: nice python acm_switchover.py --help\n    {_UNRECOGNISED_SHAPE}",
     ]
 
 
 def test_operator_doc_cli_examples_parse(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
     """Every CLI example an operator copies from these documents gets past the argument parser (#543).
 
-    Parser only: no input validation, kubeconfig or cluster. `--help` passes; any other exit fails with the
-    example's file, line and argparse's message. Container examples are also parsed by the container test
-    above, which keeps its own checks.
+    Container examples are also parsed by the container test above, which keeps its own checks.
     """
     failures: list[str] = []
     checked = 0
@@ -2819,20 +3012,11 @@ def test_operator_doc_cli_examples_parse(monkeypatch: pytest.MonkeyPatch, capsys
         assert paths, f"CLI_EXAMPLE_DOCS entry {pattern!r} matches no file"
         for path in paths:
             relative = path.relative_to(REPO_ROOT).as_posix()
-            for line_number, command, argv in _extract_cli_examples(path.read_text(encoding="utf-8")):
-                checked += 1
-                if argv is None:
-                    failures.append(f"{relative}:{line_number}: {command}\n    cannot be split into shell words")
-                    continue
-                monkeypatch.setattr(sys, "argv", ["acm_switchover.py", *argv])
-                try:
-                    acm_switchover.parse_args()
-                except SystemExit as exc:
-                    if exc.code != 0:
-                        errors = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
-                        message = errors[-1] if errors else f"exit {exc.code}"
-                        failures.append(f"{relative}:{line_number}: {command}\n    {message}")
-                capsys.readouterr()
+            doc_checked, doc_failures = _cli_example_failures(
+                relative, path.read_text(encoding="utf-8"), monkeypatch, capsys
+            )
+            checked += doc_checked
+            failures += doc_failures
 
     assert not failures, f"{len(failures)} documented CLI example(s) fail to parse:\n" + "\n".join(failures)
     assert checked >= CLI_EXAMPLE_MIN_CHECKED, (
