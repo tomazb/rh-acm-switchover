@@ -847,7 +847,8 @@ def test_agents_release_governance_separates_development_from_release_work():
         r"Python and Bash released versions must match",
         r"changelog release heading",
         r"changelog comparison links",
-        r"tag for the exact release commit",
+        # The tag goes on the release commit that `main` was fast-forwarded to (#546).
+        r"exact release commit.{0,240}?tag for that same commit",
         r"partial metadata bump",
         r"incomplete release",
     )
