@@ -185,9 +185,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release" or upgrades with `git pull origin main`; it installs and upgrades from a release tag that
   the operator picks. `docs/development/ci.md` holds the per-release fast-forward procedure and no
   longer says to push a test commit to `main`. `ci-cd.yml` no longer names the nonexistent `develop`
-  branch. Three guardrails hold this: workflow branch filters name only branches in the `AGENTS.md`
-  branch policy, `AGENTS.md` states the `main` rule, and operator documents contain no branch-ref
-  download and no git command that names a policy branch. Refs
+  branch. Five guardrails hold this: workflow branch filters name only branches in the `AGENTS.md`
+  branch policy; the validation workflows run on pushes to every policy branch; `ci-cd.yml` and the
+  collection workflow have no path filter on push; `AGENTS.md` states the `main` rule and puts the
+  fast-forward of `main` before the tag; and operator documents contain no branch-ref download and
+  no git command whose ref operand names a policy branch. Refs
   [#546](https://github.com/tomazb/rh-acm-switchover/issues/546).
 
 - CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,

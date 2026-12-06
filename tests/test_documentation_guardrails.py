@@ -202,10 +202,11 @@ def test_contributing_names_primary_branch_and_start_gate():
 OPERATOR_DOC_DIRS = ("docs/getting-started", "docs/operations", "docs/deployment")
 # The branch policy declares each branch as "`name` is the ... branch".
 _BRANCH_DECLARATION = re.compile(r"`([^`\s]+)` is the [^`\n]*?\bbranch\b")
-_SHELL_COMMENT = re.compile(r"(?:^|\s)#.*$")
+_SHELL_COMMENT = re.compile(r"(?:^|\s)#(?=\s|$).*$")
 _SHELL_SEPARATOR = re.compile(r"&&|\|\||[;|]")
 _GIT_INVOCATION = re.compile(r"(?:^|\s)git\s+(.*)")
-_REF_WORD_SPLIT = re.compile(r"[\s/:=@\"'`]+")
+# Subcommands whose positional operands are refs. A `--branch`/`-b` value is a ref for any subcommand.
+_REF_SUBCOMMANDS = {"checkout", "fetch", "merge", "pull", "rebase", "reset", "switch"}
 # URLs that fetch a ref by name: GitHub archives, raw files, and pip VCS installs.
 _REF_URLS = (
     re.compile(r"/archive/([^/\s\"'`]+?)\.(?:zip|tar\.gz)\b"),
@@ -224,47 +225,73 @@ def _policy_branch_names() -> set:
     return set(_BRANCH_DECLARATION.findall(_agents_section(r"repository identity")))
 
 
-def _command_texts(markdown: str):
-    """Yield (line number, text) for fenced lines and inline code spans, with `#` comments removed.
+def _logical_lines(markdown: str):
+    """Yield (line number, text) for every line, code and prose alike.
 
-    A fenced line that ends in a backslash continues on the next line; the joined command is
-    reported at its first line.
+    A line that ends in a backslash continues on the next one; the joined line is reported at
+    its first line. Backticks and `# ` comments are removed.
     """
-    in_fence, pending, start = False, "", 0
+    pending, start = "", 0
     for number, line in enumerate(markdown.splitlines(), start=1):
-        if line.lstrip().startswith("```"):
-            in_fence, pending = not in_fence, ""
-        elif in_fence:
-            start = start if pending else number
-            pending += _SHELL_COMMENT.sub("", line)
-            if pending.endswith("\\"):
-                pending = pending[:-1] + " "
-            else:
-                yield start, pending
-                pending = ""
-        else:
-            for span in re.findall(r"`([^`]+)`", line):
-                yield number, _SHELL_COMMENT.sub("", span)
+        start = start if pending else number
+        pending += line
+        if pending.endswith("\\"):
+            pending = pending[:-1] + " "
+            continue
+        yield start, _SHELL_COMMENT.sub("", pending.replace("`", " "))
+        pending = ""
+
+
+def _git_ref_operands(segment: str) -> set:
+    """Whole ref operands of a git invocation: `--branch`/`-b` values and the positional operands
+    of a ref-taking subcommand. Clone URLs and directories, and config values, are not refs."""
+    match = _GIT_INVOCATION.search(segment)
+    if not match:
+        return set()
+    try:
+        words = shlex.split(match.group(1))
+    except ValueError:  # an apostrophe in prose
+        words = match.group(1).split()
+    while words and words[0].startswith("-"):  # global options; -C and -c take a value
+        words = words[2:] if words[0] in ("-C", "-c") else words[1:]
+    subcommand, operands = (words[0], words[1:]) if words else ("", [])
+    refs = set()
+    for index, word in enumerate(operands):
+        if word.startswith("--branch="):
+            refs.add(word.split("=", 1)[1])
+        elif word in ("-b", "--branch") and index + 1 < len(operands):
+            refs.add(operands[index + 1])
+        elif subcommand in _REF_SUBCOMMANDS and not word.startswith("-"):
+            refs.add(word)
+    return refs
+
+
+def _named_branches(refs: set, branches: set) -> set:
+    """Branches that a ref names whole: `main`, `origin/main`, `refs/heads/main`, `+main:local`."""
+    sources = {ref.lstrip("+").split(":", 1)[0] for ref in refs}
+    return {
+        branch
+        for branch in branches
+        for source in sources
+        if re.fullmatch(rf"(?:refs/heads/|refs/remotes/[^/]+/|[^/]+/)?{re.escape(branch)}", source)
+    }
 
 
 def _branch_install_offenders(name: str, markdown: str, branches: set) -> list:
     """Lines that install or upgrade from a branch, as "path:line reason" entries.
 
-    Flags a branch ref (`refs/heads/`) on any line, a URL that fetches a branch by name, and a
-    git command that names a branch.
+    Every line counts, code and prose alike: a branch ref (`refs/heads/`), a URL that fetches a
+    branch by name, and a git command whose ref operand names a branch.
     """
-    offenders = [
-        (number, f"downloads or names a branch ref: {line.strip()}")
-        for number, line in enumerate(markdown.splitlines(), start=1)
-        if "refs/heads/" in line
-    ]
-    for number, text in _command_texts(markdown):
+    offenders = []
+    for number, text in _logical_lines(markdown):
+        if "refs/heads/" in text:
+            offenders.append((number, f"names a branch ref: {text.strip()}"))
         fetched = branches.intersection(ref for pattern in _REF_URLS for ref in pattern.findall(text))
         if fetched:
             offenders.append((number, f"fetches branch {sorted(fetched)}: {text.strip()}"))
         for segment in _SHELL_SEPARATOR.split(text):
-            git = _GIT_INVOCATION.search(segment)
-            named = branches.intersection(_REF_WORD_SPLIT.split(git.group(1))) if git else set()
+            named = _named_branches(_git_ref_operands(segment), branches)
             if named:
                 offenders.append((number, f"git command names branch {sorted(named)}: {segment.strip()}"))
     return [f"{name}:{number} {reason}" for number, reason in sorted(offenders)]
@@ -311,6 +338,20 @@ def test_branch_install_guardrail_flags_each_branch_form(command):
     assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2"], offenders
 
 
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "Download the latest release:\n[archive](https://github.com/tomazb/rh-acm-switchover/archive/main.zip)",
+        "Fetch the script from\n<https://raw.githubusercontent.com/tomazb/rh-acm-switchover/main/scripts/setup.sh>",
+        "~~~bash\ngit pull origin main\n~~~",
+    ],
+)
+def test_branch_install_guardrail_reads_links_and_tilde_fences(sample):
+    offenders = _branch_install_offenders("sample.md", sample, {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2"], offenders
+
+
 def test_branch_install_guardrail_joins_continued_lines():
     sample = "\n".join(
         ["```bash", "git clone \\", "  --branch main \\", "  https://github.com/tomazb/rh-acm-switchover.git", "```"]
@@ -335,6 +376,10 @@ def test_branch_install_guardrail_accepts_tag_pins_and_prose():
             "# Do not run git pull origin main to upgrade; check out a release tag.",
             'pip install "git+https://github.com/tomazb/rh-acm-switchover.git@v${VERSION}"',
             'curl -fsSLO "https://github.com/tomazb/rh-acm-switchover/archive/refs/tags/v${VERSION}.tar.gz"',
+            "git clone https://github.com/tomazb/rh-acm-switchover.git main",
+            "git clone https://github.com/ansible/awx-operator.git",
+            "git clone https://github.com/tomazb/rh-acm-switchover.git /opt/ansible/switchover",
+            "git config init.defaultBranch main",
             "```",
         ]
     )

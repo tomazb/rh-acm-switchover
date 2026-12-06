@@ -1024,15 +1024,39 @@ def test_workflow_branch_filters_name_only_policy_branches():
     assert not unknown, f"workflow branch filters name branches the AGENTS.md branch policy does not: {unknown}"
 
 
+def _push_trigger(path: Path):
+    """A workflow's `push` trigger: None when it has none, {} when it has no filters."""
+    workflow = yaml.safe_load(path.read_text())
+    triggers = workflow.get("on", workflow.get(True))
+    if isinstance(triggers, (str, list)):
+        return {} if "push" in ([triggers] if isinstance(triggers, str) else triggers) else None
+    if not isinstance(triggers, dict) or "push" not in triggers:
+        return None
+    return triggers["push"] or {}
+
+
 def test_validation_workflows_run_on_every_policy_branch():
-    """Pushes to every branch the policy declares run the validation workflows (#546)."""
+    """Pushes to every branch the policy declares run the validation workflows (#546).
+
+    A `push` trigger without a `branches` filter runs on every branch.
+    """
     named = _branches_named_by_policy()
-    missing = {
-        path.name: sorted(named - set(_branch_filter(path, "push")))
-        for path in (CI_WORKFLOW, COLLECTION_WORKFLOW, SECURITY_WORKFLOW)
-        if named - set(_branch_filter(path, "push"))
-    }
+    missing = {}
+    for path in (CI_WORKFLOW, COLLECTION_WORKFLOW, SECURITY_WORKFLOW):
+        push = _push_trigger(path)
+        assert push is not None, f"{path.name} has no push trigger"
+        branches = push.get("branches")
+        covered = named if branches is None else ({branches} if isinstance(branches, str) else set(branches))
+        if named - covered:
+            missing[path.name] = sorted(named - covered)
     assert not missing, f"validation workflows do not run on pushes to these policy branches: {missing}"
+
+
+def test_unconditional_validation_workflows_have_no_push_path_filter():
+    """`ci-cd.yml` and the collection workflow must run on every push, not only when some paths change (#546)."""
+    for path in (CI_WORKFLOW, COLLECTION_WORKFLOW):
+        filtered = sorted({"paths", "paths-ignore"} & set(_push_trigger(path) or {}))
+        assert not filtered, f"{path.name} push trigger must not filter by path: {filtered}"
 
 
 def test_agents_documents_the_main_branch_rule():
@@ -1040,6 +1064,7 @@ def test_agents_documents_the_main_branch_rule():
     text = " ".join(raw.split())
 
     assert "`main` is the default branch and always points at the latest release" in text
+    assert "`main` moves only by fast-forward to a release commit" in text
     assert "the commit on the release branch that the release's `vX.Y.Z` tag will point at" in text
     assert "The release coordinator pushes it, after the owner confirms that push at the time" in text
     assert "Nobody else pushes to `main`, and no PR targets it" in text
