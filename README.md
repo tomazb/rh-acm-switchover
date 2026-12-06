@@ -463,7 +463,7 @@ End-to-end tests validate complete switchover cycles on real clusters:
 pytest -m e2e tests/e2e/ --e2e-dry-run
 
 # Real switchover with soak testing controls
-pytest -m e2e tests/e2e/ \
+pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-cycles 5 \

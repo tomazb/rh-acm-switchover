@@ -424,17 +424,12 @@ full contract.
 
 ### Full Real E2E (On Demand)
 
-These commands run real switchover cycles against actual hubs. Ensure the
-output directory exists before running (it is not created automatically):
-
-```bash
-mkdir -p ./e2e-results
-```
+These commands use live hubs. Each test creates a private directory under the requested artifact root. Add `--log-cli-level INFO` to see the run directory.
 
 Single-cycle real switchover (passive -> secondary):
 
 ```bash
-python -m pytest tests/e2e/test_e2e_switchover.py -v -m e2e \
+python -m pytest tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_single_switchover_cycle -v -m e2e \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-method passive \
@@ -446,7 +441,7 @@ python -m pytest tests/e2e/test_e2e_switchover.py -v -m e2e \
 Multi-cycle soak with limits:
 
 ```bash
-python -m pytest tests/e2e/test_e2e_switchover.py -v -m e2e \
+python -m pytest tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover -v -m e2e \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-method passive \
@@ -456,6 +451,12 @@ python -m pytest tests/e2e/test_e2e_switchover.py -v -m e2e \
   --e2e-max-failures 2 \
   --e2e-output-dir ./e2e-results
 ```
+
+The multicycle test requires one metrics file per requested cycle, so a time limit can end a run before it meets the test's acceptance criteria. Live pytest switchover tests require a fresh run. They reject `--e2e-resume` before connecting to either hub. [Issue #538](https://github.com/tomazb/rh-acm-switchover/issues/538) tracks checkpoint reuse and early-stop reporting.
+
+The method/action matrix selects the row matching the requested method and old-hub action. The secondary rows verify a ready passive Restore and the absence of an active BackupSchedule on the old hub.
+
+For a decommission case, obtain the lab owner’s approval for that run and prepare a disposable hub pair. Select the single matrix row explicitly, for example `TestE2ESwitchover::test_switchover_method_and_action_combinations[full-decommission]` in the same module, and pass `--e2e-method full --e2e-old-hub-action decommission`. Quote the full pytest node ID in the shell. Start fresh for each case. Pytest rejects bulk decommission selections and resumed decommission runs before fixtures execute.
 
 ### Historical observations
 

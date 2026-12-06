@@ -491,6 +491,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"authorization"`) and `api_key_prefix`, verified against both legacy and current `kubernetes`
   client releases.
 
+- Live pytest switchover tests honor the selected method and old-hub action. Decommission requires one matching, fresh matrix case. E2E dry-run skips live cleanup even when hub contexts are configured. Fresh tests preserve evidence under the requested artifact root and refuse checkpoint resume before connecting to a hub (#532, #538).
+
 - Fixed E2E Phase 0 baseline cleanup in `tests/e2e/test_e2e_full_validation.py` and
   `tests/e2e/full_validation_helpers.py` to distinguish API failures from missing `BackupSchedule`
   objects and empty status (`Unknown`), enforce bounded 120s polling deadlines, require
