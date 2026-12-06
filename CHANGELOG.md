@@ -363,6 +363,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Container image documentation matches what the release publishes (#545):**
+  `docs/getting-started/container.md`, `docs/getting-started/install.md` and `docs/operations/quickref.md` now
+  carry one identical "Published image" statement: both registries (`quay.io/tomazborstnar/acm-switchover` and
+  `ghcr.io/tomazb/acm-switchover`), the release tags (`X.Y.Z`, `X.Y`, `X`), and a `cosign verify` command that names
+  the release workflow as the signer. `container.md` no longer says the image is unpublished. Examples use the
+  fully qualified image with the `2` tag instead of `latest` or a bare local name, and local builds are named
+  `localhost/acm-switchover:<tag>`. The placeholder `v1.0.0` tags, `cosign download sbom` and the invented version
+  history are removed. The Helm chart README and the tag list in `docs/development/ci.md` are corrected, and a
+  documentation guardrail ties every image reference to `.github/workflows/container-build.yml`.
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`

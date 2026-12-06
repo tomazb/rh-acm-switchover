@@ -1,20 +1,41 @@
 # Container Usage Guide
 
-## Overview
+## Published image
 
-The container image is **not ready for general use** and is **not published** to any public registry. This guide is for internal testing and development only. You must build the image locally using the instructions below.
+Every release from 2.0.0 on publishes a signed container image for `linux/amd64` and
+`linux/arm64`. Two registries carry it under the same tags:
 
-## Building the Image
+- `quay.io/tomazborstnar/acm-switchover`
+- `ghcr.io/tomazb/acm-switchover`
 
-Build the container image from the project root:
+| Tag | Example | Points at |
+| --- | --- | --- |
+| `X.Y.Z` | `2.0.0` | One release. Pin this tag, or the image digest, for a switchover you must be able to repeat or audit. |
+| `X.Y` | `2.0` | The most recently published `2.0.z` release. |
+| `X` | `2` | The most recently published `2.y.z` release. The examples in this documentation use it. |
+
+The registries also hold `latest` and `sha-<commit>` tags. They track individual builds,
+including builds of the `main` branch, not releases. Do not run a switchover from them.
+Image publishing starts with release 2.0.0. To run an earlier release, build the image
+from source.
 
 ```bash
-# Using podman (recommended for RHEL/Fedora)
-podman build -t acm-switchover:latest -f container-bootstrap/Containerfile .
-
-# Using docker
-docker build -t acm-switchover:latest -f container-bootstrap/Containerfile .
+podman pull quay.io/tomazborstnar/acm-switchover:2
 ```
+
+Verify the signature with cosign 2.0 or later. The release workflow of this repository
+signs the image through GitHub's identity service, without a stored key. The command
+names that workflow and accepts only an image built from a release tag:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/tomazb/rh-acm-switchover/\.github/workflows/container-build\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  quay.io/tomazborstnar/acm-switchover:2
+```
+
+Each [GitHub Release](https://github.com/tomazb/rh-acm-switchover/releases) carries the
+image's SBOM as `sbom.spdx.json`.
 
 ## Prerequisites Included in Container
 
@@ -44,12 +65,12 @@ The container image includes:
 
 ```bash
 # Display help
-podman run --rm acm-switchover:latest --help
+podman run --rm quay.io/tomazborstnar/acm-switchover:2 --help
 
 # Validate switchover prerequisites
 podman run --rm \
   -v ~/.kube:/app/.kube:ro \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --validate-only \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -93,7 +114,7 @@ This ensures state files survive container restarts and enable resume capability
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --validate-only \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -107,7 +128,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --dry-run \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -121,7 +142,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
   --method passive \
@@ -134,7 +155,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
   --method full \
@@ -149,7 +170,7 @@ To switch back to your original primary hub after a successful switchover, perfo
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context secondary-hub \
   --secondary-context primary-hub \
   --method passive \
@@ -163,7 +184,7 @@ podman run -it --rm \
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --decommission \
   --primary-context old-hub \
   --method passive \
@@ -179,7 +200,7 @@ podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
   -e ACM_SWITCHOVER_STATE_DIR=/var/lib/acm-switchover \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
   --method passive \
@@ -205,7 +226,7 @@ podman run -it --rm \
   -v $(pwd)/state:/var/lib/acm-switchover/custom \
   -e KUBECONFIG=/config/config \
   -e ACM_SWITCHOVER_STATE_DIR=/var/lib/acm-switchover/custom \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --validate-only \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -221,7 +242,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --verbose \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -232,16 +253,16 @@ podman run -it --rm \
 ### Using Specific Version
 
 ```bash
-# Use specific version tag
+# Pin one release
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  acm-switchover:v1.0.0 \
+  quay.io/tomazborstnar/acm-switchover:2.0.0 \
   --help
 
-# Use version 1.x latest
+# Follow the 2.0 patch releases
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  acm-switchover:1 \
+  quay.io/tomazborstnar/acm-switchover:2.0 \
   --help
 ```
 
@@ -251,7 +272,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   --entrypoint /bin/bash \
-  acm-switchover:latest
+  quay.io/tomazborstnar/acm-switchover:2
 
 # Inside container:
 $ oc version
@@ -263,7 +284,7 @@ $ python3 acm_switchover.py --help
 
 ```bash
 # Check installed tools
-podman run --rm --entrypoint sh acm-switchover:latest \
+podman run --rm --entrypoint sh quay.io/tomazborstnar/acm-switchover:2 \
   -c "oc version --client && jq --version && python3 --version"
 ```
 
@@ -282,7 +303,7 @@ spec:
     spec:
       containers:
       - name: acm-switchover
-        image: acm-switchover:latest
+        image: quay.io/tomazborstnar/acm-switchover:2
         args:
           - "--validate-only"
           - "--primary-context"
@@ -326,7 +347,7 @@ spec:
         spec:
           containers:
           - name: acm-switchover
-            image: acm-switchover:latest
+            image: quay.io/tomazborstnar/acm-switchover:2
             args:
               - "--validate-only"
               - "--primary-context"
@@ -356,7 +377,7 @@ The container runs as a non-root user (UID 1001) for security:
 
 ```bash
 # Verify non-root execution
-podman run --rm --entrypoint id acm-switchover:latest
+podman run --rm --entrypoint id quay.io/tomazborstnar/acm-switchover:2
 # Output: uid=1001(acm-switchover) gid=0(root) groups=0(root)
 ```
 
@@ -376,18 +397,12 @@ Use rootless podman for additional security:
 # Run as regular user (no sudo)
 podman run --rm \
   -v ~/.kube:/app/.kube:ro \
-  acm-switchover:latest --help
+  quay.io/tomazborstnar/acm-switchover:2 --help
 ```
 
 ### Image Verification
 
-```bash
-# Verify image signature (requires cosign)
-cosign verify acm-switchover:latest
-
-# Check SBOM
-cosign download sbom acm-switchover:latest
-```
+To verify the image signature and find the SBOM, see [Published image](#published-image).
 
 ## Troubleshooting
 
@@ -400,7 +415,7 @@ chmod 777 ./state  # Or set proper ownership
 
 podman run -it --rm \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  acm-switchover:latest --help
+  quay.io/tomazborstnar/acm-switchover:2 --help
 ```
 
 ### Kubeconfig Not Found
@@ -413,7 +428,7 @@ ls -la ~/.kube/config
 podman run -it --rm \
   -v ~/.kube:/config:ro \
   -e KUBECONFIG=/config/config \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --validate-only \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -428,7 +443,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   --entrypoint oc \
-  acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   config get-contexts
 ```
 
@@ -439,7 +454,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro,Z \
   -v $(pwd)/state:/var/lib/acm-switchover:Z \
-  acm-switchover:latest --help
+  quay.io/tomazborstnar/acm-switchover:2 --help
 ```
 
 ## Building Custom Image
@@ -452,11 +467,14 @@ git clone https://github.com/tomazb/rh-acm-switchover.git
 cd rh-acm-switchover
 
 # Build with podman
-podman build -f container-bootstrap/Containerfile -t acm-switchover:custom .
+podman build -f container-bootstrap/Containerfile -t localhost/acm-switchover:custom .
 
 # Build with docker
-docker build -f container-bootstrap/Containerfile -t acm-switchover:custom .
+docker build -f container-bootstrap/Containerfile -t localhost/acm-switchover:custom .
 ```
+
+To run a locally built image, use its name, for example `localhost/acm-switchover:custom`, in place of the
+published image name in the examples in this guide.
 
 ### Build Multi-Arch Image
 
@@ -464,7 +482,7 @@ docker build -f container-bootstrap/Containerfile -t acm-switchover:custom .
 # Build for multiple architectures
 podman build --platform linux/amd64,linux/arm64 \
   -f container-bootstrap/Containerfile \
-  -t acm-switchover:multi-arch .
+  -t localhost/acm-switchover:multi-arch .
 ```
 
 ### Customize OC Stream
@@ -474,7 +492,7 @@ podman build --platform linux/amd64,linux/arm64 \
 podman build \
   --build-arg OC_VERSION=4.21 \
   -f container-bootstrap/Containerfile \
-  -t acm-switchover:oc421 .
+  -t localhost/acm-switchover:oc421 .
 ```
 
 `OC_VERSION` selects the `stable-<version>` OpenShift client stream. By default, the build downloads
@@ -487,7 +505,7 @@ The image also verifies `jq` during the build. Override `JQ_VERSION` only togeth
 
 ## Best Practices
 
-1. **Always use version tags** in production (not `latest`)
+1. **Pin an exact release tag** (`X.Y.Z`) or the image digest in production
 2. **Mount kubeconfig read-only** (`:ro`) for security
 3. **Use validate-only mode** first to check prerequisites
 4. **Persist state directory** to enable resume capability
@@ -498,6 +516,8 @@ The image also verifies `jq` during the build. Override `JQ_VERSION` only togeth
 - **[Quick Reference](../operations/quickref.md)** - Command cheat sheet (includes container commands)
 - **[CI/CD Setup](../development/ci.md)** - Guide for setting up the build pipeline
 - **[Usage Guide](../operations/usage.md)** - General usage scenarios and examples
+- **[Changelog](../../CHANGELOG.md)** - Release history
+- **[Releases](https://github.com/tomazb/rh-acm-switchover/releases)** - Published releases, each with the image's SBOM
 
 
 ## Support
@@ -506,12 +526,3 @@ For issues or questions:
 
 - GitHub Issues: <https://github.com/tomazb/rh-acm-switchover/issues>
 - Documentation: <https://github.com/tomazb/rh-acm-switchover/docs>
-
-## Version History
-
-- **v1.0.0**: Initial container image release
-  - UBI 9 minimal base
-  - Multi-arch support (amd64, arm64)
-  - Includes oc, kubectl, jq, curl
-  - Non-root user execution
-  - SBOM and signature support
