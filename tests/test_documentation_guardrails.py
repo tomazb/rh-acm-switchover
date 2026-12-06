@@ -205,7 +205,8 @@ _BRANCH_DECLARATION = re.compile(r"`([^`\s]+)` is the [^`\n]*?\bbranch\b")
 _SHELL_COMMENT = re.compile(r"(?:^|\s)#(?=\s|$).*$")
 _SHELL_SEPARATOR = re.compile(r"&&|\|\||[;|]")
 _GIT_INVOCATION = re.compile(r"(?:^|\s)git\s+(.*)")
-# Splits a segment before each word `git`, so that every git command on a line is read.
+# Where each word `git` starts in a segment. Every git command on a line is read from there to the end of the
+# segment, not to the next `git`, because an operand can be that word (`git pull git main`).
 _GIT_START = re.compile(r"(?<!\S)(?=git\s)")
 # Subcommands whose positional operands are refs. A `--branch`/`-b` value is a ref for any subcommand.
 _REF_SUBCOMMANDS = {"checkout", "fetch", "merge", "pull", "rebase", "reset", "switch"}
@@ -293,7 +294,7 @@ def _branch_install_offenders(name: str, markdown: str, branches: set) -> list:
         if fetched:
             offenders.append((number, f"fetches branch {sorted(fetched)}: {text.strip()}"))
         for segment in _SHELL_SEPARATOR.split(text):
-            for command in _GIT_START.split(segment):
+            for command in (segment[start.start() :] for start in _GIT_START.finditer(segment)):
                 named = _named_branches(_git_ref_operands(command), branches)
                 if named:
                     offenders.append((number, f"git command names branch {sorted(named)}: {command.strip()}"))
@@ -365,12 +366,16 @@ def test_branch_install_guardrail_reads_links_and_tilde_fences(sample):
     "line",
     [
         "Check `git status`, then run `git pull origin main`.",
+        "git pull git main",
+        "git clone git -b main",
+        "Use git to fetch: git fetch git +main:main",
         "Run git pull origin main if it's a fresh install.",
         "See #546 before you run git pull origin main to upgrade.",
     ],
 )
 def test_branch_install_guardrail_reads_every_git_command_in_prose(line):
-    """A second git command on a line, an apostrophe, and a `#` that starts no comment do not hide a command."""
+    """A second git command on a line, an operand that is the word `git`, an apostrophe, and a `#` that starts no
+    comment do not hide a command."""
     offenders = _branch_install_offenders("sample.md", line, {"main", "ansible"})
 
     assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:1"], offenders
