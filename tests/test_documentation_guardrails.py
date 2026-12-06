@@ -492,8 +492,10 @@ def test_rbac_requirements_document_managed_cluster_namespace_read():
     assert "kubectl --context <governing-hub> diff -f deploy/acm-policies/policy-managed-cluster-rbac.yaml" in (
         spoke_section
     )
-    assert "`agent_namespace_missing`" in spoke_section
-    assert "`agent_namespace_api_unavailable`" in spoke_section
+    # Each fixed reason has its own entry; the upgrade note also names agent_namespace_forbidden,
+    # so a bare substring check would survive deleting that entry.
+    for reason in ("agent_namespace_forbidden", "agent_namespace_missing", "agent_namespace_api_unavailable"):
+        assert f"\n- `{reason}`: " in spoke_section, reason
 
 
 def test_policies_readme_direct_apply_role_grants_the_operator_matrix():
