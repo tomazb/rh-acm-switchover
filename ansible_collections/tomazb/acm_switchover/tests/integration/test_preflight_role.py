@@ -12,7 +12,7 @@ import pytest
 BACKUP_LIST_PATH = "/apis/velero.io/v1/namespaces/open-cluster-management-backup/backups"
 AGENT_NAMESPACE = "open-cluster-management-agent"
 AGENT_NAMESPACE_PATH = f"/api/v1/namespaces/{AGENT_NAMESPACE}"
-_STATUS_REASONS = {401: "Unauthorized", 403: "Forbidden"}
+_STATUS_REASONS = {401: "Unauthorized", 403: "Forbidden", 500: "InternalError"}
 
 ARGOCD_FAILURE_SENTINELS = (
     "nested-bearer-token",
@@ -1412,11 +1412,13 @@ def test_spoke_rbac_forbidden_agent_namespace_read_is_a_named_rbac_failure(
     assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests
 
 
-def test_spoke_rbac_unauthorized_agent_namespace_read_stays_a_runtime_error(
-    run_preflight_fixture, connectivity_api_factory, tmp_path
+@pytest.mark.parametrize("status", [401, 500])
+def test_spoke_rbac_other_agent_namespace_read_errors_stay_a_runtime_error(
+    run_preflight_fixture, connectivity_api_factory, tmp_path, status
 ):
+    """Only a 403 is an RBAC answer; an expired token or a server error is not (#433)."""
     completed, report, spoke = _run_spoke_rbac_preflight(
-        run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status=401
+        run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status=status
     )
 
     assert completed.returncode != 0
