@@ -22,6 +22,7 @@ from lib.constants import (
     RESTORE_PASSIVE_SYNC_NAME,
     SPEC_SYNC_RESTORE_WITH_NEW_BACKUPS,
     SPEC_USE_MANAGED_SERVICE_ACCOUNT,
+    VELERO_BACKUP_IN_FLIGHT_PHASES,
 )
 from lib.gitops_detector import safe_record_gitops_markers
 from lib.kube_client import KubeClient
@@ -133,7 +134,9 @@ class BackupValidator(BaseValidator):
                 return remaining
 
             remaining = [
-                b.get("metadata", {}).get("name") for b in backups if b.get("status", {}).get("phase") == "InProgress"
+                b.get("metadata", {}).get("name")
+                for b in backups
+                if b.get("status", {}).get("phase") in VELERO_BACKUP_IN_FLIGHT_PHASES
             ]
 
         return remaining
@@ -220,7 +223,9 @@ class BackupValidator(BaseValidator):
             phase = latest_backup.get("status", {}).get("phase", "unknown")
 
             in_progress = [
-                b.get("metadata", {}).get("name") for b in backups if b.get("status", {}).get("phase") == "InProgress"
+                b.get("metadata", {}).get("name")
+                for b in backups
+                if b.get("status", {}).get("phase") in VELERO_BACKUP_IN_FLIGHT_PHASES
             ]
 
             if in_progress:

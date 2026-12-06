@@ -97,6 +97,65 @@ class TestBackupValidator:
         assert "backup(s) in progress" in results[0]["message"]
         assert "backup-in-progress" in results[0]["message"]
 
+    @pytest.mark.parametrize("phase", ["Queued", "ReadyToStart", "Finalizing"])
+    def test_backup_in_flight_phase_is_waited_for(self, reporter, mock_kube_client, mocker, phase):
+        """A Velero 1.18 queued or finishing Backup is waited for, then fails after the bound (#429)."""
+        mocker.patch("modules.preflight.backup_validators.logger")
+        mocker.patch("modules.preflight.reporter.logger")
+        mocker.patch("modules.preflight.backup_validators.time.sleep")
+        mocker.patch("modules.preflight.backup_validators.time.time", side_effect=[0, 601])
+
+        validator = BackupValidator(reporter)
+        mock_kube_client.list_custom_resources.return_value = [
+            {
+                "metadata": {"name": "backup-in-progress", "creationTimestamp": "2025-12-31T10:00:00Z"},
+                "status": {"phase": phase},
+            },
+            {
+                "metadata": {"name": "backup-completed", "creationTimestamp": "2025-12-30T10:00:00Z"},
+                "status": {"phase": "Completed", "completionTimestamp": "2025-12-30T10:05:00Z"},
+            },
+        ]
+
+        validator.run(mock_kube_client)
+
+        results = reporter.results
+        assert len(results) == 1
+        assert results[0]["passed"] is False
+        assert results[0]["critical"] is True
+        assert "backup(s) in progress" in results[0]["message"]
+        assert "backup-in-progress" in results[0]["message"]
+
+    def test_queued_backup_that_completes_during_wait_passes(self, reporter, mock_kube_client, mocker):
+        """A queued Backup that completes within the wait passes on the refreshed inventory (#429)."""
+        mocker.patch("modules.preflight.backup_validators.logger")
+        mocker.patch("modules.preflight.reporter.logger")
+        mocker.patch("modules.preflight.backup_validators.time.sleep")
+        mocker.patch("modules.preflight.backup_validators.time.time", side_effect=[0, 1])
+
+        def observed(phase):
+            status = {"phase": phase}
+            if phase == "Completed":
+                status["completionTimestamp"] = "2025-12-31T10:05:00Z"
+            return [
+                {"metadata": {"name": "backup-queued", "creationTimestamp": "2025-12-31T10:00:00Z"}, "status": status}
+            ]
+
+        validator = BackupValidator(reporter)
+        mock_kube_client.list_custom_resources.side_effect = [
+            observed("Queued"),
+            observed("Completed"),
+            observed("Completed"),
+        ]
+
+        validator.run(mock_kube_client)
+
+        results = reporter.results
+        assert len(results) == 1
+        assert results[0]["check"] == "Backup status"
+        assert results[0]["passed"] is True
+        assert "completed successfully" in results[0]["message"]
+
     def test_backup_status_fails_when_backups_still_in_progress_after_wait(self, reporter, mock_kube_client):
         """Test critical failure when backups are still in progress after waiting."""
         validator = BackupValidator(reporter)
