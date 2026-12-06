@@ -162,7 +162,9 @@ pip install -r requirements.txt
 # Validate everything first
 python acm_switchover.py --validate-only \
   --primary-context primary-hub \
-  --secondary-context secondary-hub
+  --secondary-context secondary-hub \
+  --method passive \
+  --old-hub-action secondary
 
 # Dry-run to see what would happen
 python acm_switchover.py --dry-run \

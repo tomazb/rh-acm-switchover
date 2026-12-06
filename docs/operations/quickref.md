@@ -36,7 +36,9 @@ sudo ./scripts/install-completions.sh --system
 python acm_switchover.py \
   --validate-only \
   --primary-context <primary> \
-  --secondary-context <secondary>
+  --secondary-context <secondary> \
+  --method passive \
+  --old-hub-action secondary
 
 # Dry-run to preview actions
 python acm_switchover.py \
@@ -155,7 +157,9 @@ cat .state/switchover-<primary>__<secondary>.json | python -m json.tool
 python acm_switchover.py \
   --state-file .state/custom-state.json \
   --primary-context <primary> \
-  --secondary-context <secondary>
+  --secondary-context <secondary> \
+  --method passive \
+  --old-hub-action secondary
 
 # Reset state (start fresh)
 python acm_switchover.py \
@@ -240,7 +244,7 @@ will handle Observability separately.
 
 ```bash
 # Detection only (preflight)
-python acm_switchover.py --validate-only --primary-context <p> --secondary-context <s>
+python acm_switchover.py --validate-only --primary-context <p> --secondary-context <s> --method passive --old-hub-action secondary
 
 # Pause ACM-touching Applications during switchover
 python acm_switchover.py ... --argocd-manage

@@ -11,7 +11,8 @@ python acm_switchover.py \
   --validate-only \
   --primary-context primary-acm-hub \
   --secondary-context secondary-acm-hub \
-  --method passive
+  --method passive \
+  --old-hub-action secondary
 ```
 
 Preflight automatically checks whether the Argo CD Application API is served on each hub. Use `--skip-gitops-check` to disable all GitOps detection including Argo CD deep dive.
@@ -1478,7 +1479,9 @@ When Argo CD manages ACM resources (BackupSchedule, Restore, ManagedCluster, etc
 python acm_switchover.py \
   --validate-only \
   --primary-context primary-acm-hub \
-  --secondary-context secondary-acm-hub
+  --secondary-context secondary-acm-hub \
+  --method passive \
+  --old-hub-action secondary
 ```
 
 **Pause auto-sync during switchover (recommended if GitOps manages ACM):**
@@ -1607,6 +1610,8 @@ Track multiple switchovers separately:
 python acm_switchover.py \
   --primary-context hub-a \
   --secondary-context hub-b \
+  --method passive \
+  --old-hub-action secondary \
   --state-file .state/hub-a-to-hub-b.json
 ```
 
@@ -1690,11 +1695,13 @@ set -e  # Exit on error
 
 PRIMARY="prod-acm-primary"
 SECONDARY="prod-acm-secondary"
+METHOD="passive"  # Options: passive, full
 OLD_HUB_ACTION="secondary"  # Options: secondary, decommission, none
 STATE_FILE=".state/prod-switchover-$(date +%Y%m%d-%H%M%S).json"
 
 echo "=== ACM Production Switchover ==="
 echo "Started at: $(date)"
+echo "Method: $METHOD"
 echo "Old hub action: $OLD_HUB_ACTION"
 echo ""
 
@@ -1704,6 +1711,8 @@ python acm_switchover.py \
   --validate-only \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
+  --method "$METHOD" \
+  --old-hub-action "$OLD_HUB_ACTION" \
   --verbose
 
 read -p "Validation passed. Continue with dry-run? (y/N): " confirm
@@ -1715,6 +1724,7 @@ python acm_switchover.py \
   --dry-run \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
+  --method "$METHOD" \
   --old-hub-action "$OLD_HUB_ACTION" \
   --state-file "$STATE_FILE" \
   --verbose
@@ -1727,6 +1737,7 @@ echo "Step 3: Executing switchover..."
 python acm_switchover.py \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
+  --method "$METHOD" \
   --old-hub-action "$OLD_HUB_ACTION" \
   --state-file "$STATE_FILE" \
   --verbose
@@ -1735,6 +1746,7 @@ echo ""
 echo "=== Switchover Completed ==="
 echo "Completed at: $(date)"
 echo "State file: $STATE_FILE"
+echo "Method: $METHOD"
 echo "Old hub action: $OLD_HUB_ACTION"
 echo ""
 echo "Next steps:"

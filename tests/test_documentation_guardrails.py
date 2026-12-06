@@ -2615,3 +2615,227 @@ def test_container_docs_state_dirs_and_cli_examples_are_valid(monkeypatch: pytes
 
     assert cli_checked >= 12, f"Expected at least 12 parsed container CLI examples, checked {cli_checked}"
     assert entrypoint_checked >= 6, f"Expected at least 6 --entrypoint override examples, checked {entrypoint_checked}"
+
+
+# Operator documents whose CLI examples must get past the argument parser (#543). Globs are
+# relative to the repository root, and each must match at least one file.
+CLI_EXAMPLE_DOCS = ("README.md", "docs/getting-started/*.md", "docs/operations/*.md")
+# 85 examples on 2026-12-06. The floor stops the guard passing while it parses nothing.
+CLI_EXAMPLE_MIN_CHECKED = 80
+
+_FENCE_LINE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+_CLI_PLACEHOLDER = re.compile(r"<[A-Za-z][^<>\n]*>")
+# Only literal values: one holding `$` or a backtick is computed at run time and stays unresolved.
+_SHELL_ASSIGNMENT = re.compile(
+    r"""^[ \t]*([A-Za-z_]\w*)=("[^"$`\n]*"|'[^'$`\n]*'|[^\s"'$`]+)[ \t]*(?:#.*)?$""", re.MULTILINE
+)
+_SHELL_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+_PYTHON_LAUNCHERS = {"python", "python3"}
+_DIRECT_SCRIPT_NAMES = {"acm_switchover.py", "./acm_switchover.py"}
+# What an abbreviated example (`acm_switchover.py ... --flag`) stands for.
+_ELLIPSIS_SWITCHOVER_ARGS = (
+    "--primary-context",
+    "primary-hub",
+    "--secondary-context",
+    "secondary-hub",
+    "--method",
+    "passive",
+    "--old-hub-action",
+    "secondary",
+)
+
+
+def _fenced_blocks(content: str) -> list[tuple[int, list[str]]]:
+    """Every fenced block as (1-based line of its first body line, body lines), at any indentation."""
+    lines = content.splitlines()
+    blocks: list[tuple[int, list[str]]] = []
+    index = 0
+    while index < len(lines):
+        opener = _FENCE_LINE.match(lines[index])
+        index += 1
+        if not opener:
+            continue
+        fence = opener.group(1)
+        first_line = index + 1
+        body: list[str] = []
+        while index < len(lines):
+            closer = _FENCE_LINE.match(lines[index])
+            if (
+                closer
+                and closer.group(1)[0] == fence[0]
+                and len(closer.group(1)) >= len(fence)
+                and not closer.group(2).strip()
+            ):
+                break
+            body.append(lines[index])
+            index += 1
+        index += 1
+        blocks.append((first_line, body))
+    return blocks
+
+
+def _logical_lines(first_line: int, body: list[str]) -> list[tuple[int, str]]:
+    """Fold backslash continuations, keeping the line number where each command starts."""
+    logical: list[tuple[int, str]] = []
+    pending: list[str] = []
+    start = first_line
+    for offset, raw in enumerate(body):
+        if not pending:
+            start = first_line + offset
+        line = raw.rstrip()
+        if line.endswith("\\"):
+            pending.append(line[:-1])
+            continue
+        logical.append((start, " ".join([*pending, line])))
+        pending = []
+    if pending:
+        logical.append((start, " ".join(pending)))
+    return logical
+
+
+def _cli_example_argv(tokens: list[str]) -> list[str] | None:
+    """The parser argv of a direct, aliased or container invocation, or None for any other command."""
+    if tokens[:1] == ["$"]:
+        tokens = tokens[1:]
+    script = tokens[1:] if tokens[:1] and tokens[0] in _PYTHON_LAUNCHERS else tokens
+    if script[:1] and script[0] in _DIRECT_SCRIPT_NAMES:
+        args = script[1:]
+    elif tokens[:1] == ["acm-switchover"]:
+        args = tokens[1:]
+    elif tokens[:2] in (["podman", "run"], ["docker", "run"]):
+        invocation = _extract_container_run_invocation(tokens)
+        if invocation is None or invocation[0]:
+            return None
+        args = invocation[1]
+    else:
+        return None
+    return [arg for token in args for arg in (_ELLIPSIS_SWITCHOVER_ARGS if token == "..." else (token,))]
+
+
+def _extract_cli_examples(content: str) -> list[tuple[int, str, list[str] | None]]:
+    """(line, command, argv) for every CLI example in a fenced block; argv is None when shlex cannot split it.
+
+    Placeholders such as `<run ID from the error>` become one word, and `$NAME` takes the literal value the
+    same block assigns to NAME.
+    """
+    examples: list[tuple[int, str, list[str] | None]] = []
+    for first_line, body in _fenced_blocks(content):
+        variables = {name: shlex.split(value)[0] for name, value in _SHELL_ASSIGNMENT.findall("\n".join(body))}
+        for line_number, line in _logical_lines(first_line, body):
+            if "acm_switchover.py" not in line and "acm-switchover" not in line:
+                continue
+            command = " ".join(line.split())
+            normalised = _CLI_PLACEHOLDER.sub(lambda m: "-".join(re.findall(r"[A-Za-z0-9]+", m.group(0))), line)
+            normalised = _SHELL_VARIABLE.sub(lambda m: variables.get(m.group(1) or m.group(2), m.group(0)), normalised)
+            try:
+                tokens = shlex.split(normalised, comments=True)
+            except ValueError:
+                examples.append((line_number, command, None))
+                continue
+            argv = _cli_example_argv(tokens)
+            if argv is not None:
+                examples.append((line_number, command, argv))
+    return examples
+
+
+def test_cli_example_extractor_normalises_documented_shapes():
+    """The #543 extractor reads every documented command shape the way an operator would type it."""
+    markdown = "\n".join(
+        [
+            "# Title",  # 1
+            "",
+            "python acm_switchover.py --outside-a-fence",  # 3: not in a fence, ignored
+            "",
+            "```bash",  # 5
+            "python acm_switchover.py --validate-only \\",  # 6: continuation starts here
+            "  --primary-context <primary hub> \\",
+            "  --secondary-context two  # trailing comment",
+            "sudo cp acm_switchover.py /usr/local/bin/acm-switchover",  # 9: does not run it
+            "python3 -m py_compile acm_switchover.py",  # 10: does not run it
+            "alias acm-switchover='podman run'",  # 11: does not run it
+            "$ python3 acm_switchover.py --help",  # 12: shell prompt
+            "```",
+            "",
+            "1. Step:",  # 15
+            "   ```",
+            "   acm-switchover --help",  # 17: fence indented inside a list item
+            "   ```",
+            "",
+            "```bash",  # 20
+            'METHOD="passive"  # Options: passive, full',
+            'STATE="x-$(date +%s)"',
+            './acm_switchover.py ... --method "$METHOD" --state-file "$STATE"',  # 23
+            "podman run --rm -v a:/b acm-switchover:latest --help",  # 24
+            "podman run --entrypoint /bin/bash acm-switchover:latest",  # 25: no CLI arguments
+            "python acm_switchover.py --cleanup-repair-run-id <run ID from the error>",  # 26
+            "```",
+            "",
+            "```text",  # 29: METHOD is not assigned in this block
+            'python acm_switchover.py --method "$METHOD"',  # 30
+            'python acm_switchover.py --reason "unbalanced',  # 31
+            "```",
+        ]
+    )
+
+    assert [(line, argv) for line, _command, argv in _extract_cli_examples(markdown)] == [
+        (6, ["--validate-only", "--primary-context", "primary-hub", "--secondary-context", "two"]),
+        (12, ["--help"]),
+        (17, ["--help"]),
+        (
+            23,
+            [
+                "--primary-context",
+                "primary-hub",
+                "--secondary-context",
+                "secondary-hub",
+                "--method",
+                "passive",
+                "--old-hub-action",
+                "secondary",
+                "--method",
+                "passive",
+                "--state-file",
+                "$STATE",
+            ],
+        ),
+        (24, ["--help"]),
+        (26, ["--cleanup-repair-run-id", "run-ID-from-the-error"]),
+        (30, ["--method", "$METHOD"]),
+        (31, None),
+    ]
+
+
+def test_operator_doc_cli_examples_parse(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    """Every CLI example an operator copies from these documents gets past the argument parser (#543).
+
+    Parser only: no input validation, kubeconfig or cluster. `--help` passes; any other exit fails with the
+    example's file, line and argparse's message. Container examples are also parsed by the container test
+    above, which keeps its own checks.
+    """
+    failures: list[str] = []
+    checked = 0
+    for pattern in CLI_EXAMPLE_DOCS:
+        paths = sorted(REPO_ROOT.glob(pattern))
+        assert paths, f"CLI_EXAMPLE_DOCS entry {pattern!r} matches no file"
+        for path in paths:
+            relative = path.relative_to(REPO_ROOT).as_posix()
+            for line_number, command, argv in _extract_cli_examples(path.read_text(encoding="utf-8")):
+                checked += 1
+                if argv is None:
+                    failures.append(f"{relative}:{line_number}: {command}\n    cannot be split into shell words")
+                    continue
+                monkeypatch.setattr(sys, "argv", ["acm_switchover.py", *argv])
+                try:
+                    acm_switchover.parse_args()
+                except SystemExit as exc:
+                    if exc.code != 0:
+                        errors = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+                        message = errors[-1] if errors else f"exit {exc.code}"
+                        failures.append(f"{relative}:{line_number}: {command}\n    {message}")
+                capsys.readouterr()
+
+    assert not failures, f"{len(failures)} documented CLI example(s) fail to parse:\n" + "\n".join(failures)
+    assert checked >= CLI_EXAMPLE_MIN_CHECKED, (
+        f"only {checked} CLI examples were checked in {CLI_EXAMPLE_DOCS}; expected at least "
+        f"{CLI_EXAMPLE_MIN_CHECKED}. The guard must not pass while it checks nothing."
+    )
