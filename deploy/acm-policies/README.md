@@ -92,14 +92,15 @@ already maintain or by hand on each managed cluster.
 gives a `kubectl diff` check that shows what re-applying would change, and the rule.
 
 ```bash
-# Apply the managed cluster RBAC policy (for klusterlet operations)
-kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
+# Apply the managed cluster RBAC policy (for klusterlet operations), on the hub that governs
+# the managed clusters: the same hub the `kubectl diff` check above was run against
+kubectl --context <governing-hub> apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
 
 # Verify both policies created
-kubectl get policy -n open-cluster-management-policies
+kubectl --context <governing-hub> get policy -n open-cluster-management-policies
 
 # Check managed cluster policy targets (should exclude local-cluster)
-kubectl get placementrule placement-policy-switchover-mc-rbac \
+kubectl --context <governing-hub> get placementrule placement-policy-switchover-mc-rbac \
   -n open-cluster-management-policies \
   -o jsonpath='{.status.decisions[*].clusterName}'
 ```

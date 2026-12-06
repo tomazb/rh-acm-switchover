@@ -222,9 +222,10 @@ def main():
                             "     (re-applying resets a changed mode, a disabled policy or a changed placement):",
                             "     kubectl --context <governing-hub> apply -f "
                             "deploy/acm-policies/policy-managed-cluster-rbac.yaml",
-                            "  2. Otherwise add the missing rules, without resourceNames, to the Roles in",
-                            "     open-cluster-management-agent, through the configuration you maintain or by hand",
-                            "     on this managed cluster.",
+                            "  2. Where the policy there was changed, or these Roles are maintained another way",
+                            "     (your own policy, or by hand): do not apply the file. Add the missing rules,",
+                            "     without resourceNames, to the Roles in open-cluster-management-agent, through the",
+                            "     configuration you maintain or by hand on this managed cluster.",
                             "  docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac gives the check that",
                             "  shows what re-applying would change, and the rules.",
                         ]
