@@ -10,7 +10,7 @@ policy, and the verification matrix; this guide only covers contributor mechanic
 
 1. Fork the repository
 2. Clone your fork: `git clone https://github.com/YOUR_USERNAME/rh-acm-switchover.git`
-3. Branch from `ansible`, which is the primary development branch — not `main`:
+3. Branch from `ansible`, which is the primary development branch. `main` is the latest release and takes no pull requests:
    ```bash
    git fetch origin ansible
    git checkout -b feature/your-feature-name origin/ansible

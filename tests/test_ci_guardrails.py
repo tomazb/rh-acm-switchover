@@ -965,6 +965,39 @@ def test_container_build_publishes_only_from_main_and_version_tags():
     assert push["tags"] == ["v*.*.*"]
 
 
+BRANCH_POLICY_HEADING = "## Repository Identity and Primary Branch"
+
+
+def _branches_named_by_policy() -> set:
+    """Ref-shaped names the AGENTS.md branch policy section puts in backticks."""
+    section = AGENT_INSTRUCTIONS.read_text().split(BRANCH_POLICY_HEADING, 1)[1].split("\n## ", 1)[0]
+    return {name for name in re.findall(r"`([^`\n]+)`", section) if re.fullmatch(r"[a-z][a-z0-9.-]*", name)}
+
+
+def test_workflow_branch_filters_name_only_policy_branches():
+    """CI triggers match the branch policy: no filter names a branch AGENTS.md does not (#546)."""
+    named = _branches_named_by_policy()
+    filters = {
+        f"{path.name} {event}": set(_branch_filter(path, event))
+        for path in (CI_WORKFLOW, COLLECTION_WORKFLOW, SECURITY_WORKFLOW, CONTAINER_WORKFLOW)
+        for event in ("push", "pull_request")
+    }
+    assert any(filters.values()), "no workflow branch filter was found, so nothing was checked"
+
+    unknown = {where: sorted(branches - named) for where, branches in filters.items() if branches - named}
+    assert not unknown, f"workflow branch filters name branches the AGENTS.md branch policy does not: {unknown}"
+
+
+def test_agents_documents_the_main_branch_rule():
+    text = AGENT_INSTRUCTIONS.read_text()
+
+    assert "`main` is the default branch and always points at the latest release" in text
+    assert "`main` moves only by fast-forward to a release commit" in text
+    assert "`main` is never force-pushed, rebased or deleted" in text
+    assert "merged back into `ansible` with a merge commit" in text
+    assert "Fast-forward `main` to that same commit as part of publishing" in text
+
+
 def test_agents_documents_the_release_branch_exception():
     text = AGENT_INSTRUCTIONS.read_text()
 

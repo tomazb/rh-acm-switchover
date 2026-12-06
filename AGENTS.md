@@ -26,7 +26,20 @@ validation. They are independent codebases and cannot import from each other.
 
 - Base every new branch and worktree on the latest `origin/ansible`.
 - Open every PR with `--base ansible`; do not target `main`.
-- `main` receives no direct feature merges while this policy is in effect.
+
+**`main` is the default branch and always points at the latest release.** It is what the
+repository front page shows and what a plain `git clone` checks out.
+
+- `main` moves only by fast-forward to a release commit: the commit on the release branch
+  that the release's `vX.Y.Z` tag points at. The move is a publishing step of that release.
+- The release coordinator pushes it, after the owner confirms that push at the time. Nobody
+  else pushes to `main`, and no PR targets it.
+- `main` follows the newest release line only. A patch release on an older line does not
+  move it.
+- `main` is never force-pushed, rebased or deleted. A release commit that `main` cannot
+  reach by fast-forward is a stop condition: return to the operator.
+- A release branch is merged back into `ansible` with a merge commit, never a squash or a
+  rebase, so that `main` stays an ancestor of `ansible`.
 
 **Exception: `release-2.0` is the 2.0 stabilization branch.** Feature and fix PRs still
 target `ansible`.
@@ -888,8 +901,10 @@ release/version-bump work.
 - Update `scripts/README.md` when script features or checks changed.
 - Run the release gates after all release metadata is synchronized, then create and push a
   matching `vX.Y.Z` tag for the exact release commit.
-- **A partial metadata bump, or a version bump without the matching release tag, is an
-  incomplete release.**
+- Fast-forward `main` to that same commit as part of publishing, under the `main` rule in
+  [Repository Identity and Primary Branch](#repository-identity-and-primary-branch).
+- **A partial metadata bump, a version bump without the matching release tag, or a
+  newest-line release that `main` does not point at, is an incomplete release.**
 
 Version selection: PATCH for fixes and documentation, MINOR for new checks or features,
 MAJOR for breaking changes to behavior or output format.
