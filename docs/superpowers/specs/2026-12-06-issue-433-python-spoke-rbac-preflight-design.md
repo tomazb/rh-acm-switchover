@@ -169,16 +169,18 @@ No ClusterRole and no ClusterRoleBinding is needed. The grant works because of t
 pieces of Kubernetes source, all at v1.33.0 (read from source, not run on a cluster):
 
 1. **The request is attributed to the namespace it names.**
-   `staging/src/k8s.io/apiserver/pkg/endpoints/request/requestinfo.go:194-221` sets
+   `RequestInfoFactory.NewRequestInfo`, in
+   `staging/src/k8s.io/apiserver/pkg/endpoints/request/requestinfo.go:194-221`, sets
    `requestInfo.Namespace = currentParts[1]` for `/api/v1/namespaces/{name}` (`:196`),
    then `Name = {name}` (`:217`) and `Resource = namespaces` (`:220`). The same lines
    appear in
    `k8s.io/apiserver` 0.36.4. A GET of the Namespace `open-cluster-management-agent`
    therefore carries namespace `open-cluster-management-agent`.
 2. **RoleBindings in that namespace are consulted.**
-   `plugin/pkg/auth/authorizer/rbac/rbac.go:78` calls
+   `RBACAuthorizer.Authorize`, in `plugin/pkg/auth/authorizer/rbac/rbac.go:78`, calls
    `VisitRulesFor(ctx, user, requestAttributes.GetNamespace(), ...)`.
-   `pkg/registry/rbac/validation/rule.go:179-220` visits ClusterRoleBindings, then, when
+   `DefaultRuleResolver.VisitRulesFor`, in
+   `pkg/registry/rbac/validation/rule.go:179-220`, visits ClusterRoleBindings, then, when
    `len(namespace) > 0`, the RoleBindings of that namespace (`:208-209`). The existing
    RoleBinding in the agent namespace therefore applies.
 3. **Name matching.** `rbac.go:178-188` (`RuleAllows`) and
@@ -194,7 +196,9 @@ Sources: <https://github.com/kubernetes/kubernetes/blob/v1.33.0/staging/src/k8s.
 **Why this is the narrowest grant that works.** A RoleBinding is only visited for
 requests attributed to its own namespace, so the rule authorizes GET of exactly one
 object, the agent Namespace. It does not authorize LIST or WATCH of namespaces: those
-requests carry an empty namespace (`requestinfo.go:205`) and need a ClusterRole. A
+requests carry an empty namespace and need a ClusterRole: for `/api/v1/namespaces`,
+`currentParts` has one element, so `NewRequestInfo` never sets `requestInfo.Namespace`
+(the `len(currentParts) > 1` guard, `requestinfo.go:194-196`). A
 ClusterRole bound cluster-wide would expose every Namespace. A ClusterRole bound by a
 RoleBinding grants the same as the Role but adds a cluster-scoped object.
 
