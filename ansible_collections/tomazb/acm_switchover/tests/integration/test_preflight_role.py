@@ -412,6 +412,29 @@ def _velero_backup(name: str, phase: str) -> dict:
         ),
         pytest.param(
             [
+                [_velero_backup("discovered", "Queued")],
+                [_velero_backup("waited", "Completed")],
+                [_velero_backup("refreshed", "Completed")],
+            ],
+            1,
+            "refreshed",
+            "Completed",
+            id="queued-refresh",
+        ),
+        pytest.param(
+            [
+                [_velero_backup("discovered", "Queued")],
+                [_velero_backup("waited", "Queued")],
+                [_velero_backup("waited", "Completed")],
+                [_velero_backup("still-running", "ReadyToStart")],
+            ],
+            1,
+            "still-running",
+            "ReadyToStart",
+            id="queued-stuck",
+        ),
+        pytest.param(
+            [
                 [_velero_backup("discovered", "InProgress")],
                 [_velero_backup("waited", "Completed")],
                 [],
@@ -475,7 +498,7 @@ def test_preflight_uses_active_velero_backup_inventory(
     assert f"preflight-backup-latest{inactive_suffix}" not in results
 
     progress = results.get(f"preflight-backup-in-progress-after-wait{suffix}")
-    if expected_phase == "InProgress":
+    if expected_phase in ("InProgress", "ReadyToStart"):
         assert progress["severity"] == "critical"
         assert progress["status"] == "fail"
         assert progress["details"] == {"backup_names": ["still-running"], "attempts": 2}

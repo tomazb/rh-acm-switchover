@@ -610,7 +610,7 @@ def test_validate_backups_enforces_backup_and_cluster_parity_checks():
     """validate_backups.yml must include the missing critical parity checks."""
     text = validate_backups_text()
 
-    assert "InProgress" in text, "validate_backups.yml must wait for in-progress Velero backups"
+    assert "_acm_velero_backup_in_flight_phases" in text, "validate_backups.yml must wait for in-flight Velero backups"
     assert "until:" in text, "validate_backups.yml must poll backup state before judging latest backup phase"
     assert (
         "Read primary hub backups after in-progress wait" in text
@@ -663,15 +663,39 @@ def test_validate_backups_is_split_into_focused_task_files():
         assert (PREFLIGHT_TASKS / include).is_file()
 
 
+def test_progress_include_receives_the_collection_in_flight_phases():
+    """The role's one in-flight list must equal the collection constant (#429)."""
+    from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import (
+        VELERO_BACKUP_IN_FLIGHT_PHASES,
+    )
+
+    tasks = yaml.safe_load((PREFLIGHT_TASKS / "validate_backups.yml").read_text())
+    progress = next(
+        task for task in tasks if task.get("ansible.builtin.include_tasks") == "validate_backups/progress.yml"
+    )
+
+    assert progress["vars"] == {"_acm_velero_backup_in_flight_phases": list(VELERO_BACKUP_IN_FLIGHT_PHASES)}
+
+
+def test_progress_tasks_name_no_single_phase():
+    """Every detection and wait expression uses the in-flight list, never one literal phase (#429)."""
+    text = (PREFLIGHT_TASKS / "validate_backups" / "progress.yml").read_text()
+
+    assert "InProgress" not in text
+    assert text.count(".get('phase') in _acm_velero_backup_in_flight_phases") == 4
+    # 'in' raises on a Backup without status exactly where 'equalto' did, so that case is unchanged.
+    assert text.count("selectattr('status.phase', 'in', _acm_velero_backup_in_flight_phases)") == 2
+
+
 def test_validate_backups_records_remaining_in_progress_backups_after_wait():
     """Collection preflight must fail if in-progress Velero backups remain after polling."""
     text = validate_backups_text()
 
     assert "preflight-backup-in-progress-after-wait" in text
-    assert "backup(s) still InProgress after waiting" in text
+    assert "primary backup(s) still in progress after waiting" in text
     assert "_acm_primary_backup_wait_info.attempts" in text
     assert "preflight-backup-in-progress-after-wait-restore-only" in text
-    assert "restore-only target backup(s) still InProgress after waiting" in text
+    assert "restore-only target backup(s) still in progress after waiting" in text
     assert "_acm_secondary_backup_wait_info.attempts" in text
     assert "from_json" in text
 

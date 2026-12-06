@@ -4,7 +4,7 @@
     _acm_primary_in_progress_backups: >-
       {%- set names = [] -%}
       {%- for backup in (_acm_preflight_discovery.primary_backups.resources | default([])) -%}
-      {%- if backup.get('status', {}).get('phase') == 'InProgress' -%}
+      {%- if backup.get('status', {}).get('phase') in _acm_velero_backup_in_flight_phases -%}
       {%- set _ = names.append(backup.get('metadata', {}).get('name', 'unknown')) -%}
       {%- endif -%}
       {%- endfor -%}
@@ -23,7 +23,7 @@
     {{
       (
         _acm_primary_backup_wait_info.resources | default([])
-        | selectattr('status.phase', 'equalto', 'InProgress')
+        | selectattr('status.phase', 'in', _acm_velero_backup_in_flight_phases)
         | list
         | length
       ) == 0
@@ -59,7 +59,7 @@
     _acm_primary_remaining_in_progress_backups: >-
       {%- set names = [] -%}
       {%- for backup in (_acm_preflight_discovery.primary_backups.resources | default([])) -%}
-      {%- if backup.get('status', {}).get('phase') == 'InProgress' -%}
+      {%- if backup.get('status', {}).get('phase') in _acm_velero_backup_in_flight_phases -%}
       {%- set _ = names.append(backup.get('metadata', {}).get('name', 'unknown')) -%}
       {%- endif -%}
       {%- endfor -%}
@@ -78,7 +78,7 @@
             "id": "preflight-backup-in-progress-after-wait",
             "severity": "critical",
             "status": "fail",
-            "message": "primary backup(s) still InProgress after waiting",
+            "message": "primary backup(s) still in progress after waiting",
             "details": {
               "backup_names": _acm_primary_remaining_in_progress_backups | default('[]') | from_json,
               "attempts": _acm_primary_backup_wait_info.attempts | default(0)
@@ -96,7 +96,7 @@
     _acm_secondary_in_progress_backups: >-
       {%- set names = [] -%}
       {%- for backup in (_acm_preflight_discovery.secondary_backups.resources | default([])) -%}
-      {%- if backup.get('status', {}).get('phase') == 'InProgress' -%}
+      {%- if backup.get('status', {}).get('phase') in _acm_velero_backup_in_flight_phases -%}
       {%- set _ = names.append(backup.get('metadata', {}).get('name', 'unknown')) -%}
       {%- endif -%}
       {%- endfor -%}
@@ -115,7 +115,7 @@
     {{
       (
         _acm_secondary_backup_wait_info.resources | default([])
-        | selectattr('status.phase', 'equalto', 'InProgress')
+        | selectattr('status.phase', 'in', _acm_velero_backup_in_flight_phases)
         | list
         | length
       ) == 0
@@ -151,7 +151,7 @@
     _acm_secondary_remaining_in_progress_backups: >-
       {%- set names = [] -%}
       {%- for backup in (_acm_preflight_discovery.secondary_backups.resources | default([])) -%}
-      {%- if backup.get('status', {}).get('phase') == 'InProgress' -%}
+      {%- if backup.get('status', {}).get('phase') in _acm_velero_backup_in_flight_phases -%}
       {%- set _ = names.append(backup.get('metadata', {}).get('name', 'unknown')) -%}
       {%- endif -%}
       {%- endfor -%}
@@ -170,7 +170,7 @@
             "id": "preflight-backup-in-progress-after-wait-restore-only",
             "severity": "critical",
             "status": "fail",
-            "message": "restore-only target backup(s) still InProgress after waiting",
+            "message": "restore-only target backup(s) still in progress after waiting",
             "details": {
               "backup_names": _acm_secondary_remaining_in_progress_backups | default('[]') | from_json,
               "attempts": _acm_secondary_backup_wait_info.attempts | default(0)
