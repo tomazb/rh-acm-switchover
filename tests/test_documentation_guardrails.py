@@ -2795,14 +2795,14 @@ def _document_problems(path: str, statement: str, published: tuple[str, ...]) ->
     problems: list[str] = []
     code, commands = _code(path, content, problems)
     development = path == CI_SETUP_DOC
-    # The statement's registry list names the published images without a tag; only those spans may: the first span
-    # of each list line, which is the item's own name. A span reports the line its paragraph starts on, so a span on
-    # an item's continuation line carries the item's line too, and comes later.
+    # The statement's registry list names the published images without a tag; only those spans may: on each list
+    # line, one span that is the item's own name. A span reports the line its paragraph starts on, so a span on an
+    # item's continuation line carries the item's line too, and the spans of one line come sorted by text.
     first = content.count("\n", 0, content.find(statement)) + 1
     bullets = {f"- `{name}`": name for name in published}
     listed = {first + offset: bullets[text] for offset, text in enumerate(statement.splitlines()) if text in bullets}
     for line, text in code:
-        unpinned = development or listed.pop(line, None) == text
+        unpinned = development or (listed.get(line) == text and listed.pop(line) == text)
         for word in _CODE_WORD.findall(text):
             problem = _image_problem(word, published, development, unpinned)
             if problem:
@@ -3037,6 +3037,20 @@ _IMAGE_GUARD_PROBES = [
         _GHCR_BULLET,
         _GHCR_BULLET + f"  `{_GHCR}`\n",
         True,
+    ),
+    (
+        "S another span on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + "  `example`\n",
+        False,
+    ),
+    (
+        "S other name at a release tag on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"- `{_QUAY}`\n",
+        f"- `{_QUAY}`\n  mirrors `{_GHCR}:2`\n",
+        False,
     ),
     (
         "S untagged pull on a list item's continuation line",
