@@ -331,6 +331,13 @@ seven plain clones, the runbook and the skills.
 The pull request runs none of these. P1 to P3 repeat at every later
 release, before its tag, with that release's branch and version.
 
+Superseded on 2026-12-06 by review round 1: the P1 to P3 commands below
+are the approved draft and are not safe to copy. An unset `R` turns the
+P2 push into a delete of `main`, and P1 does not stop on a failed command
+or an empty run list. Run steps 1 to 3 of "Publishing a Release" in
+`docs/development/ci.md` instead. Those blocks run on their own in a
+fresh shell and stop on any failure or empty value.
+
 **P0. Ruleset (decision 4; owner, once, before P2; a settings change).**
 This command has not been run. Its shape is from the GitHub REST
 reference, and the second command reads the result back: it prints
