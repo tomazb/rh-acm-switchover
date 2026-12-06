@@ -349,13 +349,36 @@ managed-cluster access.
 
 The `namespaces` read is a rule in the Role in `open-cluster-management-agent`, with no
 `resourceNames`. A Role there authorizes GET of that one Namespace object, not a list of
-namespaces, so no ClusterRole is needed.
+namespaces, so no ClusterRole is needed. Keep the rule without `resourceNames`: the access
+review for the read names no object, and a rule limited to names denies it.
+
+When the read does not return the Namespace, collection preflight records one denial,
+`get namespaces`, with a fixed reason and skips the access reviews for that cluster:
+
+- `agent_namespace_forbidden`: the read returned 403. The identity's Role lacks the rule.
+- `agent_namespace_missing`: the read returned no Namespace.
+- `agent_namespace_api_unavailable`: the cluster's API discovery does not serve the
+  Namespace kind, so the read could not be made.
 
 **Upgrading:** a Role applied before the `namespaces` read was added lacks it. Collection
 preflight and `check_rbac.py --managed-cluster` then report `agent_namespace_forbidden`.
-Re-apply `deploy/acm-policies/policy-managed-cluster-rbac.yaml` on the hub that governs the
-managed clusters; with `remediationAction: enforce` the policy adds the rule to the existing
-Roles. In inform mode, or for Roles created by hand, add the rule yourself.
+The shipped `deploy/acm-policies/policy-managed-cluster-rbac.yaml` sets
+`remediationAction: enforce`, so re-apply it only where the policy already runs in enforce
+mode. Check the mode on the hub that governs the managed clusters:
+
+```bash
+kubectl --context <governing-hub> get policy policy-switchover-mc-rbac \
+  -n open-cluster-management-policies -o jsonpath='{.spec.remediationAction}'
+```
+
+- `enforce`: re-apply the file on that hub. The policy adds the rule to the existing Roles
+  on every placed cluster.
+- In inform mode, or for Roles created by hand (the command finds no policy), do not
+  re-apply the file: it would switch the policy to enforce and rewrite the Roles on every
+  placed cluster. On each managed cluster, add the rule, without `resourceNames`, to the
+  Roles `acm-switchover-operator` and `acm-switchover-validator` in
+  `open-cluster-management-agent`: `apiGroups: [""]`, `resources: ["namespaces"]`,
+  `verbs: ["get"]`.
 
 ## Security Considerations
 
@@ -399,7 +422,7 @@ Roles. In inform mode, or for Roles created by hand, add the rule yourself.
    - **Risk**: Operations affecting entire cluster
    - **Mitigation**: 
      - Cluster-scoped permissions limited to specific resource types
-     - On managed clusters, the `namespaces` read is a Role rule in `open-cluster-management-agent`: it reads that one Namespace and lists none
+     - On managed clusters, the `namespaces` read is a Role rule in `open-cluster-management-agent`: it reads that one Namespace and lists none. On OpenShift, project visibility follows `get` on `namespaces`, so both service accounts also see the `open-cluster-management-agent` project in their project list
      - No write access to critical cluster resources; nodes are read-only for health validation and CSRs are not granted
      - Validation-only mode for risk assessment
      - Comprehensive logging and audit trails

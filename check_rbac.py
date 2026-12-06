@@ -201,14 +201,20 @@ def main():
                     report.append("")
                     report.append("REMEDIATION:")
                     report.append("")
-                    report.append("Deploy or update managed cluster RBAC using one of:")
-                    report.append(
-                        "  1. ACM Policy (re-apply after upgrading): "
-                        "kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml"
-                    )
-                    report.append(
-                        "  2. Direct apply: grant the Roles listed in "
-                        "docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac"
+                    # The policy runs on the governing hub, and its file sets enforce (#433).
+                    report.extend(
+                        [
+                            "Deploy or update managed cluster RBAC using one of:",
+                            "  1. ACM Policy, on the hub that governs this managed cluster "
+                            "(not on the managed cluster):",
+                            "     kubectl --context <governing-hub> apply -f "
+                            "deploy/acm-policies/policy-managed-cluster-rbac.yaml",
+                            "     The file sets remediationAction: enforce. Apply it to deploy the policy, or",
+                            "     re-apply it where the policy already runs in enforce mode.",
+                            "  2. In inform mode, or for Roles created by hand: on this managed cluster, add the",
+                            "     missing rules, without resourceNames, to the Roles in open-cluster-management-agent",
+                            "     listed in docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac",
+                        ]
                     )
 
                 report.append("=" * 80)

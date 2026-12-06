@@ -1367,7 +1367,8 @@ def test_spoke_rbac_forbidden_agent_namespace_read_is_a_named_rbac_failure(
     assert "preflight-runtime-error" not in results
     result = results["preflight-rbac-managed-clusters"]
     assert (result["status"], result["severity"]) == ("fail", "critical")
-    assert result["recommended_action"].startswith("Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml")
+    assert result["recommended_action"].startswith("On the hub that governs the managed cluster, apply ")
+    assert "re-apply it where the policy already runs in enforce mode" in result["recommended_action"]
     denied = result["details"]["denied_permissions"]
     assert [{key: entry[key] for key in ("target", "resource", "verb", "reason")} for entry in denied] == [
         {"target": SPOKE_NAME, "resource": "namespaces", "verb": "get", "reason": "agent_namespace_forbidden"}

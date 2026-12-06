@@ -309,10 +309,14 @@ preflight need:
 kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
 ```
 
-**Upgrading:** re-apply that policy after upgrading. Its Roles now also grant `get` on the
-`open-cluster-management-agent` Namespace; an older Role lacks it, and managed-cluster RBAC
-preflight reports `agent_namespace_forbidden`. In inform mode, or for Roles created by hand, add
-the rule yourself (see [rbac-requirements.md](rbac-requirements.md#managed-cluster-spoke-rbac)).
+**Upgrading:** the policy's Roles now also grant `get` on the `open-cluster-management-agent`
+Namespace. A Role applied before this change lacks the rule, and managed-cluster RBAC preflight
+reports `agent_namespace_forbidden`. The policy file sets `remediationAction: enforce`, so
+re-apply it on the governing hub only where the policy already runs in enforce mode. In inform
+mode, or for Roles created by hand, do not re-apply the file, which would switch the policy to
+enforce; add the rule, without `resourceNames`, to both Roles on each managed cluster instead.
+[rbac-requirements.md](rbac-requirements.md#managed-cluster-spoke-rbac) shows how to check the
+mode and gives the rule.
 
 For detailed ACM Policy usage, see [deploy/acm-policies/README.md](../../deploy/acm-policies/README.md).
 

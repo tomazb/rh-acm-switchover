@@ -488,6 +488,50 @@ def test_rbac_requirements_document_managed_cluster_namespace_read():
 
     assert "`namespaces` (`get`)" in spoke_section
     assert "policy-managed-cluster-rbac.yaml" in spoke_section
+    assert "jsonpath='{.spec.remediationAction}'" in spoke_section
+    assert "`agent_namespace_missing`" in spoke_section
+    assert "`agent_namespace_api_unavailable`" in spoke_section
+
+
+_SPOKE_UPGRADE_NOTES = {
+    "rbac-requirements": ("docs/deployment/rbac-requirements.md", "**Upgrading:**", "\n## "),
+    "rbac-deployment": ("docs/deployment/rbac-deployment.md", "**Upgrading:**", "\n\n"),
+    "policies-readme": ("deploy/acm-policies/README.md", "#### Upgrading", "\n### "),
+    "changelog": ("CHANGELOG.md", "- **The managed-cluster RBAC Role now grants", "\n- "),
+}
+
+
+@pytest.mark.parametrize("note", sorted(_SPOKE_UPGRADE_NOTES))
+def test_spoke_rbac_upgrade_notes_reapply_the_policy_only_in_enforce_mode(note):
+    """The policy file sets enforce, so re-applying it rewrites an inform-mode policy (#433)."""
+    path, start, end = _SPOKE_UPGRADE_NOTES[note]
+    text = " ".join(_read(path).split(start, 1)[1].split(end, 1)[0].split())
+
+    assert "already runs in enforce mode" in text
+    assert "In inform mode, or for Roles created by hand" in text
+    assert "without `resourceNames`" in text
+
+
+def test_policies_readme_direct_apply_role_grants_the_operator_matrix():
+    """The README's kubectl fallback Role must match the managed-cluster operator matrix (#433)."""
+    from lib.constants import MANAGED_CLUSTER_AGENT_NAMESPACE
+    from lib.rbac_validator import RBACValidator
+
+    content = _read("deploy/acm-policies/README.md")
+    heredoc = content.split("kubectl --context <managed-cluster-context> apply -f - <<EOF\n", 1)[1].split("\nEOF", 1)[0]
+    role = next(doc for doc in yaml.safe_load_all(heredoc) if doc and doc["kind"] == "Role")
+    granted = {
+        (group, resource, verb)
+        for rule in role["rules"]
+        for group in rule["apiGroups"]
+        for resource in rule["resources"]
+        for verb in rule["verbs"]
+    }
+    table = RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS[MANAGED_CLUSTER_AGENT_NAMESPACE]
+
+    assert role["metadata"]["namespace"] == MANAGED_CLUSTER_AGENT_NAMESPACE
+    assert [rule for rule in role["rules"] if "resourceNames" in rule] == []
+    assert granted == {(group, resource, verb) for group, resource, verbs in table for verb in verbs}
 
 
 def test_rbac_deployment_recommends_collection_bootstrap_before_deprecated_script():

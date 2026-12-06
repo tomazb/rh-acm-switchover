@@ -93,12 +93,17 @@ kubectl get placementrule placement-policy-switchover-mc-rbac \
 
 #### Upgrading
 
-Re-apply the policy after upgrading. Both agent Roles now also grant `get` on the
-`open-cluster-management-agent` Namespace, which preflight reads before it checks the other
-permissions. A Role without it makes Collection preflight and
-`check_rbac.py --managed-cluster` report `agent_namespace_forbidden`. With
-`remediationAction: enforce` the policy adds the rule to the existing Roles; in inform mode, or
-for Roles created by hand, add the rule yourself.
+Both agent Roles now also grant `get` on the `open-cluster-management-agent` Namespace, which
+preflight reads before it checks the other permissions. A Role without the rule makes
+Collection preflight and `check_rbac.py --managed-cluster` report `agent_namespace_forbidden`.
+
+`policy-managed-cluster-rbac.yaml` sets `remediationAction: enforce`, so re-apply it only where
+the policy already runs in enforce mode; the policy then adds the rule to the existing Roles.
+In inform mode, or for Roles created by hand, do not re-apply the file, which would switch the
+policy to enforce and rewrite the Roles on every placed cluster. Add the rule, without
+`resourceNames`, to both Roles on each managed cluster instead.
+[rbac-requirements.md](../../docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac)
+shows how to check the mode and gives the rule.
 
 ### Check Policy Status
 
@@ -121,9 +126,12 @@ kubectl get policy policy-acm-switchover-rbac \
 
 ## Policy Modes
 
-### Inform Mode (Default)
+Each file sets its own mode: `policy-rbac.yaml` ships with `remediationAction: inform`, and
+`policy-managed-cluster-rbac.yaml` ships with `remediationAction: enforce`.
 
-The policy is set to `remediationAction: inform` by default, which means:
+### Inform Mode (Hub Policy Default)
+
+`policy-rbac.yaml` is set to `remediationAction: inform`, which means:
 - Policy violations are reported but not automatically fixed
 - Cluster administrators are notified of non-compliance
 - Manual remediation is required

@@ -364,10 +364,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Namespace (upgrade action).** Preflight reads that Namespace before checking the spoke
   permissions; a Role without the read now fails managed-cluster RBAC preflight as
   `agent_namespace_forbidden` (Collection) and in `check_rbac.py --managed-cluster`,
-  instead of stopping with a runtime error. Re-apply
-  `deploy/acm-policies/policy-managed-cluster-rbac.yaml` on the hub that governs the managed
-  clusters; with `remediationAction: enforce` the policy adds the rule to the existing Roles.
-  In inform mode, or for Roles created by hand, add the rule yourself. Hub RBAC
+  instead of stopping with a runtime error. The Collection's denial for that read now carries
+  one of three fixed reasons: `agent_namespace_forbidden` (403), `agent_namespace_missing`
+  (the read returned no Namespace; previously a free-text reason) and
+  `agent_namespace_api_unavailable` (the cluster does not serve the Namespace kind).
+  `deploy/acm-policies/policy-managed-cluster-rbac.yaml` sets `remediationAction: enforce`, so
+  re-apply it on the hub that governs the managed clusters only where the policy already runs
+  in enforce mode. In inform mode, or for Roles created by hand, do not re-apply the file,
+  which would switch the policy to enforce; add the rule, without `resourceNames`, to both
+  Roles on each managed cluster instead (see `docs/deployment/rbac-requirements.md`). Hub RBAC
   (`deploy/rbac/`, the Helm chart) is unchanged. Refs
   [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
 
