@@ -2635,25 +2635,29 @@ CLI_EXAMPLE_MIN_CHECKED = 80
 # `$(pwd)` stay as text: no variable is resolved, so an option with a fixed set of values needs a literal value.
 # In a fenced block that is not `yaml`, a line that names the CLI is checked, is one of _CLI_MENTIONS or a
 # comment, or fails as unsupported. So does a fence the reader cannot open.
-_FENCE_LINE = re.compile(r"^[ \t]*(`{3,})([\w+-]*)[ \t]*$")
+
+# A backtick fence, indented or in a blockquote. Blockquotes are for the runbook, which the D2 follow-up adds.
+_FENCE_LINE = re.compile(r"^((?:[ \t]*>)*)[ \t]*(`{3,})([\w+-]*)[ \t]*$")
+_BLOCKQUOTE_MARKERS = re.compile(r"^(?:[ \t]*>[ \t]?)+")
 _FENCE_LIKE = re.compile(r"```|^[ \t]*~~~")
 _NAMES_CLI = re.compile(r"acm_switchover\b|(?<![\w-])acm-switchover(?![\w-])")
 _CLI_PLACEHOLDER = re.compile(r"<[A-Za-z](?:[\w -]*[A-Za-z0-9])?>")
-# Commands in these documents that name the CLI without running it, by their leading words.
+# Commands in these documents that name the CLI without running it: a command and its subcommand, or the
+# leading words of the exact line.
 _CLI_MENTIONS = (
     "-v ./state:/var/lib/acm-switchover ",
     "alias acm-switchover=podman run ",
     "chmod +x acm_switchover.py ",
-    "cosign download sbom acm-switchover:",
-    "cosign verify acm-switchover:",
+    "cosign download sbom ",
+    "cosign verify ",
     "docker build ",
-    "kubectl config set-context acm-switchover-context ",
-    "kubectl config set-credentials acm-switchover ",
-    "kubectl create token acm-switchover-operator ",
-    "kubectl get sa -n acm-switchover ",
+    "kubectl config set-context ",
+    "kubectl config set-credentials ",
+    "kubectl create token ",
+    "kubectl get ",
     "podman build ",
     "podman pull ",
-    "python3 -m py_compile acm_switchover.py ",
+    "python3 -m py_compile ",
     "sudo chmod +x /usr/local/bin/acm-switchover ",
     "sudo cp acm_switchover.py /usr/local/bin/acm-switchover ",
     "sudo rm /usr/local/bin/acm-switchover ",
@@ -2678,7 +2682,10 @@ _ELLIPSIS_SWITCHOVER_ARGS = (
 
 
 def _fenced_blocks(content: str) -> list[tuple[int, str, list[str]]]:
-    """Every backtick-fenced block as (1-based line of its first body line, language, body lines)."""
+    """Every backtick-fenced block as (1-based line of its first body line, language, body lines).
+
+    A fence closes only at the blockquote depth it opened at, and a quoted fence's body loses its markers.
+    """
     lines = content.splitlines()
     blocks: list[tuple[int, str, list[str]]] = []
     index = 0
@@ -2687,14 +2694,19 @@ def _fenced_blocks(content: str) -> list[tuple[int, str, list[str]]]:
         index += 1
         if not opener:
             continue
-        fence, language = opener.groups()
+        quoted, fence, language = opener.groups()
         first_line = index + 1
         body: list[str] = []
         while index < len(lines):
             closer = _FENCE_LINE.match(lines[index])
-            if closer and len(closer.group(1)) >= len(fence) and not closer.group(2):
+            if (
+                closer
+                and closer.group(1).count(">") == quoted.count(">")
+                and len(closer.group(2)) >= len(fence)
+                and not closer.group(3)
+            ):
                 break
-            body.append(lines[index])
+            body.append(_BLOCKQUOTE_MARKERS.sub("", lines[index]) if quoted else lines[index])
             index += 1
         index += 1
         blocks.append((first_line, language, body))
@@ -2858,6 +2870,9 @@ _CLI_PROBES = [
         id="ellipsis",
     ),
     pytest.param("1. Step:\n   ```bash\n   acm-switchover --help\n   ```", [(3, ["--help"])], id="fence-in-list-item"),
+    pytest.param(  # the runbook, which D2 adds, uses blockquote fences
+        "> ```bash\n> python acm_switchover.py --help\n> ```", [(2, ["--help"])], id="blockquote-fence"
+    ),
     pytest.param(
         _bash_block('PRIMARY="hub-a"', 'python acm_switchover.py --primary-context "$PRIMARY"'),
         [(3, ["--primary-context", "$PRIMARY"])],
@@ -3014,16 +3029,9 @@ _CLI_PROBES = [
     ),
     # Fences the reader cannot open fail; a line in no fence is not read.
     pytest.param("- ```bash\n  acm-switchover --help\n  ```", [(1, _UNSUPPORTED)], id="fence-after-list-marker"),
-    pytest.param("> ```bash\n> python acm_switchover.py --help", [(1, _UNSUPPORTED)], id="unclosed-blockquote-fence"),
+    pytest.param("> ```bash\n> python acm_switchover.py --help", [(2, ["--help"])], id="unclosed-blockquote-fence"),
     pytest.param(
-        "> ```bash\n> python acm_switchover.py --help\n> ```",
-        [(1, _UNSUPPORTED), (3, _UNSUPPORTED)],
-        id="blockquote-fence",
-    ),
-    pytest.param(
-        _bash_block("> ```", "python acm_switchover.py --help"),
-        [(2, _UNSUPPORTED), (3, ["--help"])],
-        id="quoted-fence-inside-a-fence",
+        _bash_block("> ```", "python acm_switchover.py --help"), [(3, ["--help"])], id="quoted-fence-inside-a-fence"
     ),
     pytest.param("~~~\nacm-switchover --help\n~~~", [(1, _UNSUPPORTED), (3, _UNSUPPORTED)], id="tilde-fence"),
     pytest.param(
