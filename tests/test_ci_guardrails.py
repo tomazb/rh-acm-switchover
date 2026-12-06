@@ -225,7 +225,7 @@ _ARCHIVE_INSTALL_COMMAND = re.compile(
 _ARCHIVE_ARGUMENT = re.compile(r"(?:^|[ \t])\S*tomazb-acm_switchover-\S*\.tar\.gz(?=[ \t]|$)")
 _INSTALL_TARGET = re.compile(r"(?:^|[ \t])(?:-p|--collections-path)(?:[ \t]+|=)\"?\$\{?(?P<var>\w+)\}?\"?(?=[ \t]|$)")
 _COLLECTIONS_PATH_EXPORT = re.compile(r"(?m)^[ \t]*export[ \t]+ANSIBLE_COLLECTIONS_PATH=(?P<value>[^\n]*)")
-_CHECKOUT_REFERENCE = re.compile(r"GITHUB_WORKSPACE|github\.workspace|\bPWD\b")
+_CHECKOUT_REFERENCE = re.compile(r"GITHUB_WORKSPACE|github\.workspace|\bPWD\b|\bpwd\b")
 _ROOTED_PLAYBOOK_LOOP = re.compile(
     r"for[ \t]+(?P<var>\w+)[ \t]+in[ \t]+(?P<root>[^\n;]*?)"
     + re.escape(COLLECTION_PLAYBOOK_DIR)
@@ -282,28 +282,74 @@ def _syntax_check_loop_roots(script: str) -> set:
     return roots
 
 
-def _installed_archive_syntax_check(scripts: list) -> bool:
-    """Whether one step after the build installs the archive and syntax-checks the installed playbooks.
+def _installs_and_syntax_checks_archive(script: str) -> bool:
+    """Whether this one step installs the archive and syntax-checks the installed playbooks.
 
     The step must not name the checkout at all, every ANSIBLE_COLLECTIONS_PATH it exports must start
     with the install directory, and the loop must come after the install and the export.
     """
-    for script in _scripts_after_build(scripts):
-        if _CHECKOUT_REFERENCE.search(script):
+    if _CHECKOUT_REFERENCE.search(script):
+        return False
+    exports = list(_COLLECTIONS_PATH_EXPORT.finditer(script))
+    for install in _ARCHIVE_INSTALL_COMMAND.finditer(script):
+        target = _INSTALL_TARGET.search(install.group("args"))
+        if not target or not _ARCHIVE_ARGUMENT.search(install.group("args")):
             continue
-        exports = list(_COLLECTIONS_PATH_EXPORT.finditer(script))
-        for install in _ARCHIVE_INSTALL_COMMAND.finditer(script):
-            target = _INSTALL_TARGET.search(install.group("args"))
-            if not target or not _ARCHIVE_ARGUMENT.search(install.group("args")):
-                continue
-            installed = rf"\"?\$\{{?{target.group('var')}\}}?\"?"
-            if not exports or not all(re.match(installed + ":", export.group("value")) for export in exports):
-                continue
-            loops_from = max(install.end(), exports[0].end())
-            roots = _syntax_check_loop_roots(script[loops_from:])
-            if any(re.fullmatch(installed + "/", root) for root in roots):
-                return True
+        installed = rf"\"?\$\{{?{target.group('var')}\}}?\"?"
+        if not exports or not all(re.match(installed + ":", export.group("value")) for export in exports):
+            continue
+        loops_from = max(install.end(), exports[0].end())
+        roots = _syntax_check_loop_roots(script[loops_from:])
+        if any(re.fullmatch(installed + "/", root) for root in roots):
+            return True
     return False
+
+
+def _installed_archive_syntax_check(scripts: list) -> bool:
+    """Whether one step after the build installs the archive and syntax-checks the installed playbooks."""
+    return any(_installs_and_syntax_checks_archive(script) for script in _scripts_after_build(scripts))
+
+
+# The detectors above read only `run` text, which stays in place when a step is skipped or its failure ignored.
+_GATE_BYPASS_KEYS = ("if", "continue-on-error")
+_FAILURE_IGNORED = re.compile(r"\|\|[ \t]*(?:true|:)(?![\w-])")
+_FAILING_EXIT = re.compile(r"(?m)^[ \t]*exit[ \t]+1[ \t]*$")
+
+
+def _foundation_job() -> dict:
+    return yaml.safe_load(COLLECTION_WORKFLOW.read_text())["jobs"]["foundation"]
+
+
+def _step_gate_problems(step: dict, script: str, label: str) -> list:
+    problems = [f"the {label} step sets `{key}`" for key in _GATE_BYPASS_KEYS if key in step]
+    if _FAILURE_IGNORED.search(script):
+        problems.append(f"the {label} step ignores a failure with `|| true`")
+    return problems
+
+
+def _archive_gate_problems(job: dict) -> list:
+    """Ways the archive check or the installed-copy syntax check could fail without failing the lane."""
+    problems = [f"the foundation job sets `{key}`" for key in _GATE_BYPASS_KEYS if key in job]
+    found_check = found_installed = False
+    for step in job["steps"]:
+        script = _executable_shell(step.get("run") or "")
+        check = _ARCHIVE_CHECK_COMMAND.search(script)
+        if check:
+            found_check = True
+            problems += _step_gate_problems(step, script, "archive check")
+            if "||" in script[check.end() :].split("\n", 1)[0]:
+                problems.append("the archive check command has a `||` fallback")
+        if _installs_and_syntax_checks_archive(script):
+            found_installed = True
+            problems += _step_gate_problems(step, script, "installed-copy syntax check")
+            last_loop = list(_ROOTED_PLAYBOOK_LOOP.finditer(script))[-1]
+            if not _FAILING_EXIT.search(script, last_loop.end()):
+                problems.append("the installed-copy syntax check does not `exit 1` after its loop")
+    if not found_check:
+        problems.append("no archive check step")
+    if not found_installed:
+        problems.append("no installed-copy syntax check step")
+    return problems
 
 
 def test_archive_step_detection_ignores_non_executed_text():
@@ -329,6 +375,9 @@ def test_archive_step_detection_ignores_non_executed_text():
         "install commented out": installed.replace(install_line, f"# {install_line}"),
         "checkout on the collections path": installed.replace(
             "${HOME}/.ansible", "${GITHUB_WORKSPACE}:${HOME}/.ansible"
+        ),
+        "checkout on the collections path through $(pwd)": installed.replace(
+            "${HOME}/.ansible", "$(pwd):${HOME}/.ansible"
         ),
         "installed loop without the install": installed.replace(install_line, ""),
         "loop over the checkout instead": installed.replace(
@@ -360,6 +409,65 @@ def test_collection_ci_syntax_checks_playbooks_from_the_installed_archive():
 def test_collection_ci_still_syntax_checks_playbooks_in_the_checkout():
     """The installed-copy loop also satisfies the coverage test above, so the checkout loop is required by itself."""
     assert any("" in _syntax_check_loop_roots(script) for script in _foundation_run_scripts())
+
+
+def test_collection_ci_archive_steps_gate_the_lane():
+    """Both archive steps and their job must run on every lane, and a failure in either must fail it."""
+    problems = _archive_gate_problems(_foundation_job())
+
+    assert not problems, "; ".join(problems)
+
+
+_ARCHIVE_GUARDS = (
+    test_collection_ci_checks_the_built_archive_contents,
+    test_collection_ci_syntax_checks_playbooks_from_the_installed_archive,
+    test_collection_ci_still_syntax_checks_playbooks_in_the_checkout,
+    test_collection_ci_archive_steps_gate_the_lane,
+)
+
+# Each mutation keeps every archive command in the file but stops a failure from failing the lane.
+_CHECK_STEP_NAME = "      - name: Check collection archive contents\n"
+_INSTALLED_STEP_NAME = "      - name: Syntax check playbooks from the installed archive\n"
+_ARCHIVE_GATE_MUTATIONS = {
+    "check step if: false": (_CHECK_STEP_NAME, _CHECK_STEP_NAME + "        if: false\n"),
+    "check step continue-on-error": (_CHECK_STEP_NAME, _CHECK_STEP_NAME + "        continue-on-error: true\n"),
+    "installed step if: false": (_INSTALLED_STEP_NAME, _INSTALLED_STEP_NAME + "        if: false\n"),
+    "installed step continue-on-error": (
+        _INSTALLED_STEP_NAME,
+        _INSTALLED_STEP_NAME + "        continue-on-error: true\n",
+    ),
+    "job if: false": ("  foundation:\n", "  foundation:\n    if: false\n"),
+    "job continue-on-error": ("  foundation:\n", "  foundation:\n    continue-on-error: true\n"),
+    "|| true after the checker": (
+        "acm_switchover-*.tar.gz\n      - name:",
+        "acm_switchover-*.tar.gz || true\n      - name:",
+    ),
+    "|| true in the installed loop": ("--syntax-check || status=1\n", "--syntax-check || true\n"),
+    "installed step's exit 1 replaced by true": (
+        'failed on the installed archive"\n            exit 1\n',
+        'failed on the installed archive"\n            true\n',
+    ),
+}
+
+
+@pytest.mark.parametrize("mutation", list(_ARCHIVE_GATE_MUTATIONS))
+def test_archive_guardrails_reject_a_skipped_or_failure_tolerant_step(mutation, tmp_path, monkeypatch):
+    """A disabled or failure-tolerant step keeps its text, so at least one archive guardrail must look past it."""
+    original, replacement = _ARCHIVE_GATE_MUTATIONS[mutation]
+    text = COLLECTION_WORKFLOW.read_text()
+    assert text.count(original) == 1, f"the {mutation!r} mutation no longer applies to the workflow"
+    mutated = tmp_path / COLLECTION_WORKFLOW.name
+    mutated.write_text(text.replace(original, replacement))
+    monkeypatch.setitem(globals(), "COLLECTION_WORKFLOW", mutated)
+
+    rejected_by = []
+    for guard in _ARCHIVE_GUARDS:
+        try:
+            guard()
+        except AssertionError:
+            rejected_by.append(guard.__name__)
+
+    assert rejected_by, f"every archive guardrail passes with {mutation}"
 
 
 def test_collection_ci_installs_kubernetes_runtime_for_live_module_boundary():
