@@ -102,7 +102,7 @@ review churn.
 
 | Change | Owner |
 | --- | --- |
-| CLI grammar: flag names, `choices`, mutually exclusive groups, and the conditionally-required-argument checks | `acm_switchover.py` argument parsing (`parse_args`) and `_missing_parse_required_args` (`acm_switchover.py:72,85-89`) |
+| CLI grammar: flag names, `choices`, mutually exclusive groups, and the conditionally-required-argument checks | `acm_switchover.py` argument parsing (`parse_args`) and `_missing_parse_required_args` |
 | Cross-mode rules: restore-only conflicts, activation-method combinations, Argo CD flag conflicts, setup combinations, and `--non-interactive`/observability guards | `InputValidator.validate_all_cli_args` (`lib/validation.py:341-441`) — most mode-combination policy lives here, not in `parse_args` |
 | Input value validation | `lib/validation.py` |
 | Filesystem path safety and artifact-path policy | `lib/path_safety.py` (`lib/validation.py:253` delegates to it; it owns path syntax, allowed-root enforcement, and symlink-escape rejection) |

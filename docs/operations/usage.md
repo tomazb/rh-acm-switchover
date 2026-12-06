@@ -100,7 +100,7 @@ python acm_switchover.py \
   --verbose
 ```
 
-**The `--old-hub-action` parameter is required** and controls what happens to the old primary hub:
+**The `--old-hub-action` parameter is required** (unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) and controls what happens to the old primary hub:
 - `secondary`: Set up passive sync restore for failback capability (recommended)
 - `decommission`: Remove ACM components from old hub automatically
 - `none`: Leave unchanged for manual handling
@@ -1695,14 +1695,11 @@ set -e  # Exit on error
 
 PRIMARY="prod-acm-primary"
 SECONDARY="prod-acm-secondary"
-METHOD="passive"  # Options: passive, full
-OLD_HUB_ACTION="secondary"  # Options: secondary, decommission, none
+# Each step passes --method (passive or full) and --old-hub-action (secondary, decommission or none).
 STATE_FILE=".state/prod-switchover-$(date +%Y%m%d-%H%M%S).json"
 
 echo "=== ACM Production Switchover ==="
 echo "Started at: $(date)"
-echo "Method: $METHOD"
-echo "Old hub action: $OLD_HUB_ACTION"
 echo ""
 
 # Step 1: Validation
@@ -1711,8 +1708,8 @@ python acm_switchover.py \
   --validate-only \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
-  --method "$METHOD" \
-  --old-hub-action "$OLD_HUB_ACTION" \
+  --method passive \
+  --old-hub-action secondary \
   --verbose
 
 read -p "Validation passed. Continue with dry-run? (y/N): " confirm
@@ -1724,8 +1721,8 @@ python acm_switchover.py \
   --dry-run \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
-  --method "$METHOD" \
-  --old-hub-action "$OLD_HUB_ACTION" \
+  --method passive \
+  --old-hub-action secondary \
   --state-file "$STATE_FILE" \
   --verbose
 
@@ -1737,8 +1734,8 @@ echo "Step 3: Executing switchover..."
 python acm_switchover.py \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
-  --method "$METHOD" \
-  --old-hub-action "$OLD_HUB_ACTION" \
+  --method passive \
+  --old-hub-action secondary \
   --state-file "$STATE_FILE" \
   --verbose
 
@@ -1746,8 +1743,6 @@ echo ""
 echo "=== Switchover Completed ==="
 echo "Completed at: $(date)"
 echo "State file: $STATE_FILE"
-echo "Method: $METHOD"
-echo "Old hub action: $OLD_HUB_ACTION"
 echo ""
 echo "Next steps:"
 echo "  1. Verify clusters on new hub"
