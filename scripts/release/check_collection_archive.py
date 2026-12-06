@@ -43,8 +43,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 _EXCLUDED_DIRECTORY = "tests"
 _NOT_SHIPPED = frozenset({"galaxy.yml"})
 _GENERATED = frozenset({"MANIFEST.json", "FILES.json"})
-# 2.0.0 ships 196 tracked files. A listing below this means git read another repository or index,
-# not that the collection shrank; lower it only together with a deliberate cut to the collection.
+# The collection ships about 200 files. A listing below this floor means git read another repository
+# or index, not that the collection shrank; lower it only together with a deliberate cut to the collection.
 _MINIMUM_SHIPPED = 100
 _NON_CANONICAL_PARTS = frozenset({"", ".", ".."})
 _SPECIAL_KINDS = {
