@@ -272,6 +272,8 @@ The blocks do not check:
   stands inside quoted text (step 1 stops on it either way);
 - in step 2, the version, runs and issues of `R`: step 2 does not repeat those checks of step 1, so
   it pushes any `R` that passes its own checks, even one step 1 would stop on;
+- the URLs of `origin` in steps 1 and 3: they read through its first fetch URL, and only step 2
+  checks every URL, before the push;
 - a push to `main` or to the release branch by someone else between the checks of step 2 and its
   push;
 - the `main` ruleset itself: step 2 asks for the read-back, and the block does not query it;
