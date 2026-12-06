@@ -965,34 +965,84 @@ def test_container_build_publishes_only_from_main_and_version_tags():
     assert push["tags"] == ["v*.*.*"]
 
 
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 BRANCH_POLICY_HEADING = "## Repository Identity and Primary Branch"
+# The branch policy declares each branch as "`name` is the ... branch".
+BRANCH_DECLARATION = re.compile(r"`([^`\s]+)` is the [^`\n]*?\bbranch\b")
 
 
 def _branches_named_by_policy() -> set:
-    """Ref-shaped names the AGENTS.md branch policy section puts in backticks."""
+    """Branches the AGENTS.md branch policy declares, in the form "`name` is the ... branch"."""
     section = AGENT_INSTRUCTIONS.read_text().split(BRANCH_POLICY_HEADING, 1)[1].split("\n## ", 1)[0]
-    return {name for name in re.findall(r"`([^`\n]+)`", section) if re.fullmatch(r"[a-z][a-z0-9.-]*", name)}
+    return set(BRANCH_DECLARATION.findall(section))
+
+
+def _workflow_branch_filters(paths) -> dict:
+    """Each `branches` and `branches-ignore` list under each trigger, keyed "file event key"."""
+    filters = {}
+    for path in paths:
+        workflow = yaml.safe_load(path.read_text())
+        # PyYAML parses the bare `on` key as boolean True.
+        triggers = workflow.get("on", workflow.get(True))
+        if not isinstance(triggers, dict):  # `on: push` and `on: [push]` carry no branch filter
+            continue
+        for event, config in triggers.items():
+            for key in ("branches", "branches-ignore"):
+                value = config.get(key) if isinstance(config, dict) else None
+                if value is not None:
+                    filters[f"{path.name} {event} {key}"] = {value} if isinstance(value, str) else set(value)
+    return filters
+
+
+def test_workflow_branch_filter_reader_sees_every_trigger_and_key(tmp_path):
+    workflow = tmp_path / "extra.yaml"
+    workflow.write_text(
+        "on:\n"
+        "  pull_request_target:\n"
+        "    branches-ignore: [staging]\n"
+        "  push:\n"
+        "    branches: main\n"
+        "  schedule:\n"
+        "    - cron: '0 0 * * *'\n"
+    )
+
+    assert _workflow_branch_filters([workflow]) == {
+        "extra.yaml pull_request_target branches-ignore": {"staging"},
+        "extra.yaml push branches": {"main"},
+    }
 
 
 def test_workflow_branch_filters_name_only_policy_branches():
-    """CI triggers match the branch policy: no filter names a branch AGENTS.md does not (#546)."""
+    """CI triggers match the branch policy: no workflow filter names a branch AGENTS.md does not (#546)."""
     named = _branches_named_by_policy()
-    filters = {
-        f"{path.name} {event}": set(_branch_filter(path, event))
-        for path in (CI_WORKFLOW, COLLECTION_WORKFLOW, SECURITY_WORKFLOW, CONTAINER_WORKFLOW)
-        for event in ("push", "pull_request")
-    }
-    assert any(filters.values()), "no workflow branch filter was found, so nothing was checked"
+    workflows = sorted(WORKFLOWS_DIR.glob("*.y*ml"))
+    filters = _workflow_branch_filters(workflows)
+    assert {"main", "ansible"} <= named, f"the AGENTS.md branch policy declares no main or ansible branch: {named}"
+    assert CI_WORKFLOW in workflows and filters, "no workflow branch filter was found, so nothing was checked"
 
     unknown = {where: sorted(branches - named) for where, branches in filters.items() if branches - named}
     assert not unknown, f"workflow branch filters name branches the AGENTS.md branch policy does not: {unknown}"
 
 
+def test_validation_workflows_run_on_every_policy_branch():
+    """Pushes to every branch the policy declares run the validation workflows (#546)."""
+    named = _branches_named_by_policy()
+    missing = {
+        path.name: sorted(named - set(_branch_filter(path, "push")))
+        for path in (CI_WORKFLOW, COLLECTION_WORKFLOW, SECURITY_WORKFLOW)
+        if named - set(_branch_filter(path, "push"))
+    }
+    assert not missing, f"validation workflows do not run on pushes to these policy branches: {missing}"
+
+
 def test_agents_documents_the_main_branch_rule():
-    text = AGENT_INSTRUCTIONS.read_text()
+    text = " ".join(AGENT_INSTRUCTIONS.read_text().split())
 
     assert "`main` is the default branch and always points at the latest release" in text
     assert "`main` moves only by fast-forward to a release commit" in text
+    assert "The release coordinator pushes it, after the owner confirms that push at the time" in text
+    assert "Nobody else pushes to `main`, and no PR targets it" in text
+    assert "`main` follows the newest release line only" in text
     assert "`main` is never force-pushed, rebased or deleted" in text
     assert "merged back into `ansible` with a merge commit" in text
     assert "Fast-forward `main` to that same commit as part of publishing" in text

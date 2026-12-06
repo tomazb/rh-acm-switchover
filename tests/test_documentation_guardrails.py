@@ -200,7 +200,18 @@ def test_contributing_names_primary_branch_and_start_gate():
 
 
 OPERATOR_DOC_DIRS = ("docs/getting-started", "docs/operations", "docs/deployment")
-_GIT_COMMAND = re.compile(r"\bgit\s+[a-z]")
+# The branch policy declares each branch as "`name` is the ... branch".
+_BRANCH_DECLARATION = re.compile(r"`([^`\s]+)` is the [^`\n]*?\bbranch\b")
+_SHELL_COMMENT = re.compile(r"(?:^|\s)#.*$")
+_SHELL_SEPARATOR = re.compile(r"&&|\|\||[;|]")
+_GIT_INVOCATION = re.compile(r"(?:^|\s)git\s+(.*)")
+_REF_WORD_SPLIT = re.compile(r"[\s/:=@\"'`]+")
+# URLs that fetch a ref by name: GitHub archives, raw files, and pip VCS installs.
+_REF_URLS = (
+    re.compile(r"/archive/([^/\s\"'`]+?)\.(?:zip|tar\.gz)\b"),
+    re.compile(r"raw\.githubusercontent\.com/[^/\s]+/[^/\s]+/([^/\s\"'`]+)/"),
+    re.compile(r"\bgit\+[^\s@\"'`]+@([^\s#\"'`]+)"),
+)
 
 
 def _operator_docs() -> list:
@@ -209,36 +220,62 @@ def _operator_docs() -> list:
 
 
 def _policy_branch_names() -> set:
-    """Ref-shaped names the AGENTS.md branch policy section puts in backticks."""
-    names = re.findall(r"`([^`\n]+)`", _agents_section(r"repository identity"))
-    return {name for name in names if re.fullmatch(r"[a-z][a-z0-9.-]*", name)}
+    """Branches the AGENTS.md branch policy declares, in the form "`name` is the ... branch"."""
+    return set(_BRANCH_DECLARATION.findall(_agents_section(r"repository identity")))
 
 
 def _command_texts(markdown: str):
-    """Yield (line number, text) for fenced code lines and for inline code spans."""
-    in_fence = False
+    """Yield (line number, text) for fenced lines and inline code spans, with `#` comments removed.
+
+    A fenced line that ends in a backslash continues on the next line; the joined command is
+    reported at its first line.
+    """
+    in_fence, pending, start = False, "", 0
     for number, line in enumerate(markdown.splitlines(), start=1):
         if line.lstrip().startswith("```"):
-            in_fence = not in_fence
+            in_fence, pending = not in_fence, ""
         elif in_fence:
-            yield number, line
+            start = start if pending else number
+            pending += _SHELL_COMMENT.sub("", line)
+            if pending.endswith("\\"):
+                pending = pending[:-1] + " "
+            else:
+                yield start, pending
+                pending = ""
         else:
             for span in re.findall(r"`([^`]+)`", line):
-                yield number, span
+                yield number, _SHELL_COMMENT.sub("", span)
 
 
 def _branch_install_offenders(name: str, markdown: str, branches: set) -> list:
-    """Lines that download a branch ref, and git commands that name a policy branch."""
+    """Lines that install or upgrade from a branch, as "path:line reason" entries.
+
+    Flags a branch ref (`refs/heads/`) on any line, a URL that fetches a branch by name, and a
+    git command that names a branch.
+    """
     offenders = [
         (number, f"downloads or names a branch ref: {line.strip()}")
         for number, line in enumerate(markdown.splitlines(), start=1)
         if "refs/heads/" in line
     ]
     for number, text in _command_texts(markdown):
-        named = branches.intersection(re.split(r"[\s/:\"'`]+", text))
-        if _GIT_COMMAND.search(text) and named:
-            offenders.append((number, f"git command names branch {sorted(named)}: {text.strip()}"))
+        fetched = branches.intersection(ref for pattern in _REF_URLS for ref in pattern.findall(text))
+        if fetched:
+            offenders.append((number, f"fetches branch {sorted(fetched)}: {text.strip()}"))
+        for segment in _SHELL_SEPARATOR.split(text):
+            git = _GIT_INVOCATION.search(segment)
+            named = branches.intersection(_REF_WORD_SPLIT.split(git.group(1))) if git else set()
+            if named:
+                offenders.append((number, f"git command names branch {sorted(named)}: {segment.strip()}"))
     return [f"{name}:{number} {reason}" for number, reason in sorted(offenders)]
+
+
+def test_policy_branch_names_hold_branches_only():
+    """The guardrail's branch set is what the policy declares a branch, and nothing else (#546)."""
+    names = _policy_branch_names()
+
+    assert {"main", "ansible"} <= names
+    assert not names & {"ansible-core", "v2.0.x", "vX.Y.Z", "origin/ansible", "git clone"}
 
 
 def test_branch_install_guardrail_flags_fenced_and_inline_commands():
@@ -257,6 +294,33 @@ def test_branch_install_guardrail_flags_fenced_and_inline_commands():
     assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2", "sample.md:3", "sample.md:5"]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git clone --branch=main https://github.com/tomazb/rh-acm-switchover.git",
+        "git -C rh-acm-switchover pull origin main",
+        "wget https://github.com/tomazb/rh-acm-switchover/archive/main.zip",
+        "curl -fsSLO https://github.com/tomazb/rh-acm-switchover/archive/main.tar.gz",
+        "pip install git+https://github.com/tomazb/rh-acm-switchover.git@main",
+        "curl -fsSLO https://raw.githubusercontent.com/tomazb/rh-acm-switchover/main/scripts/setup.sh",
+    ],
+)
+def test_branch_install_guardrail_flags_each_branch_form(command):
+    offenders = _branch_install_offenders("sample.md", f"```bash\n{command}\n```", {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2"], offenders
+
+
+def test_branch_install_guardrail_joins_continued_lines():
+    sample = "\n".join(
+        ["```bash", "git clone \\", "  --branch main \\", "  https://github.com/tomazb/rh-acm-switchover.git", "```"]
+    )
+
+    offenders = _branch_install_offenders("sample.md", sample, {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2"], offenders
+
+
 def test_branch_install_guardrail_accepts_tag_pins_and_prose():
     sample = "\n".join(
         [
@@ -266,15 +330,20 @@ def test_branch_install_guardrail_accepts_tag_pins_and_prose():
             'git clone --branch "v${VERSION}" https://github.com/tomazb/rh-acm-switchover.git',
             "git fetch --tags origin",
             'git checkout "v${VERSION}"',
+            "git clone https://github.com/tomazb/rh-acm-switchover.git && pip install ansible-core",
+            "git clone https://github.com/tomazb/rh-acm-switchover.git && pip install ansible",
+            "# Do not run git pull origin main to upgrade; check out a release tag.",
+            'pip install "git+https://github.com/tomazb/rh-acm-switchover.git@v${VERSION}"',
+            'curl -fsSLO "https://github.com/tomazb/rh-acm-switchover/archive/refs/tags/v${VERSION}.tar.gz"',
             "```",
         ]
     )
 
-    assert _branch_install_offenders("sample.md", sample, {"main", "ansible"}) == []
+    assert _branch_install_offenders("sample.md", sample, _policy_branch_names()) == []
 
 
 def test_operator_docs_do_not_install_or_upgrade_from_a_branch():
-    """Operators install a release: no branch archive, no git command that names a policy branch (#546)."""
+    """Operators install a release: no branch archive or download, no git command that names a branch (#546)."""
     branches = _policy_branch_names()
     docs = _operator_docs()
     assert branches and INSTALL_DOC in docs, "the guardrail found no policy branch or no install guide to check"
