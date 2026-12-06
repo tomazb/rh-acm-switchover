@@ -1124,6 +1124,17 @@ class TestObservabilityPrereqValidator:
         ]
         assert "secret-read-sentinel" not in repr(reporter.results)
 
+    def test_unreadable_namespace_is_not_reported_as_the_secret_check(self, reporter, mock_kube_client):
+        """Decision 2A wraps only the Secret read: a failed Namespace read still propagates (#432)."""
+        validator = ObservabilityPrereqValidator(reporter)
+        mock_kube_client.namespace_exists.side_effect = ApiException(status=403, reason="Forbidden")
+
+        with pytest.raises(ApiException):
+            validator.run(mock_kube_client)
+
+        assert reporter.results == []
+        mock_kube_client.secret_exists.assert_not_called()
+
 
 class TestToolingValidator:
     """Tests for ToolingValidator."""
