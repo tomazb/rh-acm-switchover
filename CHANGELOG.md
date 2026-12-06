@@ -363,6 +363,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The full-validation E2E suite now fails the phase or soak cycle when a required command
+  fails or times out. It passes both hub contexts and the passive method to shell preflight,
+  checks Argo CD through Python validation, and displays the checkpoint for each switchover.
+  See the [full-validation command checks](tests/e2e/README.md#full-validation-command-checks).
+
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`

@@ -188,6 +188,27 @@ python3 tests/e2e/e2e_analyzer.py \
 - **Max failures limit:** add `--e2e-max-failures 3` to stop after 3 failures
 - **Resume interrupted run:** add `--e2e-resume` to continue from last completed cycle
 
+### Full-validation command checks
+
+Phase 1 runs discovery against both hub contexts, then runs the shell preflight with the
+passive method. The Python CLI's `--validate-only` mode checks Argo CD on both hubs and
+initializes a checkpoint in the test's private directory with `--reset-state`. After the
+primary hub's RBAC check, `show_state.py` opens that checkpoint. The later viewer checks
+open the checkpoints from the corresponding switchovers.
+
+Phase 1 accepts ambiguous roles when discovery reports both hubs. Phase 9 accepts a
+completed postflight report whose only failure is a Pending MultiClusterHub. A failed
+or timed-out required command fails its phase, including postflight after the first
+switchover and both hubs' RBAC checks during final validation.
+
+During the soak, a failed Argo CD resume or fifth-cycle postflight stops the run.
+`soak_results.jsonl` records the failed cycle with the switchover's `returncode`
+and the `resume_returncode` or `postflight_returncode` for each check that ran.
+
+Run the offline regressions with
+`python -m pytest tests/e2e/test_full_validation_commands.py`. Live runs require a
+separate operator go-ahead under [issue #424](https://github.com/tomazb/rh-acm-switchover/issues/424).
+
 ### Soak Testing Examples
 
 **Overnight soak test (8 hours, max 5 failures):**
