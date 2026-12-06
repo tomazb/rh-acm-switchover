@@ -528,12 +528,11 @@ def test_collection_rbac_bootstrap_example_uses_absolute_kubeconfig_path():
     assert '"/home/admin/.kube/admin.yaml"' in collection_example
 
 
-def test_collection_readme_no_longer_calls_collection_foundation_scope():
-    """Collection README should describe the current production collection, not the old foundation scope."""
+def test_collection_readme_points_to_current_support():
     content = _read("ansible_collections/tomazb/acm_switchover/README.md")
 
     assert "Foundation Ansible Collection" not in content
-    assert "Production-ready Ansible Collection" in content
+    assert "(docs/compatibility.md)" in content
 
 
 def test_project_docs_do_not_link_missing_ansible_design_spec():
@@ -2480,14 +2479,20 @@ def test_rbac_requirements_document_decommission_namespace_reads():
     assert "`get`, `list` on `clusterserviceversions`" in content
 
 
-def test_changelog_unreleased_records_mch_identity_teardown():
-    """The active changelog section must carry the MultiClusterHub identity teardown and its RBAC upgrade note."""
-    text = _read("CHANGELOG.md")
-    assert "## [Unreleased]" in text
-    unreleased = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
-
-    for token in ("MultiClusterHub", "clusterserviceversions", "#290", "Upgrade note"):
-        assert token in unreleased, f"CHANGELOG [Unreleased] must record {token!r} for the R4-03 teardown work"
+def test_changelog_records_mch_teardown_rbac_upgrade():
+    """Keep the #290 upgrade instruction with its entry through changelog promotion."""
+    entries = [
+        " ".join(entry.replace("**", "").split())
+        for entry in re.findall(r"^[-*] .*(?:\n[ \t]+.*)*", _read("CHANGELOG.md"), re.MULTILINE)
+        if re.search(r"#290\b", entry) and "MultiClusterHub" in entry
+    ]
+    assert any("clusterserviceversions" in entry for entry in entries), "#290 must record the new RBAC reads"
+    instruction = re.compile(
+        r"(?:^|[.:] )re-?apply (?:the )?(?:shipped )?RBAC\b[^.]*\bbefore (?:running )?decommission\b", re.IGNORECASE
+    )
+    assert any(
+        instruction.search(entry) for entry in entries
+    ), "#290 must tell operators to reapply RBAC before decommission"
 
 
 def _extract_container_run_invocation(tokens: list[str]) -> tuple[bool, list[str]] | None:

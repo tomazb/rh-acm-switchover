@@ -19,6 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parents[5]
 TASK_FILE = REPO_ROOT / "ansible_collections/tomazb/acm_switchover/roles/finalization/tasks/verify_backups.yml"
 BACKUP_PATH = "/apis/velero.io/v1/namespaces/open-cluster-management-backup/backups"
 BACKUP_NAME = "acm-resources-cadence-fixture"
+ENABLED_AT = "2026-10-17T12:00:00Z"
 
 
 @contextmanager
@@ -110,7 +111,7 @@ def run_backup_verification(tmp_path, server, *, cron="*/5 * * * *", malformed_s
         "acm_switchover_execution": {"mode": "execute"},
         "acm_switchover_operation": {"restore_only": False},
         "acm_switchover_hubs": {"secondary": {"kubeconfig": str(kubeconfig), "context": "cadence-fixture"}},
-        "acm_switchover_backup_schedule_enabled_at": "2026-10-17T12:00:00Z",
+        "acm_switchover_backup_schedule_enabled_at": ENABLED_AT,
         "acm_finalization_backup_schedules_info": {
             "resources": [{"spec": "invalid" if malformed_schedule else {"veleroSchedule": cron}}]
         },
@@ -191,6 +192,8 @@ def test_shipped_execute_approved_cadences_reach_backup_discovery_health_and_pas
     assert facts["result"]["status"] == "pass"
     assert facts["result"]["backup_name"] == BACKUP_NAME
     assert facts["result"]["backup_phase"] == "Completed"
+    assert int(facts["result"]["backup_count"]) == 1
+    assert facts["result"]["enabled_at"] == ENABLED_AT
     assert BACKUP_PATH in requests
     assert f"{BACKUP_PATH}/{BACKUP_NAME}" in requests
 
