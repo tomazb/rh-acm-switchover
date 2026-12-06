@@ -274,7 +274,8 @@ Before submitting a PR:
    ```
 
 3. **Test dry-run mode.** Both `--method` and `--old-hub-action` are required unless using
-   `--setup`, `--restore-only`, or `--argocd-resume-only` (`acm_switchover.py:85-89`):
+   `--decommission`, `--setup`, `--restore-only`, or `--argocd-resume-only`
+   (`_missing_parse_required_args` in `acm_switchover.py`):
    ```bash
    python acm_switchover.py --dry-run \
      --primary-context test-primary \
