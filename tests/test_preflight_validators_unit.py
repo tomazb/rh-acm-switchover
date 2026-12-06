@@ -164,6 +164,72 @@ class TestBackupValidator:
         assert mock_kube_client.list_custom_resources.call_count == 4
         assert sleep.call_count == 2
 
+    @pytest.mark.parametrize("failed_phase", ["FailedValidation", "PartiallyFailed"])
+    def test_queued_backup_that_fails_during_wait_ends_the_wait(self, reporter, mock_kube_client, mocker, failed_phase):
+        """A queued Backup that fails leaves the wait at once and fails as the latest Backup (#429)."""
+        mocker.patch("modules.preflight.backup_validators.logger")
+        mocker.patch("modules.preflight.reporter.logger")
+        sleep = mocker.patch("modules.preflight.backup_validators.time.sleep")
+        mocker.patch("modules.preflight.backup_validators.time.time", side_effect=[0, 1, 2])
+
+        def observed(phase):
+            return [
+                {
+                    "metadata": {"name": "backup-queued", "creationTimestamp": "2025-12-31T10:00:00Z"},
+                    "status": {"phase": phase},
+                }
+            ]
+
+        # Initial LIST, one poll that sees the failure, then the post-wait refresh.
+        mock_kube_client.list_custom_resources.side_effect = [
+            observed("Queued"),
+            observed(failed_phase),
+            observed(failed_phase),
+        ]
+
+        BackupValidator(reporter).run(mock_kube_client)
+
+        results = reporter.results
+        assert len(results) == 1
+        assert results[0]["passed"] is False
+        assert results[0]["critical"] is True
+        assert results[0]["message"] == f"latest backup backup-queued in unexpected state: {failed_phase}"
+        assert mock_kube_client.list_custom_resources.call_count == 3
+        assert sleep.call_count == 1
+
+    @pytest.mark.parametrize("failed_phase", ["FailedValidation", "PartiallyFailed"])
+    def test_older_backup_that_fails_during_wait_leaves_a_completed_latest_to_pass(
+        self, reporter, mock_kube_client, mocker, failed_phase
+    ):
+        """An older Backup that fails during the wait does not hold it; the Completed latest passes (#429)."""
+        mocker.patch("modules.preflight.backup_validators.logger")
+        mocker.patch("modules.preflight.reporter.logger")
+        sleep = mocker.patch("modules.preflight.backup_validators.time.sleep")
+        mocker.patch("modules.preflight.backup_validators.time.time", side_effect=[0, 1, 2])
+        older_queued = {
+            "metadata": {"name": "backup-older", "creationTimestamp": "2025-12-31T10:00:00Z"},
+            "status": {"phase": "Queued"},
+        }
+        older_failed = {**older_queued, "status": {"phase": failed_phase}}
+        latest_completed = {
+            "metadata": {"name": "backup-latest", "creationTimestamp": "2025-12-31T11:00:00Z"},
+            "status": {"phase": "Completed", "completionTimestamp": "2025-12-31T11:05:00Z"},
+        }
+        mock_kube_client.list_custom_resources.side_effect = [
+            [older_queued],
+            [older_failed, latest_completed],
+            [older_failed, latest_completed],
+        ]
+
+        BackupValidator(reporter).run(mock_kube_client)
+
+        results = reporter.results
+        assert len(results) == 1
+        assert results[0]["passed"] is True
+        assert results[0]["message"].startswith("latest backup backup-latest completed successfully")
+        assert mock_kube_client.list_custom_resources.call_count == 3
+        assert sleep.call_count == 1
+
     @pytest.mark.parametrize(
         "status",
         [{"phase": "FailedValidation"}, {"phase": "Deleting"}, {"phase": "Paused"}, {"phase": ""}, {}, None],
