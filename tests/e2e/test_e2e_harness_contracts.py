@@ -1329,8 +1329,10 @@ class TestFailureInjectionContracts:
         assert wait_calls == ["hub2"]
 
 
-def test_stability_wait_treats_queued_backup_as_in_progress(tmp_path):
-    """A Velero 1.18 queued Backup keeps the soak stability wait polling until it completes (#429)."""
+@pytest.mark.parametrize("outcome", ["Completed", "FailedValidation"])
+def test_stability_wait_treats_queued_backup_as_in_progress(tmp_path, outcome):
+    """A Velero 1.18 queued Backup keeps the soak stability wait polling until it leaves the
+    in-flight set; a FailedValidation outcome is not waited on (#429)."""
 
     def backup(schedule_type, name, phase, completed=None):
         status = {"phase": phase}
@@ -1354,13 +1356,14 @@ def test_stability_wait_treats_queued_backup_as_in_progress(tmp_path):
         )
     ]
     queued = backup("resources", "acm-resources-schedule-2", "Queued")
-    finished = backup("resources", "acm-resources-schedule-2", "Completed", "2026-12-06T10:20:00Z")
+    after = backup("resources", "acm-resources-schedule-2", outcome, "2026-12-06T10:20:00Z")
     client = MagicMock()
+    # A fifth LIST would raise StopIteration: the wait must settle on the fourth.
     client.list_custom_resources.side_effect = [
         settled + [queued],
         settled + [queued],
-        settled + [finished],
-        settled + [finished],
+        settled + [after],
+        settled + [after],
     ]
     orchestrator = E2EOrchestrator(
         RunConfig(primary_context="hub1", secondary_context="hub2", dry_run=False, cycles=1, output_dir=Path(tmp_path))
@@ -1374,5 +1377,6 @@ def test_stability_wait_treats_queued_backup_as_in_progress(tmp_path):
     ):
         orchestrator._wait_for_full_backup_stability("hub1", timeout=600)
 
-    # Two polls see the queued Backup, two more prove the completed set stable; the base stops after two.
+    # Two polls see the queued Backup, two more prove the set stable; the base stops after two.
+    # A FailedValidation Backup is neither in flight nor completed, so the set settles without it.
     assert client.list_custom_resources.call_count == 4
