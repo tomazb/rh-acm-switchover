@@ -1286,11 +1286,17 @@ def _write_spoke_kubeconfig(path, server: str) -> None:
     )
 
 
-def _run_spoke_rbac_preflight(run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status):
+def _run_spoke_rbac_preflight(
+    run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status, advertise_namespace=True
+):
     """Run passive preflight with hub RBAC allowed and one mapped spoke on a fake API."""
     primary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
     secondary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
-    spoke = connectivity_api_factory(ssar_handler=_allow_all_ssar, agent_namespace_status=agent_namespace_status)
+    spoke = connectivity_api_factory(
+        ssar_handler=_allow_all_ssar,
+        agent_namespace_status=agent_namespace_status,
+        advertise_namespace=advertise_namespace,
+    )
     spoke_kubeconfig = tmp_path / f"{SPOKE_NAME}.kubeconfig"
     _write_spoke_kubeconfig(spoke_kubeconfig, spoke.url)
     completed, report = run_preflight_fixture(
@@ -1349,6 +1355,35 @@ def test_spoke_rbac_missing_agent_namespace_is_a_critical_rbac_failure(
     assert denied[0]["reason"] == "agent_namespace_missing"
     assert spoke.ssar_requests == []
     assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests
+
+
+def test_spoke_rbac_unserved_namespace_kind_is_not_reported_as_a_missing_namespace(
+    run_preflight_fixture, connectivity_api_factory, tmp_path
+):
+    """A spoke whose discovery does not serve the Namespace kind gets its own reason (#433).
+
+    kubernetes.core returns api_found false with no resources and makes no read; before this
+    case had its own reason it was recorded as agent_namespace_missing.
+    """
+    completed, report, spoke = _run_spoke_rbac_preflight(
+        run_preflight_fixture,
+        connectivity_api_factory,
+        tmp_path,
+        agent_namespace_status=200,
+        advertise_namespace=False,
+    )
+
+    assert completed.returncode != 0
+    results = _results_by_id(report)
+    assert "preflight-runtime-error" not in results
+    result = results["preflight-rbac-managed-clusters"]
+    assert (result["status"], result["severity"]) == ("fail", "critical")
+    denied = result["details"]["denied_permissions"]
+    assert [{key: entry[key] for key in ("target", "resource", "verb", "reason")} for entry in denied] == [
+        {"target": SPOKE_NAME, "resource": "namespaces", "verb": "get", "reason": "agent_namespace_api_unavailable"}
+    ]
+    assert spoke.ssar_requests == []
+    assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} not in spoke.requests
 
 
 def test_spoke_rbac_forbidden_agent_namespace_read_is_a_named_rbac_failure(

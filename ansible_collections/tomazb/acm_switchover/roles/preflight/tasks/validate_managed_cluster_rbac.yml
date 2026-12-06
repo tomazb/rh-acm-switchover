@@ -43,6 +43,26 @@
       }}
   when: _rbac_managed_cluster_agent_namespace_forbidden | bool
 
+# kubernetes.core returns api_found false, with no resources and no read made, when the
+# cluster's discovery does not serve the Namespace kind. That is not a missing namespace.
+- name: Record unavailable managed cluster Namespace API
+  ansible.builtin.set_fact:
+    _rbac_denied_permissions_managed_clusters: >-
+      {{
+        (_rbac_denied_permissions_managed_clusters | default([]))
+        + [{
+          "target": managed_cluster_target.key,
+          "api_group": "",
+          "resource": "namespaces",
+          "verb": "get",
+          "namespace": none,
+          "reason": "agent_namespace_api_unavailable"
+        }]
+      }}
+  when:
+    - not (_rbac_managed_cluster_agent_namespace_forbidden | bool)
+    - not (_rbac_managed_cluster_agent_namespace.api_found | default(true) | bool)
+
 - name: Record missing managed cluster agent namespace
   ansible.builtin.set_fact:
     _rbac_denied_permissions_managed_clusters: >-
@@ -59,6 +79,7 @@
       }}
   when:
     - not (_rbac_managed_cluster_agent_namespace_forbidden | bool)
+    - _rbac_managed_cluster_agent_namespace.api_found | default(true) | bool
     - (_rbac_managed_cluster_agent_namespace.resources | default([]) | length) == 0
 
 - name: Expand required RBAC permissions for managed cluster

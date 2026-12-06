@@ -154,6 +154,24 @@ def test_managed_cluster_rbac_records_missing_agent_namespace():
     assert "not (_rbac_managed_cluster_agent_namespace_forbidden | bool)" in str(missing_namespace["when"])
 
 
+def test_managed_cluster_rbac_records_unavailable_namespace_api():
+    """api_found false is not an empty read: the Namespace kind is not served (#433)."""
+    helper_tasks = yaml.safe_load((PREFLIGHT_TASKS / "validate_managed_cluster_rbac.yml").read_text(encoding="utf-8"))
+    unavailable = next(
+        task for task in helper_tasks if task.get("name") == "Record unavailable managed cluster Namespace API"
+    )
+    missing_namespace = next(
+        task for task in helper_tasks if task.get("name") == "Record missing managed cluster agent namespace"
+    )
+    denied_expr = unavailable["ansible.builtin.set_fact"]["_rbac_denied_permissions_managed_clusters"]
+
+    assert "managed_cluster_target.key" in denied_expr
+    assert '"resource": "namespaces"' in denied_expr
+    assert '"reason": "agent_namespace_api_unavailable"' in denied_expr
+    assert "_rbac_managed_cluster_agent_namespace.api_found" in str(unavailable["when"])
+    assert "_rbac_managed_cluster_agent_namespace.api_found" in str(missing_namespace["when"])
+
+
 def test_managed_cluster_rbac_records_forbidden_agent_namespace():
     """A forbidden agent Namespace read is a named denial, not a runtime error (#433)."""
     helper_tasks = yaml.safe_load((PREFLIGHT_TASKS / "validate_managed_cluster_rbac.yml").read_text(encoding="utf-8"))
