@@ -481,6 +481,15 @@ def test_rbac_requirements_document_current_namespace_permissions():
     assert "- `configmaps` (get, list, create, patch, delete)" in namespace_section
 
 
+def test_rbac_requirements_document_managed_cluster_namespace_read():
+    """The spoke RBAC section must list the agent Namespace read and the policy re-apply (#433)."""
+    content = _read("docs/deployment/rbac-requirements.md")
+    spoke_section = content.split("### Managed-Cluster (Spoke) RBAC", 1)[1].split("\n## ", 1)[0]
+
+    assert "`namespaces` (`get`)" in spoke_section
+    assert "policy-managed-cluster-rbac.yaml" in spoke_section
+
+
 def test_rbac_deployment_recommends_collection_bootstrap_before_deprecated_script():
     """Operator bootstrap docs should prefer the collection playbook over the deprecated script."""
     content = _read("docs/deployment/rbac-deployment.md")

@@ -336,6 +336,7 @@ These resources use Role and RoleBinding for specific namespaces:
 
 Managed-cluster klusterlet remediation uses a separate RBAC surface in the `open-cluster-management-agent` namespace on spoke clusters:
 
+- `namespaces` (`get`), the `open-cluster-management-agent` Namespace only, for operator and validator: preflight confirms the namespace exists before it checks the permissions below
 - `secrets` (`get`, `create`, `patch`) for operator remediation
 - `deployments` (`get`, `patch`) for operator remediation
 - `secrets` (`get`) and `deployments` (`get`) for validator/read-only inspection
@@ -345,6 +346,16 @@ preflight validates this surface for entries supplied in
 `acm_switchover_managed_clusters` that include a `kubeconfig`; clusters without
 managed-cluster kubeconfigs cannot be checked until an operator supplies direct
 managed-cluster access.
+
+The `namespaces` read is a rule in the Role in `open-cluster-management-agent`, with no
+`resourceNames`. A Role there authorizes GET of that one Namespace object, not a list of
+namespaces, so no ClusterRole is needed.
+
+**Upgrading:** a Role applied before the `namespaces` read was added lacks it. Collection
+preflight and `check_rbac.py --managed-cluster` then report `agent_namespace_forbidden`.
+Re-apply `deploy/acm-policies/policy-managed-cluster-rbac.yaml` on the hub that governs the
+managed clusters; with `remediationAction: enforce` the policy adds the rule to the existing
+Roles. In inform mode, or for Roles created by hand, add the rule yourself.
 
 ## Security Considerations
 
@@ -388,6 +399,7 @@ managed-cluster access.
    - **Risk**: Operations affecting entire cluster
    - **Mitigation**: 
      - Cluster-scoped permissions limited to specific resource types
+     - On managed clusters, the `namespaces` read is a Role rule in `open-cluster-management-agent`: it reads that one Namespace and lists none
      - No write access to critical cluster resources; nodes are read-only for health validation and CSRs are not granted
      - Validation-only mode for risk assessment
      - Comprehensive logging and audit trails

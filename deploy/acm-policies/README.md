@@ -27,6 +27,7 @@ Managed cluster RBAC policy for klusterlet reconnection operations:
 This policy is required for the klusterlet reconnection feature during hub switchover.
 The `open-cluster-management-agent` namespace exists only on managed clusters and contains
 the klusterlet agent. During switchover, the tool may need to:
+- Read the `open-cluster-management-agent` Namespace (preflight checks that it exists)
 - Patch or create the `bootstrap-hub-kubeconfig` secret
 - Restart the klusterlet deployment to connect to the new hub
 
@@ -54,8 +55,8 @@ The policy deploys RBAC for klusterlet management:
 1. **Namespace**: `acm-switchover`
 2. **Service Accounts**: `acm-switchover-operator`, `acm-switchover-validator`
 3. **Roles** in `open-cluster-management-agent` namespace:
-   - `acm-switchover-operator`: secrets (get, create, patch), deployments (get, patch)
-   - `acm-switchover-validator`: secrets (get), deployments (get)
+   - `acm-switchover-operator`: namespaces (get, this Namespace only), secrets (get, create, patch), deployments (get, patch)
+   - `acm-switchover-validator`: namespaces (get, this Namespace only), secrets (get), deployments (get)
 4. **RoleBindings**: Binds Roles to ServiceAccounts
 
 ## Deployment
@@ -89,6 +90,15 @@ kubectl get placementrule placement-policy-switchover-mc-rbac \
   -n open-cluster-management-policies \
   -o jsonpath='{.status.decisions[*].clusterName}'
 ```
+
+#### Upgrading
+
+Re-apply the policy after upgrading. Both agent Roles now also grant `get` on the
+`open-cluster-management-agent` Namespace, which preflight reads before it checks the other
+permissions. A Role without it makes Collection preflight and
+`check_rbac.py --managed-cluster` report `agent_namespace_forbidden`. With
+`remediationAction: enforce` the policy adds the rule to the existing Roles; in inform mode, or
+for Roles created by hand, add the rule yourself.
 
 ### Check Policy Status
 
@@ -256,6 +266,9 @@ metadata:
   name: acm-switchover-operator
   namespace: open-cluster-management-agent
 rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "create", "patch"]

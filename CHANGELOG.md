@@ -360,6 +360,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the collection bootstrap role) before running decommission with this version — previous
   manifests do not grant the new `open-cluster-management` reads, and the RBAC validators now
   fail closed without them.
+- **The managed-cluster RBAC Role now grants `get` on the `open-cluster-management-agent`
+  Namespace (upgrade action).** Preflight reads that Namespace before checking the spoke
+  permissions; a Role without the read now fails managed-cluster RBAC preflight as
+  `agent_namespace_forbidden` (Collection) and in `check_rbac.py --managed-cluster`,
+  instead of stopping with a runtime error. Re-apply
+  `deploy/acm-policies/policy-managed-cluster-rbac.yaml` on the hub that governs the managed
+  clusters; with `remediationAction: enforce` the policy adds the rule to the existing Roles.
+  In inform mode, or for Roles created by hand, add the rule yourself. Hub RBAC
+  (`deploy/rbac/`, the Helm chart) is unchanged. Refs
+  [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
 
 ### Fixed
 

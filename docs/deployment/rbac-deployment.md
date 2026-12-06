@@ -301,6 +301,19 @@ kubectl get policy policy-acm-switchover-rbac \
   -o jsonpath='{.status.status[*].clustername}'
 ```
 
+Managed clusters take their own policy, applied on the hub that governs them. It creates the
+Roles in `open-cluster-management-agent` that klusterlet remediation and managed-cluster RBAC
+preflight need:
+
+```bash
+kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
+```
+
+**Upgrading:** re-apply that policy after upgrading. Its Roles now also grant `get` on the
+`open-cluster-management-agent` Namespace; an older Role lacks it, and managed-cluster RBAC
+preflight reports `agent_namespace_forbidden`. In inform mode, or for Roles created by hand, add
+the rule yourself (see [rbac-requirements.md](rbac-requirements.md#managed-cluster-spoke-rbac)).
+
 For detailed ACM Policy usage, see [deploy/acm-policies/README.md](../../deploy/acm-policies/README.md).
 
 The ACM Policy manifest embeds the same baseline least-privilege resources as `deploy/rbac/`. It does not grant the optional cluster-scoped decommission extension; apply the extension separately when the same operator service account must run old-hub teardown.
