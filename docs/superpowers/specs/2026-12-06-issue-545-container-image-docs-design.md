@@ -1,6 +1,6 @@
 # Container image documentation for 2.0
 
-Draft for operator approval. Not approved.
+Approved by the operator on 2026-12-06.
 Governing issue [#545](https://github.com/tomazb/rh-acm-switchover/issues/545).
 
 ## Scope
@@ -119,6 +119,19 @@ Recommendation: approach 2. It meets the acceptance as written, and its test is
 the workflow-derived allowlist that `AGENTS.md` asks of static guards.
 
 ## Decisions for the operator
+
+**Decisions taken, 2026-12-06.**
+
+- D1: (a). Quay in the examples, both registries named. The operator's words
+  were "Both registries".
+- D2: (a). The moving major tag `2`, with the sentence that tells operators to
+  pin `X.Y.Z` or the digest.
+- D3, D4 and D5: as recommended.
+- The question: no images exist in either registry, so the sentence "Image
+  publishing starts with release 2.0.0" stays.
+- The calls listed under "Changes in detail" stand.
+
+The options as they were put to the operator follow.
 
 **D1. Registry in the examples.**
 (a) Quay in the examples, both registries named. Follows #419 and the existing
