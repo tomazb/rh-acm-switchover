@@ -98,6 +98,15 @@ refuses before its own writes. The `argocd_manage` `repause_recovery` a retry ru
 rescue is not gated and runs before them. The accepted minors are listed in the repository's
 `docs/reference/validation-rules.md`.
 
+## Preflight Observability object-storage secret
+
+When the secondary hub has the `open-cluster-management-observability` namespace, preflight
+requires the `thanos-object-storage` Secret there, for a switchover and for restore-only. It is
+one strict named read with `return_resources: false`, so only the read status leaves the module.
+The critical result `preflight-observability-object-storage-secret` is `pass` when the Secret is
+present, `fail` when it is absent and `error` when the read proves neither.
+`acm_switchover_features.skip_observability_checks` does not bypass it.
+
 ## Explicit Non-Scope
 
 - additional functionality beyond the playbooks, roles, plugins, and modules currently shipped in this collection

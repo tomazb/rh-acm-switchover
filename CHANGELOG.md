@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Collection preflight requires the `thanos-object-storage` Secret on the secondary hub (parity
+  with Python).** When the secondary hub has the `open-cluster-management-observability` namespace,
+  Collection preflight reads that Secret with one strict named read and records the critical result
+  `preflight-observability-object-storage-secret`: `pass` when present, `fail` when absent, `error`
+  when the read proves neither. It runs for switchover and restore-only, and
+  `acm_switchover_features.skip_observability_checks` does not bypass it, as
+  `--skip-observability-checks` does not in Python. A Collection run that passed preflight with the
+  namespace present and the Secret missing now stops at preflight. The read returns no Secret
+  content: `acm_k8s_read_outcome` gains `return_resources` (default `true`). Python
+  `ObservabilityPrereqValidator` now records a failed Secret read as a critical failure
+  (`thanos-object-storage could not be read on secondary hub`) instead of ending the run with an
+  unexpected error. See `docs/reference/validation-rules.md` (Observability Object-Storage Secret).
+  Refs [#432](https://github.com/tomazb/rh-acm-switchover/issues/432).
 - **Preflight refuses an ACM minor with no pinned controller contract (Python + Collection).**
   Activation already refused such a minor with `unknown_acm_minor`, but only after PRIMARY_PREP had
   paused the BackupSchedule, disabled auto-import and scaled down the Thanos compactor on the

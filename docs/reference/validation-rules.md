@@ -14,6 +14,7 @@ This document describes the comprehensive input validation implemented in the AC
 - [Filesystem Path Validation](#filesystem-path-validation)
 - [String Validation](#string-validation)
 - [ACM Minor Controller Contract](#8-acm-minor-controller-contract)
+- [Observability Object-Storage Secret](#9-observability-object-storage-secret)
 - [Error Handling](#error-handling)
 - [Security Considerations](#security-considerations)
 - [Testing Strategy](#testing-strategy)
@@ -292,6 +293,26 @@ accepted only when it is a key of that table. At this release the keys are `2.12
   first MultiClusterHub's `status.currentVersion`: unlike preflight, it does not refuse an
   inventory with none or several MultiClusterHubs. It reads the accepted minors from
   `ACM_CONTRACT_MINORS` in `scripts/constants.sh`, which a parity test holds equal to the table.
+
+### 9. Observability Object-Storage Secret
+
+This is a live preflight check, not an input check.
+
+**Rules**:
+- It runs when the secondary hub has the `open-cluster-management-observability` namespace, for a
+  switchover and for restore-only. Without that namespace nothing is read and no result is recorded.
+- It is one named read of the Secret `thanos-object-storage` in that namespace on the secondary
+  hub. Only existence is used; the collection read returns no Secret content.
+- It is **critical**. Present passes (`thanos-object-storage present on secondary hub`). Absent
+  fails (`thanos-object-storage missing on secondary hub`). A read that proves neither fails
+  (`thanos-object-storage could not be read on secondary hub`); it is never taken as present or
+  as absent.
+- `--skip-observability-checks` and `acm_switchover_features.skip_observability_checks` do not
+  bypass it.
+- Python reports it as `Observability object storage secret`; the collection as
+  `preflight-observability-object-storage-secret` with `details.read_status`.
+- The run identity needs `get` on Secrets in that namespace on the secondary hub. The operator and
+  validator roles grant it.
 
 ## Error Handling
 
