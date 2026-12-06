@@ -218,40 +218,21 @@ pytest tests/e2e -m "e2e and slow" \
 
 ### Resilience Testing with Failure Injection (Phase 3)
 
-**Pause backup mid-cycle:**
+The root CI job checks when the injector runs, how the cycle reports failures,
+and whether dry-run injectors leave cluster resources untouched. Run them locally with the same markers.
 
 ```bash
-pytest -m e2e tests/e2e/test_e2e_resilience.py \
-  --primary-context mgmt1 \
-  --secondary-context mgmt2 \
-  --e2e-inject-failure=pause-backup \
-  --e2e-inject-at-phase=primary_prep
+python -m pytest tests/e2e -m "resilience and not e2e"
 ```
 
-**Kill observability pod during activation:**
-
-```bash
-pytest -m e2e tests/e2e/test_e2e_resilience.py \
-  --primary-context mgmt1 \
-  --secondary-context mgmt2 \
-  --e2e-inject-failure=kill-observability-pod \
-  --e2e-inject-at-phase=activation
-```
-
-**Delay restore with random scenario:**
-
-```bash
-pytest -m e2e tests/e2e/test_e2e_resilience.py \
-  --primary-context mgmt1 \
-  --secondary-context mgmt2 \
-  --e2e-cycles 5 \
-  --e2e-inject-failure=random
-```
+Pytest always skips the `TestRealClusterResilience` recovery example, even with
+both hub contexts supplied. The on-demand switchover tests accept the failure
+injection options for live runs.
 
 **Chaos test with multiple random failures:**
 
 ```bash
-pytest -m "e2e and slow" tests/e2e/ \
+pytest -m "e2e and slow" tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-cycles 20 \

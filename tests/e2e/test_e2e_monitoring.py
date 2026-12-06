@@ -8,10 +8,8 @@ functionality in the E2E testing framework.
 import json
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from tests.e2e.monitoring import (
     Alert,
@@ -28,7 +26,6 @@ def make_datetime(iso_str: str) -> datetime:
     return datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
 
 
-@pytest.mark.e2e
 class TestAlert:
     """Tests for Alert dataclass."""
 
@@ -65,7 +62,6 @@ class TestAlert:
         assert "timestamp" in result
 
 
-@pytest.mark.e2e
 class TestAlertThresholds:
     """Tests for AlertThresholds configuration."""
 
@@ -77,20 +73,36 @@ class TestAlertThresholds:
         assert thresholds.backup_failure_seconds == 600  # 10 min
         assert thresholds.restore_stalled_seconds == 900  # 15 min
 
-    def test_custom_thresholds(self):
-        """Test custom threshold values."""
-        thresholds = AlertThresholds(
-            cluster_unavailable_seconds=60,
-            backup_failure_seconds=120,
-            restore_stalled_seconds=180,
+    def test_cluster_alert_after_custom_threshold(self, tmp_path):
+        monitor = ResourceMonitor(
+            primary_client=MagicMock(),
+            secondary_client=MagicMock(),
+            output_dir=tmp_path,
+            thresholds=AlertThresholds(cluster_unavailable_seconds=60),
         )
+        start = make_datetime("2026-01-03T10:00:00Z")
 
-        assert thresholds.cluster_unavailable_seconds == 60
-        assert thresholds.backup_failure_seconds == 120
-        assert thresholds.restore_stalled_seconds == 180
+        def observe_unavailable(elapsed_seconds):
+            monitor._check_cluster_alerts(
+                ResourceSnapshot(
+                    timestamp=start + timedelta(seconds=elapsed_seconds),
+                    hub_type="primary",
+                    managed_clusters=[{"name": "spoke-a", "available": "False"}],
+                )
+            )
+
+        alert_file = tmp_path / "alerts" / "CLUSTER_UNAVAILABLE_primary_spoke-a.json"
+        observe_unavailable(0)
+        observe_unavailable(60)
+        assert not alert_file.exists()
+
+        observe_unavailable(61)
+        alert = json.loads(alert_file.read_text())
+        assert alert["alert_type"] == "CLUSTER_UNAVAILABLE"
+        assert alert["hub_type"] == "primary"
+        assert alert["resource"] == "spoke-a"
 
 
-@pytest.mark.e2e
 class TestResourceSnapshot:
     """Tests for ResourceSnapshot dataclass."""
 
@@ -125,7 +137,6 @@ class TestResourceSnapshot:
         assert len(result["restores"]) == 1
 
 
-@pytest.mark.e2e
 class TestMetricsLogger:
     """Tests for MetricsLogger class."""
 
@@ -291,7 +302,6 @@ class TestMetricsLogger:
             json.loads(line)
 
 
-@pytest.mark.e2e
 class TestResourceMonitorUnit:
     """Unit tests for ResourceMonitor (without real K8s clients)."""
 
@@ -344,7 +354,6 @@ class TestResourceMonitorUnit:
         assert "current_phase" in summary
 
 
-@pytest.mark.e2e
 class TestMonitoringContext:
     """Tests for MonitoringContext context manager."""
 

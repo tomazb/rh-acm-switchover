@@ -1,8 +1,7 @@
 """Unit and contract tests for E2E harness alignment (#475, #476).
 
-These tests are unmarked (no ``@pytest.mark.e2e`` marker) and execute in parallel
-in the Root CI lane to guard E2E phase handlers, analyzer readers, and failure-
-injection routing contracts continuously.
+The root CI lane runs these cluster-free tests in parallel to cover E2E phase
+handlers, analyzer readers, and failure-injection routing.
 """
 
 import json
@@ -528,7 +527,7 @@ class TestE2ETestAnalyzerContracts:
 
 
 class TestFailureInjectionContracts:
-    """Unmarked resilience unit/contract tests guarding #476 fixes in Root CI."""
+    """Cluster-free failure-injection contracts for the E2E harness."""
 
     def test_hub_routing_and_missing_client_validation(self):
         primary = MagicMock()
@@ -693,6 +692,7 @@ class TestFailureInjectionContracts:
             assert "No injection" in cleanup_result.message
             invalid_secondary.scale_deployment.assert_not_called()
 
+    @pytest.mark.resilience
     def test_orchestrator_fails_cycle_when_injection_never_triggers_or_cleanup_fails(self, tmp_path):
         primary = MagicMock()
         secondary = MagicMock()
@@ -720,7 +720,11 @@ class TestFailureInjectionContracts:
         ):
             res_never = orchestrator._run_cycle(1, "hub1", "hub2")
         assert res_never.success is False
-        assert any(pr.phase_name == "failure_injection" and not pr.success for pr in res_never.phase_results)
+        assert res_never.error == "Configured failure injection 'pause-backup' at phase 'primary_prep' never executed"
+        assert any(
+            pr.phase_name == "failure_injection" and not pr.success and pr.error == res_never.error
+            for pr in res_never.phase_results
+        )
 
         # Case 2: injection succeeds on primary hub, then cleanup patch raises an error
         primary.patch_custom_resource.side_effect = [None, RuntimeError("API timeout during unpause")]
@@ -740,6 +744,7 @@ class TestFailureInjectionContracts:
         ):
             res_cleanup_fail = orchestrator._run_cycle(2, "hub1", "hub2")
         assert res_cleanup_fail.success is False
+        assert "API timeout during unpause" in res_cleanup_fail.error
         assert any(
             pr.phase_name == "failure_injection_cleanup" and not pr.success for pr in res_cleanup_fail.phase_results
         )

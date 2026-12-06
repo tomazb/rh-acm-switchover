@@ -1,17 +1,7 @@
-"""
-E2E Resilience Tests for ACM Switchover.
-
-This module contains tests for Phase 3 (E2E-300): Failure injection scenarios.
-These tests validate that the system handles injected failures appropriately
-and can recover in subsequent cycles.
-
-Test markers:
-- @pytest.mark.e2e: Standard E2E test marker
-- @pytest.mark.resilience: Resilience-specific tests (failure injection)
-"""
+"""Fake-backed failure injection tests and a skipped real-cluster recovery example."""
 
 from dataclasses import replace
-from pathlib import Path
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,12 +11,12 @@ from tests.e2e import (
     FailureInjector,
     FailureScenario,
     InjectionPhase,
-    InjectionResult,
     RunConfig,
 )
+from tests.e2e.phase_handlers import PhaseResult
 
 
-@pytest.mark.e2e
+@pytest.mark.resilience
 class TestFailureInjector:
     """Unit tests for the FailureInjector class."""
 
@@ -63,7 +53,7 @@ class TestFailureInjector:
         injector = FailureInjector(
             client=mock_client,
             scenario="pause-backup",
-            inject_at_phase="activation",
+            inject_at_phase="primary_prep",
             dry_run=True,
         )
 
@@ -72,7 +62,7 @@ class TestFailureInjector:
         assert result.success is True
         assert "[DRY-RUN]" in result.message
         assert result.scenario == "pause-backup"
-        assert result.phase == "activation"
+        assert result.phase == "primary_prep"
         # Should not call any API methods in dry-run
         mock_client.patch_custom_resource.assert_not_called()
 
@@ -290,7 +280,6 @@ class TestFailureInjector:
         mock_client.delete_pod.assert_called_once()
 
 
-@pytest.mark.e2e
 class TestRunConfigWithInjection:
     """Tests for RunConfig with failure injection options."""
 
@@ -332,8 +321,26 @@ class TestRunConfigWithInjection:
 
         assert config.inject_at_phase == "primary_prep"
 
+    @pytest.mark.resilience
+    def test_random_scenario_selection(self, tmp_path):
+        """A random fault at activation must be compatible with that phase."""
+        config = RunConfig(
+            primary_context="hub1",
+            secondary_context="hub2",
+            inject_failure="random",
+            inject_at_phase="activation",
+            dry_run=True,
+            output_dir=tmp_path,
+        )
+        injector = FailureInjector(
+            client=MagicMock(),
+            scenario=config.inject_failure,
+            inject_at_phase=config.inject_at_phase,
+            dry_run=config.dry_run,
+        )
+        assert injector.scenario in {FailureScenario.DELAY_RESTORE, FailureScenario.KILL_OBSERVABILITY_POD}
 
-@pytest.mark.e2e
+
 class TestOrchestratorWithInjection:
     """Tests for E2EOrchestrator with failure injection."""
 
@@ -355,15 +362,9 @@ class TestOrchestratorWithInjection:
         assert orchestrator.config.inject_failure == "pause-backup"
         assert orchestrator.config.inject_at_phase == "activation"
 
-    @patch("tests.e2e.orchestrator.E2EOrchestrator._create_clients")
-    @patch("tests.e2e.orchestrator.E2EOrchestrator._create_state_manager")
-    def test_orchestrator_injects_failure_at_correct_phase(self, mock_state, mock_clients, tmp_path):
-        """Test that failure is injected at the configured phase."""
-        mock_primary = MagicMock()
-        mock_secondary = MagicMock()
-        mock_clients.return_value = (mock_primary, mock_secondary)
-        mock_state.return_value = MagicMock()
-
+    @pytest.mark.resilience
+    def test_orchestrator_injects_failure_at_correct_phase(self, tmp_path, mocker):
+        """The cycle injects once, just before primary preparation, and succeeds."""
         config = RunConfig(
             primary_context="hub1",
             secondary_context="hub2",
@@ -372,33 +373,32 @@ class TestOrchestratorWithInjection:
             dry_run=True,
             cycles=1,
             output_dir=tmp_path,
+            state_dir=tmp_path,
         )
-
         orchestrator = E2EOrchestrator(config)
+        mocker.patch.object(orchestrator, "_create_clients", return_value=(MagicMock(), MagicMock()))
+        inject = mocker.spy(FailureInjector, "inject")
+        injected_at = []
 
-        # Track when injection happens
-        injection_phases = []
+        def run_phases(*, phase_callback, results, **kwargs):
+            now = datetime.now(timezone.utc)
+            for phase in InjectionPhase.choices():
+                for timing in ("before", "after"):
+                    prior_calls = inject.call_count
+                    phase_callback(phase, timing)
+                    if inject.call_count != prior_calls:
+                        injected_at.append((phase, timing))
+                results.append(PhaseResult(phase, True, now, now))
+            return results
 
-        original_run_all_phases = orchestrator.phase_handlers.run_all_phases
+        mocker.patch.object(orchestrator.phase_handlers, "run_all_phases", side_effect=run_phases)
+        result = orchestrator._run_cycle(1, "hub1", "hub2")
 
-        def mock_run_all_phases(*args, **kwargs):
-            phase_callback = kwargs.get("phase_callback")
-            if phase_callback:
-                # Simulate calling phase_callback for each phase
-                for phase in ["preflight", "primary_prep", "activation", "post_activation", "finalization"]:
-                    phase_callback(phase, "before")
-                    injection_phases.append(phase)
-                    phase_callback(phase, "after")
-            return []
+        assert result.success, result.error
+        inject.assert_called_once()
+        assert injected_at == [("primary_prep", "before")]
 
-        orchestrator.phase_handlers.run_all_phases = mock_run_all_phases
-
-        with patch.object(orchestrator, "_write_cycle_metrics"):
-            orchestrator._run_cycle(1, "hub1", "hub2")
-
-        # Verify phases were called
-        assert "primary_prep" in injection_phases
-
+    @pytest.mark.resilience
     @patch("tests.e2e.orchestrator.E2EOrchestrator._create_clients")
     @patch("tests.e2e.orchestrator.E2EOrchestrator._create_state_manager")
     def test_orchestrator_routes_pause_backup_to_primary_hub(self, mock_state, mock_clients, tmp_path):
@@ -440,6 +440,7 @@ class TestOrchestratorWithInjection:
         mock_secondary.list_custom_resources.assert_not_called()
         assert mock_primary.patch_custom_resource.call_count == 2
 
+    @pytest.mark.resilience
     @patch("tests.e2e.orchestrator.E2EOrchestrator._create_clients")
     @patch("tests.e2e.orchestrator.E2EOrchestrator._create_state_manager")
     def test_orchestrator_fails_cycle_when_injection_fails(self, mock_state, mock_clients, tmp_path):
@@ -483,109 +484,9 @@ class TestOrchestratorWithInjection:
 
 @pytest.mark.e2e
 @pytest.mark.resilience
-class TestResilienceScenarios:
-    """
-    Integration tests for resilience scenarios.
-
-    These tests verify that failure injection works end-to-end
-    and that the system handles failures appropriately.
-
-    Note: These tests require --primary-context and --secondary-context
-    to run with real clusters. They are skipped in dry-run mode.
-    """
-
-    @pytest.fixture
-    def resilience_config(self, e2e_config, tmp_path):
-        """Create a config suitable for resilience testing."""
-        return replace(
-            e2e_config,
-            cycles=1,
-            stop_on_failure=False,
-            output_dir=tmp_path / "resilience_test",
-        )
-
-    def test_pause_backup_scenario_dry_run(self, resilience_config, tmp_path):
-        """Test pause-backup scenario in dry-run mode."""
-        config = replace(
-            resilience_config,
-            inject_failure="pause-backup",
-            inject_at_phase="primary_prep",
-            dry_run=True,
-            output_dir=tmp_path,
-        )
-
-        # Verify config is correct
-        assert config.inject_failure == "pause-backup"
-        assert config.dry_run is True
-
-    def test_delay_restore_scenario_dry_run(self, resilience_config, tmp_path):
-        """Test delay-restore scenario in dry-run mode."""
-        config = replace(
-            resilience_config,
-            inject_failure="delay-restore",
-            inject_at_phase="activation",
-            dry_run=True,
-            output_dir=tmp_path,
-        )
-
-        assert config.inject_failure == "delay-restore"
-
-    def test_kill_observability_pod_scenario_dry_run(self, resilience_config, tmp_path):
-        """Test kill-observability-pod scenario in dry-run mode."""
-        config = replace(
-            resilience_config,
-            inject_failure="kill-observability-pod",
-            inject_at_phase="post_activation",
-            dry_run=True,
-            output_dir=tmp_path,
-        )
-
-        assert config.inject_failure == "kill-observability-pod"
-        assert config.inject_at_phase == "post_activation"
-
-    def test_random_scenario_selection(self, resilience_config, tmp_path):
-        """Test that 'random' scenario resolves to a valid scenario."""
-        config = replace(
-            resilience_config,
-            inject_failure="random",
-            inject_at_phase="activation",
-            dry_run=True,
-            output_dir=tmp_path,
-        )
-
-        # The random selection happens in FailureInjector.__init__
-        mock_client = MagicMock()
-        injector = FailureInjector(
-            client=mock_client,
-            scenario=config.inject_failure,
-            inject_at_phase=config.inject_at_phase,
-            dry_run=config.dry_run,
-        )
-
-        # Should have resolved to a real scenario
-        assert injector.scenario != FailureScenario.RANDOM
-        assert injector.scenario in FailureScenario.injectable_scenarios()
-
-
-@pytest.mark.e2e
-@pytest.mark.resilience
-@pytest.mark.skipif(
-    True, reason="Requires real cluster contexts for failure injection"  # Skip by default - requires real clusters
-)
+@pytest.mark.skip(reason="Example only: real-cluster recovery is unconditionally skipped")
 class TestRealClusterResilience:
-    """
-    Real cluster resilience tests.
-    
-    These tests run actual failure injection on real clusters.
-    They are skipped by default and should only be run explicitly
-    with real cluster contexts.
-    
-    To run:
-        pytest -m resilience tests/e2e/test_e2e_resilience.py \
-            --primary-context=hub1 \
-            --secondary-context=hub2 \
-            -k "real_cluster"
-    """
+    """Illustrative recovery scenario. Pytest skips it even when both hub contexts are supplied."""
 
     def test_real_cluster_pause_backup_recovery(
         self,
@@ -598,7 +499,7 @@ class TestRealClusterResilience:
         Test that system recovers after backup is paused mid-cycle.
 
         This test:
-        1. Injects pause-backup failure during activation
+        1. Injects pause-backup failure before primary preparation
         2. Verifies the cycle handles the failure
         3. Runs a second cycle to verify recovery
         """
