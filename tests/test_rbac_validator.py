@@ -931,9 +931,13 @@ class TestRBACValidator:
         ]
         validator.check_permission.assert_not_called()
 
-    def test_validate_managed_cluster_permissions_other_namespace_errors_still_raise(self, validator):
-        """Only a 403 is an RBAC answer; any other API error still raises."""
-        validator.client.namespace_exists.side_effect = ApiException(status=500, reason="Internal Server Error")
+    @pytest.mark.parametrize("status", [400, 401, 409, 500])
+    def test_validate_managed_cluster_permissions_other_namespace_errors_still_raise(self, validator, status):
+        """Only a 403 is an RBAC answer; any other API error still raises.
+
+        Tolerating 401, or every 4xx, would report an expired token as a missing permission.
+        """
+        validator.client.namespace_exists.side_effect = ApiException(status=status, reason="fixture")
         validator.check_permission = MagicMock(return_value=(True, ""))
 
         with pytest.raises(ApiException):
