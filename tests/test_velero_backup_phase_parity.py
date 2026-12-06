@@ -5,15 +5,23 @@ phase gets. Python, the collection and the Bash validators each keep their own c
 in-flight set; these tests fail when any copy drifts from the fixture.
 """
 
+import copy
 import json
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
+import pytest
+
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils import backup_continuity as collection_owner
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils import constants as collection_constants
 from lib import constants as python_constants
+from modules import backup_continuity as python_owner
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "tests/fixtures/velero_backup_phases.json"
+VECTORS = ROOT / "tests/fixtures/backup_continuity_compatibility.json"
+ABSENT = object()  # the Backup has a status but no phase key
 CLASSES = {"in_flight", "completed", "refused"}
 
 
@@ -58,3 +66,30 @@ def test_bash_in_flight_list_matches_fixture():
     proc = _bash('printf "%s" "${VELERO_BACKUP_IN_FLIGHT_PHASES:-}"')
     assert proc.returncode == 0, proc.stderr
     assert tuple(proc.stdout.split()) == in_flight_from_fixture()
+
+
+def _classified_phases():
+    upstream = [(entry["phase"], entry["class"]) for entry in phase_fixture()["phases"]]
+    # An invented phase, an empty phase and a missing phase are never in flight (#429 decision 5A).
+    return upstream + [("Paused", "refused"), ("", "refused"), (ABSENT, "refused")]
+
+
+@pytest.mark.parametrize("owner", [python_owner, collection_owner], ids=["python", "collection"])
+@pytest.mark.parametrize(
+    "phase,kind", _classified_phases(), ids=lambda value: value if isinstance(value, str) else "absent"
+)
+def test_validate_backup_classifies_every_upstream_phase(owner, phase, kind):
+    case = next(vector for vector in json.loads(VECTORS.read_text()) if vector["id"] == "plugin-operations-pending")
+    backup = copy.deepcopy(case["backup"])
+    if phase is ABSENT:
+        del backup["status"]["phase"]
+    else:
+        backup["status"]["phase"] = phase
+    observed = datetime.fromisoformat(case["observed_at"].replace("Z", "+00:00"))
+    boundary = owner.resolve_enable_boundary(case["inputs"], observed_at=observed)
+    if kind == "refused":
+        with pytest.raises(owner.BackupContinuityError) as refused:
+            owner.validate_backup(backup, enabled_at=boundary, observed_at=observed)
+        assert refused.value.reason == "backup_not_completed"
+    else:
+        assert owner.validate_backup(backup, enabled_at=boundary, observed_at=observed)["phase"] == phase

@@ -509,14 +509,21 @@ class BackupPhaseSequenceHub(FakeMigrationHub):
 
 
 @pytest.mark.parametrize(
-    "phases,proved",
+    "phases,proved,named_gets",
     [
-        (["New", "InProgress", "WaitingForPluginOperations", "Finalizing", "Completed"], True),
-        (["New", "InProgress", "WaitingForPluginOperationsPartiallyFailed", "PartiallyFailed"], False),
+        (["New", "InProgress", "WaitingForPluginOperations", "Finalizing", "Completed"], True, 5),
+        (["New", "InProgress", "WaitingForPluginOperationsPartiallyFailed", "PartiallyFailed"], False, 3),
+        (["New", "Queued", "ReadyToStart", "InProgress", "Completed"], True, 5),
+        (["New", "Queued", "ReadyToStart", "FailedValidation"], False, 4),
     ],
-    ids=["plugin-operations-pending", "plugin-operations-partially-failed"],
+    ids=[
+        "plugin-operations-pending",
+        "plugin-operations-partially-failed",
+        "queued-pending",
+        "queued-failed-validation",
+    ],
 )
-def test_real_module_waits_through_plugin_operations_only(tmp_path, phases, proved):
+def test_real_module_waits_through_in_flight_phases_only(tmp_path, phases, proved, named_gets):
     now = datetime.now(timezone.utc)
     backup = {
         "apiVersion": "velero.io/v1",
@@ -563,7 +570,7 @@ def test_real_module_waits_through_plugin_operations_only(tmp_path, phases, prov
     if not proved:
         assert "Backup continuity refused: backup_not_completed" in output, output
     named = [r for r in hub.requests if r["method"] == "GET" and r["path"] == hub.named]
-    assert len(named) == (5 if proved else 3), hub.requests
+    assert len(named) == named_gets, hub.requests
     assert not hub.writes
 
 
