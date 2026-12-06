@@ -1,7 +1,20 @@
 # Default branch policy for the 2.0 release
 
-Draft for operator approval. Not approved.
+Approved by the operator on 2026-12-06.
 Governing issue [#546](https://github.com/tomazb/rh-acm-switchover/issues/546).
+
+Decisions taken: all six as recommended in "Decisions for the operator".
+`main` follows releases by fast-forward (1), `main` moves before the tag
+(2), the release coordinator pushes it after the owner confirms that push
+(3), the owner creates a ruleset on `main` (4), the two branch-named
+commands become tag-based and the seven plain clones stay (5), and the
+commands use the placeholder `VERSION=X.Y.Z` (6). The approval covers the
+exact `AGENTS.md` wording below, and the builder's calls listed at the end
+stand.
+
+One change at approval, to stay clear of #545, which was approved first:
+`docs/development/ci.md:102-118`, including the correction of `:116`, is
+changed by #545 and not here.
 
 ## Scope
 
@@ -139,6 +152,8 @@ request. The merge commit would exist on `main` only, so `main` would no
 longer be the tagged commit and could never fast-forward again.
 
 ## Decisions for the operator
+
+Decided on 2026-12-06: each one as recommended.
 
 1. **Which option.** Recommended: 1.
 2. **Order of the `main` fast-forward and the `v2.0.0` tag push.**
