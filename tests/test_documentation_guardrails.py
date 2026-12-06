@@ -2660,8 +2660,8 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _RELEASE_TAG = re.compile(r"(?:[2-9]|[1-9]\d+)(?:\.\d+){0,2}")
 _DEVELOPMENT_TAG = re.compile(rf"{_RELEASE_TAG.pattern}|latest|sha-[\w.-]*|\*")
 # A shell word as written: unquoted characters, escapes and quoted strings. An unclosed quote runs to the end.
-# The operators `;`, `&`, `|`, `(`, `)`, `<` and `>` end a word, so a `#` after one starts a comment.
-_SHELL_WORD = re.compile(r"""(?:[^\s"'\\;&|()<>]|\\.|'[^']*'?|"(?:[^"\\]|\\.)*"?)+""")
+# A shell operator does not end a word, so a `#` directly after one (`;#`) starts no comment and the text is read.
+_SHELL_WORD = re.compile(r"""(?:[^\s"'\\]|\\.|'[^']*'?|"(?:[^"\\]|\\.)*"?)+""")
 # `cosign` as a name of its own, not inside a longer name such as `cosign-installer`.
 _COSIGN = re.compile(r"(?<![\w.-])cosign(?![\w.-])")
 
@@ -2795,14 +2795,15 @@ def _document_problems(path: str, statement: str, published: tuple[str, ...]) ->
     problems: list[str] = []
     code, commands = _code(path, content, problems)
     development = path == CI_SETUP_DOC
-    # The statement's registry list names the published images without a tag; only those spans may. A span reports
-    # the line its paragraph starts on, so a second span on a list item's continuation line carries the item's line.
+    # The statement's registry list names the published images without a tag; only those spans may: the first span
+    # of each list line, which is the item's own name. A span reports the line its paragraph starts on, so a span on
+    # an item's continuation line carries the item's line too, and comes later.
     first = content.count("\n", 0, content.find(statement)) + 1
-    bullets = {f"- `{name}`" for name in published}
-    listed = {first + offset for offset, text in enumerate(statement.splitlines()) if text in bullets}
+    bullets = {f"- `{name}`": name for name in published}
+    listed = {first + offset: bullets[text] for offset, text in enumerate(statement.splitlines()) if text in bullets}
     for line, text in code:
+        unpinned = development or listed.pop(line, None) == text
         for word in _CODE_WORD.findall(text):
-            unpinned = development or (line in listed and text in published)
             problem = _image_problem(word, published, development, unpinned)
             if problem:
                 problems.append(f"{path}:{line}: {problem}")
@@ -3031,6 +3032,13 @@ _IMAGE_GUARD_PROBES = [
         True,
     ),
     (
+        "S published name again on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + f"  `{_GHCR}`\n",
+        True,
+    ),
+    (
         "S untagged pull on a list item's continuation line",
         PUBLISHED_IMAGE_STATEMENT_DOCS,
         _GHCR_BULLET,
@@ -3163,7 +3171,14 @@ _IMAGE_GUARD_PROBES = [
     ),
     ("C quoted name", (_CONTAINER,), "", _fenced(f'co"sign" verify {_QUAY}:2'), True),
     ("C path to the binary", (_CONTAINER,), "", _fenced(f"/usr/local/bin/{_GOOD_VERIFY} {_QUAY}:2"), True),
-    ("C comment after a semicolon", (_CONTAINER,), "", _fenced("echo ready;# cosign verify"), False),
+    ("C limit: comment directly after a semicolon", (_CONTAINER,), "", _fenced("echo ready;# cosign verify"), True),
+    (
+        "C cosign in a parameter default after a semicolon",
+        (_CONTAINER,),
+        "",
+        _fenced("echo ${some_var:-left;#$(cosign version)}"),
+        True,
+    ),
     ("C cosign after a semicolon", (_CONTAINER,), "", _fenced(f"echo ready;cosign verify {_QUAY}:2"), True),
     ("C trailing comment", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2  # checks the signer"), False),
     ("C comment attached to the image", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2#typo"), True),

@@ -376,8 +376,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reference to the project's image must be a published image at a release tag or digest (`ci.md` may also show
   `latest`, `sha-<commit>` and the names without a tag), and code that names `cosign` must be the statement's
   verify command. A second check fails when `.github/workflows/container-build.yml` changes the cosign installer's
-  `uses:` reference or `cosign-release` input, the whole `run` script of the signing step, the `if` of either step,
-  the `COSIGN_*` names in the workflow, job and signing-step `env` maps, or the job's `id-token: write`.
+  `uses:` reference or gives it a `cosign-release` input, changes the `run` script of the signing step or the `if`
+  of either step, sets a `COSIGN_*` variable other than `COSIGN_EXPERIMENTAL` in the workflow, job or signing-step
+  `env`, or drops the job's `id-token: write`.
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
