@@ -1035,27 +1035,88 @@ def _push_trigger(path: Path):
     return triggers["push"] or {}
 
 
+def _policy_branches_without_push_runs(push: dict, named: set) -> list:
+    """Policy branches that a required workflow's `push` trigger does not run on.
+
+    `branches` and `branches-ignore` are the branch filters of `push`, and a required workflow uses
+    only `branches`. A `push` with `tags` or `tags-ignore` and no `branches` runs on no branch; a
+    `push` with no filter at all runs on every branch.
+    """
+    assert "branches-ignore" not in push, f"a required workflow must not use branches-ignore on push: {push}"
+    branches = push.get("branches")
+    if branches is None:
+        covered = set() if {"tags", "tags-ignore"} & set(push) else set(named)
+    else:
+        covered = {branches} if isinstance(branches, str) else set(branches)
+    return sorted(set(named) - covered)
+
+
+def _push_path_filters(push: dict) -> list:
+    return sorted({"paths", "paths-ignore"} & set(push))
+
+
+@pytest.mark.parametrize(
+    "triggers, missing",
+    [
+        ("on: push\n", []),
+        ("on: [push, pull_request]\n", []),
+        ("on:\n  push:\n", []),
+        ("on:\n  push:\n    branches: main\n", ["ansible", "release-2.0"]),
+        ("on:\n  push:\n    tags: ['v*']\n", ["ansible", "main", "release-2.0"]),
+        ("on:\n  push:\n    tags-ignore: ['v*']\n", ["ansible", "main", "release-2.0"]),
+    ],
+)
+def test_push_coverage_reads_each_form_of_the_push_trigger(tmp_path, triggers, missing):
+    workflow = tmp_path / "sample.yml"
+    workflow.write_text(triggers)
+
+    assert _policy_branches_without_push_runs(_push_trigger(workflow), {"ansible", "main", "release-2.0"}) == missing
+
+
+def test_push_coverage_refuses_branches_ignore(tmp_path):
+    workflow = tmp_path / "sample.yml"
+    workflow.write_text("on:\n  push:\n    branches-ignore: [main]\n")
+
+    with pytest.raises(AssertionError, match="branches-ignore"):
+        _policy_branches_without_push_runs(_push_trigger(workflow), {"ansible", "main", "release-2.0"})
+
+
 def test_validation_workflows_run_on_every_policy_branch():
     """Pushes to every branch the policy declares run the validation workflows (#546).
 
-    A `push` trigger without a `branches` filter runs on every branch.
+    The `push` trigger of each one either has no filter or names every policy branch in `branches`;
+    it has no `branches-ignore`.
     """
     named = _branches_named_by_policy()
     missing = {}
     for path in (CI_WORKFLOW, COLLECTION_WORKFLOW, SECURITY_WORKFLOW):
         push = _push_trigger(path)
         assert push is not None, f"{path.name} has no push trigger"
-        branches = push.get("branches")
-        covered = named if branches is None else ({branches} if isinstance(branches, str) else set(branches))
-        if named - covered:
-            missing[path.name] = sorted(named - covered)
+        gaps = _policy_branches_without_push_runs(push, named)
+        if gaps:
+            missing[path.name] = gaps
     assert not missing, f"validation workflows do not run on pushes to these policy branches: {missing}"
+
+
+@pytest.mark.parametrize(
+    "triggers, filters",
+    [
+        ("on:\n  push:\n    branches: [main]\n", []),
+        ("on:\n  push:\n    branches: [main]\n    paths: ['docs/**']\n", ["paths"]),
+        ("on:\n  push:\n    paths-ignore: ['docs/**']\n", ["paths-ignore"]),
+    ],
+)
+def test_push_path_filter_reader_sees_paths_and_paths_ignore(tmp_path, triggers, filters):
+    workflow = tmp_path / "sample.yml"
+    workflow.write_text(triggers)
+
+    assert _push_path_filters(_push_trigger(workflow)) == filters
 
 
 def test_unconditional_validation_workflows_have_no_push_path_filter():
     """`ci-cd.yml` and the collection workflow must run on every push, not only when some paths change (#546)."""
     for path in (CI_WORKFLOW, COLLECTION_WORKFLOW):
-        filtered = sorted({"paths", "paths-ignore"} & set(_push_trigger(path) or {}))
+        filtered = _push_path_filters(_push_trigger(path) or {})
         assert not filtered, f"{path.name} push trigger must not filter by path: {filtered}"
 
 

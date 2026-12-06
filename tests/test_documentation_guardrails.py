@@ -205,6 +205,8 @@ _BRANCH_DECLARATION = re.compile(r"`([^`\s]+)` is the [^`\n]*?\bbranch\b")
 _SHELL_COMMENT = re.compile(r"(?:^|\s)#(?=\s|$).*$")
 _SHELL_SEPARATOR = re.compile(r"&&|\|\||[;|]")
 _GIT_INVOCATION = re.compile(r"(?:^|\s)git\s+(.*)")
+# Splits a segment before each word `git`, so that every git command on a line is read.
+_GIT_START = re.compile(r"(?<!\S)(?=git\s)")
 # Subcommands whose positional operands are refs. A `--branch`/`-b` value is a ref for any subcommand.
 _REF_SUBCOMMANDS = {"checkout", "fetch", "merge", "pull", "rebase", "reset", "switch"}
 # URLs that fetch a ref by name: GitHub archives, raw files, and pip VCS installs.
@@ -291,9 +293,10 @@ def _branch_install_offenders(name: str, markdown: str, branches: set) -> list:
         if fetched:
             offenders.append((number, f"fetches branch {sorted(fetched)}: {text.strip()}"))
         for segment in _SHELL_SEPARATOR.split(text):
-            named = _named_branches(_git_ref_operands(segment), branches)
-            if named:
-                offenders.append((number, f"git command names branch {sorted(named)}: {segment.strip()}"))
+            for command in _GIT_START.split(segment):
+                named = _named_branches(_git_ref_operands(command), branches)
+                if named:
+                    offenders.append((number, f"git command names branch {sorted(named)}: {command.strip()}"))
     return [f"{name}:{number} {reason}" for number, reason in sorted(offenders)]
 
 
@@ -325,7 +328,13 @@ def test_branch_install_guardrail_flags_fenced_and_inline_commands():
     "command",
     [
         "git clone --branch=main https://github.com/tomazb/rh-acm-switchover.git",
+        "git clone -b main https://github.com/tomazb/rh-acm-switchover.git",
         "git -C rh-acm-switchover pull origin main",
+        "git fetch origin +main:main",
+        "git merge origin/main",
+        "git rebase refs/remotes/origin/main",
+        "git reset --hard origin/main",
+        "git switch main",
         "wget https://github.com/tomazb/rh-acm-switchover/archive/main.zip",
         "curl -fsSLO https://github.com/tomazb/rh-acm-switchover/archive/main.tar.gz",
         "pip install git+https://github.com/tomazb/rh-acm-switchover.git@main",
@@ -350,6 +359,21 @@ def test_branch_install_guardrail_reads_links_and_tilde_fences(sample):
     offenders = _branch_install_offenders("sample.md", sample, {"main", "ansible"})
 
     assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2"], offenders
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Check `git status`, then run `git pull origin main`.",
+        "Run git pull origin main if it's a fresh install.",
+        "See #546 before you run git pull origin main to upgrade.",
+    ],
+)
+def test_branch_install_guardrail_reads_every_git_command_in_prose(line):
+    """A second git command on a line, an apostrophe, and a `#` that starts no comment do not hide a command."""
+    offenders = _branch_install_offenders("sample.md", line, {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:1"], offenders
 
 
 def test_branch_install_guardrail_joins_continued_lines():
