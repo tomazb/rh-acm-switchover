@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -909,7 +910,7 @@ NEWHUB_BS_JSON
         ;;
     *"--context=new-hub"*"get "*"backup"*"-n open-cluster-management-backup"*"--sort-by"*)
         NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-        echo "backup-3 ${MOCK_LATEST_BACKUP_PHASE:-Completed} $NOW"
+        echo "backup-3 ${MOCK_LATEST_BACKUP_PHASE:-Completed} ${MOCK_LATEST_BACKUP_TIME:-$NOW}"
         exit 0
         ;;
     *"--context=new-hub"*"logs"*"-n open-cluster-management-backup"*"deployment/velero"*)
@@ -1328,6 +1329,23 @@ def test_postflight_warns_for_queued_latest_backup(mock_oc_success):
 
     assert code in (0, 1), out
     assert "Latest backup: 'backup-3' is Queued" in out, out
+    assert "Failed:          0" in out, out
+
+
+@pytest.mark.integration
+def test_postflight_warns_for_a_long_queued_latest_backup(mock_oc_success):
+    """An in-flight latest Backup older than the age threshold warns; it is not "too old" (#429)."""
+    created = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_LATEST_BACKUP_PHASE": "Queued", "MOCK_LATEST_BACKUP_TIME": created},
+    )
+
+    assert code == 0, out
+    assert "Backup 'backup-3' running longer than expected" in out, out
+    assert "too old" not in out and "older than" not in out, out
     assert "Failed:          0" in out, out
 
 
