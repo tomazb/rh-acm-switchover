@@ -69,6 +69,15 @@ options:
         for a caller holding a shorter remaining deadline.
     type: float
     required: false
+  return_resources:
+    description:
+      - When C(false), the module returns an empty C(resources) list on every outcome and the
+        read objects never leave the module process. C(read_status) and C(resource_version)
+        are unchanged.
+      - Use it for a read whose objects may hold secrets and whose caller needs only the
+        outcome, such as a Secret existence check.
+    type: bool
+    default: true
 extends_documentation_fragment:
   - kubernetes.core.k8s_auth_options
 """
@@ -135,7 +144,9 @@ read_status:
   returned: always
   choices: [ok, not_found, kind_not_served, error]
 resources:
-  description: Normalized resource dictionaries on C(ok); empty list otherwise.
+  description:
+    - Normalized resource dictionaries on C(ok); empty list otherwise.
+    - Always empty when C(return_resources=false).
   type: list
   elements: dict
   returned: always
@@ -187,6 +198,7 @@ def _argument_spec() -> dict[str, Any]:
             "resource_name": {"type": "str", "required": True},
             "allow_absent_api_version": {"type": "bool", "default": False},
             "request_timeout": {"type": "float", "required": False},
+            "return_resources": {"type": "bool", "default": True},
         }
     )
     return spec
@@ -198,6 +210,8 @@ def _exit_outcome(
     resources: list[dict] | None = None,
     resource_version: str | None = None,
 ) -> None:
+    if module.params.get("return_resources") is False:
+        resources = None  # the caller needs only the outcome; the objects stay in this process
     module.exit_json(
         changed=False,
         read_status=read_status,

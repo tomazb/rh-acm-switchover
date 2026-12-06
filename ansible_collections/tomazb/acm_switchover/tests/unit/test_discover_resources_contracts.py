@@ -82,6 +82,12 @@ class TestActivationDiscoverResources:
         published = self.strict_read[-1]["ansible.builtin.set_fact"]["{{ _acm_read_fact }}"]
         assert "if (_acm_read_overridden | bool)" in published and "'read_status'" in published
 
+    def test_strict_read_seam_passes_return_resources_through(self):
+        """#432: a caller may keep the read's objects inside the module; the default keeps them."""
+        (read,) = [t for t in self.strict_read if "tomazb.acm_switchover.acm_k8s_read_outcome" in t]
+        args = read["tomazb.acm_switchover.acm_k8s_read_outcome"]
+        assert args["return_resources"] == "{{ _acm_read.return_resources | default(omit) }}"
+
     def test_an_invalid_journal_refuses_before_any_restore_read(self):
         names = [t.get("name") for t in self.tasks]
         assert names[-1] == "Refuse an invalid recorded migration journal"
