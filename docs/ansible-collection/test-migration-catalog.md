@@ -30,6 +30,7 @@ Purpose: Triage the existing Python-oriented test suite into collection-era test
 | `tests/test_backup_continuity.py`, `tests/test_finalization_backup_strict.py` | Python unit/transport | Strict initial inventory and polls, saved-name creation proof, terminal UID/health |
 | `tests/test_backup_continuity_lifecycle.py` | Python lifecycle/transport | Real bootstrap, both operation runners and outcomes; serialized legacy markers; active retry and completed no-write refusal |
 | `tests/test_backup_continuity_parity.py` | parity | Independent owners consume shared creation/health vectors without importing the other runtime |
+| `tests/test_velero_backup_phase_parity.py` | parity | Python, Collection and Bash Velero Backup in-flight phase lists match the reviewed upstream fixture; both proof owners and the Bash helpers classify every phase |
 | `ansible_collections/tomazb/acm_switchover/tests/unit/test_backup_continuity.py` | Collection unit/transport | Raw checkpoint facts, strict producer faults, latest-fresh selection and terminal selected-object proof |
 | `ansible_collections/tomazb/acm_switchover/tests/integration/test_backup_continuity_runtime.py` | Collection integration | Real module HTTP and both shipped playbooks/direct role; active boundary refusal, identity/reset guard and current completed no-op |
 | `ansible_collections/tomazb/acm_switchover/tests/scenario/test_backup_continuity_compatibility.py` | Collection scenario | Actual action-loader traces, zero completed checkpoint save attempts, interruption and byte/mtime preservation |
