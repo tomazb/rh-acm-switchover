@@ -6,6 +6,8 @@
 #
 # Usage:
 #   ./run_15_switchover_test.sh [--stop-on-failure] [--skip-postflight]
+# A cycle requires a successful switchover and, unless skipped, a successful
+# postflight. Warning-only postflight results are recorded in the per-cycle log.
 #
 # Environment:
 #   Hubs:     mgmt1 (Hub A), mgmt2 (Hub B)
@@ -68,7 +70,7 @@ write_summary() {
   "total_cycles": $TOTAL_CYCLES,
   "passed": $PASSED,
   "failed": $FAILED,
-  "success_rate": $(awk "BEGIN {printf \"%.1f\", ($PASSED / ($PASSED + $FAILED)) * 100}"),
+  "success_rate": $SUCCESS_RATE,
   "elapsed_seconds": $elapsed,
   "cycle_results": [$(IFS=,; echo "${CYCLE_RESULTS[*]}")],
   "cycle_durations_seconds": [$(IFS=,; echo "${CYCLE_DURATIONS[*]}")],
@@ -124,6 +126,13 @@ run_cycle() {
     local duration=$((cycle_end - cycle_start))
     CYCLE_DURATIONS+=("$duration")
 
+    if (( exit_code != 0 )); then
+        log "  Switchover failed (exit=$exit_code). See $log_file"
+        grep -E "ERROR|FAILED|Exception|Traceback" "$log_file" | tail -5 | sed 's/^/    /' || true
+    fi
+
+    run_postflight "$cycle" "$secondary" "$primary" || exit_code=$?
+
     if [ $exit_code -eq 0 ]; then
         PASSED=$((PASSED + 1))
         CYCLE_RESULTS+=('"pass"')
@@ -132,34 +141,31 @@ run_cycle() {
         FAILED=$((FAILED + 1))
         CYCLE_RESULTS+=('"fail"')
         log "✗ Cycle $cycle FAILED (${duration}s, exit=$exit_code)"
-        log "  Log: $log_file"
-        log "  Last error:"
-        grep -E "ERROR|FAILED|Exception|Traceback" "$log_file" 2>/dev/null | tail -5 | sed 's/^/    /'
     fi
-
-    return $exit_code
 }
 
 run_postflight() {
     local cycle=$1
-    local primary=$2
-    local secondary=$3
+    local new_hub=$2
+    local old_hub=$3
     local pf_log
     pf_log=$(printf "%s/cycle_%02d_postflight.log" "$OUTPUT_DIR" "$cycle")
 
     if $SKIP_POSTFLIGHT; then
+        log "  Postflight skipped (--skip-postflight)"
         return 0
     fi
 
     log "  Running postflight check..."
     if "$SCRIPT_DIR/postflight-check.sh" \
-        --primary-context "$primary" \
-        --secondary-context "$secondary" \
-        --method passive \
+        --new-hub-context "$new_hub" \
+        --old-hub-context "$old_hub" \
         > "$pf_log" 2>&1; then
-        log "  ✓ Postflight passed"
+        log "  ✓ Postflight passed (see $pf_log)"
     else
-        log "  ⚠ Postflight warning (see $pf_log)"
+        local exit_code=$?
+        log "  Postflight failed (exit=$exit_code). See $pf_log"
+        return "$exit_code"
     fi
 }
 
@@ -184,19 +190,13 @@ for cycle in $(seq 1 $TOTAL_CYCLES); do
         SECONDARY="$HUB_A"
     fi
 
-    cycle_failed=false
-    if ! run_cycle "$cycle" "$PRIMARY" "$SECONDARY"; then
-        cycle_failed=true
-    fi
-
-    # Postflight: after switchover, new primary = SECONDARY (destination hub)
-    run_postflight "$cycle" "$SECONDARY" "$PRIMARY"
+    run_cycle "$cycle" "$PRIMARY" "$SECONDARY"
 
     # Progress
     local_elapsed=$(( $(date +%s) - START_TIME ))
     log "  Progress: $PASSED passed, $FAILED failed, ${local_elapsed}s elapsed"
 
-    if $cycle_failed && $STOP_ON_FAILURE; then
+    if $STOP_ON_FAILURE && (( FAILED > 0 )); then
         log ""
         log "⛔ Stopping on first failure (--stop-on-failure)"
         log "  Running discovery for diagnostics..."
@@ -217,6 +217,8 @@ log "Running final hub discovery..."
 "$SCRIPT_DIR/discover-hub.sh" --auto > "$OUTPUT_DIR/discovery_after.log" 2>&1 || true
 
 # Write machine-readable summary
+COMPLETED_CYCLES=$((PASSED + FAILED))
+SUCCESS_RATE=$(LC_ALL=C awk -v passed="$PASSED" -v completed="$COMPLETED_CYCLES" 'BEGIN {printf "%.1f", 100 * passed / completed}')
 write_summary
 
 # Print summary
@@ -230,10 +232,10 @@ echo ""
 echo "╔════════════════════════════════════════════════════════════╗"
 echo "║   Results                                                 ║"
 echo "╚════════════════════════════════════════════════════════════╝"
-echo "  Cycles:       $TOTAL_CYCLES"
+echo "  Cycles:       $COMPLETED_CYCLES of $TOTAL_CYCLES"
 echo "  Passed:       $PASSED"
 echo "  Failed:       $FAILED"
-echo "  Success Rate: $(awk "BEGIN {printf \"%.1f\", ($PASSED / $TOTAL_CYCLES) * 100}")%"
+echo "  Success Rate: ${SUCCESS_RATE}%"
 echo "  Total Time:   ${HOURS}h ${MINS}m ${SECS}s"
 echo ""
 echo "  Logs:         $OUTPUT_DIR/"
