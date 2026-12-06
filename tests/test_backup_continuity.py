@@ -213,13 +213,29 @@ def test_queued_backup_is_followed_to_clean_completion_with_same_uid(make_finali
     assert [r[1] for r in transport.requests if r[0] == "GET"] == [new["metadata"]["name"]] * 5
 
 
-def test_earliest_candidate_first_seen_queued_is_selected(make_finalization):
+@pytest.mark.parametrize(
+    "phase", ["New", "Queued", "ReadyToStart", "InProgress", "WaitingForPluginOperations", "Finalizing"]
+)
+def test_earliest_candidate_first_seen_in_flight_is_selected(make_finalization, phase):
     new = make_finalization.new
-    observed = _phase_sequence(new, ["Queued", "Completed"])
+    observed = _phase_sequence(new, [phase, "Completed"])
     fin, transport = make_finalization([page([observed[0]])], observed)
     fin._verify_new_backups(timeout=20)
     assert fin.run_record.new_backup() == new["metadata"]["name"]
     assert _named_gets(transport, new["metadata"]["name"]) == [new["metadata"]["name"]] * 2
+
+
+def test_earlier_failed_validation_backup_is_skipped_for_a_later_completed_one(make_finalization):
+    failed = copy.deepcopy(make_finalization.new)
+    failed["status"]["phase"] = "FailedValidation"
+    later = copy.deepcopy(make_finalization.new)
+    later["metadata"].update(
+        name="acm-resources-later", uid="later-uid", creationTimestamp=datetime.now(timezone.utc).isoformat()
+    )
+    fin, transport = make_finalization([page([failed, later])], [later])
+    fin._verify_new_backups(timeout=2)
+    assert fin.run_record.new_backup() == later["metadata"]["name"]
+    assert [r[1] for r in transport.requests if r[0] == "GET"] == [later["metadata"]["name"]]
 
 
 def test_recorded_name_queued_on_entry_is_followed(make_finalization):
