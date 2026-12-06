@@ -264,6 +264,8 @@ def _git_ref_operands(segment: str) -> set:
             refs.add(word.split("=", 1)[1])
         elif word in ("-b", "--branch") and index + 1 < len(operands):
             refs.add(operands[index + 1])
+        elif word.startswith("-b") and word != "-b":  # the attached form, `-bmain`
+            refs.add(word[2:])
         elif subcommand in _REF_SUBCOMMANDS and not word.startswith("-"):
             refs.add(word)
     return refs
@@ -294,10 +296,14 @@ def _branch_install_offenders(name: str, markdown: str, branches: set) -> list:
         if fetched:
             offenders.append((number, f"fetches branch {sorted(fetched)}: {text.strip()}"))
         for segment in _SHELL_SEPARATOR.split(text):
-            for command in (segment[start.start() :] for start in _GIT_START.finditer(segment)):
-                named = _named_branches(_git_ref_operands(command), branches)
+            starts = [start.start() for start in _GIT_START.finditer(segment)]
+            for start, following in zip(starts, starts[1:] + [len(segment)]):
+                # Two readings, to the end of the segment and to the next `git`: the first keeps an operand
+                # that is the word `git`, the second keeps a quoted operand apart from an apostrophe in later prose.
+                refs = _git_ref_operands(segment[start:]) | _git_ref_operands(segment[start:following])
+                named = _named_branches(refs, branches)
                 if named:
-                    offenders.append((number, f"git command names branch {sorted(named)}: {command.strip()}"))
+                    offenders.append((number, f"git command names branch {sorted(named)}: {segment[start:].strip()}"))
     return [f"{name}:{number} {reason}" for number, reason in sorted(offenders)]
 
 
@@ -330,6 +336,7 @@ def test_branch_install_guardrail_flags_fenced_and_inline_commands():
     [
         "git clone --branch=main https://github.com/tomazb/rh-acm-switchover.git",
         "git clone -b main https://github.com/tomazb/rh-acm-switchover.git",
+        "git clone -bmain https://github.com/tomazb/rh-acm-switchover.git",
         "git -C rh-acm-switchover pull origin main",
         "git fetch origin +main:main",
         "git merge origin/main",
@@ -369,13 +376,15 @@ def test_branch_install_guardrail_reads_links_and_tilde_fences(sample):
         "git pull git main",
         "git clone git -b main",
         "Use git to fetch: git fetch git +main:main",
+        """Run `git pull origin "main"`, then run `git status` if it's needed.""",
+        "Run `git clone -b 'ansible' ./local`, then run `git status` to see what's changed.",
         "Run git pull origin main if it's a fresh install.",
         "See #546 before you run git pull origin main to upgrade.",
     ],
 )
 def test_branch_install_guardrail_reads_every_git_command_in_prose(line):
-    """A second git command on a line, an operand that is the word `git`, an apostrophe, and a `#` that starts no
-    comment do not hide a command."""
+    """A second git command on a line, an operand that is the word `git`, an apostrophe, a quoted operand before an
+    apostrophe in later prose, and a `#` that starts no comment do not hide a command."""
     offenders = _branch_install_offenders("sample.md", line, {"main", "ansible"})
 
     assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:1"], offenders
@@ -398,6 +407,7 @@ def test_branch_install_guardrail_accepts_tag_pins_and_prose():
             "```bash",
             "git clone https://github.com/tomazb/rh-acm-switchover.git",
             'git clone --branch "v${VERSION}" https://github.com/tomazb/rh-acm-switchover.git',
+            "git clone -bv2.0.0 https://github.com/tomazb/rh-acm-switchover.git",
             "git fetch --tags origin",
             'git checkout "v${VERSION}"',
             "git clone https://github.com/tomazb/rh-acm-switchover.git && pip install ansible-core",
