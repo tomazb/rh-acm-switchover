@@ -164,6 +164,7 @@ def run_preflight_fixture(tmp_path):
         discover_backups_on: str | None = None,
         native_check: bool = False,
         omit_execution_mode: bool = False,
+        verbosity: int = 0,
     ) -> tuple[subprocess.CompletedProcess[str], dict]:
         repo_root = _find_repo_root()
         fixture_path = (
@@ -197,6 +198,7 @@ def run_preflight_fixture(tmp_path):
                 "-e",
                 f"@{vars_file}",
                 *(["--check"] if native_check else []),
+                *(["-" + "v" * verbosity] if verbosity else []),
             ],
             cwd=repo_root,
             capture_output=True,

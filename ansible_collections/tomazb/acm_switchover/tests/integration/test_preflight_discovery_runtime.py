@@ -11,7 +11,10 @@ import yaml
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, _seed_fixture_defaults
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub, write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.preflight_fake_api import (
+    OBJECT_STORAGE_SECRET_PATH,
+    OBSERVABILITY_NS,
     PREFLIGHT_RESOURCES,
+    SECRET_CANARY,
     resource_path,
     take_preflight_inventory,
 )
@@ -286,3 +289,146 @@ def test_following_restore_only_discovery_drops_previous_primary_results(preflig
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert _inventory_requests(preflight_hubs["primary"]) == [_PATHS[key] for key in _PRIMARY]
     assert _inventory_requests(preflight_hubs["secondary"]) == [_PATHS[key] for key in _SECONDARY] * 2
+
+
+# --- #432: the thanos-object-storage Secret check -------------------------------------------
+
+_SECRET_CHECK = "preflight-observability-object-storage-secret"
+_SECRET_READ_KEY = "secondary_observability_object_storage_secret"
+
+
+def _secret_requests(hub):
+    return [request["path"] for request in hub.requests if "/secrets" in request["path"]]
+
+
+def _secret_checks(report):
+    return [item for item in report.get("results", []) if item["id"] == _SECRET_CHECK]
+
+
+def _assert_secret_check(report, status, message, read_status):
+    (check,) = _secret_checks(report)
+    assert check["severity"] == "critical"
+    assert check["status"] == status
+    assert check["message"] == message
+    assert check["details"] == {
+        "namespace": OBSERVABILITY_NS,
+        "secret": "thanos-object-storage",
+        "read_status": read_status,
+    }
+    return check
+
+
+def test_execute_secret_present_passes(run_preflight_fixture, preflight_hubs):
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=_overrides(preflight_hubs, "execute"))
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    check = _assert_secret_check(report, "pass", "thanos-object-storage present on secondary hub", "ok")
+    assert check["recommended_action"] is None
+    assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
+    assert _secret_requests(preflight_hubs["primary"]) == []
+
+
+@pytest.mark.parametrize("skip_flag", [False, True], ids=["flag-off", "flag-on"])
+def test_execute_secret_absent_fails(run_preflight_fixture, preflight_hubs, skip_flag):
+    preflight_hubs["secondary"].preflight_inventory["object_storage_secret"] = []
+    overrides = _overrides(preflight_hubs, "execute")
+    overrides["acm_switchover_features"] = {"skip_observability_checks": skip_flag}
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides)
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert report["status"] == "fail"
+    check = _assert_secret_check(report, "fail", "thanos-object-storage missing on secondary hub", "not_found")
+    assert "Create the thanos-object-storage Secret" in check["recommended_action"]
+    critical = {item["id"] for item in report["results"] if item["severity"] == "critical" and item["status"] != "pass"}
+    assert critical == {_SECRET_CHECK}
+    assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
+    assert not preflight_hubs["primary"].writes
+    assert not preflight_hubs["secondary"].writes
+
+
+@pytest.mark.parametrize("refusal", ["denied", "server_error"])
+def test_execute_unreadable_secret_is_error(run_preflight_fixture, preflight_hubs, refusal):
+    secondary = preflight_hubs["secondary"]
+    (secondary.preflight_denials if refusal == "denied" else secondary.preflight_failures).add(
+        OBJECT_STORAGE_SECRET_PATH
+    )
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=_overrides(preflight_hubs, "execute"))
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert report["status"] == "fail"
+    check = _assert_secret_check(report, "error", "thanos-object-storage could not be read on secondary hub", "error")
+    assert "may get Secrets" in check["recommended_action"]
+    report_json = json.dumps(report)
+    for leaked in ("fixture GET forbidden", "fixture LIST failed", "Forbidden", "InternalError"):
+        assert leaked not in report_json
+    assert _secret_requests(secondary) == [OBJECT_STORAGE_SECRET_PATH]
+
+
+def test_namespace_absent_sends_no_secret_request(run_preflight_fixture, preflight_hubs):
+    secondary = preflight_hubs["secondary"]
+    secondary.preflight_inventory["namespace"] = [
+        namespace
+        for namespace in secondary.preflight_inventory["namespace"]
+        if namespace["metadata"]["name"] != OBSERVABILITY_NS
+    ]
+    secondary.preflight_inventory["object_storage_secret"] = []
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=_overrides(preflight_hubs, "execute"))
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert _secret_checks(report) == []
+    assert _secret_requests(secondary) == []
+
+
+def test_restore_only_secret_absent_fails(run_preflight_fixture, preflight_hubs, tmp_path):
+    preflight_hubs["secondary"].preflight_inventory["object_storage_secret"] = []
+    overrides = _overrides(preflight_hubs, "execute")
+    overrides["acm_switchover_hubs"] = {"primary": {"context": "", "kubeconfig": ""}}
+    overrides["acm_switchover_execution"]["checkpoint"] = {
+        "enabled": True,
+        "backend": "file",
+        "path": str(tmp_path / "restore-checkpoint.json"),
+    }
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, playbook="restore_only")
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    _assert_secret_check(report, "fail", "thanos-object-storage missing on secondary hub", "not_found")
+    assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
+    assert preflight_hubs["primary"].requests == []
+
+
+def test_native_check_reads_the_secret(run_preflight_fixture, preflight_hubs):
+    preflight_hubs["secondary"].preflight_inventory["object_storage_secret"] = []
+    completed, _ = run_preflight_fixture(
+        "passive_success.yml", overrides=_overrides(preflight_hubs, "execute"), native_check=True
+    )
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
+
+
+def test_validate_honours_a_seeded_secret_read(run_preflight_fixture, preflight_hubs):
+    overrides = _overrides(preflight_hubs, "validate")
+    overrides["acm_switchover_test_overrides"]["migration_reads"] = {
+        _SECRET_READ_KEY: {"read_status": "not_found", "resources": [], "resource_version": None}
+    }
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides)
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    _assert_secret_check(report, "fail", "thanos-object-storage missing on secondary hub", "not_found")
+    assert _secret_requests(preflight_hubs["secondary"]) == []
+
+
+def test_execute_ignores_a_seeded_secret_read(run_preflight_fixture, preflight_hubs):
+    preflight_hubs["secondary"].preflight_inventory["object_storage_secret"] = []
+    overrides = _overrides(preflight_hubs, "execute")
+    overrides["acm_switchover_test_overrides"]["migration_reads"] = {
+        _SECRET_READ_KEY: {"read_status": "ok", "resources": [], "resource_version": "1"}
+    }
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides)
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    _assert_secret_check(report, "fail", "thanos-object-storage missing on secondary hub", "not_found")
+    assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
+
+
+def test_secret_content_never_reaches_output(run_preflight_fixture, preflight_hubs):
+    completed, report = run_preflight_fixture(
+        "passive_success.yml", overrides=_overrides(preflight_hubs, "execute"), verbosity=3
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
+    _assert_secret_check(report, "pass", "thanos-object-storage present on secondary hub", "ok")
+    for output in (completed.stdout, completed.stderr, json.dumps(report)):
+        assert SECRET_CANARY not in output

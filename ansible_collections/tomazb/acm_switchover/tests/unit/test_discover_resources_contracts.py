@@ -251,3 +251,50 @@ class TestPostActivationDiscoverResources:
         assert post_activation
         for path, task in post_activation:
             assert ((task.get("vars") or {}).get("_acm_read") or {}).get("hub") in (None, "secondary"), path.name
+
+
+PREFLIGHT_TASKS = ROLES_DIR / "preflight" / "tasks"
+OBSERVABILITY_SECRET_CHECK = PREFLIGHT_TASKS / "validate_observability_secret.yml"
+
+
+class TestPreflightObservabilitySecretRead:
+    """#432: preflight requires thanos-object-storage through one strict named read that returns no content."""
+
+    def test_preflight_reads_the_object_storage_secret_strictly(self):
+        (read,) = [(path, task) for path, task in _strict_read_includes() if path == OBSERVABILITY_SECRET_CHECK]
+        task_vars = read[1]["vars"]
+        assert task_vars["_acm_read"] == {
+            "key": "secondary_observability_object_storage_secret",
+            "hub": "secondary",
+            "read_mode": "get",
+            "api_version": "v1",
+            "kind": "Secret",
+            "resource_name": "secrets",
+            "namespace": "open-cluster-management-observability",
+            "name": "thanos-object-storage",
+            "return_resources": False,
+        }
+        assert task_vars["_acm_read_allow_fixtures"] == "{{ _acm_preflight_preview }}"
+        assert task_vars["_acm_read_fact"] == "_acm_preflight_observability_secret_read"
+        assert "'open-cluster-management-observability' in" in _when_text(read[1])
+
+    def test_every_secret_strict_read_withholds_resources(self):
+        secret_reads = [
+            (path, task)
+            for path, task in _strict_read_includes()
+            if ((task.get("vars") or {}).get("_acm_read") or {}).get("kind") == "Secret"
+        ]
+        assert secret_reads, "the preflight thanos-object-storage read must be found"
+        for path, task in secret_reads:
+            assert task["vars"]["_acm_read"].get("return_resources") is False, f"{path}: {task.get('name')}"
+
+    def test_post_identity_includes_the_secret_check_after_namespaces(self):
+        tasks = list(_walk(yaml.safe_load((PREFLIGHT_TASKS / "post_identity.yml").read_text())))
+        includes = [t.get("ansible.builtin.include_tasks") for t in tasks]
+        namespaces = includes.index("validate_namespaces.yml")
+        assert includes[namespaces + 1] == "validate_observability_secret.yml"
+        assert tasks[namespaces + 1]["when"] == tasks[namespaces]["when"] == "acm_switchover_preflight_summary.passed"
+
+    def test_discovery_resets_the_secret_read_per_invocation(self):
+        first = yaml.safe_load((PREFLIGHT_TASKS / "discover_resources.yml").read_text())[0]
+        assert first["ansible.builtin.set_fact"]["_acm_preflight_observability_secret_read"] == {}

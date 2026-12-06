@@ -7,6 +7,18 @@ import copy
 BACKUP_NS = "open-cluster-management-backup"
 ACM_V1 = "cluster.open-cluster-management.io/v1"
 ACM_BETA = "cluster.open-cluster-management.io/v1beta1"
+OBSERVABILITY_NS = "open-cluster-management-observability"
+# #432: preflight GETs this Secret by name when the secondary hub has the observability
+# namespace. A hub serves it unless its inventory sets ``object_storage_secret`` to [].
+OBJECT_STORAGE_SECRET_PATH = f"/api/v1/namespaces/{OBSERVABILITY_NS}/secrets/thanos-object-storage"
+SECRET_CANARY = "R432-OBJECT-STORAGE-SECRET-CANARY"
+OBJECT_STORAGE_SECRET = {
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "metadata": {"name": "thanos-object-storage", "namespace": OBSERVABILITY_NS, "resourceVersion": "11"},
+    "type": "Opaque",
+    "data": {"thanos.yaml": SECRET_CANARY},
+}
 
 # Fixture suffix, API version, kind, resource name, and namespace.
 PREFLIGHT_RESOURCES = (
@@ -83,6 +95,14 @@ def add_preflight_responses(
             "metadata": {"resourceVersion": "1"},
             "items": items,
         }
+    if keys is None or "object_storage_secret" in keys:
+        discovery = responses.setdefault("/api/v1", {"kind": "APIResourceList", "groupVersion": "v1", "resources": []})
+        if not any(resource["name"] == "secrets" for resource in discovery["resources"]):
+            discovery["resources"].append(
+                {"name": "secrets", "singularName": "", "namespaced": True, "kind": "Secret", "verbs": ["get"]}
+            )
+        for secret in inventory.get("object_storage_secret", [OBJECT_STORAGE_SECRET]):
+            responses[OBJECT_STORAGE_SECRET_PATH] = copy.deepcopy(secret)
     responses["/api/v1/namespaces/default"] = {
         "apiVersion": "v1",
         "kind": "Namespace",
