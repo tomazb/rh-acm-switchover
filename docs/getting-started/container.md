@@ -34,8 +34,8 @@ cosign verify \
   quay.io/tomazborstnar/acm-switchover:2
 ```
 
-Each [GitHub Release](https://github.com/tomazb/rh-acm-switchover/releases) carries the
-image's SBOM as `sbom.spdx.json`.
+Each [GitHub Release](https://github.com/tomazb/rh-acm-switchover/releases) from 2.0.0 on carries
+the image's SBOM as `sbom.spdx.json`.
 
 ## Prerequisites Included in Container
 
@@ -479,11 +479,14 @@ published image name in the examples in this guide.
 ### Build Multi-Arch Image
 
 ```bash
-# Build for multiple architectures
+# Build for both architectures into a local manifest list
 podman build --platform linux/amd64,linux/arm64 \
   -f container-bootstrap/Containerfile \
-  -t localhost/acm-switchover:multi-arch .
+  --manifest localhost/acm-switchover:multi-arch .
 ```
+
+Building for an architecture other than the host's runs the `RUN` steps under emulation, so the build host
+needs `qemu-user-static`.
 
 ### Customize OC Stream
 

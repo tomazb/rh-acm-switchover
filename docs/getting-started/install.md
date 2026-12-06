@@ -404,8 +404,8 @@ cosign verify \
   quay.io/tomazborstnar/acm-switchover:2
 ```
 
-Each [GitHub Release](https://github.com/tomazb/rh-acm-switchover/releases) carries the
-image's SBOM as `sbom.spdx.json`.
+Each [GitHub Release](https://github.com/tomazb/rh-acm-switchover/releases) from 2.0.0 on carries
+the image's SBOM as `sbom.spdx.json`.
 
 ### Quick Container Run
 

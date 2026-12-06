@@ -99,13 +99,12 @@ This will trigger the workflow without publishing (PR builds don't push images).
 
    If Quay secrets are configured, it will also push to `quay.io/tomazborstnar/acm-switchover:latest`.
 
-2. **Create a version tag**:
-   ```bash
-   git tag v2.0.0
-   git push origin v2.0.0
-   ```
-   
-   This will always build and push:
+2. **Version tags are not a test**:
+
+   A version tag is pushed only by the release coordinator, as a publishing step of a release, on the release
+   commit, after the owner confirms it. Never push a version tag to test the pipeline.
+
+   A `vX.Y.Z` tag push, for example `v2.0.0`, builds and pushes:
    - `ghcr.io/tomazb/acm-switchover:2.0.0`
    - `ghcr.io/tomazb/acm-switchover:2.0`
    - `ghcr.io/tomazb/acm-switchover:2`
@@ -116,7 +115,7 @@ This will trigger the workflow without publishing (PR builds don't push images).
 
    The `latest` tag is updated by `main` branch builds and by version-tag builds, except pre-release tags.
 
-   And create a GitHub Release with SBOM attached.
+   It also creates a GitHub Release with the SBOM attached.
 
 ## Verify Successful Build
 
