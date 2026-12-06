@@ -2631,10 +2631,15 @@ CLI_EXAMPLE_MIN_CHECKED = 80
 #   podman run OPTIONS IMAGE ARGS, with an acm-switchover image     24
 #
 # A command may be folded over lines with a trailing `\`, start with a `$ ` prompt and end with a `# comment`.
-# Quotes are honoured. `<placeholder>` is one word and `...` stands for the switchover flags. `$NAME` and
-# `$(pwd)` stay as text: no variable is resolved, so an option with a fixed set of values needs a literal value.
-# In a fenced block that is not `yaml`, a line that names the CLI is checked, is one of _CLI_MENTIONS or a
+# Quotes are honoured. `<placeholder>` is one word, `...` stands for the switchover flags, and `$(pwd)` stays as
+# text. In a fenced block that is not `yaml`, a line that names the CLI is checked, is one of _CLI_MENTIONS or a
 # comment, or fails as unsupported. So does a fence the reader cannot open.
+#
+# Variables: a line that is only `NAME=value`, `NAME="value"` or `NAME='value'` (literal text, optional
+# `# comment`) sets NAME for the later commands in its block, where `$NAME` and `${NAME}` take the value. Once
+# another line in the block contains `NAME=` or `NAME+=`, or `${NAME...}` has a modifier, a command using NAME is
+# unsupported. Any other `$NAME` stays as text. Not seen: `read`, `unset`, `for NAME in`, a sourced file, and
+# whether the assignment sits in a here-document or a conditional.
 
 # A backtick fence, indented or in a blockquote. Blockquotes are for the runbook, which the D2 follow-up adds.
 _FENCE_LINE = re.compile(r"^((?:[ \t]*>)*)[ \t]*(`{3,})([\w+-]*)[ \t]*$")
@@ -2642,6 +2647,10 @@ _BLOCKQUOTE_MARKERS = re.compile(r"^(?:[ \t]*>[ \t]?)+")
 _FENCE_LIKE = re.compile(r"```|^[ \t]*~~~")
 _NAMES_CLI = re.compile(r"acm_switchover\b|(?<![\w-])acm-switchover(?![\w-])")
 _CLI_PLACEHOLDER = re.compile(r"<[A-Za-z](?:[\w -]*[A-Za-z0-9])?>")
+_TRACKED_ASSIGNMENT = re.compile(
+    r"""[ \t]*([A-Za-z_]\w*)=("[^"'$`\\]*"|'[^'"$`\\]*'|[^\s"'$`\\;&|<>()]+)(?:[ \t]+#.*)?[ \t]*"""
+)
+_VARIABLE_REFERENCE = re.compile(r"\$(?:\{(\w+)([^}]*)\}|(\w+))")
 # Commands in these documents that name the CLI without running it: a command and its subcommand, or the
 # leading words of the exact line.
 _CLI_MENTIONS = (
@@ -2735,16 +2744,25 @@ def _logical_lines(first_line: int, body: list[str]) -> list[tuple[int, str]]:
     return logical
 
 
-def _command_words(line: str) -> list[str] | None:
-    """The words a shell splits `line` into, without a trailing `# comment`.
+def _command_words(line: str, variables: dict[str, str | None]) -> list[str] | None:
+    """The words a shell splits `line` into, without a trailing `# comment`, with tracked variables set.
 
     None for any other shell syntax: an operator, redirection, subshell, substitution other than `$(pwd)`,
-    an unclosed quote, or a comment that a continuation runs past.
+    an unclosed quote, a comment that a continuation runs past, or a tracked variable that may have changed
+    (its value is None) or carries a `${NAME...}` modifier.
     """
     quote = ""
     index = 0
     while index < len(line):
         char = line[index]
+        reference = _VARIABLE_REFERENCE.match(line, index) if char == "$" and quote != "'" else None
+        if reference and (name := reference.group(1) or reference.group(3)) in variables:
+            value = variables[name]
+            if value is None or reference.group(2):
+                return None
+            line = line[:index] + value + line[reference.end() :]
+            index += len(value)
+            continue
         if char == "\\" and quote != "'":
             index += 1
         elif quote:
@@ -2767,9 +2785,10 @@ def _command_words(line: str) -> list[str] | None:
         return None
 
 
-def _classify_cli_line(line: str) -> list[str] | str:
+def _classify_cli_line(line: str, variables: dict[str, str | None]) -> list[str] | str:
     """The parser argv of a supported call, _EXEMPT for a comment or a _CLI_MENTIONS command, or _UNSUPPORTED."""
-    words = _command_words(_CLI_PLACEHOLDER.sub(lambda m: "-".join(re.findall(r"[A-Za-z0-9]+", m.group(0))), line))
+    placeholders = _CLI_PLACEHOLDER.sub(lambda m: "-".join(re.findall(r"[A-Za-z0-9]+", m.group(0))), line)
+    words = _command_words(placeholders, variables)
     if words is None:
         return _UNSUPPORTED
     if not words or (" ".join(words) + " ").startswith(_CLI_MENTIONS):
@@ -2802,9 +2821,17 @@ def _extract_cli_examples(content: str) -> list[tuple[int, str, list[str] | str]
     for first_line, language, body in _fenced_blocks(content):
         if language == "yaml":  # data, not shell commands
             continue
+        variables: dict[str, str | None] = {}  # tracked name -> value, or None once it may have changed
         for line_number, line in _logical_lines(first_line, body):
+            for name in variables:
+                if re.search(rf"(?<!\w){name}\+?=", line):
+                    variables[name] = None
+            assignment = _TRACKED_ASSIGNMENT.fullmatch(line)
+            if assignment and assignment.group(1) not in variables:
+                value = assignment.group(2)
+                variables[assignment.group(1)] = value[1:-1] if value[0] in "\"'" else value
             if _NAMES_CLI.search(line):
-                examples.append((line_number, " ".join(line.split()), _classify_cli_line(line)))
+                examples.append((line_number, " ".join(line.split()), _classify_cli_line(line, variables)))
     return sorted(examples, key=lambda example: example[0])
 
 
@@ -2873,11 +2900,6 @@ _CLI_PROBES = [
     pytest.param(  # the runbook, which D2 adds, uses blockquote fences
         "> ```bash\n> python acm_switchover.py --help\n> ```", [(2, ["--help"])], id="blockquote-fence"
     ),
-    pytest.param(
-        _bash_block('PRIMARY="hub-a"', 'python acm_switchover.py --primary-context "$PRIMARY"'),
-        [(3, ["--primary-context", "$PRIMARY"])],
-        id="variable-stays-text",
-    ),
     pytest.param(_bash_block("sudo cp acm_switchover.py /usr/local/bin/acm-switchover"), [(2, _EXEMPT)], id="mention"),
     pytest.param(
         _bash_block("podman run --rm --entrypoint id acm-switchover:latest"), [(2, _EXEMPT)], id="other-entrypoint"
@@ -2898,9 +2920,72 @@ _CLI_PROBES = [
     pytest.param(
         _bash_block('python acm_switchover.py --reason "a | b"'), [(2, ["--reason", "a | b"])], id="quoted-pipe-value"
     ),
-    # Variables are never resolved, however they are set.
+    # Variables: a literal assignment alone on its line sets the name for later commands in its block.
+    pytest.param(
+        _bash_block('METHOD="passive"  # Options: passive, full', _METHOD_CALL),
+        [(3, ["--method", "passive"])],
+        id="tracked-assignment",
+    ),
+    pytest.param(_bash_block('METHOD="invalid"', _METHOD_CALL), [(3, ["--method", "invalid"])], id="tracked-invalid"),
+    pytest.param(
+        _bash_block(
+            "METHOD='full'", "ACTION=none", "python acm_switchover.py --method $METHOD --old-hub-action ${ACTION}"
+        ),
+        [(4, ["--method", "full", "--old-hub-action", "none"])],
+        id="tracked-quote-forms",
+    ),
+    pytest.param(
+        _bash_block('PRIMARY="prod hub"', 'python acm_switchover.py --primary-context "$PRIMARY" -c $PRIMARY'),
+        [(3, ["--primary-context", "prod hub", "-c", "prod", "hub"])],
+        id="tracked-value-with-a-space",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", "python acm_switchover.py --method '$METHOD'"),
+        [(3, _METHOD_AS_TEXT)],
+        id="single-quoted-reference",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", _METHOD_CALL, "METHOD=full", _METHOD_CALL),
+        [(3, ["--method", "passive"]), (5, _UNSUPPORTED)],
+        id="reassignment",
+    ),
+    pytest.param(
+        _bash_block('METHOD="invalid"', _METHOD_CALL, 'METHOD="passive"'),
+        [(3, ["--method", "invalid"])],
+        id="reassignment-after-the-call",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", "METHOD=$(pick a method)", _METHOD_CALL),
+        [(4, _UNSUPPORTED)],
+        id="substituted-reassignment",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", "export METHOD=full", _METHOD_CALL),
+        [(4, _UNSUPPORTED)],
+        id="export-after-tracked",
+    ),
+    pytest.param(
+        _bash_block("METHOD=pass", "METHOD+=ive", _METHOD_CALL), [(4, _UNSUPPORTED)], id="append-after-tracked"
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", 'python acm_switchover.py --method "${METHOD:-passive}"'),
+        [(3, _UNSUPPORTED)],
+        id="default-expansion-of-a-tracked-name",
+    ),
     pytest.param(_bash_block(f"METHOD=invalid; {_METHOD_CALL}"), [(2, _UNSUPPORTED)], id="assignment-on-the-call-line"),
     pytest.param(_bash_block(f"METHOD=passive && {_METHOD_CALL}"), [(2, _UNSUPPORTED)], id="assignment-and-call"),
+    # A name no literal assignment line sets stays as text.
+    pytest.param(
+        _bash_block('python acm_switchover.py --primary-context "$PRIMARY"'),
+        [(2, ["--primary-context", "$PRIMARY"])],
+        id="untracked-name",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive") + "\n" + _bash_block(_METHOD_CALL),
+        [(5, _METHOD_AS_TEXT)],
+        id="assignment-in-another-block",
+    ),
+    pytest.param(_bash_block("export METHOD=passive", _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="export"),
     pytest.param(
         _bash_block("METHOD=$(printf invalid)", _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="substituted-assignment"
     ),
@@ -2910,29 +2995,22 @@ _CLI_PROBES = [
         id="assignment-after-then",
     ),
     pytest.param(
-        _bash_block("cat <<EOF", "METHOD=invalid", "EOF", _METHOD_CALL),
-        [(5, _METHOD_AS_TEXT)],
-        id="assignment-in-a-here-document",
-    ),
-    pytest.param(
         _bash_block("echo ok; METHOD=invalid", _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="assignment-after-a-command"
     ),
     pytest.param(_bash_block("$ METHOD=invalid", _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="assignment-after-a-prompt"),
-    pytest.param(_bash_block("unset METHOD", _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="unset"),
     pytest.param(
         _bash_block('python acm_switchover.py --method "${METHOD:-passive}"'),
         [(2, ["--method", "${METHOD:-passive}"])],
         id="default-expansion",
     ),
+    # Limits, stated in the header: these are not seen.
     pytest.param(
-        _bash_block("METHOD=passive", "METHOD=$(pick a method)", _METHOD_CALL),
-        [(4, _METHOD_AS_TEXT)],
-        id="substituted-reassignment",
+        _bash_block("cat <<EOF", "METHOD=invalid", "EOF", _METHOD_CALL),
+        [(5, ["--method", "invalid"])],
+        id="assignment-in-a-here-document",
     ),
     pytest.param(
-        _bash_block('METHOD="invalid"', _METHOD_CALL, 'METHOD="passive"'),
-        [(3, _METHOD_AS_TEXT)],
-        id="reassignment-after-the-call",
+        _bash_block("METHOD=passive", "unset METHOD", _METHOD_CALL), [(4, ["--method", "passive"])], id="unset"
     ),
     # Every other way to run the CLI fails as unsupported.
     pytest.param(_bash_block("oc exec pod -- python acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="oc-exec"),
@@ -3050,7 +3128,10 @@ def test_cli_example_reader_outcomes(markdown: str, expected: list[tuple[int, li
 def test_cli_example_failures_name_each_failing_example(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
-    """`--help`, a complete command and a mention pass; each failing line is reported once, with the reason."""
+    """`--help`, a complete command and a mention pass; each failing line is reported once, with the reason.
+
+    A command that uses a tracked variable is reported as the document shows it.
+    """
     valid = "python acm_switchover.py --validate-only --primary-context a --secondary-context b --method passive"
     markdown = _bash_block(
         "python acm_switchover.py --help",
@@ -3058,14 +3139,18 @@ def test_cli_example_failures_name_each_failing_example(
         valid,  # 4: --old-hub-action missing
         "nice python acm_switchover.py --help",  # 5
         "sudo cp acm_switchover.py /usr/local/bin/acm-switchover",
+        'METHOD="invalid"  # Options: passive, full',
+        f"{_METHOD_CALL} --old-hub-action secondary",  # 8: the tracked value is not a choice
     )
 
     checked, failures = _cli_example_failures("doc.md", markdown, monkeypatch, capsys)
 
-    assert checked == 3
+    assert checked == 4
     assert failures == [
         f"doc.md:4: {valid}\n    acm_switchover.py: error: the following arguments are required: --old-hub-action",
         f"doc.md:5: nice python acm_switchover.py --help\n    {_UNSUPPORTED}",
+        f"doc.md:8: {_METHOD_CALL} --old-hub-action secondary\n"
+        "    acm_switchover.py: error: argument --method: invalid choice: 'invalid' (choose from 'passive', 'full')",
     ]
 
 
