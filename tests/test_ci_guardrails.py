@@ -211,6 +211,157 @@ def test_collection_ci_covers_every_shipped_playbook_and_runtime_tests():
         assert _runs_pytest_for(scripts, path), f"collection CI does not run pytest against {path}"
 
 
+# Collection archive checks (#544). The built archive must hold exactly the tracked collection files
+# outside tests/, and every playbook must parse from an installed copy of that archive, with the
+# checkout off the collections path.
+_ARCHIVE_BUILD_COMMAND = re.compile(rf"(?m)^[ \t]*{_ENV_PREFIX}ansible-galaxy[ \t]+collection[ \t]+build\b")
+_ARCHIVE_CHECK_COMMAND = re.compile(
+    rf"(?m)^[ \t]*{_ENV_PREFIX}python[0-9.]*[ \t]+scripts/release/check_collection_archive\.py"
+    r"[ \t]+\S*tomazb-acm_switchover-\S*\.tar\.gz"
+)
+_ARCHIVE_INSTALL_COMMAND = re.compile(
+    rf"(?m)^[ \t]*{_ENV_PREFIX}ansible-galaxy[ \t]+collection[ \t]+install[ \t]+(?P<args>[^\n]*)"
+)
+_ARCHIVE_ARGUMENT = re.compile(r"(?:^|[ \t])\S*tomazb-acm_switchover-\S*\.tar\.gz(?=[ \t]|$)")
+_INSTALL_TARGET = re.compile(r"(?:^|[ \t])(?:-p|--collections-path)(?:[ \t]+|=)\"?\$\{?(?P<var>\w+)\}?\"?(?=[ \t]|$)")
+_COLLECTIONS_PATH_EXPORT = re.compile(r"(?m)^[ \t]*export[ \t]+ANSIBLE_COLLECTIONS_PATH=(?P<value>[^\n]*)")
+_CHECKOUT_REFERENCE = re.compile(r"GITHUB_WORKSPACE|github\.workspace|\bPWD\b")
+_ROOTED_PLAYBOOK_LOOP = re.compile(
+    r"for[ \t]+(?P<var>\w+)[ \t]+in[ \t]+(?P<root>[^\n;]*?)"
+    + re.escape(COLLECTION_PLAYBOOK_DIR)
+    + r"/\*\.yml[ \t]*;?[ \t]*\n?[ \t]*do\b(?P<body>.*?)\bdone\b",
+    re.DOTALL,
+)
+
+_ARCHIVE_BUILD_STEP = (
+    "cd ansible_collections/tomazb/acm_switchover\nansible-galaxy collection build --output-path /tmp/dist\n"
+)
+_ARCHIVE_CHECK_STEP = "python scripts/release/check_collection_archive.py /tmp/dist/tomazb-acm_switchover-*.tar.gz\n"
+_INSTALLED_SYNTAX_STEP = """\
+installed="$(mktemp -d)"
+# The checkout is not on this path. kubernetes.core comes from the
+# lane's dependency install; argocd_resume.yml does not parse without it.
+export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"
+ansible-galaxy collection install /tmp/dist/tomazb-acm_switchover-*.tar.gz -p "${installed}"
+cd "${installed}"
+status=0
+for playbook in "${installed}"/ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
+  echo "== ${playbook}"
+  ansible-playbook "${playbook}" --syntax-check || status=1
+done
+if [ "${status}" -ne 0 ]; then
+  echo "::error::playbook syntax check failed on the installed archive"
+  exit 1
+fi
+"""
+
+
+def _scripts_after_build(scripts: list) -> list:
+    """Executed shell that runs after the first archive build: the rest of that step, then later steps."""
+    for index, script in enumerate(scripts):
+        build = _ARCHIVE_BUILD_COMMAND.search(script)
+        if build:
+            line_end = script.find("\n", build.end())
+            return ["" if line_end == -1 else script[line_end:], *scripts[index + 1 :]]
+    return []
+
+
+def _archive_check_follows_build(scripts: list) -> bool:
+    """Whether the archive content check runs on the built archive after the build."""
+    return any(_ARCHIVE_CHECK_COMMAND.search(script) for script in _scripts_after_build(scripts))
+
+
+def _syntax_check_loop_roots(script: str) -> set:
+    """Directory prefix of every loop that syntax-checks the collection's playbooks; "" is the checkout."""
+    roots = set()
+    for match in _ROOTED_PLAYBOOK_LOOP.finditer(script):
+        variable = match.group("var")
+        fed_to_check = _PLAYBOOK_COMMAND + rf"\"?\$\{{?{variable}\}}?\"?[^\n]*--syntax-check"
+        if re.search(fed_to_check, match.group("body")):
+            roots.add(match.group("root"))
+    return roots
+
+
+def _installed_archive_syntax_check(scripts: list) -> bool:
+    """Whether one step after the build installs the archive and syntax-checks the installed playbooks.
+
+    The step must not name the checkout at all, every ANSIBLE_COLLECTIONS_PATH it exports must start
+    with the install directory, and the loop must come after the install and the export.
+    """
+    for script in _scripts_after_build(scripts):
+        if _CHECKOUT_REFERENCE.search(script):
+            continue
+        exports = list(_COLLECTIONS_PATH_EXPORT.finditer(script))
+        for install in _ARCHIVE_INSTALL_COMMAND.finditer(script):
+            target = _INSTALL_TARGET.search(install.group("args"))
+            if not target or not _ARCHIVE_ARGUMENT.search(install.group("args")):
+                continue
+            installed = rf"\"?\$\{{?{target.group('var')}\}}?\"?"
+            if not exports or not all(re.match(installed + ":", export.group("value")) for export in exports):
+                continue
+            loops_from = max(install.end(), exports[0].end())
+            roots = _syntax_check_loop_roots(script[loops_from:])
+            if any(re.fullmatch(installed + "/", root) for root in roots):
+                return True
+    return False
+
+
+def test_archive_step_detection_ignores_non_executed_text():
+    """Regression cases for the archive guardrails' own detection logic."""
+    build = _executable_shell(_ARCHIVE_BUILD_STEP)
+    check = _executable_shell(_ARCHIVE_CHECK_STEP)
+    installed = _executable_shell(_INSTALLED_SYNTAX_STEP)
+    install_line = 'ansible-galaxy collection install /tmp/dist/tomazb-acm_switchover-*.tar.gz -p "${installed}"'
+
+    assert _archive_check_follows_build([build, check])
+    assert _installed_archive_syntax_check([build, check, installed])
+
+    not_checked = {
+        "echoed": [build, f"echo {_ARCHIVE_CHECK_STEP}"],
+        "commented": [build, _executable_shell(f"# {_ARCHIVE_CHECK_STEP}")],
+        "before the build": [check, build],
+        "no build at all": [check],
+    }
+    for label, scripts in not_checked.items():
+        assert not _archive_check_follows_build(scripts), f"{label} should not count as an archive check"
+
+    not_installed = {
+        "install commented out": installed.replace(install_line, f"# {install_line}"),
+        "checkout on the collections path": installed.replace(
+            "${HOME}/.ansible", "${GITHUB_WORKSPACE}:${HOME}/.ansible"
+        ),
+        "installed loop without the install": installed.replace(install_line, ""),
+        "loop over the checkout instead": installed.replace(
+            '"${installed}"/ansible_collections', "ansible_collections"
+        ),
+    }
+    for label, script in not_installed.items():
+        assert not _installed_archive_syntax_check(
+            [build, _executable_shell(script)]
+        ), f"{label} should not count as an installed-archive syntax check"
+    assert not _installed_archive_syntax_check([installed, build]), "a check before the build checks nothing"
+
+    assert _syntax_check_loop_roots(installed) == {'"${installed}"/'}
+    assert "" not in _syntax_check_loop_roots(installed), "the installed loop is not a checkout loop"
+
+
+def test_collection_ci_checks_the_built_archive_contents():
+    assert _archive_check_follows_build(
+        _foundation_run_scripts()
+    ), "collection CI must run scripts/release/check_collection_archive.py on the archive it builds"
+
+
+def test_collection_ci_syntax_checks_playbooks_from_the_installed_archive():
+    assert _installed_archive_syntax_check(
+        _foundation_run_scripts()
+    ), "collection CI must install the built archive and syntax-check its playbooks without the checkout"
+
+
+def test_collection_ci_still_syntax_checks_playbooks_in_the_checkout():
+    """The installed-copy loop also satisfies the coverage test above, so the checkout loop is required by itself."""
+    assert any("" in _syntax_check_loop_roots(script) for script in _foundation_run_scripts())
+
+
 def test_collection_ci_installs_kubernetes_runtime_for_live_module_boundary():
     text = COLLECTION_WORKFLOW.read_text()
 
