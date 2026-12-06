@@ -1084,8 +1084,18 @@ case "$*" in
         exit 0
         ;;
     *"get "*"backup"*"range .items"*)
-        # In-flight Backup LIST: one name<TAB>phase line
-        printf 'backup-ongoing\t%s\n' "${MOCK_IN_FLIGHT_PHASE:-InProgress}"
+        # In-flight Backup LIST (name<TAB>phase per line). MOCK_BACKUP_LISTINGS names a directory
+        # whose files 1, 2, ... answer successive calls; the last one repeats.
+        if [[ -n "${MOCK_BACKUP_LISTINGS:-}" ]]; then
+            call=$(( $(cat "$MOCK_BACKUP_LISTINGS/calls" 2>/dev/null || echo 0) + 1 ))
+            echo "$call" > "$MOCK_BACKUP_LISTINGS/calls"
+            if [[ ! -f "$MOCK_BACKUP_LISTINGS/$call" ]]; then
+                call=$(ls "$MOCK_BACKUP_LISTINGS" | grep -E '^[0-9]+$' | sort -n | tail -1)
+            fi
+            cat "$MOCK_BACKUP_LISTINGS/$call"
+        else
+            printf 'backup-ongoing\t%s\n' "${MOCK_IN_FLIGHT_PHASE:-InProgress}"
+        fi
         exit 0
         ;;
     *"get "*"backup"*"sort-by"*)
@@ -1095,7 +1105,7 @@ case "$*" in
         ;;
     *"get "*"backup"*"backup-ongoing"*"jsonpath"*"phase"*)
         # Latest backup phase check
-        echo "${MOCK_IN_FLIGHT_PHASE:-InProgress}"
+        echo "${MOCK_LATEST_PHASE:-${MOCK_IN_FLIGHT_PHASE:-InProgress}}"
         exit 0
         ;;
     # ClusterDeployment
@@ -1394,6 +1404,63 @@ def test_preflight_backup_in_progress_fails(mock_oc_backup_in_progress):
     assert code == 1, f"Expected exit 1 (failure), got {code}"
     assert "VALIDATION FAILED" in out
     assert "Backup(s) in progress after waiting 2s: backup-ongoing" in out, out
+
+
+def _backup_listings(tmp_path, *listings):
+    """Successive answers, one name<TAB>phase per line, for the mocked in-flight Backup LIST."""
+    directory = tmp_path / "backup-listings"
+    directory.mkdir()
+    for call, listing in enumerate(listings, start=1):
+        (directory / str(call)).write_text(listing, encoding="utf-8")
+    return str(directory)
+
+
+def _run_preflight_with(env):
+    return run_script(
+        "preflight-check.sh",
+        "--primary-context",
+        "primary-ok",
+        "--secondary-context",
+        "secondary-ok",
+        "--method",
+        "passive",
+        env=env,
+    )
+
+
+@pytest.mark.integration
+def test_preflight_backup_named_error_is_not_read_as_a_query_failure(mock_oc_backup_in_progress, tmp_path):
+    """A Backup named "error" that stays queued fails the wait; it is not taken for a failed query (#429)."""
+    env = {
+        **mock_oc_backup_in_progress,
+        "MOCK_BACKUP_LISTINGS": _backup_listings(tmp_path, "error\tQueued\nbackup-ongoing\tCompleted\n"),
+        "MOCK_LATEST_PHASE": "Completed",
+    }
+
+    code, out = _run_preflight_with(env)
+
+    assert code == 1, out
+    assert "Backup(s) in progress after waiting 2s: error" in out, out
+    assert "Failed to query backup progress" not in out, out
+
+
+@pytest.mark.integration
+def test_preflight_wait_does_not_claim_completion_for_a_failed_backup(mock_oc_backup_in_progress, tmp_path):
+    """A queued Backup that ends in FailedValidation is not reported as completed (#429)."""
+    env = {
+        **mock_oc_backup_in_progress,
+        "MOCK_BACKUP_LISTINGS": _backup_listings(
+            tmp_path, "backup-ongoing\tQueued\n", "backup-ongoing\tFailedValidation\n"
+        ),
+        "MOCK_LATEST_PHASE": "FailedValidation",
+    }
+
+    code, out = _run_preflight_with(env)
+
+    assert code == 1, out
+    assert "No Backup remains in progress after 1s" in out, out
+    assert "Backups completed within" not in out, out
+    assert "Latest backup 'backup-ongoing' in unexpected state: FailedValidation" in out, out
 
 
 @pytest.mark.integration
