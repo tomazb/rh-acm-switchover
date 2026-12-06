@@ -128,8 +128,10 @@ ansible-galaxy collection build --output-path /tmp/dist \
 
 #### Collection sanity in the release gates
 
-The Ansible release stream requires `ansible-test sanity --docker default -v`. Use a
-supported Ansible environment and a working Docker or Podman runtime. Install the
+The Ansible release stream requires `ansible-test sanity --docker default -v`. The verified release
+toolchain uses Python 3.12 and Ansible Core 2.21 from the collection's
+[current compatibility lane](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md),
+with a working Docker or Podman runtime. Install the
 declared dependency before running the gate from the repository root:
 
 ```bash
