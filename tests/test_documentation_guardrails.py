@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from markdown_it import MarkdownIt
+from markdown_it.tree import SyntaxTreeNode
 
 import acm_switchover
 from lib.path_safety import validate_safe_filesystem_path
@@ -2479,16 +2481,32 @@ def test_rbac_requirements_document_decommission_namespace_reads():
     assert "`get`, `list` on `clusterserviceversions`" in content
 
 
+def _changelog_entries(markdown):
+    """Read each list item's own paragraphs, excluding sibling and nested entries."""
+    document = SyntaxTreeNode(MarkdownIt("commonmark").parse(markdown))
+    for item in document.walk():
+        if item.type == "list_item":
+            paragraphs = (child for child in item.children if child.type == "paragraph")
+            words = (
+                node.content
+                for paragraph in paragraphs
+                for node in paragraph.walk()
+                if node.type in {"text", "code_inline"}
+            )
+            yield " ".join(" ".join(words).split())
+
+
 def test_changelog_records_mch_teardown_rbac_upgrade():
     """Keep the #290 upgrade instruction with its entry through changelog promotion."""
     entries = [
-        " ".join(entry.replace("**", "").split())
-        for entry in re.findall(r"^[-*] .*(?:\n[ \t]+.*)*", _read("CHANGELOG.md"), re.MULTILINE)
+        entry
+        for entry in _changelog_entries(_read("CHANGELOG.md"))
         if re.search(r"#290\b", entry) and "MultiClusterHub" in entry
     ]
     assert any("clusterserviceversions" in entry for entry in entries), "#290 must record the new RBAC reads"
     instruction = re.compile(
-        r"(?:^|[.:] )re-?apply (?:the )?(?:shipped )?RBAC\b[^.]*\bbefore (?:running )?decommission\b", re.IGNORECASE
+        r"(?:^|[.:] )re-?apply (?:the )?(?:shipped )?RBAC(?: \([^()]*\))? before (?:running )?decommission\b",
+        re.IGNORECASE,
     )
     assert any(
         instruction.search(entry) for entry in entries
