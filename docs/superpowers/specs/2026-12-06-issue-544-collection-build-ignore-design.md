@@ -1,6 +1,6 @@
 # Keep tests out of the built collection archive
 
-Draft for operator approval. Not approved.
+Approved by the operator on 2026-12-06.
 Governing issue [#544](https://github.com/tomazb/rh-acm-switchover/issues/544).
 
 ## Scope
@@ -11,8 +11,8 @@ install-and-syntax-check step from the issue's acceptance list.
 
 Branch `fix/544-collection-build-ignore`. Head, base and merge base are
 `5d47f42fbca2b61c1eb063fec9873777012d405b` (`origin/ansible`, fetched
-2026-12-06). The tree was clean and the protected-file diff is empty. This
-phase adds only this document.
+2026-12-06). The tree was clean and the protected-file diff is empty. The
+design phase added only this document.
 
 Out of scope: `playbooks/argocd_manage_test.yml` (#564), publishing (#419),
 the sanity gate (#426, PR #531) and the release static gates.
@@ -155,6 +155,19 @@ finds the tests in the repository at the release tag.
 
 ## Decisions for the operator
 
+Decided by the operator on 2026-12-06, all five as recommended:
+
+1. All of `tests/` stays out of the archive, including `tests/sanity/` once
+   PR #531 adds it.
+2. `build_ignore` also lists `.state`, `artifacts` and `kubeconfigs`.
+3. The installed-copy syntax check is a standing step in both lanes.
+4. #419's publish step names the check. The orchestrator edits #419.
+5. The license text, the `galaxy.yml` description and the missing collection
+   changelog stay out of this change. The orchestrator files one new 2.0
+   issue for the license and the description.
+
+The questions as they were put, with the reasoning:
+
 1. **Does `tests/sanity/` ship once PR #531 adds it?** Recommended: no, all
    of `tests/` stays out. `galaxy-importer` 0.4.45 runs no sanity tests by
    default and logs a warning for every `tests/sanity/ignore-*.txt` it finds.
@@ -195,8 +208,7 @@ finds the tests in the repository at the release tag.
 ## Changes in detail
 
 **1. `ansible_collections/tomazb/acm_switchover/galaxy.yml`.** Append after
-`repository:`. If decision 2 goes the other way, only `tests` and its comment
-remain.
+`repository:`.
 
 ```yaml
 build_ignore:
@@ -347,7 +359,3 @@ once to confirm.
   (`scripts/release/run_static_gates.py` is the nearest precedent).
 - The exact shape of the guardrail assertions, within the properties above.
 - The wording of the document and changelog edits.
-- If decision 1 goes the other way: `build_ignore` lists `tests/conftest.py`,
-  `tests/integration`, `tests/scenario`, `tests/support` and `tests/unit`
-  instead of `tests`, and the checker allows only
-  `tests/sanity/ignore-*.txt` under `tests/`.
