@@ -1293,3 +1293,30 @@ class TestManagedClusterPolicyMatchesMatrix:
         assert [rule for rule in agent_role["rules"] if "resourceNames" in rule] == []
         assert set(table) == {MANAGED_CLUSTER_AGENT_NAMESPACE}
         assert _permission_tuples(agent_role["rules"]) == expected
+
+    def test_policy_grants_only_through_the_two_agent_role_bindings(self):
+        """No ClusterRole and no cross-wired binding: each SA is bound to its own Role only (#433)."""
+        top_level_kinds = sorted(
+            doc["kind"] for doc in yaml.safe_load_all(_MANAGED_CLUSTER_POLICY_PATH.read_text(encoding="utf-8")) if doc
+        )
+        objects = _load_policy_objects(_MANAGED_CLUSTER_POLICY_PATH)
+        rbac_keys = {key for key in objects if key[0] in ("Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding")}
+
+        assert top_level_kinds == ["PlacementBinding", "PlacementRule", "Policy"]
+        assert rbac_keys == {
+            (kind, MANAGED_CLUSTER_AGENT_NAMESPACE, f"acm-switchover-{role}")
+            for kind in ("Role", "RoleBinding")
+            for role in ("operator", "validator")
+        }
+        assert _binding_tuples(objects) == {
+            (
+                "RoleBinding",
+                MANAGED_CLUSTER_AGENT_NAMESPACE,
+                f"acm-switchover-{role}",
+                "Role",
+                "rbac.authorization.k8s.io",
+                f"acm-switchover-{role}",
+                subjects,
+            )
+            for role, subjects in (("operator", _OPERATOR_SUBJECTS), ("validator", _VALIDATOR_SUBJECTS))
+        }
