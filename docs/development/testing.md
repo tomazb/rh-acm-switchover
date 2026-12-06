@@ -22,7 +22,7 @@ This document owns the commands.
 | 4 | Collection integration tests | Local, fake-backed | Nothing about real cluster responses |
 | 5 | Collection scenario tests | Local, fixture-backed | Nothing about live timing or live partial failure. Interruption and resume are exercised, but only against checked-in fixtures |
 | 6 | Playbook syntax check | Local | Only that playbooks parse and resolve — no behaviour at all |
-| 7 | Collection archive build, content check and installed-copy syntax check | Local | Only that the archive holds exactly the tracked collection files outside `tests/` and that its playbooks parse from an installed copy — nothing from the archive is executed |
+| 7 | Collection archive build, content check and installed-copy syntax check | Local | Only that the archive holds exactly the collection files that git tracks outside `tests/`, without `galaxy.yml`, plus the `MANIFEST.json` and `FILES.json` that the build generates, and that its playbooks parse from an installed copy — nothing from the archive is executed |
 | 8 | On-demand E2E | Live, real hubs | Not certification evidence. Running it under a release profile does not promote its results to certification evidence |
 | 9 | Profile-driven live release certification | Live, certification-eligible | Bounded by the supplied profile. Driven by the profile-based release orchestrator, not gated by the lab controller |
 
@@ -122,17 +122,19 @@ if grep -qE "does not support Ansible version" "${log}"; then
 fi
 
 # 7. Collection archive build, content check and installed-copy syntax check
-# The check fails on any archive member under tests/, any file git does not track and any
-# tracked file that is missing. The syntax check keeps the checkout off the collections path;
-# kubernetes.core comes from the dependency install, which argocd_resume.yml needs to parse.
-# The install runs only after the check passes; without `&&` a failed check would not stop it.
+# The check fails unless the archive is one complete gzip tar that holds exactly the collection
+# files git tracks outside tests/, without galaxy.yml, plus the two manifests the build generates;
+# the collection's docs/distribution.md lists every problem it reports. The syntax check keeps the
+# checkout off the collections path; kubernetes.core comes from the dependency install, which
+# argocd_resume.yml needs to parse. The install runs only after the check passes, and the syntax
+# checks only after the install succeeds; without `&&` and `|| exit 1` a failure would not stop it.
 dist="$(mktemp -d)"; installed="$(mktemp -d)"
 ansible-galaxy collection build --output-path "${dist}" \
   ansible_collections/tomazb/acm_switchover
 python scripts/release/check_collection_archive.py "${dist}"/tomazb-acm_switchover-*.tar.gz &&
 (
   export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"
-  ansible-galaxy collection install "${dist}"/tomazb-acm_switchover-*.tar.gz -p "${installed}"
+  ansible-galaxy collection install "${dist}"/tomazb-acm_switchover-*.tar.gz -p "${installed}" || exit 1
   cd "${installed}"
   status=0
   for playbook in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do

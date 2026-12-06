@@ -62,14 +62,19 @@ the same directory; the pattern must match exactly one file:
 python scripts/release/check_collection_archive.py tomazb-acm_switchover-*.tar.gz
 ```
 
-The check fails when the file is not a complete gzip tar, and on any member
-under `tests/`, any file git does not track, any tracked file that is missing,
-any link or other member that is not a regular file or directory, any
-directory that holds no shipped file, and any duplicate or non-canonical member
-name. It compares with the checkout that holds the
-script, so run it from the checkout the archive was built from. Both collection
-CI lanes run it on the archive they build, then install that archive and
-syntax-check every playbook from the installed copy.
+The check stops with exit status 2 when the file is not a gzip stream with a
+valid trailer that starts with a tar. It fails with exit status 1, one line per
+problem, on anything after the last member but zero bytes, and fewer zero bytes
+than the two end blocks of a tar; on any member under `tests/`, any file git
+does not track, any tracked file that is missing, any link or other member that
+is not a regular file or directory, any directory that holds no shipped file,
+and any duplicate or non-canonical member name. Member names in its output are
+escaped. It compares with the checkout that holds the script, so run it from
+the checkout the archive was built from. git refuses a checkout that belongs to
+another user (`safe.directory`), and the check then stops with exit status 2
+rather than compare with nothing. Both collection CI lanes run it on the archive
+they build, then install that archive and syntax-check every playbook from the
+installed copy.
 
 ## AAP Contract
 

@@ -58,7 +58,9 @@ Each line has its test in Task 1.
 2. The path is not a readable tar archive: exit 2 with one `error:` line, no
    traceback.
 3. Member names carry a `./` prefix: they do not match and the check fails.
-4. A symbolic link or other non-regular member: it counts as a file.
+4. A symbolic link or other non-regular member: as first planned it counted as
+   a file. After review it is a problem and never stands in for an expected
+   file; see the checker's module docstring.
 5. The checker is run from another directory, as at publish time: it still
    compares with the repository that holds the script.
 

@@ -230,8 +230,13 @@ path).
   the repository that holds the script, relative to the collection root,
   without `galaxy.yml` and without anything under `tests/`, plus
   `MANIFEST.json` and `FILES.json`.
-- Actual: the archive's member names, read without extracting. Every member
-  that is not a directory counts as a file.
+- Actual: the archive's member names, read without extracting. As first
+  designed, every member that is not a directory counted as a file. Review
+  rounds 1 and 2 tightened this: a link, FIFO or device member is a problem and
+  never stands in for an expected file, a directory member must hold an
+  expected file, names must be canonical and unique, and the tar must end in
+  its zero end blocks with nothing after them. The module docstring of
+  `scripts/release/check_collection_archive.py` is the current description.
 - Exit 1 and print each path when a member's first path component is `tests`
   (files and directories), when a file is unexpected, or when an expected
   file is missing. Exit 0 with one line giving the file count.

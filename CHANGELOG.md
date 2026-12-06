@@ -182,12 +182,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `build_ignore` for `tests` and for the playbooks' default output directories (`.state`,
   `artifacts`, `kubeconfigs`), so `ansible-galaxy collection build` packs only the collection's
   runtime files. `scripts/release/check_collection_archive.py ARCHIVE` fails unless the archive is
-  a complete gzip tar that holds exactly the collection files git tracks outside `tests/`, plus
-  the two manifests the build generates: a member under `tests/`, an untracked file or directory,
-  a missing tracked file, a link, a duplicate or a non-canonical member name each fail it. Both
-  collection CI lanes run it on the archive they build, then install the archive into a new
-  directory and syntax-check every playbook from the installed copy with the checkout off the
-  collections path.
+  one complete gzip tar that holds exactly the collection files that git tracks outside `tests/`,
+  without `galaxy.yml`, plus the `MANIFEST.json` and `FILES.json` that the build generates. Data
+  after the tar's end, a member under `tests/`, a file git does not track, a directory that holds
+  no shipped file, a missing tracked file, a link, a duplicate or a non-canonical member name each
+  fail it. Both collection CI lanes run it on the archive they build, then install the archive
+  into a new directory and syntax-check every playbook from the installed copy with the checkout
+  off the collections path.
   Refs [#544](https://github.com/tomazb/rh-acm-switchover/issues/544).
 
 - CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,
