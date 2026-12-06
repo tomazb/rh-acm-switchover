@@ -11,6 +11,7 @@ import yaml
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, _seed_fixture_defaults
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub, write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.preflight_fake_api import (
+    OBJECT_STORAGE_SECRET,
     OBJECT_STORAGE_SECRET_PATH,
     OBSERVABILITY_NS,
     PREFLIGHT_RESOURCES,
@@ -430,5 +431,32 @@ def test_secret_content_never_reaches_output(run_preflight_fixture, preflight_hu
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
     _assert_secret_check(report, "pass", "thanos-object-storage present on secondary hub", "ok")
+    for output in (completed.stdout, completed.stderr, json.dumps(report)):
+        assert SECRET_CANARY not in output
+
+
+def test_omitted_mode_ignores_a_seeded_secret_read(run_preflight_fixture, preflight_hubs):
+    """The seam alone would take an omitted mode as dry_run; preflight takes it as execute and reads live."""
+    preflight_hubs["secondary"].preflight_inventory["object_storage_secret"] = []
+    overrides = _overrides(preflight_hubs, "execute")
+    overrides["acm_switchover_test_overrides"]["migration_reads"] = {
+        _SECRET_READ_KEY: {"read_status": "ok", "resources": [], "resource_version": "1"}
+    }
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, omit_execution_mode=True)
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    _assert_secret_check(report, "fail", "thanos-object-storage missing on secondary hub", "not_found")
+    assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
+
+
+def test_preview_fixture_secret_content_is_withheld(run_preflight_fixture, preflight_hubs):
+    """In validate the seam publishes the seeded fixture; return_resources: false must withhold its resources."""
+    overrides = _overrides(preflight_hubs, "validate")
+    overrides["acm_switchover_test_overrides"]["migration_reads"] = {
+        _SECRET_READ_KEY: {"read_status": "ok", "resources": [OBJECT_STORAGE_SECRET], "resource_version": "11"}
+    }
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, verbosity=3)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    _assert_secret_check(report, "pass", "thanos-object-storage present on secondary hub", "ok")
+    assert _secret_requests(preflight_hubs["secondary"]) == []
     for output in (completed.stdout, completed.stderr, json.dumps(report)):
         assert SECRET_CANARY not in output

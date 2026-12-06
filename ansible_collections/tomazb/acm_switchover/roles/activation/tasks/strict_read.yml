@@ -8,7 +8,8 @@
 # acm_switchover_test_overrides.migration_reads[key]; that seam is honoured only in the
 # dry_run and validate modes, so an executing run always reads the live hub.
 # _acm_read.return_resources: false keeps the read objects inside the module (a Secret
-# existence check); the published resources are then always empty.
+# existence check) and drops a pre-seeded fixture's resources when publishing, so the
+# published resources are then always empty.
 # A caller can disable preview fixtures with _acm_read_allow_fixtures, as
 # preflight does when its effective mode defaults to execute.
 
@@ -42,11 +43,19 @@
   ansible.builtin.set_fact:
     "{{ _acm_read_fact }}": >-
       {{
-        acm_switchover_test_overrides.migration_reads[_acm_read.key]
-        if (_acm_read_overridden | bool)
-        else {
-          'read_status': _acm_live_read.read_status | default('error'),
-          'resources': _acm_live_read.resources | default([]),
-          'resource_version': _acm_live_read.resource_version | default(none),
-        }
+        (acm_switchover_test_overrides.migration_reads[_acm_read.key] | combine({'resources': []}))
+        if (
+          (_acm_read_overridden | bool)
+          and not (_acm_read.return_resources | default(true) | bool)
+          and acm_switchover_test_overrides.migration_reads[_acm_read.key] is mapping
+        )
+        else (
+          acm_switchover_test_overrides.migration_reads[_acm_read.key]
+          if (_acm_read_overridden | bool)
+          else {
+            'read_status': _acm_live_read.read_status | default('error'),
+            'resources': _acm_live_read.resources | default([]),
+            'resource_version': _acm_live_read.resource_version | default(none),
+          }
+        )
       }}
