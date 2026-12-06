@@ -931,17 +931,26 @@ class TestRBACValidator:
         ]
         validator.check_permission.assert_not_called()
 
-    @pytest.mark.parametrize("status", [400, 401, 409, 500])
-    def test_validate_managed_cluster_permissions_other_namespace_errors_still_raise(self, validator, status):
-        """Only a 403 is an RBAC answer; any other API error still raises.
+    def test_validate_managed_cluster_permissions_other_namespace_errors_still_raise(self, validator):
+        """Only a 403 is an RBAC answer; every other 4xx and 5xx from the read still raises.
 
-        Tolerating 401, or every 4xx, would report an expired token as a missing permission.
+        Tolerating 401, 429, 503 or every 4xx would report an expired token, throttling or an
+        outage as a missing permission. 404 is answered inside KubeClient.namespace_exists.
         """
-        validator.client.namespace_exists.side_effect = ApiException(status=status, reason="fixture")
         validator.check_permission = MagicMock(return_value=(True, ""))
+        tolerated = []
+        for status in range(400, 600):
+            if status in (403, 404):
+                continue
+            validator.client.namespace_exists.side_effect = ApiException(status=status, reason="fixture")
+            try:
+                validator.validate_managed_cluster_permissions()
+            except ApiException as e:
+                assert e.status == status
+            else:
+                tolerated.append(status)
 
-        with pytest.raises(ApiException):
-            validator.validate_managed_cluster_permissions()
+        assert tolerated == []
 
     def test_validate_managed_cluster_permissions_failure(self, validator):
         """Test validate_managed_cluster_permissions when some permissions missing."""

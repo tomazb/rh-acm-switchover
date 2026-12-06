@@ -1321,6 +1321,21 @@ def _run_spoke_rbac_preflight(
     return completed, report, spoke
 
 
+_DENIAL_KEYS = ("target", "api_group", "resource", "verb", "namespace", "reason")
+
+
+def _agent_namespace_denial(reason: str) -> dict:
+    """The one denial the spoke probe records when the agent Namespace read gives no object."""
+    return {
+        "target": SPOKE_NAME,
+        "api_group": "",
+        "resource": "namespaces",
+        "verb": "get",
+        "namespace": None,
+        "reason": reason,
+    }
+
+
 def _results_by_id(report: dict) -> dict[str, dict]:
     return {item["id"]: item for item in report.get("results", [])}
 
@@ -1350,9 +1365,9 @@ def test_spoke_rbac_missing_agent_namespace_is_a_critical_rbac_failure(
     result = _results_by_id(report)["preflight-rbac-managed-clusters"]
     assert (result["status"], result["severity"]) == ("fail", "critical")
     denied = result["details"]["denied_permissions"]
-    assert len(denied) == 1
-    assert (denied[0]["target"], denied[0]["resource"], denied[0]["verb"]) == (SPOKE_NAME, "namespaces", "get")
-    assert denied[0]["reason"] == "agent_namespace_missing"
+    assert [{key: entry[key] for key in _DENIAL_KEYS} for entry in denied] == [
+        _agent_namespace_denial("agent_namespace_missing")
+    ]
     assert spoke.ssar_requests == []
     assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests
 
@@ -1379,8 +1394,8 @@ def test_spoke_rbac_unserved_namespace_kind_is_not_reported_as_a_missing_namespa
     result = results["preflight-rbac-managed-clusters"]
     assert (result["status"], result["severity"]) == ("fail", "critical")
     denied = result["details"]["denied_permissions"]
-    assert [{key: entry[key] for key in ("target", "resource", "verb", "reason")} for entry in denied] == [
-        {"target": SPOKE_NAME, "resource": "namespaces", "verb": "get", "reason": "agent_namespace_api_unavailable"}
+    assert [{key: entry[key] for key in _DENIAL_KEYS} for entry in denied] == [
+        _agent_namespace_denial("agent_namespace_api_unavailable")
     ]
     assert spoke.ssar_requests == []
     assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} not in spoke.requests
@@ -1405,8 +1420,8 @@ def test_spoke_rbac_forbidden_agent_namespace_read_is_a_named_rbac_failure(
     assert result["recommended_action"].startswith("On the hub that governs the managed cluster, apply ")
     assert "re-apply it only where the policy there is that file, unchanged" in result["recommended_action"]
     denied = result["details"]["denied_permissions"]
-    assert [{key: entry[key] for key in ("target", "resource", "verb", "reason")} for entry in denied] == [
-        {"target": SPOKE_NAME, "resource": "namespaces", "verb": "get", "reason": "agent_namespace_forbidden"}
+    assert [{key: entry[key] for key in _DENIAL_KEYS} for entry in denied] == [
+        _agent_namespace_denial("agent_namespace_forbidden")
     ]
     assert spoke.ssar_requests == []
     assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests

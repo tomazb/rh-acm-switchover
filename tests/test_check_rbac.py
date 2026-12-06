@@ -127,11 +127,17 @@ class TestMain:
             # KubeClient should never be instantiated for this case
             mock_kube_cls.assert_not_called()
 
+    @pytest.mark.parametrize("extra_args", [[], ["--context", "spoke"]], ids=["no-context", "with-context"])
     @patch("check_rbac.KubeClient")
     @patch("check_rbac.RBACValidator")
     @patch("check_rbac.setup_logging")
-    def test_managed_cluster_with_both_hub_contexts_rejected(self, mock_logging, mock_rbac_cls, mock_kube_cls, capsys):
-        """--managed-cluster with both hub flags took the dual-hub branch and exited 0 unchecked (#433)."""
+    def test_managed_cluster_with_both_hub_contexts_rejected(
+        self, mock_logging, mock_rbac_cls, mock_kube_cls, capsys, extra_args
+    ):
+        """--managed-cluster with both hub flags took the dual-hub branch and exited 0 unchecked (#433).
+
+        --context does not change that: the dual-hub branch runs whenever both hub flags are set.
+        """
         mock_validator = MagicMock()
         mock_validator.validate_all_permissions.return_value = (True, {})
         mock_validator.generate_permission_report.return_value = ""
@@ -139,7 +145,8 @@ class TestMain:
 
         with patch(
             "sys.argv",
-            ["check_rbac.py", "--managed-cluster", "--primary-context", "hub1", "--secondary-context", "hub2"],
+            ["check_rbac.py", "--managed-cluster", "--primary-context", "hub1", "--secondary-context", "hub2"]
+            + extra_args,
         ):
             from check_rbac import main
 

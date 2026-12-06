@@ -116,12 +116,13 @@ def test_preflight_validates_configured_managed_cluster_rbac():
     assert namespace_args["kubeconfig"] == "{{ managed_cluster_target.value.kubeconfig }}"
     assert "managed_cluster_target.value.context | default('', true)" in namespace_args["context"]
     # Only a 403 is tolerated (#433); 401, 5xx and connection errors still fail the task.
-    # Exactly the two conditions: a third clause (for example one tolerating 5xx) fails here.
-    assert len(namespace_check["failed_when"]) == 2
-    failed_when = " ".join(namespace_check["failed_when"])
-    assert "_rbac_managed_cluster_agent_namespace.failed" in failed_when
-    assert "^Exception '403(?![0-9])" in failed_when
-    assert "401" not in failed_when
+    # Exactly these two conditions: a third clause, or an `or` widening the second one (for
+    # example to tolerate 5xx), fails here.
+    assert namespace_check["failed_when"] == [
+        "_rbac_managed_cluster_agent_namespace.failed | default(false)",
+        "not ((_rbac_managed_cluster_agent_namespace.msg | default('') | string)"
+        ' is regex("^Exception \'403(?![0-9])"))',
+    ]
 
     expansion_args = expansion["tomazb.acm_switchover.acm_rbac_validate"]
     assert expansion_args["hub"] == "managed-cluster {{ managed_cluster_target.key }}"
