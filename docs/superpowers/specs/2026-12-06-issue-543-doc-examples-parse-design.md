@@ -1,6 +1,6 @@
 # Operator documentation examples the CLI parser rejects
 
-Draft for operator approval. Not approved.
+Approved by the operator on 2026-12-06.
 Governing issue [#543](https://github.com/tomazb/rh-acm-switchover/issues/543).
 
 ## Scope
@@ -180,6 +180,25 @@ Calls I made, for the operator to overrule:
 5. Fixed `--validate-only` examples use
    `--method passive --old-hub-action secondary`, as the README's first
    switchover does.
+
+## Decisions taken
+
+The operator decided on 2026-12-06:
+
+- **D1: A.** The parser follows the documents. `--decommission` stops
+  requiring `--method` and `--old-hub-action`; both stay accepted;
+  `--primary-context` stays required.
+- **D2: (a), in a later change.** The one-line diff to
+  `docs/ACM_SWITCHOVER_RUNBOOK.md:292` and
+  `.claude/skills/operations/preflight-validation.skill.md:128` is approved as
+  its own pull request after this one. Neither file is edited here. The guard
+  keeps its file list in one place so that adding the two files later is a
+  one-line change.
+- **D3: (a).** The seven examples outside the three scopes are not fixed here;
+  the orchestrator files the follow-up issue.
+- The five builder calls under Approaches stand.
+- A later, separate change lets `--dry-run` combine with `--decommission`. This
+  change adds no test that pins the exclusivity of those two flags.
 
 ## Decisions for the operator
 
