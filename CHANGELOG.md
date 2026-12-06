@@ -372,8 +372,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `localhost/acm-switchover:<tag>`. The placeholder `v1.0.0` tags, `cosign download sbom` and the invented version
   history are removed. The Helm chart README is corrected. `docs/development/ci.md` lists the tags a version-tag
   push publishes and no longer shows a tag command under "Test Full Pipeline": only the release coordinator
-  pushes a version tag. A documentation guardrail ties every image reference and `cosign verify` command to
-  `.github/workflows/container-build.yml`.
+  pushes a version tag. A documentation guardrail checks the code blocks and inline code of these documents: a
+  reference to the project's image must be a published image at a release tag or digest, and every `cosign`
+  command must be the statement's verify command. A second check fails when
+  `.github/workflows/container-build.yml` changes how it installs or runs cosign.
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
