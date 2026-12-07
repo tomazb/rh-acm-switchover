@@ -269,15 +269,16 @@ _STEP_TOOLS = (
 )
 _PYTHON_STUBS = ("python", "python3", "ansible-galaxy")
 
-# What a GitHub-hosted Linux runner sets for a pull-request run, so that the step text sees these as on the runner.
-# A condition on any other value the runner sets is not seen by this test.
+# What a GitHub-hosted Linux runner sets for a pull request against `ansible`, the branch pull requests target,
+# so that the step text sees these as on the runner. It is one run: a condition on another target branch, on
+# another event or on any other value the runner sets is not seen by this test.
 _RUNNER_ENVIRONMENT = {
     "CI": "true",
     "GITHUB_ACTIONS": "true",
     "RUNNER_OS": "Linux",
     "GITHUB_EVENT_NAME": "pull_request",
     "GITHUB_REF": "refs/pull/1/merge",
-    "GITHUB_BASE_REF": "main",
+    "GITHUB_BASE_REF": "ansible",
 }
 _INSTALL_TARGET_OPTIONS = ("-p", "--collections-path")
 
@@ -475,7 +476,8 @@ class _StubDirectory:
             "STUB_FAILING_PLAYBOOK": failing_playbook,
             **step_environment,
         }
-        # Its own session, so that the step and everything it starts form one process group to stop at the limit.
+        # Its own session, so that the step leads a process group of its own, which is what is stopped at the
+        # limit. A process that the step moves into another group is not stopped.
         with subprocess.Popen(
             [*command, str(script_file)],
             cwd=self.checkout,
@@ -670,7 +672,7 @@ def _gone(pid: int) -> bool:
     while time.monotonic() < deadline:
         try:
             state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):  # gone before the open, or between the open and the read
             return True
         if state == "Z":
             return True
@@ -757,6 +759,11 @@ _ARCHIVE_GATE_CASES = {
         False,
     ),
     "checker || a test of RUNNER_OS": (_CHECK_LINE, _with_check_line(' || [ -n "${RUNNER_OS:-}" ]'), False),
+    "checker || a test of GITHUB_BASE_REF (pull requests target ansible)": (
+        _CHECK_LINE,
+        _with_check_line(' || [ "${GITHUB_BASE_REF:-}" = ansible ]'),
+        False,
+    ),
     "step env GITHUB_EVENT_NAME: push, and checker || a test of it (the runner keeps its own value)": (
         _CHECK_STEP + _CHECK_LINE,
         _CHECK_STEP.replace("        run", "        env:\n          GITHUB_EVENT_NAME: push\n        run")

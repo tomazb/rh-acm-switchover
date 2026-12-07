@@ -146,16 +146,46 @@ def test_expected_files_hold_runtime_assets_and_nothing_under_tests(expected):
     assert not [name for name in expected if name.split("/", 1)[0] == "tests"]
 
 
-@pytest.fixture
-def galaxy_only_repository(tmp_path):
-    """A repository whose collection directory tracks galaxy.yml, README.md and one test, and nothing else."""
-    collection = tmp_path / checker.COLLECTION_PATH
+def _git(*arguments):
+    """Run git for a test repository without the caller's GIT_* variables.
+
+    With GIT_DIR or GIT_INDEX_FILE inherited, as under a git hook or `git rebase --exec`, `git init` and `git add .`
+    would write to the caller's repository and index instead of the test's.
+    """
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    return subprocess.run(["git", *arguments], check=True, env=environment, capture_output=True, text=True).stdout
+
+
+def _galaxy_only_repository(root):
+    collection = root / checker.COLLECTION_PATH
     (collection / "tests").mkdir(parents=True)
     for name in ("galaxy.yml", "README.md", "tests/test_x.py"):
         (collection / name).write_text("x\n")
-    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
-    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
-    return tmp_path
+    _git("init", "--quiet", str(root))
+    _git("-C", str(root), "add", ".")
+    return root
+
+
+@pytest.fixture
+def galaxy_only_repository(tmp_path):
+    """A repository whose collection directory tracks galaxy.yml, README.md and one test, and nothing else."""
+    return _galaxy_only_repository(tmp_path)
+
+
+def test_test_repositories_do_not_write_to_a_repository_the_caller_names(tmp_path, monkeypatch):
+    """A test repository is set up in its own directory, whatever git variables pytest inherited."""
+    callers = tmp_path / "callers"
+    callers.mkdir()
+    (callers / "kept.txt").write_text("x\n")
+    _git("init", "--quiet", str(callers))
+    _git("-C", str(callers), "add", "kept.txt")
+    monkeypatch.setenv("GIT_DIR", str(callers / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(callers / ".git" / "index"))
+
+    repository = _galaxy_only_repository(tmp_path / "repository")
+
+    assert _git("-C", str(callers), "ls-files").split() == ["kept.txt"]
+    assert len(_git("-C", str(repository), "ls-files").split()) == 3
 
 
 @pytest.mark.parametrize(
@@ -182,7 +212,7 @@ def test_expected_files_fail_outside_a_git_repository(tmp_path):
 
 
 def test_expected_files_fail_when_nothing_is_tracked(tmp_path):
-    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    _git("init", "--quiet", str(tmp_path))
 
     with pytest.raises(checker.ArchiveCheckError):
         checker.expected_files(tmp_path)
