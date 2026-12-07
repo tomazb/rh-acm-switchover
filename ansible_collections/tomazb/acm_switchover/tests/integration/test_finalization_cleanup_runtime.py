@@ -613,24 +613,37 @@ def test_an_unproven_backup_schedule_inventory_blocks_the_executing_discovery(ru
 # -- Task 10 review findings (Codex, b0a5fae0..a0e41fac) -------------------------------------------
 
 
-@pytest.mark.parametrize("resumed", [False, True], ids=["before-the-barrier", "before-a-resumed-delete"])
-def test_a_changed_controller_lane_refuses(run_activation, run_finalization, hub, resumed):
-    """Finding 3: a 2.14 journal on a destination upgraded to 2.17 never changes contract (A section 10)."""
+@pytest.mark.parametrize("step", ["revalidate", "delete", "repair", "terminal"])
+def test_a_changed_controller_lane_refuses(run_activation, run_finalization, hub, step):
+    """Finding 3: a 2.14 journal on a destination upgraded to 2.17 never changes contract (A section 10).
+    #422 (amendment 2026-12-01 section 4.2 rule 2): whatever step the journal decides, an operator
+    repair and an already-terminal cleanup included, the lane refuses first."""
     journal = completed_journal(run_activation, "full_restore", hub)
-    if resumed:
+    repair = None
+    if step == "delete":
         first = run_finalization("full_restore", hub, journal, extra={"_acm_cleanup_poll_delays": []})
         assert first.journal["cleanup"]["state"] == "delete_accepted"
         journal = first.journal
+    elif step == "repair":
+        run_finalization("full_restore", hub, journal, extra={"_acm_cleanup_poll_delays": []})
+        recovered = run_finalization("full_restore", hub, None)
+        assert recovered.journal["cleanup"]["state"] == "recovery_required"
+        journal = recovered.journal
+        repair = dict(REPAIR, run_id=journal["run_id"], operation_id=journal["cleanup"]["operation_id"])
+    elif step == "terminal":
+        done = run_finalization("full_restore", hub, journal)
+        assert done.journal["cleanup"]["state"] == "completed"
+        journal = done.journal
     hub.version = "2.17.1"
-    before = len(_deletes(hub))
+    writes = len(hub.writes)
 
-    run = run_finalization("full_restore", hub, None if resumed else journal)
+    run = run_finalization("full_restore", hub, journal if step == "revalidate" else None, repair=repair)
 
     assert run.completed.returncode != 0
     assert "frozen on ACM 2.14, but the destination hub now runs ACM 2.17" in run.output
     assert "(controller_lane_changed)" in run.output
     assert run.journal == journal
-    assert _deletes(hub)[before:] == []
+    assert hub.writes[writes:] == []
 
 
 def test_collision_recreation_requires_a_fresh_absent_locator(run_activation, run_finalization, hub):

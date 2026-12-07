@@ -503,6 +503,39 @@ def test_a_finalization_retry_repauses_then_refuses_an_incomplete_journal(run_di
     assert not [request for request in run.secondary_requests if _restore_read(request)]
 
 
+def test_a_finalization_retry_repauses_then_refuses_a_changed_controller_lane(run_distinct_hub_playbook):
+    """#422 (amendment 2026-12-01 section 4.2 rule 2), as the Python CLI: re-pause first, then refuse a
+    journal frozen on ACM 2.14 on a destination since upgraded to 2.15, though its cleanup is terminal."""
+    journal = _vector_journal("journal-cleanup-completed")
+    checkpoint = _checkpoint(migration_backups=journal, argocd_repause_required=_marker("finalization"))
+    checkpoint.update(
+        phase="post_activation", completed_phases=["preflight", "primary_prep", "activation", "post_activation"]
+    )
+    variables = _variables(manage=False, resume_on_failure=False)
+    variables["acm_secondary_mch_info"] = {
+        "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.15.1"}}]
+    }
+    run = run_distinct_hub_playbook(
+        primary_applications=[_running("primary-owned")],
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=checkpoint,
+        variables=variables,
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "(controller_lane_changed)" in output
+    assert output.index("Clear the Argo CD re-pause marker after the re-pause") < output.index(
+        "(controller_lane_changed)"
+    )
+    # The Argo CD re-pause patches are the only writes.
+    for patches, name in ((run.primary_patches, "primary-owned"), (run.secondary_patches, "secondary-owned")):
+        assert [patch["name"] for patch in patches] == [name]
+    assert len(_writes(run.primary_requests)) == len(_writes(run.secondary_requests)) == 1
+    assert "argocd_repause_required" not in run.checkpoint["operational_data"]
+    assert run.checkpoint["operational_data"]["migration_backups"] == journal
+
+
 def test_repause_rejects_conflicting_explicit_run_id_without_clearing_marker(run_distinct_hub_playbook):
     variables = _variables(manage=False, resume_on_failure=False)
     variables["acm_switchover_argocd"]["run_id"] = "conflicting-run-id"

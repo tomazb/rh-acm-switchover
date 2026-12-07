@@ -275,6 +275,18 @@ def test_an_executing_run_without_a_journal_refuses_before_any_inventory_read(ru
     assert run.journal is None
 
 
+def test_a_changed_controller_lane_refuses_before_any_evidence(run_post_activation, hub):
+    """#422 (amendment 2026-12-01 section 4.2 rule 2): a journal frozen on ACM 2.14 refuses on a
+    destination now on 2.15 before any ManagedCluster read or evidence write, as the Python CLI does."""
+    hub.version = "2.15.1"
+    run = run_post_activation(hub)
+    assert run.completed.returncode != 0
+    assert "(controller_lane_changed)" in run.output
+    assert hub.writes == []
+    assert run.mc_reads == 0
+    assert run.journal == COMPLETED
+
+
 def test_resume_revalidates_and_keeps_the_recorded_evidence(run_post_activation, hub):
     run = run_post_activation(hub, journal=RECORDED)
     assert run.completed.returncode == 0, run.output

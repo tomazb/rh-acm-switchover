@@ -48,3 +48,14 @@
   when: >-
     (((_checkpoint_enter | default({})).get('facts') or {}).get('migration_journal_outcome', 'absent'))
     not in ['absent', 'valid']
+
+# #422 (amendment 2026-12-01 section 4.2 rule 2): on the MultiClusterHub read above, before
+# manage_auto_import.yml and any Restore write. The later check in activate_restore.yml stays.
+- name: Require a recorded migration journal to belong to this run before any activation write
+  tomazb.acm_switchover.acm_migration_evidence:
+    operation: journal_matches
+    inputs:
+      journal: "{{ _acm_journal }}"
+      kind: "{{ _acm_mutation_kind }}"
+      acm_minor: "{{ _acm_activation_minor.acm_minor }}"
+  when: _acm_has_journal | bool

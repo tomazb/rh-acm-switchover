@@ -793,6 +793,85 @@ def test_a_direct_validate_entry_mutates_nothing(tmp_path):
     assert "migration_backups" not in stored["operational_data"]
 
 
+# --- #422: the recorded journal is proven before activation's first write ------------------------
+
+_VECTORS = Path(__file__).resolve().parents[5] / "tests" / "fixtures" / "r4_04_migration_evidence_vectors.json"
+
+
+def _vector_journal(case_id):
+    cases = json.loads(_VECTORS.read_text(encoding="utf-8"))["cases"]
+    return next(case for case in cases if case["id"] == case_id)["input"]["candidate"]
+
+
+@pytest.mark.parametrize(
+    "kind, journal_id, version, refusal",
+    [
+        (
+            "passive_patch",
+            "journal-passive-patch-pre-patch-null-generation-legacy",
+            "2.15.1",
+            "(controller_lane_changed)",
+        ),
+        (
+            "full_restore",
+            "journal-passive-patch-pre-patch-null-generation-legacy",
+            "2.14.3",
+            "resume with the original activation method",
+        ),
+    ],
+    ids=["lane-changed", "kind-changed"],
+)
+@pytest.mark.parametrize("mode", ["execute", "validate"])
+def test_an_incompatible_journal_refuses_before_the_auto_import_write(
+    tmp_path, kind, journal_id, version, refusal, mode
+):
+    """#422 (amendment 2026-12-01 section 4.2 rule 2): a journal recorded by another lane or another
+    activation method refuses before the import-controller-config write, as the Python CLI does."""
+    journal = _vector_journal(journal_id)
+    completed, checkpoint, fake = _run_whole_role(
+        tmp_path,
+        kind,
+        operational_data={
+            "expected_managed_cluster_names": ["cluster-a"],
+            "expected_managed_cluster_count": 1,
+            "migration_backups": journal,
+        },
+        managed_clusters=["cluster-a"],
+        version=version,
+        mode=mode,
+        features={"manage_auto_import_strategy": True},
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert refusal in output
+    assert fake.writes == [], output
+    assert checkpoint["operational_data"]["migration_backups"] == journal
+
+
+def test_a_journal_outside_the_contract_table_refuses_before_the_auto_import_write(tmp_path):
+    """#422: a journal frozen on a minor outside ACM_MINOR_CONTRACTS is invalid and refuses before the
+    import-controller-config write; Slice B's 2.12 journals take this path."""
+    journal = _vector_journal("journal-passive-patch-pre-patch-null-generation-legacy")
+    journal["restore"]["acm_minor"] = "2.11"
+    completed, checkpoint, fake = _run_whole_role(
+        tmp_path,
+        "passive_patch",
+        operational_data={
+            "expected_managed_cluster_names": ["cluster-a"],
+            "expected_managed_cluster_count": 1,
+            "migration_backups": journal,
+        },
+        managed_clusters=["cluster-a"],
+        version="2.14.3",
+        features={"manage_auto_import_strategy": True},
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "The recorded migration journal is invalid and blocks activation" in output
+    assert fake.writes == [], output
+    assert checkpoint["operational_data"]["migration_backups"] == journal
+
+
 # --- Task 8 round 3, item 6: an accepted poll decision ends the loop's work ----------------------
 
 
