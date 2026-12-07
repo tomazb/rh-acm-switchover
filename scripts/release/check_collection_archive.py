@@ -28,7 +28,9 @@ published. git refuses a checkout that another user owns (``safe.directory``); t
 stops with exit status 2.
 
 Member names in problem lines are escaped: every character outside printable ASCII, and the
-backslash, is written as a Python escape, and a byte that is not valid UTF-8 as ``\\xNN``.
+backslash, is written as a Python escape, and a byte that is not valid UTF-8 as ``\\xNN``. The
+characters U+0080 to U+00FF are written as ``\\u00NN``, so that a character and a byte with the
+same number print differently.
 
 Exit status: 0 when the archive matches, 1 when it does not, 2 when the check cannot run.
 """
@@ -108,6 +110,8 @@ def _escaped(character: str) -> str:
     code = ord(character)
     if 0xDC80 <= code <= 0xDCFF:  # a byte that is not valid UTF-8, as os.fsdecode and tarfile keep it
         return f"\\x{code - 0xDC00:02x}"
+    if 0x80 <= code <= 0xFF:  # a character, not the byte that `\x` stands for
+        return f"\\u{code:04x}"
     return ascii(character)[1:-1]
 
 

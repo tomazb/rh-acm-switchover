@@ -250,6 +250,10 @@ _EXTRA_TAR = _tar_bytes({"tests/evil.py"})[1]
 # Each archive holds every expected file and a valid gzip trailer, but is not one complete tar.
 _NOT_ONE_COMPLETE_TAR = {
     "end blocks removed": lambda members, whole: gzip.compress(members),
+    "one end block only": lambda members, whole: gzip.compress(members + bytes(512)),
+    "data after 128 KiB of zero bytes": lambda members, whole: gzip.compress(
+        members + _END_BLOCKS + bytes(1 << 17) + b"x"
+    ),
     "non-zero bytes after the end": lambda members, whole: gzip.compress(members + _END_BLOCKS + b"x" + bytes(511)),
     "second tar as a second gzip member": lambda members, whole: gzip.compress(whole) + gzip.compress(_EXTRA_TAR),
     "second tar in the same gzip member": lambda members, whole: gzip.compress(whole + _EXTRA_TAR),
@@ -311,6 +315,21 @@ def test_problem_lines_show_member_names_escaped(tmp_path, expected, name, shown
     assert result.stdout.decode("ascii").splitlines() == [
         f"unexpected: {shown}",
         "collection archive check failed: 1 problem",
+    ]
+
+
+def test_a_character_and_a_byte_with_the_same_number_are_shown_apart(tmp_path, expected):
+    """U+00FF is a valid character in a name; the byte 0xFF on its own is not UTF-8. Their problem lines differ."""
+    character, byte = "roles/bad\u00ff.yml", "roles/bad\udcff.yml"
+    archive = _write_archive(tmp_path / "collection.tar.gz", expected | {character, byte})
+
+    result = subprocess.run([sys.executable, str(SCRIPT), str(archive)], cwd=tmp_path, capture_output=True, check=False)
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.decode("ascii").splitlines() == [
+        "unexpected: roles/bad\\u00ff.yml",
+        "unexpected: roles/bad\\xff.yml",
+        "collection archive check failed: 2 problems",
     ]
 
 
