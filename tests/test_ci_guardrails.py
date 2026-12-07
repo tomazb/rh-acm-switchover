@@ -965,6 +965,182 @@ def test_container_build_publishes_only_from_main_and_version_tags():
     assert push["tags"] == ["v*.*.*"]
 
 
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+BRANCH_POLICY_HEADING = "## Repository Identity and Primary Branch"
+# The branch policy declares each branch as "`name` is the ... branch".
+BRANCH_DECLARATION = re.compile(r"`([^`\s]+)` is the [^`\n]*?\bbranch\b")
+
+
+def _branches_named_by_policy() -> set:
+    """Branches the AGENTS.md branch policy declares, in the form "`name` is the ... branch"."""
+    section = AGENT_INSTRUCTIONS.read_text().split(BRANCH_POLICY_HEADING, 1)[1].split("\n## ", 1)[0]
+    return set(BRANCH_DECLARATION.findall(section))
+
+
+def _workflow_branch_filters(paths) -> dict:
+    """Each `branches` and `branches-ignore` list under each trigger, keyed "file event key"."""
+    filters = {}
+    for path in paths:
+        workflow = yaml.safe_load(path.read_text())
+        # PyYAML parses the bare `on` key as boolean True.
+        triggers = workflow.get("on", workflow.get(True))
+        if not isinstance(triggers, dict):  # `on: push` and `on: [push]` carry no branch filter
+            continue
+        for event, config in triggers.items():
+            for key in ("branches", "branches-ignore"):
+                value = config.get(key) if isinstance(config, dict) else None
+                if value is not None:
+                    filters[f"{path.name} {event} {key}"] = {value} if isinstance(value, str) else set(value)
+    return filters
+
+
+def test_workflow_branch_filter_reader_sees_every_trigger_and_key(tmp_path):
+    workflow = tmp_path / "extra.yaml"
+    workflow.write_text(
+        "on:\n"
+        "  pull_request_target:\n"
+        "    branches-ignore: [staging]\n"
+        "  push:\n"
+        "    branches: main\n"
+        "  schedule:\n"
+        "    - cron: '0 0 * * *'\n"
+    )
+
+    assert _workflow_branch_filters([workflow]) == {
+        "extra.yaml pull_request_target branches-ignore": {"staging"},
+        "extra.yaml push branches": {"main"},
+    }
+
+
+def test_workflow_branch_filters_name_only_policy_branches():
+    """CI triggers match the branch policy: no workflow filter names a branch AGENTS.md does not (#546)."""
+    named = _branches_named_by_policy()
+    workflows = sorted(WORKFLOWS_DIR.glob("*.y*ml"))
+    filters = _workflow_branch_filters(workflows)
+    assert {"main", "ansible"} <= named, f"the AGENTS.md branch policy declares no main or ansible branch: {named}"
+    assert CI_WORKFLOW in workflows and filters, "no workflow branch filter was found, so nothing was checked"
+
+    unknown = {where: sorted(branches - named) for where, branches in filters.items() if branches - named}
+    assert not unknown, f"workflow branch filters name branches the AGENTS.md branch policy does not: {unknown}"
+
+
+def _push_trigger(path: Path):
+    """A workflow's `push` trigger: None when it has none, {} when it has no filters."""
+    workflow = yaml.safe_load(path.read_text())
+    triggers = workflow.get("on", workflow.get(True))
+    if isinstance(triggers, (str, list)):
+        return {} if "push" in ([triggers] if isinstance(triggers, str) else triggers) else None
+    if not isinstance(triggers, dict) or "push" not in triggers:
+        return None
+    return triggers["push"] or {}
+
+
+def _policy_branches_without_push_runs(push: dict, named: set) -> list:
+    """Policy branches that a required workflow's `push` trigger does not run on.
+
+    `branches` and `branches-ignore` are the branch filters of `push`, and a required workflow uses
+    only `branches`. A `push` with `tags` or `tags-ignore` and no `branches` runs on no branch; a
+    `push` with no filter at all runs on every branch.
+    """
+    assert "branches-ignore" not in push, f"a required workflow must not use branches-ignore on push: {push}"
+    branches = push.get("branches")
+    if branches is None:
+        covered = set() if {"tags", "tags-ignore"} & set(push) else set(named)
+    else:
+        covered = {branches} if isinstance(branches, str) else set(branches)
+    return sorted(set(named) - covered)
+
+
+def _push_path_filters(push: dict) -> list:
+    return sorted({"paths", "paths-ignore"} & set(push))
+
+
+@pytest.mark.parametrize(
+    "triggers, missing",
+    [
+        ("on: push\n", []),
+        ("on: [push, pull_request]\n", []),
+        ("on:\n  push:\n", []),
+        ("on:\n  push:\n    branches: main\n", ["ansible", "release-2.0"]),
+        ("on:\n  push:\n    tags: ['v*']\n", ["ansible", "main", "release-2.0"]),
+        ("on:\n  push:\n    tags-ignore: ['v*']\n", ["ansible", "main", "release-2.0"]),
+    ],
+)
+def test_push_coverage_reads_each_form_of_the_push_trigger(tmp_path, triggers, missing):
+    workflow = tmp_path / "sample.yml"
+    workflow.write_text(triggers)
+
+    assert _policy_branches_without_push_runs(_push_trigger(workflow), {"ansible", "main", "release-2.0"}) == missing
+
+
+def test_push_coverage_refuses_branches_ignore(tmp_path):
+    workflow = tmp_path / "sample.yml"
+    workflow.write_text("on:\n  push:\n    branches-ignore: [main]\n")
+
+    with pytest.raises(AssertionError, match="branches-ignore"):
+        _policy_branches_without_push_runs(_push_trigger(workflow), {"ansible", "main", "release-2.0"})
+
+
+def test_validation_workflows_run_on_every_policy_branch():
+    """Pushes to every branch the policy declares run the validation workflows (#546).
+
+    The `push` trigger of each one either has no filter or names every policy branch in `branches`;
+    it has no `branches-ignore`.
+    """
+    named = _branches_named_by_policy()
+    missing = {}
+    for path in (CI_WORKFLOW, COLLECTION_WORKFLOW, SECURITY_WORKFLOW):
+        push = _push_trigger(path)
+        assert push is not None, f"{path.name} has no push trigger"
+        gaps = _policy_branches_without_push_runs(push, named)
+        if gaps:
+            missing[path.name] = gaps
+    assert not missing, f"validation workflows do not run on pushes to these policy branches: {missing}"
+
+
+@pytest.mark.parametrize(
+    "triggers, filters",
+    [
+        ("on:\n  push:\n    branches: [main]\n", []),
+        ("on:\n  push:\n    branches: [main]\n    paths: ['docs/**']\n", ["paths"]),
+        ("on:\n  push:\n    paths-ignore: ['docs/**']\n", ["paths-ignore"]),
+    ],
+)
+def test_push_path_filter_reader_sees_paths_and_paths_ignore(tmp_path, triggers, filters):
+    workflow = tmp_path / "sample.yml"
+    workflow.write_text(triggers)
+
+    assert _push_path_filters(_push_trigger(workflow)) == filters
+
+
+def test_unconditional_validation_workflows_have_no_push_path_filter():
+    """`ci-cd.yml` and the collection workflow must run on every push, not only when some paths change (#546)."""
+    for path in (CI_WORKFLOW, COLLECTION_WORKFLOW):
+        filtered = _push_path_filters(_push_trigger(path) or {})
+        assert not filtered, f"{path.name} push trigger must not filter by path: {filtered}"
+
+
+def test_agents_documents_the_main_branch_rule():
+    raw = AGENT_INSTRUCTIONS.read_text()
+    text = " ".join(raw.split())
+
+    assert "`main` is the default branch and always points at the latest release" in text
+    assert "`main` moves only by fast-forward to a release commit" in text
+    assert "the commit on the release branch that the release's `vX.Y.Z` tag will point at" in text
+    assert "The release coordinator pushes it, after the owner confirms that push at the time" in text
+    assert "Nobody else pushes to `main`, and no PR targets it" in text
+    assert "`main` follows the newest release line only" in text
+    assert "`main` is never force-pushed, rebased or deleted" in text
+    assert "merged back into `ansible` with a merge commit" in text
+
+    # Owner decision: `main` moves before the tag exists, so the fast-forward bullet comes first.
+    release = " ".join(raw.split("### Explicit Release Work", 1)[1].split("\n#", 1)[0].split())
+    fast_forward = "Fast-forward `main` to the exact release commit as part of publishing"
+    tag = "Then create and push a matching `vX.Y.Z` tag for that same commit"
+    assert fast_forward in release and tag in release
+    assert release.index(fast_forward) < release.index(tag), "the release steps must fast-forward main before the tag"
+
+
 def test_agents_documents_the_release_branch_exception():
     text = AGENT_INSTRUCTIONS.read_text()
 

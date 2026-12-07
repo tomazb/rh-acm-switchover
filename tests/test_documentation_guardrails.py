@@ -199,6 +199,243 @@ def test_contributing_names_primary_branch_and_start_gate():
     ), "CONTRIBUTING.md must identify `ansible` as the primary development branch"
 
 
+OPERATOR_DOC_DIRS = ("docs/getting-started", "docs/operations", "docs/deployment")
+# The branch policy declares each branch as "`name` is the ... branch".
+_BRANCH_DECLARATION = re.compile(r"`([^`\s]+)` is the [^`\n]*?\bbranch\b")
+_SHELL_COMMENT = re.compile(r"(?:^|\s)#(?=\s|$).*$")
+_SHELL_SEPARATOR = re.compile(r"&&|\|\||[;|]")
+_GIT_INVOCATION = re.compile(r"(?:^|\s)git\s+(.*)")
+# Where each word `git` starts in a segment. Every git command on a line is read from there to the end of the
+# segment, not to the next `git`, because an operand can be that word (`git pull git main`).
+_GIT_START = re.compile(r"(?<!\S)(?=git\s)")
+# Subcommands whose positional operands are refs. A `--branch`/`-b` value is a ref for any subcommand.
+_REF_SUBCOMMANDS = {"checkout", "fetch", "merge", "pull", "rebase", "reset", "switch"}
+# URLs that fetch a ref by name: GitHub archives, raw files, and pip VCS installs.
+_REF_URLS = (
+    re.compile(r"/archive/([^/\s\"'`]+?)\.(?:zip|tar\.gz)\b"),
+    re.compile(r"raw\.githubusercontent\.com/[^/\s]+/[^/\s]+/([^/\s\"'`]+)/"),
+    re.compile(r"\bgit\+[^\s@\"'`]+@([^\s#\"'`]+)"),
+)
+
+
+def _operator_docs() -> list:
+    in_dirs = (path for directory in OPERATOR_DOC_DIRS for path in (REPO_ROOT / directory).glob("*.md"))
+    return ["README.md"] + sorted(str(path.relative_to(REPO_ROOT)) for path in in_dirs)
+
+
+def _policy_branch_names() -> set:
+    """Branches the AGENTS.md branch policy declares, in the form "`name` is the ... branch"."""
+    return set(_BRANCH_DECLARATION.findall(_agents_section(r"repository identity")))
+
+
+def _logical_lines(markdown: str):
+    """Yield (line number, text) for every line, code and prose alike.
+
+    A line that ends in a backslash continues on the next one; the joined line is reported at
+    its first line. Backticks and `# ` comments are removed.
+    """
+    pending, start = "", 0
+    for number, line in enumerate(markdown.splitlines(), start=1):
+        start = start if pending else number
+        pending += line
+        if pending.endswith("\\"):
+            pending = pending[:-1] + " "
+            continue
+        yield start, _SHELL_COMMENT.sub("", pending.replace("`", " "))
+        pending = ""
+
+
+def _git_ref_operands(segment: str) -> set:
+    """Whole ref operands of a git invocation: `--branch`/`-b` values and the positional operands
+    of a ref-taking subcommand. Clone URLs and directories, and config values, are not refs."""
+    match = _GIT_INVOCATION.search(segment)
+    if not match:
+        return set()
+    try:
+        words = shlex.split(match.group(1))
+    except ValueError:  # an apostrophe in prose
+        words = match.group(1).split()
+    while words and words[0].startswith("-"):  # global options; -C and -c take a value
+        words = words[2:] if words[0] in ("-C", "-c") else words[1:]
+    subcommand, operands = (words[0], words[1:]) if words else ("", [])
+    refs = set()
+    for index, word in enumerate(operands):
+        if word.startswith("--branch="):
+            refs.add(word.split("=", 1)[1])
+        elif word in ("-b", "--branch") and index + 1 < len(operands):
+            refs.add(operands[index + 1])
+        elif word.startswith("-b") and word != "-b":  # the attached form, `-bmain`
+            refs.add(word[2:])
+        elif subcommand in _REF_SUBCOMMANDS and not word.startswith("-"):
+            refs.add(word)
+    return refs
+
+
+def _named_branches(refs: set, branches: set) -> set:
+    """Branches that a ref names whole: `main`, `origin/main`, `refs/heads/main`, `+main:local`."""
+    sources = {ref.lstrip("+").split(":", 1)[0] for ref in refs}
+    return {
+        branch
+        for branch in branches
+        for source in sources
+        if re.fullmatch(rf"(?:refs/heads/|refs/remotes/[^/]+/|[^/]+/)?{re.escape(branch)}", source)
+    }
+
+
+def _branch_install_offenders(name: str, markdown: str, branches: set) -> list:
+    """Lines that install or upgrade from a branch, as "path:line reason" entries.
+
+    Every line counts, code and prose alike: a branch ref (`refs/heads/`), a URL that fetches a
+    branch by name, and a git command whose ref operand names a branch.
+    """
+    offenders = []
+    for number, text in _logical_lines(markdown):
+        if "refs/heads/" in text:
+            offenders.append((number, f"names a branch ref: {text.strip()}"))
+        fetched = branches.intersection(ref for pattern in _REF_URLS for ref in pattern.findall(text))
+        if fetched:
+            offenders.append((number, f"fetches branch {sorted(fetched)}: {text.strip()}"))
+        for segment in _SHELL_SEPARATOR.split(text):
+            starts = [start.start() for start in _GIT_START.finditer(segment)]
+            for start, following in zip(starts, starts[1:] + [len(segment)]):
+                # Two readings, to the end of the segment and to the next `git`: the first keeps an operand
+                # that is the word `git`, the second keeps a quoted operand apart from an apostrophe in later prose.
+                refs = _git_ref_operands(segment[start:]) | _git_ref_operands(segment[start:following])
+                named = _named_branches(refs, branches)
+                if named:
+                    offenders.append((number, f"git command names branch {sorted(named)}: {segment[start:].strip()}"))
+    return [f"{name}:{number} {reason}" for number, reason in sorted(offenders)]
+
+
+def test_policy_branch_names_hold_branches_only():
+    """The guardrail's branch set is what the policy declares a branch, and nothing else (#546)."""
+    names = _policy_branch_names()
+
+    assert {"main", "ansible"} <= names
+    assert not names & {"ansible-core", "v2.0.x", "vX.Y.Z", "origin/ansible", "git clone"}
+
+
+def test_branch_install_guardrail_flags_fenced_and_inline_commands():
+    sample = "\n".join(
+        [
+            "```bash",
+            "wget https://github.com/tomazb/rh-acm-switchover/archive/refs/heads/main.zip",
+            "git pull origin main",
+            "```",
+            "Then run `git checkout ansible` to follow development.",
+        ]
+    )
+
+    offenders = _branch_install_offenders("sample.md", sample, {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2", "sample.md:3", "sample.md:5"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git clone --branch=main https://github.com/tomazb/rh-acm-switchover.git",
+        "git clone -b main https://github.com/tomazb/rh-acm-switchover.git",
+        "git clone -bmain https://github.com/tomazb/rh-acm-switchover.git",
+        "git -C rh-acm-switchover pull origin main",
+        "git fetch origin +main:main",
+        "git merge origin/main",
+        "git rebase refs/remotes/origin/main",
+        "git reset --hard origin/main",
+        "git switch main",
+        "wget https://github.com/tomazb/rh-acm-switchover/archive/main.zip",
+        "curl -fsSLO https://github.com/tomazb/rh-acm-switchover/archive/main.tar.gz",
+        "pip install git+https://github.com/tomazb/rh-acm-switchover.git@main",
+        "curl -fsSLO https://raw.githubusercontent.com/tomazb/rh-acm-switchover/main/scripts/setup.sh",
+    ],
+)
+def test_branch_install_guardrail_flags_each_branch_form(command):
+    offenders = _branch_install_offenders("sample.md", f"```bash\n{command}\n```", {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2"], offenders
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "Download the latest release:\n[archive](https://github.com/tomazb/rh-acm-switchover/archive/main.zip)",
+        "Fetch the script from\n<https://raw.githubusercontent.com/tomazb/rh-acm-switchover/main/scripts/setup.sh>",
+        "~~~bash\ngit pull origin main\n~~~",
+    ],
+)
+def test_branch_install_guardrail_reads_links_and_tilde_fences(sample):
+    offenders = _branch_install_offenders("sample.md", sample, {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2"], offenders
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Check `git status`, then run `git pull origin main`.",
+        "git pull git main",
+        "git clone git -b main",
+        "Use git to fetch: git fetch git +main:main",
+        """Run `git pull origin "main"`, then run `git status` if it's needed.""",
+        "Run `git clone -b 'ansible' ./local`, then run `git status` to see what's changed.",
+        "Run git pull origin main if it's a fresh install.",
+        "See #546 before you run git pull origin main to upgrade.",
+    ],
+)
+def test_branch_install_guardrail_reads_every_git_command_in_prose(line):
+    """A second git command on a line, an operand that is the word `git`, an apostrophe, a quoted operand before an
+    apostrophe in later prose, and a `#` that starts no comment do not hide a command."""
+    offenders = _branch_install_offenders("sample.md", line, {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:1"], offenders
+
+
+def test_branch_install_guardrail_joins_continued_lines():
+    sample = "\n".join(
+        ["```bash", "git clone \\", "  --branch main \\", "  https://github.com/tomazb/rh-acm-switchover.git", "```"]
+    )
+
+    offenders = _branch_install_offenders("sample.md", sample, {"main", "ansible"})
+
+    assert [entry.split(" ", 1)[0] for entry in offenders] == ["sample.md:2"], offenders
+
+
+def test_branch_install_guardrail_accepts_tag_pins_and_prose():
+    sample = "\n".join(
+        [
+            "A plain `git clone` checks out `main`, the latest release. Development is on `ansible`.",
+            "```bash",
+            "git clone https://github.com/tomazb/rh-acm-switchover.git",
+            'git clone --branch "v${VERSION}" https://github.com/tomazb/rh-acm-switchover.git',
+            "git clone -bv2.0.0 https://github.com/tomazb/rh-acm-switchover.git",
+            "git fetch --tags origin",
+            'git checkout "v${VERSION}"',
+            "git clone https://github.com/tomazb/rh-acm-switchover.git && pip install ansible-core",
+            "git clone https://github.com/tomazb/rh-acm-switchover.git && pip install ansible",
+            "# Do not run git pull origin main to upgrade; check out a release tag.",
+            'pip install "git+https://github.com/tomazb/rh-acm-switchover.git@v${VERSION}"',
+            'curl -fsSLO "https://github.com/tomazb/rh-acm-switchover/archive/refs/tags/v${VERSION}.tar.gz"',
+            "git clone https://github.com/tomazb/rh-acm-switchover.git main",
+            "git clone https://github.com/ansible/awx-operator.git",
+            "git clone https://github.com/tomazb/rh-acm-switchover.git /opt/ansible/switchover",
+            "git config init.defaultBranch main",
+            "```",
+        ]
+    )
+
+    assert _branch_install_offenders("sample.md", sample, _policy_branch_names()) == []
+
+
+def test_operator_docs_do_not_install_or_upgrade_from_a_branch():
+    """Operators install a release: no branch archive or download, no git command that names a branch (#546)."""
+    branches = _policy_branch_names()
+    docs = _operator_docs()
+    assert branches and INSTALL_DOC in docs, "the guardrail found no policy branch or no install guide to check"
+
+    offenders = [entry for path in docs for entry in _branch_install_offenders(path, _read(path), branches)]
+    assert not offenders, "\n".join(offenders)
+
+
 def test_removed_kustomize_and_quick_start_are_absent_and_unreferenced():
     """Removed deploy/kustomize and quick-start.sh entrypoints must not stay or drift back into docs."""
     assert not (REPO_ROOT / "deploy" / "kustomize").exists(), "deploy/kustomize must remain removed (#467)"
@@ -694,7 +931,8 @@ def test_agents_release_governance_separates_development_from_release_work():
         r"Python and Bash released versions must match",
         r"changelog release heading",
         r"changelog comparison links",
-        r"tag for the exact release commit",
+        # The tag goes on the release commit that `main` was fast-forwarded to (#546).
+        r"exact release commit.{0,240}?tag for that same commit",
         r"partial metadata bump",
         r"incomplete release",
     )
