@@ -1222,12 +1222,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/test_rbac_integration.py` now fails, instead of skipping, when a committed RBAC manifest it
   checks is missing (the Helm chart directory and its `clusterrole.yaml`, `_helpers.tpl` and
   `namespace.yaml` templates, and `deploy/rbac/role.yaml` and `deploy/rbac/clusterrole.yaml`), so
-  a deleted or renamed manifest can no longer turn those checks green (#268 item 3).
+  a deleted or renamed manifest can no longer turn those checks green. A guardrail in
+  `tests/test_ci_guardrails.py` parses the file and fails on any `pytest.skip` other than the local
+  no-`helm` skip, and on any `skipif`, `importorskip` or `xfail` (#268 item 3).
 - The Helm render tests in `tests/test_rbac_integration.py` can no longer stop running silently in
-  hosted CI. The root test steps in `ci-cd.yml` set `ACM_SWITCHOVER_REQUIRE_HELM=1`, and with it set
-  a missing `helm` binary fails those tests instead of skipping them; without it (local runs) they
-  still skip with a reason. `tests/test_ci_guardrails.py` fails if a root test step loses the
-  variable or the tests stop honouring it (#268 item 4).
+  hosted CI. Both root test jobs in `ci-cd.yml` now install Helm `v4.3.2` from `get.helm.sh` with a
+  SHA-256 check before the tests, and their test steps set `ACM_SWITCHOVER_REQUIRE_HELM=1`, with
+  which a missing `helm` binary fails those tests instead of skipping them; without it (local runs)
+  they still skip with a reason. `tests/test_ci_guardrails.py` fails if a root job loses the pinned,
+  checksum-checked install step, if a test step loses the variable or a `run:` script sets it, or if
+  the tests stop honouring it (#268 item 4).
 
 ### Removed
 

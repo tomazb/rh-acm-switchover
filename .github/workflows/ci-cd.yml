@@ -46,9 +46,26 @@ jobs:
       run: |
         python -c 'import importlib.util, sys; sys.exit("ansible is importable, but root test jobs must run without it (#371)" if importlib.util.find_spec("ansible") else 0)'
 
+    - name: Install pinned Helm
+      # The Helm render tests in tests/test_rbac_integration.py need helm (#268). Pin the release
+      # that the ubuntu-latest image documents, verify its published SHA-256, and put it first on PATH.
+      id: install-helm
+      env:
+        HELM_VERSION: v4.3.2
+        HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      run: |
+        set -euo pipefail
+        archive="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+        curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${archive}" "https://get.helm.sh/${archive}"
+        echo "${HELM_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+        mkdir -p "${RUNNER_TEMP}/helm"
+        tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/helm" --strip-components=1 linux-amd64/helm
+        echo "${RUNNER_TEMP}/helm" >> "${GITHUB_PATH}"
+        "${RUNNER_TEMP}/helm/helm" version
+
     - name: Run root tests with coverage
-      # The runner image provides helm; this makes a missing helm fail the Helm render tests
-      # instead of skipping them (tests/test_rbac_integration.py, #268).
+      # Makes a missing helm fail the Helm render tests instead of skipping them
+      # (tests/test_rbac_integration.py, #268); helm comes from the install-helm step.
       env:
         ACM_SWITCHOVER_REQUIRE_HELM: "1"
       run: |
@@ -136,6 +153,23 @@ jobs:
     - name: Assert the Ansible engine is absent
       run: |
         python -c 'import importlib.util, sys; sys.exit("ansible is importable, but root test jobs must run without it (#371)" if importlib.util.find_spec("ansible") else 0)'
+
+    - name: Install pinned Helm
+      # The Helm render tests in tests/test_rbac_integration.py need helm (#268). Pin the release
+      # that the ubuntu-latest image documents, verify its published SHA-256, and put it first on PATH.
+      id: install-helm
+      env:
+        HELM_VERSION: v4.3.2
+        HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      run: |
+        set -euo pipefail
+        archive="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+        curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${archive}" "https://get.helm.sh/${archive}"
+        echo "${HELM_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+        mkdir -p "${RUNNER_TEMP}/helm"
+        tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/helm" --strip-components=1 linux-amd64/helm
+        echo "${RUNNER_TEMP}/helm" >> "${GITHUB_PATH}"
+        "${RUNNER_TEMP}/helm/helm" version
 
     - name: Run the root suite on the floor client
       env:
