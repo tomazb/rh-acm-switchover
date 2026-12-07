@@ -190,6 +190,20 @@ Shared behavior:
   the current finalization pass it refuses before any request ("Refusing the old-hub action: no
   validated migration journal and Restore-cleanup result from this finalization pass is
   available").
+- **Restores deleted outside the journaled cleanup (#594).** The generic cleanup deletes every
+  Restore named `restore-acm-passive-sync`, `restore-acm-full` or `restore-acm-activate` and every
+  Restore with `spec.syncRestoreWithNewBackups: true`, whoever created it; any other Restore stops
+  finalization before any deletion. Activation's one-shot paths delete the destination's newest
+  sync-enabled Restore, whatever its name, under its UID and resourceVersion, and do not recreate
+  it when the create fails. `old_hub_action: secondary` deletes the old hub's
+  `restore-acm-passive-sync` by name, without a UID precondition, and recreates it with the
+  standard passive spec. The generic cleanup and the old-hub delete are name-based deletes, not
+  guarded ones. Differences: Python records the Restores the generic cleanup deletes in its state
+  file (`archived_restores`) and the collection does not; Python step markers keep a resume from
+  repeating the generic cleanup or the old-hub delete and recreate once recorded complete, while
+  the collection repeats both on every finalization pass until the phase completes. Operator
+  statement: the repository's `docs/operations/usage.md` ("Restores the tool deletes or
+  replaces").
 - **Backup continuity (#342).** Both independent proof owners require a complete
   strict inventory, trustworthy enable boundary, current creation-time proof and terminal
   name/UID/ownership/health checks. Old markers cannot skip historical-entry or completed

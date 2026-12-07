@@ -60,6 +60,30 @@ enablement and any old-hub action. The journal lives in checkpoint
 and cleanup-repair variables are in [`docs/variable-reference.md`](docs/variable-reference.md),
 and the shared contract is in [`docs/coexistence.md`](docs/coexistence.md).
 
+### Restores the roles delete or replace
+
+These rules match the Python CLI. They apply to Restores in `open-cluster-management-backup`, go by
+name and spec only (never by who created the Restore), and preflight does not check for them, so
+list the Restores on both hubs before you run:
+
+- **Activation** (`method: full`, `restore_only`, and `method: passive` with
+  `activation_method: restore`) deletes the destination's newest Restore with
+  `spec.syncRestoreWithNewBackups: true`, whatever its name, under its UID and resourceVersion,
+  before it creates `restore-acm-full` or `restore-acm-activate`. It refuses instead when that
+  Restore is not in an activation-ready phase. If the create fails, the deleted Restore is not
+  recreated.
+- **Finalization** deletes the journaled Restore, then, before BackupSchedule enablement, every
+  Restore named `restore-acm-passive-sync`, `restore-acm-full` or `restore-acm-activate` and every
+  Restore with `spec.syncRestoreWithNewBackups: true`. Any other Restore stops finalization before
+  any of them is deleted, after activation and before BackupSchedule enablement. Each finalization
+  pass repeats this until the phase completes.
+- **`old_hub_action: secondary`** deletes the old hub's `restore-acm-passive-sync`, healthy or not,
+  and creates a fresh one with the standard passive spec. If the create fails, the old hub has no
+  passive Restore until a re-run; each finalization pass deletes and recreates it again.
+
+The full statement, with the differences from the Python CLI, is in the repository's
+`docs/operations/usage.md` ("Restores the tool deletes or replaces").
+
 ## Distinct physical-hub guard
 
 For a normal two-hub switchover, preflight rejects identical context names and

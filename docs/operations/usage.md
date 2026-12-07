@@ -327,6 +327,10 @@ python acm_switchover.py \
 > unowned, otherwise the create is repeated). If you run this manually, wait for deletion to
 > complete before creating the activation restore.
 
+> **Which Restore is deleted:** the newest sync-enabled Restore, whatever its name, and the same
+> applies to `--method full` and `--restore-only`. See
+> [Restores the tool deletes or replaces](#restores-the-tool-deletes-or-replaces).
+
 > **Passive Restore requirements (hard fail-closed):** Preflight and activation
 > require a sync-enabled passive Restore — one whose
 > `spec.syncRestoreWithNewBackups` is `true`. If no such Restore exists on the
@@ -636,6 +640,8 @@ python acm_switchover.py \
   activation freezes the controller's `latest` choice for each and creates `restore-acm-full`
   with those concrete Backup names, never the `latest` alias
 - CleanupBeforeRestore applied
+- Deletes the destination's newest sync-enabled Restore, if any, before it creates `restore-acm-full`; see
+  [Restores the tool deletes or replaces](#restores-the-tool-deletes-or-replaces)
 
 ## Migration Evidence
 
@@ -807,6 +813,62 @@ Finalization runs in this order on every pass:
 4. **BackupSchedule collision repair.** See [below](#backupschedule-collision-repair).
 5. Backup and MultiClusterHub verification, auto-import reset.
 6. **Old-hub disposition** (`--old-hub-action`), behind the old-hub evidence gate.
+
+### Restores the tool deletes or replaces
+
+Read this before running the tool against hubs that already hold ACM Restores. The Python CLI and
+the collection apply the same rules. Every Restore below is in `open-cluster-management-backup`,
+and the rules go by name and spec only: neither form factor checks who created a Restore.
+Preflight does not inspect the destination's Restores, so a Restore that stops finalization
+(point 2) is reported only after activation. List them on both hubs first:
+
+```bash
+oc get restore.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  -o custom-columns=NAME:.metadata.name,SYNC:.spec.syncRestoreWithNewBackups,PHASE:.status.phase
+```
+
+1. **Activation, one-shot paths** (`--method full`, `--restore-only`, and `--method passive
+   --activation-method restore`). Before it creates `restore-acm-full` or `restore-acm-activate`,
+   activation deletes the destination's newest Restore with `spec.syncRestoreWithNewBackups: true`,
+   whatever its name. It deletes only that object, under the UID it discovered and the
+   resourceVersion of a fresh read, and only while it is still sync-enabled and in an
+   activation-ready phase (see the passive Restore requirements under
+   [Method 1](#method-1-continuous-passive-restore-recommended)); otherwise activation refuses
+   before deleting anything, as it does when two sync-enabled Restores share the newest
+   `creationTimestamp`. Older sync-enabled Restores are left to finalization (point 2). An existing
+   `restore-acm-full` or `restore-acm-activate` is never deleted or adopted here: activation
+   refuses it as unowned. If the create then fails, the deleted Restore is **not** recreated. A
+   re-run applies the same rule again from the migration journal, so it deletes the next newest
+   sync-enabled Restore if one is left, then creates the one-shot Restore. Once the create is
+   journaled, a resume deletes nothing more. The default patch activation (`--method passive`)
+   deletes no Restore at activation.
+2. **Finalization on the promoted hub.** Step 1 of the order above deletes the journaled Restore:
+   the patched passive sync Restore (any name), `restore-acm-activate`, or `restore-acm-full`.
+   Then, before BackupSchedule enablement (step 3), finalization lists the namespace and deletes
+   every Restore named `restore-acm-passive-sync`, `restore-acm-full` or `restore-acm-activate`,
+   and every other Restore with `spec.syncRestoreWithNewBackups: true`. An object at the journaled
+   name is never deleted here; it blocks (`locator_occupied`). Any other Restore stops finalization
+   with `Found unexpected Restore resource(s) blocking BackupSchedule enablement`, and then none of
+   the matching Restores is deleted either. At that point activation and post-activation are
+   complete, the journaled Restore is already deleted, and with `--old-hub-action secondary` the
+   old hub's observability teardown (step 2) has already run where it applies; the BackupSchedule
+   is not enabled and the
+   old-hub disposition has not run. Move or delete that Restore, then re-run. The Python CLI
+   records the details of each Restore it deletes in this step in its state file
+   (`archived_restores`); the collection keeps no such record. The Python CLI does not repeat
+   this step once BackupSchedule enablement is recorded complete; the collection repeats it on
+   every finalization pass until finalization completes.
+3. **Old hub kept as `secondary`.** At the old-hub disposition, finalization deletes the old hub's
+   `restore-acm-passive-sync` if it exists, whatever its spec or phase, waits for it to disappear,
+   and creates a new one with the standard passive spec (`syncRestoreWithNewBackups: true`,
+   `restoreSyncInterval: 10m`, `cleanupBeforeRestore: CleanupRestored`, ManagedClusters `skip`,
+   credentials and resources `latest`). The delete goes by name, without a UID precondition; no
+   other Restore on the old hub is touched. If the create fails after the delete, finalization
+   fails and the old hub has **no** passive Restore until a re-run creates it. The Python CLI
+   skips this step on a resume once it is recorded complete; the collection runs it on every
+   finalization pass until finalization completes, so a re-run also deletes and recreates a
+   passive Restore that an earlier pass created. `--old-hub-action decommission` or `none`, and
+   `--restore-only`, do not run it.
 
 ### BackupSchedule collision repair
 
@@ -1181,6 +1243,9 @@ python acm_switchover.py \
   `--skip-observability-checks` only when intentionally bypassing Observability
   handling.
 - If the MCO is managed by GitOps (ArgoCD/Flux), coordinate deletion to avoid drift.
+- Finalization deletes the old hub's `restore-acm-passive-sync`, healthy or not, and creates a
+  fresh one; see
+  [Restores the tool deletes or replaces](#restores-the-tool-deletes-or-replaces).
 
 ### Scenario 4: Different ACM Versions (2.11 vs 2.12+)
 
@@ -1277,6 +1342,10 @@ python acm_switchover.py \
    [Migration evidence](#migration-evidence))
 3. **Post-Activation** — waits for ManagedClusters to connect and verifies klusterlet agents
 4. **Finalization** — deletes the journaled Restore through the Restore-cleanup transaction, then attempts to enable BackupSchedule on the new hub; if none is found (ACM excludes BackupSchedule from Velero backups to avoid circular backup-of-backup), a warning is emitted and the operator must create one manually after restore
+
+Activation deletes the new hub's newest sync-enabled Restore, if any, before it creates the full
+Restore, and finalization stops if the new hub holds a Restore that matches neither cleanup rule; see
+[Restores the tool deletes or replaces](#restores-the-tool-deletes-or-replaces).
 
 **Key differences from normal switchover:**
 - No `--primary-context` needed (there is no primary hub)
