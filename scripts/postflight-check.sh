@@ -371,16 +371,42 @@ if [[ $BACKUP_SCHEDULE -gt 0 ]]; then
     fi
 
     if [[ "$PAUSED" == "false" ]] || [[ -z "$PAUSED" ]]; then
-        check_pass "BackupSchedule '$SCHEDULE_NAME' is enabled (not paused)"
-        
-        # Check for BackupCollision state (indicates scheduling conflict)
-        COLLISION_STATUS=$(oc --context="$NEW_HUB_CONTEXT" get $RES_BACKUP_SCHEDULE "$SCHEDULE_NAME" -n "$BACKUP_NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null || echo "")
-        if [[ "$COLLISION_STATUS" == "BackupCollision" ]]; then
-            check_fail "BackupSchedule in BackupCollision state (needs recreation)"
-            echo -e "${RED}       The BackupSchedule was likely restored from primary hub and conflicts with existing backups${NC}"
-            echo -e "${RED}       Resolution: Delete and recreate the BackupSchedule resource${NC}"
-        elif [[ -n "$COLLISION_STATUS" ]]; then
-            check_pass "BackupSchedule status: $COLLISION_STATUS"
+        check_pass "BackupSchedule '$SCHEDULE_NAME' is not paused (spec.paused is false or unset)"
+
+        # Check the controller-reported phase (cluster-backup-operator SchedulePhase values).
+        # Only Enabled passes. New and an empty phase occur briefly after creation, so they warn;
+        # a failed read and every other phase fail, because neither proves backups are produced.
+        if SCHEDULE_PHASE=$(oc --context="$NEW_HUB_CONTEXT" get "$RES_BACKUP_SCHEDULE" "$SCHEDULE_NAME" -n "$BACKUP_NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null); then
+            case "$SCHEDULE_PHASE" in
+                Enabled)
+                    check_pass "BackupSchedule status: $SCHEDULE_PHASE"
+                    ;;
+                BackupCollision)
+                    check_fail "BackupSchedule in BackupCollision state (needs recreation)"
+                    echo -e "${RED}       The BackupSchedule was likely restored from primary hub and conflicts with existing backups${NC}"
+                    echo -e "${RED}       Resolution: Delete and recreate the BackupSchedule resource${NC}"
+                    ;;
+                New)
+                    check_warn "BackupSchedule '$SCHEDULE_NAME' is in phase New: not verified (the controller has not enabled the Velero schedules yet; re-run postflight shortly)"
+                    ;;
+                "")
+                    check_warn "BackupSchedule '$SCHEDULE_NAME' reports no status.phase: not verified (the controller has not reconciled it yet; re-run postflight shortly)"
+                    ;;
+                *)
+                    # FailedValidation, Failed, Unknown, Paused while spec.paused is false, or a value
+                    # this script does not know. Flatten the controller message to one printable line.
+                    SCHEDULE_MESSAGE=$(oc --context="$NEW_HUB_CONTEXT" get "$RES_BACKUP_SCHEDULE" "$SCHEDULE_NAME" -n "$BACKUP_NAMESPACE" -o jsonpath='{.status.lastMessage}' 2>/dev/null || true)
+                    SCHEDULE_MESSAGE="${SCHEDULE_MESSAGE//[$'\n\r\t']/ }"
+                    SCHEDULE_MESSAGE="${SCHEDULE_MESSAGE//\\/}"
+                    if [[ -n "$SCHEDULE_MESSAGE" ]]; then
+                        check_fail "BackupSchedule '$SCHEDULE_NAME' is in phase $SCHEDULE_PHASE (expected Enabled): $SCHEDULE_MESSAGE"
+                    else
+                        check_fail "BackupSchedule '$SCHEDULE_NAME' is in phase $SCHEDULE_PHASE (expected Enabled)"
+                    fi
+                    ;;
+            esac
+        else
+            check_fail "Could not read status.phase of BackupSchedule '$SCHEDULE_NAME': not verified"
         fi
     else
         check_fail "BackupSchedule '$SCHEDULE_NAME' is paused (should be enabled on new hub)"

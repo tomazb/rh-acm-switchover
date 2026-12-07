@@ -899,12 +899,21 @@ MCO_JSON
         exit 0
         ;;
     *"--context=new-hub"*"get "*"backupschedule"*"schedule-acm"*"jsonpath"*"status.phase"*)
-        echo "Enabled"
+        # MOCK_SCHEDULE_PHASE may be set to an empty string; MOCK_SCHEDULE_PHASE_RC fails the read.
+        if [[ "${MOCK_SCHEDULE_PHASE_RC:-0}" != "0" ]]; then
+            echo "Error from server (Forbidden): backupschedules is forbidden" >&2
+            exit "$MOCK_SCHEDULE_PHASE_RC"
+        fi
+        printf '%s' "${MOCK_SCHEDULE_PHASE-Enabled}"
+        exit 0
+        ;;
+    *"--context=new-hub"*"get "*"backupschedule"*"schedule-acm"*"jsonpath"*"status.lastMessage"*)
+        printf '%s' "${MOCK_SCHEDULE_LAST_MESSAGE:-}"
         exit 0
         ;;
     *"--context=new-hub"*"get "*"backupschedule"*"-n open-cluster-management-backup"*"-o json"*)
-        cat << 'NEWHUB_BS_JSON'
-{"items":[{"metadata":{"name":"schedule-acm"},"spec":{"paused":false,"veleroSchedule":"0 */4 * * *"}}]}
+        cat << NEWHUB_BS_JSON
+{"items":[{"metadata":{"name":"schedule-acm"},"spec":{"paused":${MOCK_SCHEDULE_PAUSED:-false},"veleroSchedule":"0 */4 * * *"}}]}
 NEWHUB_BS_JSON
         exit 0
         ;;
@@ -1278,6 +1287,120 @@ def test_postflight_fails_for_an_old_failed_validation_latest_backup(mock_oc_suc
     # The mocked BackupSchedule gives no interval, so the default ten-minute threshold applies.
     assert "✗ Latest backup is older than 10 minutes" in out, out
     assert "running longer than expected" not in out, out
+    assert "Failed:          2" in out, out
+
+
+def _run_postflight_with_schedule(mock_env, **schedule_env):
+    """Run postflight against mock_oc_success with the BackupSchedule knobs in schedule_env."""
+    return run_script("postflight-check.sh", "--new-hub-context", "new-hub", env={**mock_env, **schedule_env})
+
+
+@pytest.mark.integration
+def test_postflight_passes_an_enabled_backup_schedule(mock_oc_success):
+    """An unpaused BackupSchedule in phase Enabled passes section 5 (#596, unchanged)."""
+    code, out = _run_postflight_with_schedule(mock_oc_success, MOCK_SCHEDULE_PHASE="Enabled")
+
+    assert code == 0, out
+    assert "✓ BackupSchedule status: Enabled" in out, out
+    assert "Failed:          0" in out, out
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("phase", ["FailedValidation", "Failed", "Unknown", "Paused", "SomethingNew"])
+def test_postflight_fails_an_unhealthy_backup_schedule_phase(mock_oc_success, phase):
+    """An unpaused BackupSchedule whose phase is not Enabled, New or empty fails (#596).
+
+    FailedValidation and Failed are upstream's "will not trigger backups" phases; Unknown means a
+    Velero schedule has no phase; Paused contradicts spec.paused=false; any other value is unknown
+    to this script. None proves the schedule produces backups.
+    """
+    message = "Velero schedules initialization failed: boom"
+    code, out = _run_postflight_with_schedule(
+        mock_oc_success, MOCK_SCHEDULE_PHASE=phase, MOCK_SCHEDULE_LAST_MESSAGE=message
+    )
+
+    assert code == 1, out
+    assert f"✗ BackupSchedule 'schedule-acm' is in phase {phase} (expected Enabled): {message}" in out, out
+    assert f"BackupSchedule status: {phase}" not in out, out
+    assert "Failed:          1" in out, out
+    assert "SWITCHOVER VERIFICATION PASSED" not in out, out
+
+
+@pytest.mark.integration
+def test_postflight_fails_an_unhealthy_backup_schedule_phase_without_message(mock_oc_success):
+    """A failed phase with no status.lastMessage still fails and names the phase (#596)."""
+    code, out = _run_postflight_with_schedule(mock_oc_success, MOCK_SCHEDULE_PHASE="FailedValidation")
+
+    assert code == 1, out
+    assert "✗ BackupSchedule 'schedule-acm' is in phase FailedValidation (expected Enabled)\n" in out, out
+    assert "Failed:          1" in out, out
+
+
+@pytest.mark.integration
+def test_postflight_prints_the_schedule_message_on_one_line(mock_oc_success):
+    """The controller message is flattened: no line breaks, no backslash escapes for echo -e (#596)."""
+    code, out = _run_postflight_with_schedule(
+        mock_oc_success, MOCK_SCHEDULE_PHASE="Failed", MOCK_SCHEDULE_LAST_MESSAGE="first line\nsecond\\tline"
+    )
+
+    assert code == 1, out
+    assert "✗ BackupSchedule 'schedule-acm' is in phase Failed (expected Enabled): first line secondtline\n" in out, out
+
+
+@pytest.mark.integration
+def test_postflight_keeps_failing_a_backup_collision(mock_oc_success):
+    """BackupCollision keeps its existing failure and resolution text (#596, unchanged)."""
+    code, out = _run_postflight_with_schedule(mock_oc_success, MOCK_SCHEDULE_PHASE="BackupCollision")
+
+    assert code == 1, out
+    assert "✗ BackupSchedule in BackupCollision state (needs recreation)" in out, out
+    assert "Resolution: Delete and recreate the BackupSchedule resource" in out, out
+    assert "Failed:          1" in out, out
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("phase", "expected"),
+    [
+        ("New", "⚠ BackupSchedule 'schedule-acm' is in phase New: not verified (the controller has not enabled"),
+        ("", "⚠ BackupSchedule 'schedule-acm' reports no status.phase: not verified (the controller has not"),
+    ],
+)
+def test_postflight_warns_on_a_not_yet_reconciled_backup_schedule(mock_oc_success, phase, expected):
+    """New and an empty phase occur briefly after creation upstream: a warning, never a pass (#596)."""
+    code, out = _run_postflight_with_schedule(mock_oc_success, MOCK_SCHEDULE_PHASE=phase)
+
+    assert code == 0, out
+    assert expected in out, out
+    assert "BackupSchedule status:" not in out, out
+    assert "Could not read status.phase" not in out, out
+    assert "Failed:          0" in out, out
+
+
+@pytest.mark.integration
+def test_postflight_fails_when_the_backup_schedule_phase_cannot_be_read(mock_oc_success):
+    """A failed read of status.phase fails and is told apart from an empty phase (#596)."""
+    code, out = _run_postflight_with_schedule(mock_oc_success, MOCK_SCHEDULE_PHASE_RC="1")
+
+    assert code == 1, out
+    assert "✗ Could not read status.phase of BackupSchedule 'schedule-acm': not verified" in out, out
+    assert "reports no status.phase" not in out, out
+    assert "BackupSchedule status:" not in out, out
+    assert "Failed:          1" in out, out
+
+
+@pytest.mark.integration
+def test_postflight_keeps_failing_a_paused_backup_schedule(mock_oc_success):
+    """A paused BackupSchedule fails as before; its phase is not consulted (#596, unchanged)."""
+    code, out = _run_postflight_with_schedule(
+        mock_oc_success, MOCK_SCHEDULE_PAUSED="true", MOCK_SCHEDULE_PHASE="FailedValidation"
+    )
+
+    assert code == 1, out
+    assert "✗ BackupSchedule 'schedule-acm' is paused (should be enabled on new hub)" in out, out
+    # Check 1 also fails: the mock has no Restore and the schedule is paused.
+    assert "✗ No restore resources found on new hub and BackupSchedule is paused" in out, out
+    assert "is in phase" not in out, out
     assert "Failed:          2" in out, out
 
 
