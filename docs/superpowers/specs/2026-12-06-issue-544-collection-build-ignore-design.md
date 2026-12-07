@@ -328,7 +328,7 @@ uv run --no-project --with-requirements requirements.txt \
 ac ansible-galaxy collection install -r ansible_collections/tomazb/acm_switchover/requirements.yml &&
 (cd ansible_collections/tomazb/acm_switchover && ac ansible-galaxy collection build --output-path "$dist") &&
 python3 scripts/release/check_collection_archive.py "$dist"/tomazb-acm_switchover-*.tar.gz &&
-(export ANSIBLE_COLLECTIONS_PATH="$installed:$HOME/.ansible/collections"
+(export ANSIBLE_COLLECTIONS_PATH="$installed:$HOME/.ansible/collections" &&
  ac ansible-galaxy collection install "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed" || exit
  cd "$installed" && for p in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
    ac ansible-playbook "$p" --syntax-check || exit; done) &&
