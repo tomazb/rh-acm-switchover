@@ -9,6 +9,7 @@ These tests verify that each role's resource discovery follows the expected cont
 
 import pathlib
 
+import pytest
 import yaml
 from yaml_contract_helpers import _when_text
 
@@ -47,9 +48,6 @@ class TestActivationDiscoverResources:
         self.tasks = yaml.safe_load(ACTIVATION_DISCOVER.read_text()) or []
         self.strict_read = yaml.safe_load((ACTIVATION_DISCOVER.parent / "strict_read.yml").read_text()) or []
 
-    def test_file_exists(self):
-        assert ACTIVATION_DISCOVER.exists(), "activation/tasks/discover_resources.yml must exist"
-
     def test_mch_is_read_strictly_through_the_shared_read(self):
         reads = [t for t in self.tasks if t.get("ansible.builtin.include_tasks") == "strict_read.yml"]
         assert [t["vars"]["_acm_read"]["kind"] for t in reads] == ["MultiClusterHub"]
@@ -82,6 +80,12 @@ class TestActivationDiscoverResources:
         published = self.strict_read[-1]["ansible.builtin.set_fact"]["{{ _acm_read_fact }}"]
         assert "if (_acm_read_overridden | bool)" in published and "'read_status'" in published
 
+    def test_strict_read_seam_passes_return_resources_through(self):
+        """#432: a caller may keep the read's objects inside the module; the default keeps them."""
+        (read,) = [t for t in self.strict_read if "tomazb.acm_switchover.acm_k8s_read_outcome" in t]
+        args = read["tomazb.acm_switchover.acm_k8s_read_outcome"]
+        assert args["return_resources"] == "{{ _acm_read.return_resources | default(omit) }}"
+
     def test_an_invalid_journal_refuses_before_any_restore_read(self):
         names = [t.get("name") for t in self.tasks]
         assert names[-2] == "Refuse an invalid recorded migration journal"
@@ -108,9 +112,6 @@ class TestFinalizationDiscoverResources:
     def setup_method(self):
         self.file_text = FINALIZATION_DISCOVER.read_text()
         self.tasks = yaml.safe_load(self.file_text) or []
-
-    def test_file_exists(self):
-        assert FINALIZATION_DISCOVER.exists(), "finalization/tasks/discover_resources.yml must exist"
 
     def test_backup_schedules_guard_and_secondary_hub(self):
         """BackupSchedule discovery must be pre-seedable and target the secondary hub."""
@@ -234,9 +235,6 @@ class TestPostActivationDiscoverResources:
     def setup_method(self):
         self.tasks = yaml.safe_load(POST_ACTIVATION_DISCOVER.read_text()) or []
 
-    def test_file_exists(self):
-        assert POST_ACTIVATION_DISCOVER.exists(), "post_activation/tasks/discover_resources.yml must exist"
-
     def test_managed_clusters_are_read_strictly_without_a_pre_seed_guard(self):
         """R4-04 Task 9: every execution reads the live inventory strictly; a pre-seed never stands in."""
         includes = [t.get("ansible.builtin.include_tasks") for t in self.tasks]
@@ -259,3 +257,229 @@ class TestPostActivationDiscoverResources:
         assert post_activation
         for path, task in post_activation:
             assert ((task.get("vars") or {}).get("_acm_read") or {}).get("hub") in (None, "secondary"), path.name
+
+
+PREFLIGHT_TASKS = ROLES_DIR / "preflight" / "tasks"
+OBSERVABILITY_SECRET_CHECK = PREFLIGHT_TASKS / "validate_observability_secret.yml"
+PLAYBOOKS_DIR = ROLES_DIR.parent / "playbooks"
+_K8S_INFO = {"kubernetes.core.k8s_info", "k8s_info"}
+_READ_OUTCOME = {"tomazb.acm_switchover.acm_k8s_read_outcome", "acm_k8s_read_outcome"}
+
+
+def _mappings(node):
+    """Every mapping in a parsed task file or playbook: plays, blocks, handlers and tasks alike."""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _mappings(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _mappings(item)
+
+
+def _names_a_secret(args):
+    return (
+        str(args.get("kind") or "").strip().lower() == "secret"
+        or str(args.get("resource_name") or "").strip().lower() == "secrets"
+    )
+
+
+def _secret_read(task):
+    """(reads a Secret, why its content could be published) for one mapping.
+
+    This is a check of the spellings it names, not a proof that no Secret can reach the output;
+    the canary tests in tests/integration/test_preflight_discovery_runtime.py are that
+    protection. It recognises a read by a literal `kind: Secret` or `resource_name: secrets`,
+    compared without case, in the arguments of `kubernetes.core.k8s_info` / `k8s_info` and
+    `tomazb.acm_switchover.acm_k8s_read_outcome` / `acm_k8s_read_outcome` (also as keys of a
+    `module_defaults` mapping), and in the literal `vars: {_acm_read: ...}` of any task, block or
+    play, whatever the task does. The rule does not ask whether anything reads that `_acm_read`,
+    so one that names a Secret under `vars` is reported even where no task includes the seam.
+    Every YAML document in the files named `.yml` or `.yaml` under `roles/` and `playbooks/` is
+    read, Kubernetes manifests under `files/` included.
+
+    It does not see: a templated `kind` with no `resource_name`; a loop over kinds; `kind:
+    SecretList`; a Secret written or read with `kubernetes.core.k8s`; `lookup('kubernetes.core.k8s',
+    ...)`; the same modules under another collection name (`community.kubernetes.k8s_info`,
+    `redhat.openshift.k8s_info`); `action:` and `local_action:`; `k8s_info` arguments given with the
+    `args:` keyword; module arguments given as one string; an `_acm_read` that is not under a
+    `vars` keyword (`set_fact`, `include_vars`, a role's `defaults` or `vars` file, extra vars); and
+    a `return_resources: false` in `module_defaults` that a task sets back to true.
+    """
+    reads = False
+    for module in sorted((_K8S_INFO | _READ_OUTCOME) & task.keys()):
+        args = task[module] if isinstance(task[module], dict) else {}
+        if not _names_a_secret(args):
+            continue
+        if module in _K8S_INFO:
+            return True, "k8s_info returns the whole Secret"
+        if args.get("return_resources") is not False:
+            return True, "acm_k8s_read_outcome without return_resources: false"
+        reads = True
+    task_vars = task.get("vars") if isinstance(task.get("vars"), dict) else {}
+    read = task_vars.get("_acm_read") if isinstance(task_vars.get("_acm_read"), dict) else {}
+    if _names_a_secret(read):
+        if read.get("return_resources") is not False:
+            return True, "_acm_read without return_resources: false"
+        reads = True
+    return reads, None
+
+
+def _secret_read_rule(node):
+    """(reads a Secret, the first reason its content could be published) over every mapping in node."""
+    results = [_secret_read(mapping) for mapping in _mappings(node)]
+    reasons = [reason for _, reason in results if reason]
+    return any(reads for reads, _ in results), (reasons[0] if reasons else None)
+
+
+def _secret_reads(roots=(ROLES_DIR, PLAYBOOKS_DIR)):
+    found = []
+    for path in sorted(path for root in roots for pattern in ("*.yml", "*.yaml") for path in root.rglob(pattern)):
+        for task in _mappings(list(yaml.safe_load_all(path.read_text()))):
+            reads, reason = _secret_read(task)
+            if reads:
+                found.append((path, task.get("name"), reason))
+    return found
+
+
+_STRICT_READ = "{{ role_path }}/../activation/tasks/strict_read.yml"
+_SECRET_READ_ROWS = [
+    pytest.param(
+        {"kubernetes.core.k8s_info": {"api_version": "v1", "kind": "Secret", "namespace": "ns", "name": "s"}},
+        (True, "k8s_info returns the whole Secret"),
+        id="k8s-info",
+    ),
+    pytest.param(
+        {
+            "tomazb.acm_switchover.acm_k8s_read_outcome": {
+                "read_mode": "get",
+                "api_version": "v1",
+                "kind": "Secret",
+                "resource_name": "secrets",
+                "namespace": "ns",
+                "name": "s",
+            }
+        },
+        (True, "acm_k8s_read_outcome without return_resources: false"),
+        id="read-outcome-without-option",
+    ),
+    pytest.param(
+        {
+            "ansible.builtin.include_tasks": _STRICT_READ,
+            "vars": {"_acm_read": {"key": "k", "read_mode": "get", "kind": "{{ _kind }}", "resource_name": "secrets"}},
+        },
+        (True, "_acm_read without return_resources: false"),
+        id="strict-read-templated-kind",
+    ),
+    pytest.param(
+        {
+            "ansible.builtin.include_tasks": _STRICT_READ,
+            "vars": {
+                "_acm_read": {"key": "k", "kind": "secret", "resource_name": "secrets", "return_resources": False}
+            },
+        },
+        (True, None),
+        id="strict-read-withheld",
+    ),
+    pytest.param(
+        {"kubernetes.core.k8s_info": {"api_version": "v1", "kind": "ConfigMap", "namespace": "ns"}},
+        (False, None),
+        id="not-a-secret",
+    ),
+    pytest.param(
+        {"ansible.builtin.import_tasks": _STRICT_READ, "vars": {"_acm_read": {"kind": "Secret", "name": "s"}}},
+        (True, "_acm_read without return_resources: false"),
+        id="builtin-import-tasks",
+    ),
+    pytest.param(
+        {"ansible.builtin.include_tasks": "{{ _seam }}", "vars": {"_acm_read": {"resource_name": "secrets"}}},
+        (True, "_acm_read without return_resources: false"),
+        id="templated-include-path",
+    ),
+    pytest.param(
+        {
+            "name": "Read with module defaults",
+            "module_defaults": {
+                "acm_k8s_read_outcome": {"kind": "ConfigMap", "resource_name": "configmaps"},
+                "kubernetes.core.k8s_info": {"api_version": "v1", "kind": "Secret"},
+            },
+            "tasks": [],
+        },
+        (True, "k8s_info returns the whole Secret"),
+        id="module-defaults-second-module",
+    ),
+    pytest.param(
+        {"ansible.builtin.include_tasks": _STRICT_READ, "vars": {"_acm_read": "{{ item }}"}, "loop": [{}]},
+        (False, None),
+        id="templated-acm-read",
+    ),
+    pytest.param(
+        {"block": [], "vars": {"_acm_read": {"kind": "Secret", "name": "s"}}},
+        (True, "_acm_read without return_resources: false"),
+        id="block-vars",
+    ),
+    pytest.param(
+        {"ansible.builtin.debug": {"msg": "no read"}, "vars": {"_acm_read": {"kind": "Secret", "name": "s"}}},
+        (True, "_acm_read without return_resources: false"),
+        id="vars-on-a-task-that-reads-nothing",
+    ),
+    pytest.param(
+        {"ansible.builtin.set_fact": {"_acm_read": {"kind": "Secret", "name": "s"}}},
+        (False, None),
+        id="acm-read-outside-vars",
+    ),
+]
+
+
+class TestPreflightObservabilitySecretRead:
+    """#432: preflight requires thanos-object-storage through one strict named read that returns no content."""
+
+    def test_preflight_reads_the_object_storage_secret_strictly(self):
+        (read,) = [(path, task) for path, task in _strict_read_includes() if path == OBSERVABILITY_SECRET_CHECK]
+        task_vars = read[1]["vars"]
+        assert task_vars["_acm_read"] == {
+            "key": "secondary_observability_object_storage_secret",
+            "hub": "secondary",
+            "read_mode": "get",
+            "api_version": "v1",
+            "kind": "Secret",
+            "resource_name": "secrets",
+            "namespace": "open-cluster-management-observability",
+            "name": "thanos-object-storage",
+            "return_resources": False,
+        }
+        assert task_vars["_acm_read_allow_fixtures"] == "{{ _acm_preflight_preview }}"
+        assert task_vars["_acm_read_fact"] == "_acm_preflight_observability_secret_read"
+        assert "'open-cluster-management-observability' in" in _when_text(read[1])
+
+    def test_every_secret_read_withholds_its_content(self):
+        """Across roles and playbooks, a Secret is read only through the seam or the module with
+        return_resources: false; k8s_info never reads one (see _secret_read for what it can see)."""
+        reads = _secret_reads()
+        assert (
+            OBSERVABILITY_SECRET_CHECK,
+            "Read the secondary hub Observability object-storage Secret strictly",
+            None,
+        ) in reads
+        assert [read for read in reads if read[2] is not None] == []
+
+    @pytest.mark.parametrize(("task", "expected"), _SECRET_READ_ROWS)
+    def test_the_secret_read_rule(self, task, expected):
+        assert _secret_read_rule(task) == expected
+
+    def test_the_secret_read_rule_reads_yaml_task_files(self, tmp_path):
+        (tmp_path / "tasks.yaml").write_text(
+            yaml.safe_dump([{"kubernetes.core.k8s_info": {"api_version": "v1", "kind": "Secret", "name": "s"}}])
+        )
+        assert [reason for _, _, reason in _secret_reads((tmp_path,))] == ["k8s_info returns the whole Secret"]
+
+    def test_post_identity_includes_the_secret_check_after_namespaces(self):
+        tasks = list(_walk(yaml.safe_load((PREFLIGHT_TASKS / "post_identity.yml").read_text())))
+        includes = [t.get("ansible.builtin.include_tasks") for t in tasks]
+        namespaces = includes.index("validate_namespaces.yml")
+        assert includes[namespaces + 1] == "validate_observability_secret.yml"
+        assert tasks[namespaces + 1]["when"] == tasks[namespaces]["when"] == "acm_switchover_preflight_summary.passed"
+
+    def test_discovery_resets_the_secret_read_per_invocation(self):
+        first = yaml.safe_load((PREFLIGHT_TASKS / "discover_resources.yml").read_text())[0]
+        assert first["ansible.builtin.set_fact"]["_acm_preflight_observability_secret_read"] == {}

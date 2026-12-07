@@ -141,9 +141,6 @@ class TestValidateSafePathPositive:
     def test_accepts_absolute_path_tmp_root(self):
         validate_safe_path("/tmp")
 
-    def test_accepts_absolute_path_var(self):
-        validate_safe_path("/var/log/file.txt")
-
     def test_accepts_absolute_path_var_root(self):
         validate_safe_path("/var")
 

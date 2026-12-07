@@ -27,6 +27,7 @@ Managed cluster RBAC policy for klusterlet reconnection operations:
 This policy is required for the klusterlet reconnection feature during hub switchover.
 The `open-cluster-management-agent` namespace exists only on managed clusters and contains
 the klusterlet agent. During switchover, the tool may need to:
+- Read the `open-cluster-management-agent` Namespace (preflight checks that it exists)
 - Patch or create the `bootstrap-hub-kubeconfig` secret
 - Restart the klusterlet deployment to connect to the new hub
 
@@ -54,8 +55,8 @@ The policy deploys RBAC for klusterlet management:
 1. **Namespace**: `acm-switchover`
 2. **Service Accounts**: `acm-switchover-operator`, `acm-switchover-validator`
 3. **Roles** in `open-cluster-management-agent` namespace:
-   - `acm-switchover-operator`: secrets (get, create, patch), deployments (get, patch)
-   - `acm-switchover-validator`: secrets (get), deployments (get)
+   - `acm-switchover-operator`: namespaces (get, this Namespace only), secrets (get, create, patch), deployments (get, patch)
+   - `acm-switchover-validator`: namespaces (get, this Namespace only), secrets (get), deployments (get)
 4. **RoleBindings**: Binds Roles to ServiceAccounts
 
 ## Deployment
@@ -77,15 +78,29 @@ kubectl get policy -n open-cluster-management-policies
 
 ### Deploy Managed Cluster Policy
 
+**Upgrading:** read this before you apply the file to a hub where the policy already exists.
+Both agent Roles now also grant `get` on the `open-cluster-management-agent` Namespace, which
+preflight reads before it checks the other permissions. A Role without the rule makes
+Collection preflight and `check_rbac.py --managed-cluster` report `agent_namespace_forbidden`.
+Re-apply `policy-managed-cluster-rbac.yaml` only where the policy on the hub was deployed as
+shipped and not changed since: policy and templates in `enforce`, enabled, with the shipped
+placement. The file sets all of these, so re-applying it resets a changed mode, a disabled
+policy or a changed placement. Where the policy was changed, runs in inform mode, or the Roles
+were created by hand, add the rule, without `resourceNames`, through the configuration you
+already maintain or by hand on each managed cluster.
+[rbac-requirements.md](../../docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac)
+gives a `kubectl diff` check that shows what re-applying would change, and the rule.
+
 ```bash
-# Apply the managed cluster RBAC policy (for klusterlet operations)
-kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
+# Apply the managed cluster RBAC policy (for klusterlet operations), on the hub that governs
+# the managed clusters: the same hub the `kubectl diff` check above was run against
+kubectl --context <governing-hub> apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
 
 # Verify both policies created
-kubectl get policy -n open-cluster-management-policies
+kubectl --context <governing-hub> get policy -n open-cluster-management-policies
 
 # Check managed cluster policy targets (should exclude local-cluster)
-kubectl get placementrule placement-policy-switchover-mc-rbac \
+kubectl --context <governing-hub> get placementrule placement-policy-switchover-mc-rbac \
   -n open-cluster-management-policies \
   -o jsonpath='{.status.decisions[*].clusterName}'
 ```
@@ -111,9 +126,12 @@ kubectl get policy policy-acm-switchover-rbac \
 
 ## Policy Modes
 
-### Inform Mode (Default)
+Each file sets its own mode: `policy-rbac.yaml` ships with `remediationAction: inform`, and
+`policy-managed-cluster-rbac.yaml` ships with `remediationAction: enforce`.
 
-The policy is set to `remediationAction: inform` by default, which means:
+### Inform Mode (Hub Policy Default)
+
+`policy-rbac.yaml` is set to `remediationAction: inform`, which means:
 - Policy violations are reported but not automatically fixed
 - Cluster administrators are notified of non-compliance
 - Manual remediation is required
@@ -256,6 +274,9 @@ metadata:
   name: acm-switchover-operator
   namespace: open-cluster-management-agent
 rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "create", "patch"]

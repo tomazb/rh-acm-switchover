@@ -149,6 +149,8 @@ VALIDATOR_OBSERVABILITY_REQUIRED_READS: frozenset[Permission] = frozenset(
 )
 VALIDATOR_MANAGED_CLUSTER_REQUIRED_READS: frozenset[Permission] = frozenset(
     {
+        # Preflight confirms the agent namespace exists before the reviews (#433).
+        ("", "namespaces", "get", "open-cluster-management-agent"),
         ("", "secrets", "get", "open-cluster-management-agent"),
         ("apps", "deployments", "get", "open-cluster-management-agent"),
     }

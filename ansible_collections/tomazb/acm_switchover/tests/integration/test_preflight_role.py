@@ -10,6 +10,9 @@ from threading import Thread
 import pytest
 
 BACKUP_LIST_PATH = "/apis/velero.io/v1/namespaces/open-cluster-management-backup/backups"
+AGENT_NAMESPACE = "open-cluster-management-agent"
+AGENT_NAMESPACE_PATH = f"/api/v1/namespaces/{AGENT_NAMESPACE}"
+_STATUS_REASONS = {401: "Unauthorized", 403: "Forbidden", 500: "InternalError"}
 
 ARGOCD_FAILURE_SENTINELS = (
     "nested-bearer-token",
@@ -82,6 +85,26 @@ class _FixtureKubernetesHandler(BaseHTTPRequestHandler):
                 }
             self._write_json(payload, status=status)
             return
+        if path == AGENT_NAMESPACE_PATH:
+            # A spoke's managed-cluster agent namespace. None keeps the generic 404 below.
+            agent_status = getattr(self.server, "fixture_agent_namespace_status", None)
+            if agent_status == 200:
+                self._write_json({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": AGENT_NAMESPACE}})
+                return
+            if agent_status in _STATUS_REASONS:
+                reason = _STATUS_REASONS[agent_status]
+                self._write_json(
+                    {
+                        "kind": "Status",
+                        "apiVersion": "v1",
+                        "status": "Failure",
+                        "message": f"fixture {reason.lower()} namespace read",
+                        "reason": reason,
+                        "code": agent_status,
+                    },
+                    status=agent_status,
+                )
+                return
         api_groups = [
             {
                 "name": "authorization.k8s.io",
@@ -204,6 +227,7 @@ class _ConnectivityHTTPServer(ThreadingHTTPServer):
     fixture_backup_lists: list[list[dict]] | None
     fixture_ssar_requests: list[dict]
     fixture_ssar_handler: Callable[[dict], tuple[bool, str | None]] | None
+    fixture_agent_namespace_status: int | None
 
 
 class _ConnectivityAPIServer:
@@ -215,6 +239,7 @@ class _ConnectivityAPIServer:
         advertise_namespace: bool = True,
         backup_lists: list[list[dict]] | None = None,
         ssar_handler=None,
+        agent_namespace_status: int | None = None,
     ):
         self._server = _ConnectivityHTTPServer(
             ("127.0.0.1", 0),
@@ -227,6 +252,7 @@ class _ConnectivityAPIServer:
         self._server.fixture_backup_lists = backup_lists
         self._server.fixture_ssar_requests = []
         self._server.fixture_ssar_handler = ssar_handler
+        self._server.fixture_agent_namespace_status = agent_namespace_status
         self._thread = Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -373,13 +399,11 @@ def test_preflight_success_fixture_passes(
     assert any(item["id"] == "preflight-version-compatibility" for item in report["results"])
 
 
-def _velero_backup(name: str, phase: str) -> dict:
-    return {
-        "apiVersion": "velero.io/v1",
-        "kind": "Backup",
-        "metadata": {"name": name},
-        "status": {"phase": phase},
-    }
+def _velero_backup(name: str, phase: str | None) -> dict:
+    backup = {"apiVersion": "velero.io/v1", "kind": "Backup", "metadata": {"name": name}}
+    if phase is not None:  # None: Velero has not written a status yet
+        backup["status"] = {"phase": phase}
+    return backup
 
 
 @pytest.mark.parametrize("playbook", ["switchover", "restore_only"])
@@ -409,6 +433,41 @@ def _velero_backup(name: str, phase: str) -> dict:
             "still-running",
             "InProgress",
             id="stuck",
+        ),
+        pytest.param(
+            [
+                [_velero_backup("discovered", "Queued")],
+                [_velero_backup("waited", "Completed")],
+                [_velero_backup("refreshed", "Completed")],
+            ],
+            1,
+            "refreshed",
+            "Completed",
+            id="queued-refresh",
+        ),
+        pytest.param(
+            [
+                [_velero_backup("discovered", "Queued")],
+                [_velero_backup("waited", "Queued")],
+                [_velero_backup("waited", "Completed")],
+                [_velero_backup("still-running", "ReadyToStart")],
+            ],
+            1,
+            "still-running",
+            "ReadyToStart",
+            id="queued-stuck",
+        ),
+        pytest.param(
+            [
+                [_velero_backup("discovered", "Queued")],
+                [_velero_backup("waited", "Queued"), _velero_backup("phaseless", None)],
+                [_velero_backup("waited", "Completed"), _velero_backup("phaseless", None)],
+                [_velero_backup("refreshed", "Completed"), _velero_backup("phaseless", None)],
+            ],
+            2,
+            "phaseless",
+            "missing",
+            id="queued-beside-phaseless",
         ),
         pytest.param(
             [
@@ -475,7 +534,7 @@ def test_preflight_uses_active_velero_backup_inventory(
     assert f"preflight-backup-latest{inactive_suffix}" not in results
 
     progress = results.get(f"preflight-backup-in-progress-after-wait{suffix}")
-    if expected_phase == "InProgress":
+    if expected_phase in ("InProgress", "ReadyToStart"):
         assert progress["severity"] == "critical"
         assert progress["status"] == "fail"
         assert progress["details"] == {"backup_names": ["still-running"], "attempts": 2}
@@ -1235,3 +1294,191 @@ def test_preflight_asymmetric_observability_enforces_present_hub_rbac(
     results = {item["id"]: item for item in report["results"]}
     assert results[f"preflight-rbac-{obs_hub}"]["status"] == "fail"
     assert results[f"preflight-rbac-{missing_hub}"]["status"] == "pass"
+
+
+# --- #433: managed-cluster (spoke) RBAC preflight against a loopback spoke ---------------
+
+SPOKE_NAME = "spoke-a"
+SPOKE_PROBE_TASK = "Verify managed cluster agent namespace exists"
+
+
+def _write_spoke_kubeconfig(path, server: str) -> None:
+    """A single-context kubeconfig for the fake spoke (JSON is valid kubeconfig YAML)."""
+    path.write_text(
+        json.dumps(
+            {
+                "apiVersion": "v1",
+                "kind": "Config",
+                "clusters": [
+                    {"name": f"{SPOKE_NAME}-cluster", "cluster": {"server": server, "insecure-skip-tls-verify": True}}
+                ],
+                "contexts": [
+                    {"name": SPOKE_NAME, "context": {"cluster": f"{SPOKE_NAME}-cluster", "user": f"{SPOKE_NAME}-user"}}
+                ],
+                "current-context": SPOKE_NAME,
+                "users": [{"name": f"{SPOKE_NAME}-user", "user": {"username": "fixture", "password": "fixture"}}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _run_spoke_rbac_preflight(
+    run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status, advertise_namespace=True
+):
+    """Run passive preflight with hub RBAC allowed and one mapped spoke on a fake API."""
+    primary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
+    secondary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
+    spoke = connectivity_api_factory(
+        ssar_handler=_allow_all_ssar,
+        agent_namespace_status=agent_namespace_status,
+        advertise_namespace=advertise_namespace,
+    )
+    spoke_kubeconfig = tmp_path / f"{SPOKE_NAME}.kubeconfig"
+    _write_spoke_kubeconfig(spoke_kubeconfig, spoke.url)
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_features": {
+                "skip_rbac_validation": False,
+                "skip_observability_checks": True,
+                "skip_gitops_check": True,
+            },
+            "acm_switchover_managed_clusters": {
+                SPOKE_NAME: {"kubeconfig": str(spoke_kubeconfig), "context": SPOKE_NAME},
+            },
+            "acm_switchover_test_overrides": {
+                "fixture_kubeconfig_servers": {
+                    "primary": primary.url,
+                    "secondary": secondary.url,
+                },
+            },
+        },
+    )
+    return completed, report, spoke
+
+
+_DENIAL_KEYS = ("target", "api_group", "resource", "verb", "namespace", "reason")
+
+
+def _agent_namespace_denial(reason: str) -> dict:
+    """The one denial the spoke probe records when the agent Namespace read gives no object."""
+    return {
+        "target": SPOKE_NAME,
+        "api_group": "",
+        "resource": "namespaces",
+        "verb": "get",
+        "namespace": None,
+        "reason": reason,
+    }
+
+
+def _results_by_id(report: dict) -> dict[str, dict]:
+    return {item["id"]: item for item in report.get("results", [])}
+
+
+def test_spoke_rbac_passes_when_the_agent_namespace_is_readable_and_reviews_allow(
+    run_preflight_fixture, connectivity_api_factory, tmp_path
+):
+    completed, report, spoke = _run_spoke_rbac_preflight(
+        run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status=200
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    result = _results_by_id(report)["preflight-rbac-managed-clusters"]
+    assert result["status"] == "pass"
+    assert spoke.ssar_requests
+    assert {attrs.get("namespace") for attrs in spoke.ssar_requests} == {AGENT_NAMESPACE}
+
+
+def test_spoke_rbac_missing_agent_namespace_is_a_critical_rbac_failure(
+    run_preflight_fixture, connectivity_api_factory, tmp_path
+):
+    completed, report, spoke = _run_spoke_rbac_preflight(
+        run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status=None
+    )
+
+    assert completed.returncode != 0
+    result = _results_by_id(report)["preflight-rbac-managed-clusters"]
+    assert (result["status"], result["severity"]) == ("fail", "critical")
+    denied = result["details"]["denied_permissions"]
+    assert [{key: entry[key] for key in _DENIAL_KEYS} for entry in denied] == [
+        _agent_namespace_denial("agent_namespace_missing")
+    ]
+    assert spoke.ssar_requests == []
+    assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests
+
+
+def test_spoke_rbac_unserved_namespace_kind_is_not_reported_as_a_missing_namespace(
+    run_preflight_fixture, connectivity_api_factory, tmp_path
+):
+    """A spoke whose discovery does not serve the Namespace kind gets its own reason (#433).
+
+    kubernetes.core returns api_found false with no resources and makes no read. On the base
+    branch the missing-namespace record took kubernetes.core's free text as its reason
+    ('Failed to find API for resource with apiVersion "v1" and kind "Namespace"'); after the
+    fixed reasons came in, and before this case had its own, it was agent_namespace_missing.
+    """
+    completed, report, spoke = _run_spoke_rbac_preflight(
+        run_preflight_fixture,
+        connectivity_api_factory,
+        tmp_path,
+        agent_namespace_status=200,
+        advertise_namespace=False,
+    )
+
+    assert completed.returncode != 0
+    results = _results_by_id(report)
+    assert "preflight-runtime-error" not in results
+    result = results["preflight-rbac-managed-clusters"]
+    assert (result["status"], result["severity"]) == ("fail", "critical")
+    denied = result["details"]["denied_permissions"]
+    assert [{key: entry[key] for key in _DENIAL_KEYS} for entry in denied] == [
+        _agent_namespace_denial("agent_namespace_api_unavailable")
+    ]
+    assert spoke.ssar_requests == []
+    assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} not in spoke.requests
+
+
+def test_spoke_rbac_forbidden_agent_namespace_read_is_a_named_rbac_failure(
+    run_preflight_fixture, connectivity_api_factory, tmp_path
+):
+    """A Role applied before the Namespace read was granted gets a named RBAC failure (#433).
+
+    Before #433 this stopped preflight with preflight-runtime-error (reason runtime_error).
+    """
+    completed, report, spoke = _run_spoke_rbac_preflight(
+        run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status=403
+    )
+
+    assert completed.returncode != 0
+    results = _results_by_id(report)
+    assert "preflight-runtime-error" not in results
+    result = results["preflight-rbac-managed-clusters"]
+    assert (result["status"], result["severity"]) == ("fail", "critical")
+    assert result["recommended_action"].startswith("On the hub that governs the managed cluster, apply ")
+    assert "re-apply it only where the policy there is that file, unchanged" in result["recommended_action"]
+    denied = result["details"]["denied_permissions"]
+    assert [{key: entry[key] for key in _DENIAL_KEYS} for entry in denied] == [
+        _agent_namespace_denial("agent_namespace_forbidden")
+    ]
+    assert spoke.ssar_requests == []
+    assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests
+
+
+@pytest.mark.parametrize("status", [401, 500])
+def test_spoke_rbac_other_agent_namespace_read_errors_stay_a_runtime_error(
+    run_preflight_fixture, connectivity_api_factory, tmp_path, status
+):
+    """Only a 403 is an RBAC answer; an expired token or a server error is not (#433)."""
+    completed, report, spoke = _run_spoke_rbac_preflight(
+        run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status=status
+    )
+
+    assert completed.returncode != 0
+    results = _results_by_id(report)
+    runtime_error = results["preflight-runtime-error"]
+    assert runtime_error["details"] == {"failed_task": SPOKE_PROBE_TASK, "reason": "runtime_error"}
+    assert "preflight-rbac-managed-clusters" not in results
+    assert spoke.ssar_requests == []
+    assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests

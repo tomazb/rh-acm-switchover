@@ -1,5 +1,5 @@
 #!/bin/bash
-# Quick test to verify state cleanup works
+# Manual two-cycle state cleanup check. A failed cleanup or cycle exits nonzero.
 
 set -u
 
@@ -11,6 +11,7 @@ export DURATION_SECONDS=600  # 10 minutes for testing
 
 START_TIME=$(date +%s)
 CYCLE=0
+SUCCEEDED=0
 
 RUN_ID="test_$(date +%Y%m%d_%H%M%S)"
 RESULTS_DIR="./e2e-soak-test-test/${RUN_ID}"
@@ -44,11 +45,10 @@ while [ $CYCLE -lt 2 ]; do
     ls -la .state/switchover-${PRIMARY}__${SECONDARY}.json 2>/dev/null && echo "  State file exists" || echo "  No state file"
     
     echo "Cleaning state files..."
-    rm -f .state/switchover-${PRIMARY}__${SECONDARY}.json
-    rm -f .state/switchover-${SECONDARY}__${PRIMARY}.json
-    
-    echo "State files after cleanup:"
-    ls -la .state/switchover-${PRIMARY}__${SECONDARY}.json 2>/dev/null && echo "  ERROR: State file still exists!" || echo "  ✓ State file removed"
+    if ! rm -f ".state/switchover-${PRIMARY}__${SECONDARY}.json" ".state/switchover-${SECONDARY}__${PRIMARY}.json"; then
+        echo "State cleanup failed before cycle $CYCLE" >&2
+        exit 1
+    fi
     
     echo "Running switchover..."
     LOG_FILE="${RESULTS_DIR}/cycle_${CYCLE}.log"
@@ -70,13 +70,8 @@ while [ $CYCLE -lt 2 ]; do
         RUN_TYPE="real"
     fi
 
-    if grep -q "SWITCHOVER COMPLETED SUCCESSFULLY" "${LOG_FILE}"; then
-        SUCCESS=1
-    else
-        SUCCESS=0
-    fi
-
-    if [ "${SUCCESS}" -eq 1 ]; then
+    if [ "$EXIT_CODE" -eq 0 ] && grep -q "SWITCHOVER COMPLETED SUCCESSFULLY" "${LOG_FILE}"; then
+        SUCCEEDED=$((SUCCEEDED + 1))
         echo "✓ Cycle ${CYCLE}: SUCCESS (${RUN_TYPE})"
     else
         echo "✗ Cycle ${CYCLE}: FAILED (exit=${EXIT_CODE}, ${RUN_TYPE})"
@@ -101,14 +96,12 @@ echo "========================================"
 echo "Check logs in: ${RESULTS_DIR}"
 echo ""
 echo "Summary:"
-TOTAL=$(ls -1 "${RESULTS_DIR}"/cycle_*.log 2>/dev/null | wc -l)
 REAL=$(grep -l "PHASE 1: PRE-FLIGHT" "${RESULTS_DIR}"/cycle_*.log 2>/dev/null | wc -l)
 RESUMED=$(grep -l "Resuming recently completed switchover" "${RESULTS_DIR}"/cycle_*.log 2>/dev/null | wc -l)
 STALE_BLOCKED=$(grep -l "DETECTED STALE COMPLETED STATE" "${RESULTS_DIR}"/cycle_*.log 2>/dev/null | wc -l)
-SUCCEEDED=$(grep -l "SWITCHOVER COMPLETED SUCCESSFULLY" "${RESULTS_DIR}"/cycle_*.log 2>/dev/null | wc -l)
-FAILED=$((TOTAL - SUCCEEDED))
+FAILED=$((CYCLE - SUCCEEDED))
 
-echo "  Total cycles: ${TOTAL}"
+echo "  Total cycles: ${CYCLE}"
 echo "  Successful: ${SUCCEEDED}"
 echo "  Failed: ${FAILED}"
 echo "  Real attempts (preflight started): ${REAL}"
@@ -116,3 +109,6 @@ echo "  Resumed: ${RESUMED}"
 echo "  Blocked by stale completed state: ${STALE_BLOCKED}"
 echo ""
 echo "Note: This script only proves state cleanup; failures typically mean the switchover itself failed preflight/activation and needs investigation in the per-cycle logs."
+if (( FAILED > 0 )); then
+    exit 1
+fi

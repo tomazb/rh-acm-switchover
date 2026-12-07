@@ -1,8 +1,7 @@
 """Unit and contract tests for E2E harness alignment (#475, #476).
 
-These tests are unmarked (no ``@pytest.mark.e2e`` marker) and execute in parallel
-in the Root CI lane to guard E2E phase handlers, analyzer readers, and failure-
-injection routing contracts continuously.
+The root CI lane runs these cluster-free tests in parallel to cover E2E phase
+handlers, analyzer readers, and failure-injection routing.
 """
 
 import json
@@ -13,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from lib.constants import (
+    ACM_BACKUP_SCHEDULE_TYPE_LABEL,
     AUTO_IMPORT_STRATEGY_KEY,
     AUTO_IMPORT_STRATEGY_SYNC,
     BACKUP_NAMESPACE,
@@ -528,7 +528,7 @@ class TestE2ETestAnalyzerContracts:
 
 
 class TestFailureInjectionContracts:
-    """Unmarked resilience unit/contract tests guarding #476 fixes in Root CI."""
+    """Cluster-free failure-injection contracts for the E2E harness."""
 
     def test_hub_routing_and_missing_client_validation(self):
         primary = MagicMock()
@@ -693,6 +693,7 @@ class TestFailureInjectionContracts:
             assert "No injection" in cleanup_result.message
             invalid_secondary.scale_deployment.assert_not_called()
 
+    @pytest.mark.resilience
     def test_orchestrator_fails_cycle_when_injection_never_triggers_or_cleanup_fails(self, tmp_path):
         primary = MagicMock()
         secondary = MagicMock()
@@ -720,7 +721,11 @@ class TestFailureInjectionContracts:
         ):
             res_never = orchestrator._run_cycle(1, "hub1", "hub2")
         assert res_never.success is False
-        assert any(pr.phase_name == "failure_injection" and not pr.success for pr in res_never.phase_results)
+        assert res_never.error == "Configured failure injection 'pause-backup' at phase 'primary_prep' never executed"
+        assert any(
+            pr.phase_name == "failure_injection" and not pr.success and pr.error == res_never.error
+            for pr in res_never.phase_results
+        )
 
         # Case 2: injection succeeds on primary hub, then cleanup patch raises an error
         primary.patch_custom_resource.side_effect = [None, RuntimeError("API timeout during unpause")]
@@ -740,6 +745,7 @@ class TestFailureInjectionContracts:
         ):
             res_cleanup_fail = orchestrator._run_cycle(2, "hub1", "hub2")
         assert res_cleanup_fail.success is False
+        assert "API timeout during unpause" in res_cleanup_fail.error
         assert any(
             pr.phase_name == "failure_injection_cleanup" and not pr.success for pr in res_cleanup_fail.phase_results
         )
@@ -1326,3 +1332,56 @@ class TestFailureInjectionContracts:
             pr.phase_name == "failure_injection_cleanup" and not pr.success for pr in run_result.cycles[0].phase_results
         )
         assert wait_calls == ["hub2"]
+
+
+@pytest.mark.parametrize("outcome", ["Completed", "FailedValidation"])
+def test_stability_wait_treats_queued_backup_as_in_progress(tmp_path, outcome):
+    """A Velero 1.18 queued Backup keeps the soak stability wait polling until it leaves the
+    in-flight set; a FailedValidation outcome is not waited on (#429)."""
+
+    def backup(schedule_type, name, phase, completed=None):
+        status = {"phase": phase}
+        if completed:
+            status["completionTimestamp"] = completed
+        return {
+            "metadata": {
+                "name": name,
+                "creationTimestamp": completed or "2026-12-06T10:10:00Z",
+                "labels": {ACM_BACKUP_SCHEDULE_TYPE_LABEL: schedule_type},
+            },
+            "status": status,
+        }
+
+    settled = [
+        backup(schedule_type, f"acm-{prefix}-schedule-1", "Completed", "2026-12-06T10:00:00Z")
+        for schedule_type, prefix in (
+            ("managedClusters", "managed-clusters"),
+            ("credentials", "credentials"),
+            ("resources", "resources"),
+        )
+    ]
+    queued = backup("resources", "acm-resources-schedule-2", "Queued")
+    after = backup("resources", "acm-resources-schedule-2", outcome, "2026-12-06T10:20:00Z")
+    client = MagicMock()
+    # A fifth LIST would raise StopIteration: the wait must settle on the fourth.
+    client.list_custom_resources.side_effect = [
+        settled + [queued],
+        settled + [queued],
+        settled + [after],
+        settled + [after],
+    ]
+    orchestrator = E2EOrchestrator(
+        RunConfig(primary_context="hub1", secondary_context="hub2", dry_run=False, cycles=1, output_dir=Path(tmp_path))
+    )
+    clock = iter(range(100_000))
+
+    with (
+        patch("tests.e2e.orchestrator.KubeClient", return_value=client),
+        patch("tests.e2e.orchestrator.time.sleep"),
+        patch("tests.e2e.orchestrator.time.time", side_effect=lambda: next(clock)),
+    ):
+        orchestrator._wait_for_full_backup_stability("hub1", timeout=600)
+
+    # Two polls see the queued Backup, two more prove the set stable; the base stops after two.
+    # A FailedValidation Backup is neither in flight nor completed, so the set settles without it.
+    assert client.list_custom_resources.call_count == 4

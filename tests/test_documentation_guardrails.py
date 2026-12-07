@@ -8,11 +8,14 @@ from pathlib import Path
 
 import pytest
 import yaml
+from markdown_it import MarkdownIt
+from markdown_it.tree import SyntaxTreeNode
 
 import acm_switchover
 from lib.path_safety import validate_safe_filesystem_path
 from lib.validation import InputValidator
 from scripts.release import run_lab_role_controller as lab_controller_cli
+from tests.markdown_code import code_blocks, code_spans
 from tests.release.scenarios.catalog import SCENARIOS_BY_ID
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -481,6 +484,78 @@ def test_rbac_requirements_document_current_namespace_permissions():
     assert "- `configmaps` (get, list, create, patch, delete)" in namespace_section
 
 
+def test_rbac_requirements_document_managed_cluster_namespace_read():
+    """The spoke RBAC section must list the agent Namespace read and the policy re-apply (#433)."""
+    content = _read("docs/deployment/rbac-requirements.md")
+    spoke_section = content.split("### Managed-Cluster (Spoke) RBAC", 1)[1].split("\n## ", 1)[0]
+
+    assert "`namespaces` (`get`)" in spoke_section
+    assert "policy-managed-cluster-rbac.yaml" in spoke_section
+    # The check that shows what re-applying the shipped file would change (#433 review round 2).
+    assert "kubectl --context <governing-hub> diff -f deploy/acm-policies/policy-managed-cluster-rbac.yaml" in (
+        spoke_section
+    )
+    # Each fixed reason has its own entry; the upgrade note also names agent_namespace_forbidden,
+    # so a bare substring check would survive deleting that entry.
+    for reason in ("agent_namespace_forbidden", "agent_namespace_missing", "agent_namespace_api_unavailable"):
+        assert f"\n- `{reason}`: " in spoke_section, reason
+
+
+def test_policies_readme_direct_apply_role_grants_the_operator_matrix():
+    """The README's kubectl fallback Role must match the managed-cluster operator matrix (#433)."""
+    from lib.constants import MANAGED_CLUSTER_AGENT_NAMESPACE
+    from lib.rbac_validator import RBACValidator
+
+    content = _read("deploy/acm-policies/README.md")
+    heredoc = content.split("kubectl --context <managed-cluster-context> apply -f - <<EOF\n", 1)[1].split("\nEOF", 1)[0]
+    docs = [doc for doc in yaml.safe_load_all(heredoc) if doc]
+    role = next(doc for doc in docs if doc["kind"] == "Role")
+    binding = next(doc for doc in docs if doc["kind"] == "RoleBinding")
+    service_account = next(doc for doc in docs if doc["kind"] == "ServiceAccount")
+    granted = {
+        (group, resource, verb)
+        for rule in role["rules"]
+        for group in rule["apiGroups"]
+        for resource in rule["resources"]
+        for verb in rule["verbs"]
+    }
+    table = RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS[MANAGED_CLUSTER_AGENT_NAMESPACE]
+
+    assert role["metadata"]["namespace"] == MANAGED_CLUSTER_AGENT_NAMESPACE
+    assert [rule for rule in role["rules"] if "resourceNames" in rule] == []
+    assert granted == {(group, resource, verb) for group, resource, verbs in table for verb in verbs}
+    # The example binding must grant that Role to the example service account.
+    assert binding["metadata"]["namespace"] == MANAGED_CLUSTER_AGENT_NAMESPACE
+    assert (binding["roleRef"]["kind"], binding["roleRef"]["name"]) == ("Role", role["metadata"]["name"])
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": service_account["metadata"]["name"],
+            "namespace": service_account["metadata"]["namespace"],
+        }
+    ]
+
+
+def test_policies_readme_commands_name_objects_the_policy_files_define():
+    """A Policy or PlacementRule that a README command names must be one the shipped files define (#433)."""
+    content = _read("deploy/acm-policies/README.md")
+    managed_cluster_file = "deploy/acm-policies/policy-managed-cluster-rbac.yaml"
+    shipped = {
+        path: {(doc["kind"].lower(), doc["metadata"]["name"]) for doc in yaml.safe_load_all(_read(path)) if doc}
+        for path in ("deploy/acm-policies/policy-rbac.yaml", managed_cluster_file)
+    }
+    named = set(
+        re.findall(
+            r"kubectl(?: --context \S+)? (?:get|describe|edit) (policy|placementrule) ([a-z0-9][a-z0-9.-]*)", content
+        )
+    )
+    defined = set().union(*shipped.values())
+
+    assert sorted(named - defined) == []
+    # The README still shows how to read the managed-cluster policy and its placement by name.
+    assert {pair for pair in shipped[managed_cluster_file] if pair[0] != "placementbinding"} <= named
+
+
 def test_rbac_deployment_recommends_collection_bootstrap_before_deprecated_script():
     """Operator bootstrap docs should prefer the collection playbook over the deprecated script."""
     content = _read("docs/deployment/rbac-deployment.md")
@@ -528,12 +603,11 @@ def test_collection_rbac_bootstrap_example_uses_absolute_kubeconfig_path():
     assert '"/home/admin/.kube/admin.yaml"' in collection_example
 
 
-def test_collection_readme_no_longer_calls_collection_foundation_scope():
-    """Collection README should describe the current production collection, not the old foundation scope."""
+def test_collection_readme_points_to_current_support():
     content = _read("ansible_collections/tomazb/acm_switchover/README.md")
 
     assert "Foundation Ansible Collection" not in content
-    assert "Production-ready Ansible Collection" in content
+    assert "(docs/compatibility.md)" in content
 
 
 def test_project_docs_do_not_link_missing_ansible_design_spec():
@@ -1935,6 +2009,7 @@ COLLECTION_VERIFICATION_TOKENS = (
     "ansible_collections/tomazb/acm_switchover/tests/scenario/",
     "--syntax-check",
     "ansible-galaxy collection build",
+    "scripts/release/check_collection_archive.py",
     "tests/e2e",
     "tests/release",
     "certification",
@@ -2057,6 +2132,29 @@ def test_testing_guide_links_compatibility_authority():
     assert not re.search(
         r"ansible-core\s*==", content
     ), "testing.md must not pin ansible-core versions; link the compatibility authority instead"
+
+
+ARCHIVE_INSTALL_DOCS = (TESTING_DOC, "ansible_collections/tomazb/acm_switchover/docs/compatibility.md")
+
+
+@pytest.mark.parametrize("path", ARCHIVE_INSTALL_DOCS)
+def test_documented_archive_install_carries_force(path):
+    """Without --force, `ansible-galaxy collection install <archive> -p <directory>` installs nothing and exits 0
+    when another directory on the collections path holds the same version, as ~/.ansible/collections can.
+
+    A line that installs the built archive must begin with the command and the option, so that a commented-out
+    install, or a `--force` in a comment or on another command of the line, does not count. The option in another
+    place of the command, or the install after another command on its line, fails this test as well."""
+    installs = [
+        line.strip()
+        for line in _read(path).splitlines()
+        if "ansible-galaxy collection install" in line and "tomazb-acm_switchover-" in line
+    ]
+
+    assert installs, f"{path} no longer documents the install of the built archive"
+    assert all(
+        line.startswith("ansible-galaxy collection install --force ") for line in installs
+    ), f"{path} has a line that does not begin with the archive install and --force: {installs}"
 
 
 def test_architecture_names_workflow_and_runner_extraction():
@@ -2480,14 +2578,36 @@ def test_rbac_requirements_document_decommission_namespace_reads():
     assert "`get`, `list` on `clusterserviceversions`" in content
 
 
-def test_changelog_unreleased_records_mch_identity_teardown():
-    """The active changelog section must carry the MultiClusterHub identity teardown and its RBAC upgrade note."""
-    text = _read("CHANGELOG.md")
-    assert "## [Unreleased]" in text
-    unreleased = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+def _changelog_entries(markdown):
+    """Read each list item's own paragraphs, excluding sibling and nested entries."""
+    document = SyntaxTreeNode(MarkdownIt("commonmark").parse(markdown))
+    for item in document.walk():
+        if item.type == "list_item":
+            paragraphs = (child for child in item.children if child.type == "paragraph")
+            words = (
+                node.content
+                for paragraph in paragraphs
+                for node in paragraph.walk()
+                if node.type in {"text", "code_inline"}
+            )
+            yield " ".join(" ".join(words).split())
 
-    for token in ("MultiClusterHub", "clusterserviceversions", "#290", "Upgrade note"):
-        assert token in unreleased, f"CHANGELOG [Unreleased] must record {token!r} for the R4-03 teardown work"
+
+def test_changelog_records_mch_teardown_rbac_upgrade():
+    """Keep the #290 upgrade instruction with its entry through changelog promotion."""
+    entries = [
+        entry
+        for entry in _changelog_entries(_read("CHANGELOG.md"))
+        if re.search(r"#290\b", entry) and "MultiClusterHub" in entry
+    ]
+    assert any("clusterserviceversions" in entry for entry in entries), "#290 must record the new RBAC reads"
+    instruction = re.compile(
+        r"(?:^|[.:] )re-?apply (?:the )?(?:shipped )?RBAC(?: \([^()]*\))? before (?:running )?decommission\b",
+        re.IGNORECASE,
+    )
+    assert any(
+        instruction.search(entry) for entry in entries
+    ), "#290 must tell operators to reapply RBAC before decommission"
 
 
 def _extract_container_run_invocation(tokens: list[str]) -> tuple[bool, list[str]] | None:
@@ -2615,3 +2735,1361 @@ def test_container_docs_state_dirs_and_cli_examples_are_valid(monkeypatch: pytes
 
     assert cli_checked >= 12, f"Expected at least 12 parsed container CLI examples, checked {cli_checked}"
     assert entrypoint_checked >= 6, f"Expected at least 6 --entrypoint override examples, checked {entrypoint_checked}"
+
+
+CONTAINER_BUILD_WORKFLOW = ".github/workflows/container-build.yml"
+UPSTREAM_REPOSITORY = "tomazb/rh-acm-switchover"
+PUBLISHED_IMAGE_STATEMENT_DOCS = (
+    "docs/getting-started/container.md",
+    "docs/getting-started/install.md",
+    "docs/operations/quickref.md",
+)
+OPERATOR_IMAGE_DOCS = (*PUBLISHED_IMAGE_STATEMENT_DOCS, "deploy/helm/acm-switchover-rbac/README.md")
+CI_SETUP_DOC = "docs/development/ci.md"
+LOCAL_IMAGE_NAME = "localhost/acm-switchover"
+SIGNING_ISSUER = "https://token.actions.githubusercontent.com"
+# The Fulcio certificate identity of an image signed by a run of container-build.yml for a release tag.
+_WORKFLOW_PATH_PATTERN = CONTAINER_BUILD_WORKFLOW.replace(".", "\\.")
+SIGNING_IDENTITY_REGEXP = (
+    rf"^https://github\.com/{UPSTREAM_REPOSITORY}/{_WORKFLOW_PATH_PATTERN}@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$"
+)
+_SIGNER_FLAGS = ("--certificate-identity-regexp", SIGNING_IDENTITY_REGEXP, "--certificate-oidc-issuer", SIGNING_ISSUER)
+# The one cosign command the documents may show, as shell words. One published image follows it.
+COSIGN_VERIFY = ("cosign", "verify", *_SIGNER_FLAGS)
+# The documents say "cosign 2.0 or later". That holds while the workflow signs with cosign 2.x, which stores the
+# signature under the legacy `sha256-<digest>.sig` tag; cosign 3 `verify` falls back to that tag when the image has
+# no Sigstore bundle. A cosign 3 signer stores a bundle instead, which cosign 2 `verify` does not read by default.
+COSIGN_INSTALLER = "sigstore/cosign-installer@v3"
+SIGNING_CONDITION = "github.event_name != 'pull_request'"
+# The whole `run` script of the signing step.
+SIGNING_SCRIPT = """set -euo pipefail
+while IFS= read -r tag; do
+  [[ -z "${tag}" ]] && continue
+  cosign sign --yes "${tag}@${IMAGE_DIGEST}"
+done <<< "${META_TAGS}"
+"""
+_PUBLISHED_IMAGE_HEADING = re.compile(r"^#{2,4} Published image\n", re.MULTILINE)
+# A run of the characters an image reference can hold, so quotes, `=`, `$(` and `*` end a word. One `*` directly
+# after a `:` belongs to the word: `name:*` names a tag set.
+_CODE_WORD = re.compile(r"[\w.:/@-]+(?:(?<=:)\*)?")
+# An image name: a registry host with an optional port, or a first path component, then more path components.
+_IMAGE_NAME = re.compile(r"[\w.-]+(?::\d+)?(?:/[\w.-]+)*")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+# The tags the workflow's semver patterns produce. No release is below 2.0.0.
+_RELEASE_TAG = re.compile(r"(?:[2-9]|[1-9]\d+)(?:\.\d+){0,2}")
+_DEVELOPMENT_TAG = re.compile(rf"{_RELEASE_TAG.pattern}|latest|sha-[\w.-]*|\*")
+# A shell word as written: unquoted characters, escapes and quoted strings. An unclosed quote runs to the end.
+# A shell operator does not end a word, so a `#` directly after one (`;#`) starts no comment and the text is read.
+_SHELL_WORD = re.compile(r"""(?:[^\s"'\\]|\\.|'[^']*'?|"(?:[^"\\]|\\.)*"?)+""")
+# `cosign` as a name of its own, not inside a longer name such as `cosign-installer`.
+_COSIGN = re.compile(r"(?<![\w.-])cosign(?![\w.-])")
+
+
+def _published_image_names() -> tuple[str, ...]:
+    """Return the image names `container-build.yml` pushes release tags to, Quay first."""
+    workflow = yaml.safe_load(_read(CONTAINER_BUILD_WORKFLOW))
+    env = workflow["env"]
+    assert env["GHCR_IMAGE_NAME"] == "${{ github.repository_owner }}/acm-switchover", (
+        "container-build.yml no longer names the GHCR image after the repository owner; "
+        "update this guardrail and the documents together"
+    )
+    steps = {step.get("id"): step for step in (workflow["jobs"].get("build-and-push") or {}).get("steps", [])}
+    assert "meta" in steps, "container-build.yml has no job `build-and-push` with a step `id: meta`"
+    tag_rules = [line.strip() for line in steps["meta"]["with"]["tags"].splitlines()]
+    for pattern in ("{{version}}", "{{major}}.{{minor}}", "{{major}}"):
+        assert (
+            f"type=semver,pattern={pattern}" in tag_rules
+        ), f"container-build.yml no longer publishes the {pattern} release tag that the documents describe"
+    return (
+        f"{env['QUAY_REGISTRY']}/{env['QUAY_IMAGE_NAME']}",
+        f"{env['GHCR_REGISTRY']}/{UPSTREAM_REPOSITORY.split('/')[0]}/acm-switchover",
+    )
+
+
+def _signing_problem(workflow_text: str) -> str:
+    """Return how the workflow's cosign installer and signing steps differ from the allowlist, or ""."""
+    workflow = yaml.safe_load(workflow_text)
+    job = workflow["jobs"].get("build-and-push")
+    if job is None:
+        return "there is no job `build-and-push`"
+    installers = [step for step in job["steps"] if str(step.get("uses")).startswith("sigstore/cosign-installer@")]
+    signers = [step for step in job["steps"] if "cosign sign" in str(step.get("run"))]
+    environments = [workflow.get("env"), job.get("env"), *(step.get("env") for step in signers)]
+    variables = {name for env in environments for name in env or {} if name.startswith("COSIGN_")}
+    found = (
+        [(step["uses"], (step.get("with") or {}).get("cosign-release"), step.get("if")) for step in installers],
+        [(step["run"], step.get("if")) for step in signers],
+        sorted(variables - {"COSIGN_EXPERIMENTAL"}),
+        (job.get("permissions") or {}).get("id-token"),
+    )
+    expected = ([(COSIGN_INSTALLER, None, SIGNING_CONDITION)], [(SIGNING_SCRIPT, SIGNING_CONDITION)], [], "write")
+    return "" if found == expected else f"found {found}, expected {expected}"
+
+
+def _published_image_statement(path: str, problems: list[str]) -> str:
+    """Return the body of the one `Published image` section, or "" after recording why there is none."""
+    content = _read(path)
+    headings = list(_PUBLISHED_IMAGE_HEADING.finditer(content))
+    if len(headings) != 1:
+        problems.append(f"{path}: expected one 'Published image' heading, found {len(headings)}")
+        return ""
+    rest = content[headings[0].end() :]
+    following = _ANY_HEADING.search(rest)
+    body = (rest[: following.start()] if following else rest).strip()
+    if not body:
+        problems.append(f"{path}: the 'Published image' section is empty")
+    return body
+
+
+def _code(path: str, text: str, problems: list[str]) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """Return `(line, code)` for every line of a fenced or indented block and every inline code span, and
+    `(line, command)` for the commands: the spans, and the block lines without comment lines and with continuations
+    joined. A comment line inside a continuation, and a continuation still open at the end of its block, are
+    problems."""
+    code = [(span.line, span.text) for span in code_spans(text)]
+    commands = list(code)
+    for block in code_blocks(text):
+        pending, start = "", 0
+        for number, line in enumerate(block.lines, block.line):
+            stripped = line.strip()
+            code.append((number, stripped))
+            if stripped.startswith("#"):
+                if pending:
+                    problems.append(f"{path}:{number}: a comment line interrupts `{pending.strip()}`")
+                continue
+            start, pending = (start if pending else number), pending + stripped
+            if (len(stripped) - len(stripped.rstrip("\\"))) % 2:  # an odd number of backslashes continues the line
+                pending = pending[:-1] + " "
+            else:
+                commands.append((start, pending.strip()))
+                pending = ""
+        if pending:
+            problems.append(f"{path}:{start}: `{pending.strip()}` is still open at the end of its code block")
+    return sorted(code), sorted(commands)
+
+
+def _cosign_commands(commands: list[tuple[int, str]]) -> list[tuple[int, list[str]]]:
+    """Return `(line, words)` for each command that names cosign, as POSIX shell words without a trailing comment.
+
+    A comment starts at an unquoted `#` at the start of a word. A command names cosign when, read without quotes
+    and backslashes, it holds `cosign` as a name of its own, whatever stands around it.
+    """
+    found = []
+    for line, command in commands:
+        comment = next((word.start() for word in _SHELL_WORD.finditer(command) if word.group()[0] == "#"), None)
+        command = command[:comment]
+        if _COSIGN.search(re.sub(r"[\"'\\]", "", command)):
+            try:
+                words = shlex.split(command)
+            except ValueError:  # an unclosed quote
+                words = command.split()
+            found.append((line, words))
+    return found
+
+
+def _image_problem(word: str, published: tuple[str, ...], development: bool, unpinned: bool) -> str | None:
+    """Return None for a word that is not the project's image or is not checked, "" for a correct one, else why not.
+
+    A word is the project's image when its name is valid, ends in `acm-switchover`, and comes with a registry or
+    namespace, a `:` or a digest. `unpinned` lets a name go without a tag or digest; the local build name is free.
+    """
+    reference, at, digest = word.removeprefix("docker://").partition("@")
+    name, colon, tag = reference.rpartition(":")
+    if not colon or "/" in tag:  # the tag follows the last `:` that has no `/` behind it
+        name, colon, tag = reference, "", ""
+    if not _IMAGE_NAME.fullmatch(name) or name.split("/")[-1] != "acm-switchover" or not ("/" in name or colon or at):
+        return None
+    if name == LOCAL_IMAGE_NAME or (unpinned and not (colon or at)):
+        return None
+    tags = _DEVELOPMENT_TAG if development else _RELEASE_TAG
+    if name in published and (tags.fullmatch(tag) if colon else at) and (not at or _DIGEST.fullmatch(digest)):
+        return ""
+    allowed = "a release tag" + (", `latest`, `sha-<commit>`" if development else "")
+    return f"`{word}` is not {' or '.join(published)} at {allowed} or an `@sha256:` digest of 64 hex digits"
+
+
+def _document_problems(path: str, statement: str, published: tuple[str, ...]) -> list[str]:
+    """Check the image references and the cosign commands in the code of one document."""
+    content = _read(path)
+    problems: list[str] = []
+    code, commands = _code(path, content, problems)
+    development = path == CI_SETUP_DOC
+    # The statement's registry list names the published images without a tag; only those spans may: on each list
+    # line, one span that is the item's own name. A span reports the line its paragraph starts on, so a span on an
+    # item's continuation line carries the item's line too, and the spans of one line come sorted by text.
+    first = content.count("\n", 0, content.find(statement)) + 1
+    bullets = {f"- `{name}`": name for name in published}
+    listed = {first + offset: bullets[text] for offset, text in enumerate(statement.splitlines()) if text in bullets}
+    for line, text in code:
+        unpinned = development or (listed.get(line) == text and listed.pop(line) == text)
+        for word in _CODE_WORD.findall(text):
+            problem = _image_problem(word, published, development, unpinned)
+            if problem:
+                problems.append(f"{path}:{line}: {problem}")
+    for line, words in _cosign_commands(commands):
+        if (
+            tuple(words[:-1]) != COSIGN_VERIFY
+            or words[-1].startswith("docker://")
+            or _image_problem(words[-1], published, False, False) != ""
+        ):
+            problems.append(
+                f"{path}:{line}: `{shlex.join(words)}` is not `{shlex.join(COSIGN_VERIFY)}` "
+                "followed by one published image at a release tag or digest"
+            )
+    return problems
+
+
+def _container_image_problems() -> list[str]:
+    """Return every way the documents' code disagrees with the images, tags and signer the workflow publishes."""
+    published = _published_image_names()
+    problems: list[str] = []
+    statements = {path: _published_image_statement(path, problems) for path in PUBLISHED_IMAGE_STATEMENT_DOCS}
+    first, reference = PUBLISHED_IMAGE_STATEMENT_DOCS[0], statements[PUBLISHED_IMAGE_STATEMENT_DOCS[0]]
+    for path, statement in statements.items():
+        if statement and statement != reference:
+            problems.append(f"{path}: 'Published image' statement differs from {first}")
+    # The other copies equal the first, so its registry list and its cosign command stand for all three.
+    bullets = [text for text in reference.splitlines() if text.startswith("- `")]
+    if reference and bullets != [f"- `{name}`" for name in published]:
+        problems.append(f"{first}: 'Published image' statement lists {bullets}, not exactly {list(published)}")
+    cosign = _cosign_commands(_code(first, reference, [])[1])
+    if reference and len(cosign) != 1:
+        problems.append(f"{first}: 'Published image' statement needs one cosign command, found {len(cosign)}")
+    for path in (*OPERATOR_IMAGE_DOCS, CI_SETUP_DOC):
+        problems.extend(_document_problems(path, statements.get(path, ""), published))
+    return problems
+
+
+def test_container_image_references_match_release_workflow():
+    """The documents' code may name only the images, tags and signer that container-build.yml publishes (#545)."""
+    problems = _container_image_problems()
+    assert not problems, "Container image documentation disagrees with the release workflow:\n" + "\n".join(problems)
+
+
+def test_container_build_signs_as_the_documents_assume():
+    """The documents' "cosign 2.0 or later" rests on how container-build.yml installs and runs cosign (#545)."""
+    problem = _signing_problem(_read(CONTAINER_BUILD_WORKFLOW))
+    assert not problem, (
+        f"{CONTAINER_BUILD_WORKFLOW} changed its cosign steps (installers, signing script, COSIGN_* variables, "
+        f"id-token permission): {problem}. Re-check the documents' 'cosign 2.0 or later' and the signature format, "
+        "then update the allowlist."
+    )
+
+
+def _fenced(body: str, info: str = "bash") -> str:
+    """Return `body` as a fenced block to append to a document."""
+    return f"\n\n```{info}\n{body}\n```\n"
+
+
+_CONTAINER, _INSTALL, _QUICKREF = PUBLISHED_IMAGE_STATEMENT_DOCS
+_HELM = OPERATOR_IMAGE_DOCS[-1]
+_QUAY = "quay.io/tomazborstnar/acm-switchover"
+_GHCR = "ghcr.io/tomazb/acm-switchover"
+_GHCR_BULLET = f"- `{_GHCR}`\n"
+_HEX = "a" * 64
+_GOOD_VERIFY = shlex.join(COSIGN_VERIFY)
+_STATEMENT = _published_image_statement(_CONTAINER, [])
+# Each row changes the documents and says whether the guard must reject the result. A row marked "limit" records
+# what the guard does not see or refuses on purpose; the PR for #545 lists the same limits. A name in brackets is
+# the probe of the review harness that the row repeats.
+_IMAGE_GUARD_PROBES = [
+    # (id, documents, text to replace or "" to append, new text, rejected)
+    # A. Words that are not the project's image are not this guard's business.
+    ("A file:line reference", (CI_SETUP_DOC,), "", "\nSee `acm_switchover.py:42`.\n", False),
+    ("A base image", (_CONTAINER,), "", _fenced("podman pull registry.access.redhat.com/ubi9/ubi-minimal:9.4"), False),
+    (
+        "A must-gather image",
+        (_CONTAINER,),
+        "",
+        _fenced("oc adm must-gather --image=quay.io/stolostron/must-gather:2.11"),
+        False,
+    ),
+    ("A label key", (_CONTAINER,), "", "\nThe hub carries `open-cluster-management.io/role:hub`.\n", False),
+    (
+        "A URL with a port",
+        (_CONTAINER,),
+        "",
+        _fenced("curl https://quay.io:443/api/v1/repository/tomazborstnar/acm-switchover"),
+        False,
+    ),
+    (
+        "A link to the Quay page",
+        (_INSTALL,),
+        "",
+        f"\n[{_QUAY}](https://quay.io/repository/tomazborstnar/acm-switchover)\n",
+        False,
+    ),
+    (
+        "A service account",
+        (_HELM,),
+        "",
+        _fenced("- system:serviceaccount:acm-switchover:acm-switchover-operator", "yaml"),
+        False,
+    ),
+    (
+        "A state volume and a local build",
+        (_CONTAINER,),
+        "",
+        _fenced("podman run -v ./state:/var/lib/acm-switchover:Z localhost/acm-switchover:dev"),
+        False,
+    ),
+    # A. A word that names the project's image must be a published name at an allowed tag or a full digest.
+    ("A digest pin", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}@sha256:{_HEX}"), False),
+    ("A release tag and digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2.0.0@sha256:{_HEX}"), False),
+    ("A ci.md sha- tag", (CI_SETUP_DOC,), "", _fenced("podman pull ghcr.io/tomazb/acm-switchover:sha-1a2b3c4"), False),
+    ("A ci.md v-prefixed tag", (CI_SETUP_DOC,), "", _fenced("podman pull ghcr.io/tomazb/acm-switchover:v2.0.0"), True),
+    (
+        "A namespace without a registry",
+        (_QUICKREF,),
+        f"{_QUAY}:2 --help",
+        "tomazborstnar/acm-switchover:latest --help",
+        True,
+    ),
+    ("A namespace in a Job", (_INSTALL,), f"image: {_QUAY}:2", "image: tomazb/acm-switchover:1.0.0", True),
+    (
+        "A capital letter in the namespace",
+        (_CONTAINER,),
+        "",
+        _fenced("podman pull quay.io/Tomazborstnar/acm-switchover:latest"),
+        True,
+    ),
+    ("A latest before a digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:latest@sha256:{_HEX}"), True),
+    ("A v-prefixed tag before a digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:v1.0.0@sha256:{_HEX}"), True),
+    ("A empty tag before a digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:@sha256:{_HEX}"), True),
+    ("A empty tag on the bare name", (_CONTAINER,), "", _fenced('podman run acm-switchover:"latest"'), True),
+    ("A empty tag on a published name in ci.md", (CI_SETUP_DOC,), "", _fenced(f"podman pull {_GHCR}:${{TAG}}"), True),
+    ("A empty tag on another name in ci.md", (CI_SETUP_DOC,), "", "\nSee `evil.io/x/acm-switchover:`.\n", True),
+    ("A tag set of the other published name in ci.md", (CI_SETUP_DOC,), f"`{_QUAY}:*`", f"`{_GHCR}:*`", False),
+    ("A tag set of another name in ci.md", (CI_SETUP_DOC,), f"`{_QUAY}:*`", "`evil.io/x/acm-switchover:*`", True),
+    ("A tag set in an operator document", (_CONTAINER,), "", f"\nSee `{_QUAY}:*`.\n", True),
+    ("A major of 10", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:10.0.1 --help", False),
+    ("A name followed by an asterisk", (_CONTAINER,), "", _fenced(f"podman images {_QUAY}*"), True),
+    ("A short digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2.0.0@sha256:abcd1234"), True),
+    ("A 63-hex digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}@sha256:{_HEX[1:]}"), True),
+    ("A 65-hex digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}@sha256:{_HEX}a"), True),
+    ("A tag with a suffix", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2x"), True),
+    ("A four-part tag", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2.0.0.1"), True),
+    (
+        "A registry port",
+        (_QUICKREF,),
+        f"{_QUAY}:2 --help",
+        "quay.io:443/tomazborstnar/acm-switchover:latest --help",
+        True,
+    ),
+    (
+        "A registry port without a tag",
+        (_CONTAINER,),
+        "",
+        _fenced("podman pull quay.io:443/tomazborstnar/acm-switchover"),
+        True,
+    ),
+    ("A latest tag", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:latest --help", True),
+    ("A pre-2.0 tag", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:1.6.3 --help", True),
+    ("A variable tag", (_INSTALL,), f"image: {_QUAY}:2", f"image: {_QUAY}:${{TAG}}", True),
+    ("A assignment", (_CONTAINER,), "", _fenced(f'IMAGE="{_QUAY}:latest"'), True),
+    ("A comment in a fence", (_CONTAINER,), "", _fenced(f"# podman pull {_QUAY}:latest"), True),
+    ("A docker:// transport", (_CONTAINER,), "", _fenced(f"skopeo inspect docker://{_QUAY}:latest"), True),
+    ("A no tag, fenced", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}"), True),
+    ("A no tag, inline", (_INSTALL,), "", f"\nThe image `{_QUAY}` is multi-arch.\n", True),
+    (
+        "A no tag in the statement",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"podman pull {_QUAY}:2\n",
+        f"podman pull {_QUAY}\n",
+        True,
+    ),
+    ("A no tag in a list outside the statement", (_CONTAINER,), "", f"\n- `{_QUAY}`\n", True),
+    ("A no tag in the Helm README", (_HELM,), f"image: {_QUAY}:2", f"image: {_QUAY}", True),
+    # A. Code that a hand-written reader missed: CommonMark decides what is code.
+    ("A inline code that wraps", (_CONTAINER,), "", f"\nRun `podman pull\n{_QUAY}:latest` first.\n", True),
+    ("A fence after a list marker", (_CONTAINER,), "", f"\n\n- ```bash\n  podman pull {_QUAY}:latest\n  ```\n", True),
+    ("A inline code of three backticks", (_CONTAINER,), "", f"\n\n```podman pull {_QUAY}:latest```\n", True),
+    ("A limit: misspelled name", (_INSTALL,), f"image: {_QUAY}:2", "image: amc-switchover:2", False),
+    ("A limit: bare acm-switchover", (_CONTAINER,), "", _fenced("podman pull acm-switchover"), False),
+    ("A limit: a tag no release will have", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:2.9.9 --help", False),
+    ("A limit: a major no release has", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:3 --help", False),
+    ("A limit: running text", (_INSTALL,), "", f"\nPull {_QUAY}:latest from Quay.\n", False),
+    (
+        "A limit: a mirrored copy",
+        (_CONTAINER,),
+        "",
+        _fenced(f"skopeo copy docker://{_QUAY}:2 docker://mirror.example.com/acm-switchover:2"),
+        True,
+    ),
+    (
+        "A limit: a name after a variable",
+        (_CONTAINER,),
+        "",
+        _fenced("podman pull ${REGISTRY}/acm-switchover:latest"),
+        False,
+    ),
+    ("A limit: user:group", (_CONTAINER,), "", _fenced("sudo chown acm-switchover:root ./state"), True),
+    ("A limit: a Kubernetes resource", (_CONTAINER,), "", _fenced("oc logs job/acm-switchover"), True),
+    ("A limit: a period after a reference", (_CONTAINER,), "", _fenced(f"# Pull {_QUAY}:2."), True),
+    (
+        "A limit: another transport",
+        (_CONTAINER,),
+        "",
+        _fenced(f"skopeo inspect containers-storage:{_QUAY}:latest"),
+        False,
+    ),
+    # S. One identical statement in each document: exactly the published names, one cosign command.
+    ("S copies differ", (_QUICKREF,), "Two registries carry it", "Both registries carry it", True),
+    ("S published name missing", PUBLISHED_IMAGE_STATEMENT_DOCS, _GHCR_BULLET, "", True),
+    (
+        "S third registry listed",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + "- `docker.io/tomazb/acm-switchover`\n",
+        True,
+    ),
+    (
+        "S second name on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + "  `docker.io/tomazb/acm-switchover`\n",
+        True,
+    ),
+    (
+        "S published name again on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + f"  `{_GHCR}`\n",
+        True,
+    ),
+    (
+        "S another span on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + "  `example`\n",
+        False,
+    ),
+    (
+        "S other name at a release tag on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"- `{_QUAY}`\n",
+        f"- `{_QUAY}`\n  mirrors `{_GHCR}:2`\n",
+        False,
+    ),
+    (
+        "S untagged pull on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + f"  `podman pull {_GHCR}`\n",
+        True,
+    ),
+    (
+        "S registry list in the other order",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"- `{_QUAY}`\n{_GHCR_BULLET}",
+        f"{_GHCR_BULLET}- `{_QUAY}`\n",
+        True,
+    ),
+    ("S published name listed twice", PUBLISHED_IMAGE_STATEMENT_DOCS, _GHCR_BULLET, _GHCR_BULLET * 2, True),
+    ("S heading renamed [3f]", (_QUICKREF,), "### Published image\n", "### Published Image\n", True),
+    ("S second heading [3g]", (_INSTALL,), "", "\n### Published image\n\nsee above\n", True),
+    ("S empty section in one copy [3a]", (_INSTALL,), _STATEMENT, "", True),
+    ("S empty section in all copies [3b]", PUBLISHED_IMAGE_STATEMENT_DOCS, _STATEMENT, "", True),
+    (
+        "S two cosign commands",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "```bash\ncosign verify \\\n",
+        f"```bash\n{_GOOD_VERIFY} {_QUAY}:2\ncosign verify \\\n",
+        True,
+    ),
+    # W. The names and the release tags come from container-build.yml.
+    (
+        "W GHCR name not the owner's",
+        (CONTAINER_BUILD_WORKFLOW,),
+        "GHCR_IMAGE_NAME: ${{ github.repository_owner }}/acm-switchover",
+        "GHCR_IMAGE_NAME: tomazb/acm-switchover",
+        True,
+    ),
+    (
+        "W semver major pattern removed [W9]",
+        (CONTAINER_BUILD_WORKFLOW,),
+        "            type=semver,pattern={{major}}\n",
+        "",
+        True,
+    ),
+    ("W meta step renamed", (CONTAINER_BUILD_WORKFLOW,), "        id: meta\n", "        id: metadata\n", True),
+    ("W limit: tag trigger removed [W10]", (CONTAINER_BUILD_WORKFLOW,), "    tags:\n      - 'v*.*.*'\n", "", False),
+    # C. Code that names cosign must be the statement's verify command, word for word.
+    (
+        "C statement verify commented out",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "cosign verify \\\n",
+        "# cosign verify \\\n",
+        True,
+    ),
+    (
+        "C statement verify open at its fence",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"  {_QUAY}:2\n```",
+        f"  {_QUAY}:2 \\\n```",
+        True,
+    ),
+    (
+        "C statement comment line inside the verify",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "  --certificate-oidc-issuer",
+        "  # the issuer\n  --certificate-oidc-issuer",
+        True,
+    ),
+    (
+        "C statement verify of latest [4k]",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"  {_QUAY}:2\n```",
+        f"  {_QUAY}:latest\n```",
+        True,
+    ),
+    (
+        "C statement verify of two images [4l]",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"  {_QUAY}:2\n```",
+        f"  {_QUAY}:2 ghcr.io/tomazb/acm-switchover:2\n```",
+        True,
+    ),
+    (
+        "C statement comment",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "```bash\ncosign",
+        "```bash\n# cosign verify prints the signer\ncosign",
+        False,
+    ),
+    (
+        "C statement identity of another repository",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "/rh-acm-switchover/\\.github",
+        "/other/\\.github",
+        True,
+    ),
+    ("C continuation open at the fence", (_CONTAINER,), "", _fenced(f"cosign verify {_QUAY}:2 \\"), True),
+    ("C continuation open in an unclosed fence", (_CONTAINER,), "", f"\n\n```bash\npodman pull {_QUAY}:2 \\\n", True),
+    ("C two backslashes end a line", (_CONTAINER,), "", _fenced(f"echo done \\\\\n{_GOOD_VERIFY} {_QUAY}:2"), False),
+    (
+        "C comment ending in a backslash",
+        (_CONTAINER,),
+        "",
+        _fenced(f"# check the signer \\\ncosign verify {_QUAY}:2"),
+        True,
+    ),
+    ("C bare verify in ci.md", (CI_SETUP_DOC,), "", _fenced("cosign verify ghcr.io/tomazb/acm-switchover:2"), True),
+    ("C bare verify after &&", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2 && cosign verify {_QUAY}:2"), True),
+    ("C bare verify in $()", (_CONTAINER,), "", _fenced(f"out=$(cosign verify {_QUAY}:2)"), True),
+    (
+        "C bare verify behind a prompt",
+        (_CONTAINER,),
+        "",
+        _fenced(f"$ sudo COSIGN_X=1 cosign verify {_QUAY}:2", "console"),
+        True,
+    ),
+    ("C bare verify inline", (_CONTAINER,), "", f"\nRun `cosign verify {_QUAY}:2`.\n", True),
+    ("C bare verify in an indented block", (_CONTAINER,), "", f"\n\nCheck it:\n\n    cosign verify {_QUAY}:2\n", True),
+    (
+        "C option before verify",
+        (_CONTAINER,),
+        "",
+        _fenced(_GOOD_VERIFY.replace("cosign verify", "cosign --verbose verify") + f" {_QUAY}:2"),
+        True,
+    ),
+    ("C download sbom", (_CONTAINER,), "", _fenced(f"cosign download sbom {_QUAY}:2"), True),
+    ("C verify-attestation", (_CONTAINER,), "", _fenced(f"cosign verify-attestation --type spdxjson {_QUAY}:2"), True),
+    (
+        "C quoted subcommand",
+        (_CONTAINER,),
+        "",
+        _fenced(_GOOD_VERIFY.replace(" verify ", ' "verify" ') + f" {_QUAY}:2"),
+        False,
+    ),
+    ("C quoted name", (_CONTAINER,), "", _fenced(f'co"sign" verify {_QUAY}:2'), True),
+    ("C path to the binary", (_CONTAINER,), "", _fenced(f"/usr/local/bin/{_GOOD_VERIFY} {_QUAY}:2"), True),
+    ("C limit: comment directly after a semicolon", (_CONTAINER,), "", _fenced("echo ready;# cosign verify"), True),
+    (
+        "C cosign in a parameter default after a semicolon",
+        (_CONTAINER,),
+        "",
+        _fenced("echo ${some_var:-left;#$(cosign version)}"),
+        True,
+    ),
+    ("C cosign after a semicolon", (_CONTAINER,), "", _fenced(f"echo ready;cosign verify {_QUAY}:2"), True),
+    ("C trailing comment", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2  # checks the signer"), False),
+    ("C comment attached to the image", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2#typo"), True),
+    ("C piped into jq", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2 | jq ."), True),
+    ("C docker:// image", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} docker://{_QUAY}:2"), True),
+    ("C unpublished image", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} registry.example.com/ubi9/ubi:9"), True),
+    (
+        "C ci.md verify of latest",
+        (CI_SETUP_DOC,),
+        "",
+        _fenced(f"{_GOOD_VERIFY} ghcr.io/tomazb/acm-switchover:latest"),
+        True,
+    ),
+    ("C GHCR digest", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} ghcr.io/tomazb/acm-switchover@sha256:{_HEX}"), False),
+    (
+        "C cosign container image",
+        (_CONTAINER,),
+        "",
+        _fenced(f"podman run ghcr.io/sigstore/cosign/cosign:v2.5.2 verify {_QUAY}:2"),
+        True,
+    ),
+    ("C limit: added flag", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} --output json {_QUAY}:2"), True),
+    ("C limit: cosign named inline", (_CONTAINER,), "", "\nInstall `cosign` 2.0 or later.\n", True),
+    ("C limit: running text", (_CONTAINER,), "", "\nFetch the SBOM with cosign download sbom.\n", False),
+    ("C limit: raw HTML", (_CONTAINER,), "", f"\n\n<pre>cosign verify {_QUAY}:2</pre>\n", False),
+    ("C limit: a name built by expansion", (_CONTAINER,), "", _fenced(f"co${{x}}sign verify {_QUAY}:2"), False),
+]
+_SIGNING_PROBES = [
+    # (id, text to replace in container-build.yml, new text, rejected)
+    ("B installer v4", "cosign-installer@v3", "cosign-installer@v4", True),
+    ("B installer pinned to v3.9.1, harmless but trips", "cosign-installer@v3", "cosign-installer@v3.9.1", True),
+    (
+        "B cosign-release input",
+        "cosign-installer@v3\n",
+        "cosign-installer@v3\n        with:\n          cosign-release: v3.1.6\n",
+        True,
+    ),
+    ("B new bundle format", "cosign sign --yes", "cosign sign --yes --new-bundle-format", True),
+    ("B referrers mode", "cosign sign --yes", "cosign sign --yes --registry-referrers-mode=oci-1-1", True),
+    ("B key", "cosign sign --yes", "cosign sign --yes --key env://COSIGN_KEY", True),
+    (
+        "B COSIGN_REPOSITORY",
+        '      COSIGN_EXPERIMENTAL: "true"\n',
+        '      COSIGN_EXPERIMENTAL: "true"\n          COSIGN_REPOSITORY: x\n',
+        True,
+    ),
+    (
+        "B COSIGN_REPOSITORY in the workflow env",
+        "  GHCR_IMAGE_NAME: ${{ github.repository_owner }}/acm-switchover\n",
+        "  GHCR_IMAGE_NAME: ${{ github.repository_owner }}/acm-switchover\n  COSIGN_REPOSITORY: x\n",
+        True,
+    ),
+    (
+        "B COSIGN_REPOSITORY in the job env",
+        "    name: Build and Push Multi-Arch Container Image\n",
+        "    name: Build and Push Multi-Arch Container Image\n    env:\n      COSIGN_REPOSITORY: x\n",
+        True,
+    ),
+    (
+        "B COSIGN_REPOSITORY exported in the script",
+        "          set -euo pipefail\n          while IFS= read -r tag; do\n",
+        "          set -euo pipefail\n          export COSIGN_REPOSITORY=x\n          while IFS= read -r tag; do\n",
+        True,
+    ),
+    (
+        "B second signing line",
+        'cosign sign --yes "${tag}@${IMAGE_DIGEST}"\n',
+        'cosign sign --yes "${tag}@${IMAGE_DIGEST}"\n            cosign sign --yes "${tag}"\n',
+        True,
+    ),
+    (
+        "B break after the first tag",
+        'cosign sign --yes "${tag}@${IMAGE_DIGEST}"\n',
+        'cosign sign --yes "${tag}@${IMAGE_DIGEST}"\n            break\n',
+        True,
+    ),
+    ("B installer step gone", "uses: sigstore/cosign-installer@v3", "run: echo cosign", True),
+    ("B id-token permission removed", "      id-token: write  # For cosign signing\n", "", True),
+    ("B job renamed", "\n  build-and-push:\n", "\n  build:\n", True),
+    ("B steps renamed", "- name: Install cosign", "- name: Install Cosign", False),
+    (
+        "B if on the signing step",
+        "Sign container image\n        if: github",
+        "Sign container image\n        if: false && github",
+        True,
+    ),
+    (
+        "B if on the installer step",
+        "Install cosign\n        if: github",
+        "Install cosign\n        if: false && github",
+        True,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("documents", "old", "new", "rejected"), [pytest.param(*row[1:], id=row[0]) for row in _IMAGE_GUARD_PROBES]
+)
+def test_container_image_guard_probes(monkeypatch, documents, old, new, rejected):
+    """Each probe from the #545 reviews, with the outcome the guard must give."""
+    texts = {path: _read(path) for path in documents}
+    for path in documents:
+        assert old in texts[path], f"{path} no longer holds the probe's anchor {old!r}"
+        texts[path] = texts[path].replace(old, new, 1) if old else texts[path] + new
+    read = _read
+    monkeypatch.setattr(sys.modules[__name__], "_read", lambda path: texts[path] if path in texts else read(path))
+    try:
+        _published_image_names()
+    except AssertionError as error:  # the workflow no longer publishes what the documents describe
+        problems = [str(error)]
+    else:
+        problems = _container_image_problems()
+    assert bool(problems) is rejected, "\n".join(problems) or "the guard found nothing"
+
+
+@pytest.mark.parametrize(("old", "new", "rejected"), [pytest.param(*row[1:], id=row[0]) for row in _SIGNING_PROBES])
+def test_container_build_signing_probes(old, new, rejected):
+    """Each change to the signing steps, with whether the cosign tripwire must fire."""
+    workflow = _read(CONTAINER_BUILD_WORKFLOW)
+    assert old in workflow, f"{CONTAINER_BUILD_WORKFLOW} no longer holds the probe's anchor {old!r}"
+    assert bool(_signing_problem(workflow.replace(old, new, 1))) is rejected
+
+
+# Operator documents whose CLI examples must get past the argument parser (#543). Globs are
+# relative to the repository root, and each must match at least one file.
+CLI_EXAMPLE_DOCS = ("README.md", "docs/getting-started/*.md", "docs/operations/*.md")
+# 85 examples on 2026-12-06. The floor stops the guard passing while it parses nothing.
+CLI_EXAMPLE_MIN_CHECKED = 80
+
+# Supported shapes. The guard reads only the command shapes these documents use (examples on 2026-12-06):
+#
+#   python acm_switchover.py ARGS                                   58
+#   python3 acm_switchover.py ARGS                                   1
+#   acm-switchover ARGS                                              2
+#   podman run OPTIONS IMAGE ARGS, with an acm-switchover image     24
+#
+# Code blocks come from markdown-it-py (tests/markdown_code.py). In a block whose language is not `yaml`, a line
+# that names the CLI is checked; or it is exempt, as a comment, one of _CLI_MENTION_LINES or _CLI_MENTION_COMMANDS,
+# or a `podman run --entrypoint` whose arguments do not name the CLI; or it fails as unsupported.
+#
+# A command may be folded over lines with a trailing `\`, start with a `$ ` prompt and end with a `# comment`.
+# Quotes are honoured. `<placeholder>` is one word, `...` stands for the switchover flags, and `$(pwd)` stays as
+# text. An operator, a redirection, a subshell and any other `$(…)` or backtick are unsupported. Brace expansion,
+# globs, `~` and `$'…'` are not expanded: they reach the parser as text.
+#
+# Variables: a line that is only `NAME=value`, `NAME="value"` or `NAME='value'` (literal text, possibly empty, and
+# an optional `# comment`) sets NAME for the later commands in its block, where `$NAME` and `${NAME}` take the
+# value. A command using NAME is unsupported once a later line in the block contains `NAME=` or `NAME+=` with no
+# letter, digit, `_` or `-` before it, and so is any other `${…}` that mentions NAME. Any other `$NAME` stays as
+# text. Other ways to set a variable are not seen, for example `read`, `unset`, `for NAME in`, `printf -v`,
+# `getopts`, `select`, `mapfile`, `let`, `((NAME++))` or a sourced file, and neither is whether an assignment sits
+# in a here-document or a conditional.
+
+_NAMES_CLI = re.compile(r"acm_switchover\b|(?<![\w-])acm-switchover(?![\w-])")
+_CLI_PLACEHOLDER = re.compile(r"<[A-Za-z](?:[\w -]*[A-Za-z0-9])?>")
+_TRACKED_ASSIGNMENT = re.compile(
+    r"""[ \t]*([A-Za-z_]\w*)=("[^"'$`\\]*"|'[^'"$`\\]*'|[^\s"'$`\\;&|<>()]*)(?:[ \t]+#.*)?[ \t]*"""
+)
+# `$NAME`, `${NAME}`, or any other `${…}`.
+_VARIABLE_REFERENCE = re.compile(r"\$(?:(\w+)|\{(\w+)\}|\{[^}]*\})")
+# Lines in these documents that name the CLI without running it, matched whole.
+_CLI_MENTION_LINES = (
+    "-v ./state:/var/lib/acm-switchover",
+    "alias acm-switchover=podman run -it --rm \n  -v ~/.kube:/app/.kube:ro \n"
+    "  -v $(pwd)/state:/var/lib/acm-switchover \n  quay.io/tomazborstnar/acm-switchover:2",
+    "chmod +x acm_switchover.py",
+    "sudo chmod +x /usr/local/bin/acm-switchover",
+    "sudo cp acm_switchover.py /usr/local/bin/acm-switchover",
+    "sudo rm /usr/local/bin/acm-switchover",
+    "├── acm_switchover.py",
+)
+# Commands in these documents that name the CLI and cannot run it: a command and its subcommand, any arguments.
+_CLI_MENTION_COMMANDS = (
+    "cosign download sbom ",
+    "cosign verify ",
+    "docker build ",
+    "kubectl config set-context ",
+    "kubectl config set-credentials ",
+    "kubectl create token ",
+    "kubectl get ",
+    "podman build ",
+    "podman pull ",
+    "python3 -m py_compile ",
+)
+_EXEMPT = "exempt"
+_UNSUPPORTED = (
+    "unsupported syntax: use a supported shape (listed under CLI_EXAMPLE_DOCS in "
+    "tests/test_documentation_guardrails.py), or add a line that does not run the CLI to _CLI_MENTION_LINES"
+)
+# What an abbreviated example (`acm_switchover.py ... --flag`) stands for.
+_ELLIPSIS_SWITCHOVER_ARGS = (
+    "--primary-context",
+    "primary-hub",
+    "--secondary-context",
+    "secondary-hub",
+    "--method",
+    "passive",
+    "--old-hub-action",
+    "secondary",
+)
+
+
+def _logical_lines(first_line: int, lines: tuple[str, ...]) -> list[tuple[int, str]]:
+    """Join a line that ends in an odd number of `\\` to the next, keeping the line number where each command starts.
+
+    The backslash is dropped and a newline marks the join, which _command_words removes. As in a shell, a
+    whole-line comment does not continue, and a backslash followed by spaces is not a continuation.
+    """
+    logical: list[tuple[int, str]] = []
+    pending: list[str] = []
+    start = first_line
+    for offset, line in enumerate(lines):
+        if not pending:
+            start = first_line + offset
+        if (len(line) - len(line.rstrip("\\"))) % 2 and not line.lstrip().startswith("#"):
+            pending.append(line[:-1])
+            continue
+        logical.append((start, "\n".join([*pending, line])))
+        pending = []
+    if pending:
+        logical.append((start, "\n".join(pending)))
+    return logical
+
+
+def _command_words(line: str, variables: dict[str, str | None]) -> list[str] | None:
+    """The words a shell splits `line` into, without a trailing `# comment`, with tracked variables set.
+
+    None for shell syntax the guard does not read: an operator, redirection, subshell, `$(…)` other than `$(pwd)`
+    or backtick outside single quotes, an unclosed quote, a comment that a continuation runs past, or a tracked
+    variable that may have changed (its value is None) or appears in a `${…}` other than `${NAME}`. Brace
+    expansion, globs, `~` and `$'…'` are not expanded; they stay as text.
+    """
+    quote = ""
+    word_start = True  # a `#` here starts a comment
+    index = 0
+    while index < len(line):
+        char = line[index]
+        reference = _VARIABLE_REFERENCE.match(line, index) if char == "$" and quote != "'" else None
+        if reference and variables.keys() & set(re.findall(r"\w+", reference.group(0))):
+            value = variables.get(reference.group(1) or reference.group(2) or "")
+            if value is None:
+                return None
+            line = line[:index] + value + line[reference.end() :]
+            index += len(value)
+            word_start = False
+            continue
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif char == "\n":  # a continuation: the shell joins the lines with nothing between them
+            line = line[:index] + line[index + 1 :]
+            continue
+        elif line.startswith("$(pwd)", index):
+            index += len("$(pwd)") - 1
+        elif line.startswith("$(", index) or char == "`":
+            return None
+        elif char == "\\":
+            index += 1
+        elif quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and word_start:
+            if "\n" in line[index:]:
+                return None
+            line = line[:index]
+            break
+        elif char in "|&;<>()":
+            return None
+        word_start = not quote and char in " \t"
+        index += 1
+    try:
+        return shlex.split(line)
+    except ValueError:
+        return None
+
+
+def _classify_cli_line(line: str, variables: dict[str, str | None]) -> list[str] | str:
+    """The parser argv of a supported call; _EXEMPT for a comment, a mention, or a `podman run --entrypoint` whose
+    arguments do not name the CLI; otherwise _UNSUPPORTED."""
+    placeholders = _CLI_PLACEHOLDER.sub(lambda m: "-".join(re.findall(r"[A-Za-z0-9]+", m.group(0))), line)
+    words = _command_words(placeholders, variables)
+    if words is None:
+        return _UNSUPPORTED
+    joined = " ".join(words)
+    if not words or joined in _CLI_MENTION_LINES or (joined + " ").startswith(_CLI_MENTION_COMMANDS):
+        return _EXEMPT
+    if words[0] == "$":
+        words = words[1:]
+    if words[:2] in (["python", "acm_switchover.py"], ["python3", "acm_switchover.py"]):
+        args = words[2:]
+    elif words[:1] == ["acm-switchover"]:
+        args = words[1:]
+    elif words[:2] == ["podman", "run"] and (invocation := _extract_container_run_invocation(words)):
+        if invocation[0]:  # --entrypoint runs another program in the image, unless its arguments name the CLI
+            return _UNSUPPORTED if _NAMES_CLI.search(" ".join(invocation[1])) else _EXEMPT
+        args = invocation[1]
+    else:
+        return _UNSUPPORTED
+    return [arg for word in args for arg in (_ELLIPSIS_SWITCHOVER_ARGS if word == "..." else (word,))]
+
+
+def _extract_cli_examples(content: str) -> list[tuple[int, str, list[str] | str]]:
+    """(line, command, outcome) for each line in a code block that names the CLI, in document order.
+
+    The outcome is the parser argv, _EXEMPT or _UNSUPPORTED.
+    """
+    examples: list[tuple[int, str, list[str] | str]] = []
+    for block in code_blocks(content):
+        if (block.info or "").split()[:1] == ["yaml"]:  # data, not shell commands
+            continue
+        variables: dict[str, str | None] = {}  # tracked name -> value, or None once it may have changed
+        for line_number, line in _logical_lines(block.line, block.lines):
+            for name in variables:
+                if re.search(rf"(?<![\w-]){name}\+?=", line):
+                    variables[name] = None
+            assignment = _TRACKED_ASSIGNMENT.fullmatch(line)
+            if assignment and assignment.group(1) not in variables:
+                variables[assignment.group(1)] = assignment.group(2).strip("\"'")
+            if _NAMES_CLI.search(line):
+                examples.append((line_number, " ".join(line.split()), _classify_cli_line(line, variables)))
+    return examples
+
+
+def _cli_example_failures(
+    relative: str, content: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> tuple[int, list[str]]:
+    """(examples checked, failures) for one document.
+
+    Parser only: no input validation, kubeconfig or cluster. `--help` passes; any other exit fails with the
+    example's file, line and argparse's message, and so does an unsupported line.
+    """
+    checked = 0
+    failures: list[str] = []
+    for line_number, command, outcome in _extract_cli_examples(content):
+        if outcome == _EXEMPT:
+            continue
+        if outcome == _UNSUPPORTED:
+            failures.append(f"{relative}:{line_number}: {command}\n    {_UNSUPPORTED}")
+            continue
+        checked += 1
+        monkeypatch.setattr(sys, "argv", ["acm_switchover.py", *outcome])
+        try:
+            acm_switchover.parse_args()
+        except SystemExit as exc:
+            if exc.code != 0:
+                errors = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+                message = errors[-1] if errors else f"exit {exc.code}"
+                failures.append(f"{relative}:{line_number}: {command}\n    {message}")
+    return checked, failures
+
+
+def _bash_block(*lines: str) -> str:
+    """A `bash` fence around `lines`; the first of them is line 2."""
+    return "\n".join(["```bash", *lines, "```"])
+
+
+_METHOD_CALL = 'python acm_switchover.py --method "$METHOD"'
+_METHOD_AS_TEXT = ["--method", "$METHOD"]
+
+# Every probe from the #543 reviews, with the outcome the guard gives it: parser argv (checked), _EXEMPT,
+# _UNSUPPORTED, or nothing.
+_CLI_PROBES = [
+    # Supported shapes and the features the documents use.
+    pytest.param(_bash_block("python acm_switchover.py --help"), [(2, ["--help"])], id="python"),
+    pytest.param(_bash_block("$ python3 acm_switchover.py --help"), [(2, ["--help"])], id="python3-after-prompt"),
+    pytest.param(_bash_block("acm-switchover --help"), [(2, ["--help"])], id="installed-command"),
+    pytest.param(
+        _bash_block(
+            "podman run -it --rm -v $(pwd)/state:/var/lib/acm-switchover quay.io/x/acm-switchover:latest --help"
+        ),
+        [(2, ["--help"])],
+        id="container-run",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --validate-only \\", "  --primary-context <primary hub>  # a comment"),
+        [(2, ["--validate-only", "--primary-context", "primary-hub"])],
+        id="continuation-placeholder-comment",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py ... --argocd-manage"),
+        [(2, [*_ELLIPSIS_SWITCHOVER_ARGS, "--argocd-manage"])],
+        id="ellipsis",
+    ),
+    # A code block is read wherever markdown-it-py finds it.
+    pytest.param("1. Step:\n   ```bash\n   acm-switchover --help\n   ```", [(3, ["--help"])], id="fence-in-list-item"),
+    pytest.param("- ```bash\n  acm-switchover --help\n  ```", [(2, ["--help"])], id="fence-after-list-marker"),
+    pytest.param(  # the runbook, which D2 adds, uses blockquote fences
+        "> ```bash\n> python acm_switchover.py --help\n> ```", [(2, ["--help"])], id="blockquote-fence"
+    ),
+    pytest.param("~~~\nacm-switchover --help\n~~~", [(2, ["--help"])], id="tilde-fence"),
+    pytest.param("Run:\n\n    python acm_switchover.py --bogus\n", [(3, ["--bogus"])], id="indented-block"),
+    pytest.param("```yml\npython acm_switchover.py --help\n```", [(2, ["--help"])], id="yml-fence"),
+    pytest.param(_bash_block("sudo cp acm_switchover.py /usr/local/bin/acm-switchover"), [(2, _EXEMPT)], id="mention"),
+    pytest.param(
+        _bash_block("podman run --rm --entrypoint id acm-switchover:latest"), [(2, _EXEMPT)], id="other-entrypoint"
+    ),
+    pytest.param(_bash_block("# python acm_switchover.py --bogus"), [(2, _EXEMPT)], id="commented-out-command"),
+    pytest.param("```yaml\n- name: acm-switchover\n```", [], id="yaml-fence"),
+    # Quoted arguments stay arguments.
+    pytest.param(
+        _bash_block("python acm_switchover.py --decommission --primary-context a '|' --misspelled"),
+        [(2, ["--decommission", "--primary-context", "a", "|", "--misspelled"])],
+        id="quoted-pipe-argument",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --method=passive#typo"),
+        [(2, ["--method=passive#typo"])],
+        id="hash-inside-a-word",
+    ),
+    pytest.param(
+        _bash_block('python acm_switchover.py --reason "a | b"'), [(2, ["--reason", "a | b"])], id="quoted-pipe-value"
+    ),
+    pytest.param(
+        _bash_block('python acm_switchover.py --reason "a \\"" | tee run.log'),
+        [(2, _UNSUPPORTED)],
+        id="escaped-quote-then-pipe",
+    ),
+    # Variables: a literal assignment alone on its line sets the name for later commands in its block.
+    pytest.param(
+        _bash_block('METHOD="passive"  # Options: passive, full', _METHOD_CALL),
+        [(3, ["--method", "passive"])],
+        id="tracked-assignment",
+    ),
+    pytest.param(_bash_block('METHOD="invalid"', _METHOD_CALL), [(3, ["--method", "invalid"])], id="tracked-invalid"),
+    pytest.param(
+        _bash_block(
+            "METHOD='full'", "ACTION=none", "python acm_switchover.py --method $METHOD --old-hub-action ${ACTION}"
+        ),
+        [(4, ["--method", "full", "--old-hub-action", "none"])],
+        id="tracked-quote-forms",
+    ),
+    pytest.param(
+        _bash_block('PRIMARY="prod hub"', 'python acm_switchover.py --primary-context "$PRIMARY" -c $PRIMARY'),
+        [(3, ["--primary-context", "prod hub", "-c", "prod", "hub"])],
+        id="tracked-value-with-a-space",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", "python acm_switchover.py --method '$METHOD'"),
+        [(3, _METHOD_AS_TEXT)],
+        id="single-quoted-reference",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", _METHOD_CALL, "METHOD=full", _METHOD_CALL),
+        [(3, ["--method", "passive"]), (5, _UNSUPPORTED)],
+        id="reassignment",
+    ),
+    pytest.param(
+        _bash_block('METHOD="invalid"', _METHOD_CALL, 'METHOD="passive"'),
+        [(3, ["--method", "invalid"])],
+        id="reassignment-after-the-call",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", "METHOD=$(pick a method)", _METHOD_CALL),
+        [(4, _UNSUPPORTED)],
+        id="substituted-reassignment",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", "export METHOD=full", _METHOD_CALL),
+        [(4, _UNSUPPORTED)],
+        id="export-after-tracked",
+    ),
+    pytest.param(
+        _bash_block("METHOD=pass", "METHOD+=ive", _METHOD_CALL), [(4, _UNSUPPORTED)], id="append-after-tracked"
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", 'python acm_switchover.py --method "${METHOD:-passive}"'),
+        [(3, _UNSUPPORTED)],
+        id="default-expansion-of-a-tracked-name",
+    ),
+    pytest.param(
+        _bash_block("PRIMARY=", 'python acm_switchover.py --primary-context "$PRIMARY"'),
+        [(3, ["--primary-context", ""])],
+        id="empty-assignment",
+    ),
+    pytest.param(
+        _bash_block('method="passive"', 'python acm_switchover.py --method="$method"'),
+        [(3, ["--method=passive"])],
+        id="option-spelled-like-the-name",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", 'python acm_switchover.py --method "${#METHOD}"'),
+        [(3, _UNSUPPORTED)],
+        id="length-of-a-tracked-name",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", 'python acm_switchover.py --method "${!METHOD}"'),
+        [(3, _UNSUPPORTED)],
+        id="indirect-tracked-name",
+    ),
+    pytest.param(_bash_block(f"METHOD=invalid; {_METHOD_CALL}"), [(2, _UNSUPPORTED)], id="assignment-on-the-call-line"),
+    pytest.param(_bash_block(f"METHOD=passive && {_METHOD_CALL}"), [(2, _UNSUPPORTED)], id="assignment-and-call"),
+    # A name no literal assignment line sets stays as text.
+    pytest.param(
+        _bash_block('python acm_switchover.py --primary-context "$PRIMARY"'),
+        [(2, ["--primary-context", "$PRIMARY"])],
+        id="untracked-name",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive") + "\n" + _bash_block(_METHOD_CALL),
+        [(5, _METHOD_AS_TEXT)],
+        id="assignment-in-another-block",
+    ),
+    pytest.param(_bash_block("export METHOD=passive", _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="export"),
+    pytest.param(
+        _bash_block('METHOD="$DEFAULT_METHOD"', _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="double-quoted-dollar"
+    ),
+    pytest.param(_bash_block('METHOD="`pick`"', _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="double-quoted-backtick"),
+    pytest.param(_bash_block('METHOD="pass\\ive"', _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="double-quoted-backslash"),
+    pytest.param(
+        _bash_block("METHOD=$(printf invalid)", _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="substituted-assignment"
+    ),
+    pytest.param(
+        _bash_block("if true; then METHOD=invalid; fi", _METHOD_CALL),
+        [(3, _METHOD_AS_TEXT)],
+        id="assignment-after-then",
+    ),
+    pytest.param(
+        _bash_block("echo ok; METHOD=invalid", _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="assignment-after-a-command"
+    ),
+    pytest.param(_bash_block("$ METHOD=invalid", _METHOD_CALL), [(3, _METHOD_AS_TEXT)], id="assignment-after-a-prompt"),
+    pytest.param(
+        _bash_block('python acm_switchover.py --method "${METHOD:-passive}"'),
+        [(2, ["--method", "${METHOD:-passive}"])],
+        id="default-expansion",
+    ),
+    # Limits, stated in the header: these are not seen.
+    pytest.param(
+        _bash_block("cat <<EOF", "METHOD=invalid", "EOF", _METHOD_CALL),
+        [(5, ["--method", "invalid"])],
+        id="assignment-in-a-here-document",
+    ),
+    pytest.param(
+        _bash_block("METHOD=passive", "unset METHOD", _METHOD_CALL), [(4, ["--method", "passive"])], id="unset"
+    ),
+    # Every other way to run the CLI fails as unsupported.
+    pytest.param(_bash_block("oc exec pod -- python acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="oc-exec"),
+    pytest.param(
+        _bash_block('kubectl get pods -n "$(python acm_switchover.py --bogus)"'),
+        [(2, _UNSUPPORTED)],
+        id="quoted-command-substitution",
+    ),
+    pytest.param(
+        _bash_block('kubectl get pods -n "`python acm_switchover.py --bogus`"'),
+        [(2, _UNSUPPORTED)],
+        id="quoted-backtick-substitution",
+    ),
+    pytest.param(
+        _bash_block('podman build --build-arg V="$(date)" -t acm-switchover:latest .'),
+        [(2, _UNSUPPORTED)],
+        id="substitution-in-a-mention",
+    ),
+    pytest.param(
+        _bash_block('python acm_switchover.py --primary-context "$(echo a)"'),
+        [(2, _UNSUPPORTED)],
+        id="quoted-substitution-argument",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --state-file $(mktemp)"),
+        [(2, _UNSUPPORTED)],
+        id="unquoted-command-substitution",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --state-file `mktemp`"), [(2, _UNSUPPORTED)], id="backtick-substitution"
+    ),
+    pytest.param(
+        _bash_block(
+            "podman run --entrypoint python3.12 quay.io/x/acm-switchover:latest /app/acm_switchover.py --bogus"
+        ),
+        [(2, _UNSUPPORTED)],
+        id="entrypoint-runs-the-cli",
+    ),
+    pytest.param(_bash_block("python acm_switchover.py --help &"), [(2, _UNSUPPORTED)], id="background"),
+    pytest.param(_bash_block("python acm_switchover.py --help <in.txt"), [(2, _UNSUPPORTED)], id="input-redirection"),
+    pytest.param(_bash_block("python acm_switchover.py --help >run.log"), [(2, _UNSUPPORTED)], id="output-redirection"),
+    pytest.param(
+        _bash_block("python acm_switchover.py --primary-context (hub"), [(2, _UNSUPPORTED)], id="opening-parenthesis"
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --primary-context hub)"), [(2, _UNSUPPORTED)], id="closing-parenthesis"
+    ),
+    pytest.param(
+        _bash_block("podman --log-level warning run acm-switchover:latest --help"),
+        [(2, _UNSUPPORTED)],
+        id="podman-global-option",
+    ),
+    pytest.param(_bash_block("docker compose run acm-switchover --help"), [(2, _UNSUPPORTED)], id="docker-compose"),
+    pytest.param(_bash_block("docker run --rm acm-switchover:latest --help"), [(2, _UNSUPPORTED)], id="docker-run"),
+    pytest.param(_bash_block("nice ./acm-switchover --help"), [(2, _UNSUPPORTED)], id="nice-path-qualified"),
+    pytest.param(_bash_block("nice -n 5 python acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="nice"),
+    pytest.param(_bash_block("nohup python acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="nohup"),
+    pytest.param(_bash_block("(acm-switchover --help)"), [(2, _UNSUPPORTED)], id="subshell"),
+    pytest.param(_bash_block("OUT=$(acm-switchover --help)"), [(2, _UNSUPPORTED)], id="command-substitution"),
+    pytest.param(
+        _bash_block("KUBECONFIG=~/.kube/config python acm_switchover.py --help"),
+        [(2, _UNSUPPORTED)],
+        id="environment-prefix",
+    ),
+    pytest.param(_bash_block("sudo python acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="sudo-python"),
+    pytest.param(_bash_block("env FOO=1 time python acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="env-and-time"),
+    pytest.param(_bash_block("uv run python acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="uv-run"),
+    pytest.param(
+        _bash_block("uv run --quiet --no-project python acm_switchover.py --help"),
+        [(2, _UNSUPPORTED)],
+        id="uv-run-with-options",
+    ),
+    pytest.param(_bash_block("python -u acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="python-option"),
+    pytest.param(_bash_block("python3.12 acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="versioned-python"),
+    pytest.param(_bash_block("python -m acm_switchover --help"), [(2, _UNSUPPORTED)], id="python-module"),
+    pytest.param(_bash_block("./acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="relative-script"),
+    pytest.param(_bash_block("/opt/x/acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="absolute-script"),
+    pytest.param(_bash_block("/usr/local/bin/acm-switchover --help"), [(2, _UNSUPPORTED)], id="absolute-command"),
+    pytest.param(_bash_block("cd /opt/x && python acm_switchover.py --help"), [(2, _UNSUPPORTED)], id="cd-and-call"),
+    pytest.param(_bash_block("python acm_switchover.py --help | tee run.log"), [(2, _UNSUPPORTED)], id="pipe-to-tee"),
+    pytest.param(
+        _bash_block("python acm_switchover.py --help >run.log 2>&1"), [(2, _UNSUPPORTED)], id="redirect-output"
+    ),
+    pytest.param(_bash_block("python acm_switchover.py --help|tee run.log"), [(2, _UNSUPPORTED)], id="tight-pipe"),
+    pytest.param(_bash_block("python acm_switchover.py --help;echo done"), [(2, _UNSUPPORTED)], id="tight-semicolon"),
+    pytest.param(
+        _bash_block("python acm_switchover.py --help <in.txt >out.txt"),
+        [(2, _UNSUPPORTED)],
+        id="redirection-not-placeholder",
+    ),
+    pytest.param(
+        _bash_block("IMAGE=quay.io/x/acm-switchover:latest", 'podman run --rm "${IMAGE}" --validate-only'),
+        [(2, _UNSUPPORTED)],
+        id="image-in-a-variable",
+    ),
+    pytest.param(
+        _bash_block('CMD="python acm_switchover.py"', "$CMD --help"), [(2, _UNSUPPORTED)], id="command-in-a-variable"
+    ),
+    # Lines that name the CLI without running it, other than _CLI_MENTION_LINES and _CLI_MENTION_COMMANDS, fail too.
+    pytest.param(
+        _bash_block("sudo cp acm_switchover.py /usr/local/bin/acm-switchover --bogus"),
+        [(2, _UNSUPPORTED)],
+        id="mention-line-with-more-words",
+    ),
+    pytest.param(_bash_block("chmod +x acm_switchover.py other"), [(2, _UNSUPPORTED)], id="mention-line-with-a-file"),
+    pytest.param(
+        _bash_block("-v ./state:/var/lib/acm-switchover \\", "  quay.io/x/acm-switchover:latest --bogus"),
+        [(2, _UNSUPPORTED)],
+        id="mention-line-continued",
+    ),
+    pytest.param(
+        _bash_block('echo "Installed at /usr/local/bin/acm-switchover"'), [(2, _UNSUPPORTED)], id="echo-mention"
+    ),
+    pytest.param(_bash_block("if [ -x acm_switchover.py ]; then echo ok; fi"), [(2, _UNSUPPORTED)], id="if-statement"),
+    pytest.param(
+        _bash_block('for script in acm_switchover.py; do echo "$script"; done'), [(2, _UNSUPPORTED)], id="for-loop"
+    ),
+    pytest.param(_bash_block("which acm-switchover"), [(2, _UNSUPPORTED)], id="which"),
+    pytest.param(_bash_block("ls -l acm_switchover.py"), [(2, _UNSUPPORTED)], id="ls"),
+    pytest.param("```text\nIt's what acm-switchover prints\n```", [(2, _UNSUPPORTED)], id="prose-in-text-fence"),
+    pytest.param(
+        "```console\nserviceaccount/acm-switchover created\n```", [(2, _UNSUPPORTED)], id="output-in-console-fence"
+    ),
+    pytest.param("```output\nDone: acm-switchover exited 0\n```", [(2, _UNSUPPORTED)], id="output-fence"),
+    pytest.param("```yaml\ncommand: [nice, python, acm_switchover.py, --help]\n```", [], id="wrapper-in-yaml"),
+    # Line folding and quoting faults.
+    pytest.param(
+        _bash_block('nice python acm_switchover.py --reason "unbalanced'),
+        [(2, _UNSUPPORTED)],
+        id="unsplittable-wrapped-call",
+    ),
+    pytest.param(
+        _bash_block('python acm_switchover.py --reason "unbalanced'), [(2, _UNSUPPORTED)], id="unbalanced-quote"
+    ),
+    pytest.param(
+        _bash_block("# set up \\", "python acm_switchover.py --help"),
+        [(3, ["--help"])],
+        id="comment-ending-in-backslash",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --help  # note \\", "  --bogus"),
+        [(2, _UNSUPPORTED)],
+        id="trailing-comment-ending-in-backslash",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --validate-only \\  ", "  --method passive"),
+        [(2, ["--validate-only", " "])],
+        id="backslash-then-spaces",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --meth\\", "od passive"),
+        [(2, ["--method", "passive"])],
+        id="continuation-joins-a-word",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --method=passive\\", "#typo"),
+        [(2, ["--method=passive#typo"])],
+        id="continuation-into-a-hash",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --old-hub-action old-hub\\ #suffix --bogus"),
+        [(2, ["--old-hub-action", "old-hub #suffix", "--bogus"])],
+        id="escaped-space-before-a-hash",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --reason a\\\\", "python acm_switchover.py --bogus"),
+        [(2, ["--reason", "a\\"]), (3, ["--bogus"])],
+        id="escaped-backslash-does-not-continue",
+    ),
+    pytest.param(
+        _bash_block("python acm_switchover.py --help \\"), [(2, ["--help"])], id="continuation-on-the-last-line"
+    ),
+    # Not read: a line outside a code block, and a line that names another image.
+    pytest.param("python acm_switchover.py --bogus", [], id="outside-a-fence"),
+    pytest.param(
+        _bash_block("podman run --rm quay.io/x/acm-switchover-dev:latest --bogus"), [], id="similar-image-name"
+    ),
+]
+
+
+@pytest.mark.parametrize(("markdown", "expected"), _CLI_PROBES)
+def test_cli_example_reader_outcomes(markdown: str, expected: list[tuple[int, list[str] | str]]):
+    """Each line that names the CLI is checked, exempt or unsupported, never skipped (#543)."""
+    assert [(line, outcome) for line, _command, outcome in _extract_cli_examples(markdown)] == expected
+
+
+def test_cli_example_failures_name_each_failing_example(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """`--help`, a complete command and a mention pass; each failing line is reported once, with the reason.
+
+    A command that uses a tracked variable is reported as the document shows it; a folded one on one line.
+    """
+    valid = "python acm_switchover.py --validate-only --primary-context a --secondary-context b --method passive"
+    markdown = _bash_block(
+        "python acm_switchover.py --help",
+        f"{valid} --old-hub-action secondary",
+        valid,  # 4: --old-hub-action missing
+        "nice python acm_switchover.py --help",  # 5
+        "sudo cp acm_switchover.py /usr/local/bin/acm-switchover",
+        'METHOD="invalid"  # Options: passive, full',
+        f"{_METHOD_CALL} --old-hub-action secondary",  # 8: the tracked value is not a choice
+        "python acm_switchover.py --validate-only \\",  # 9: folded, reported on one line
+        "  --method passive",
+    )
+
+    checked, failures = _cli_example_failures("doc.md", markdown, monkeypatch, capsys)
+    # argparse prints the choices bare on some Python releases (3.12.16 does) and quoted on others, so the
+    # quotes inside the list of choices are dropped before the comparison.
+    failures = [
+        re.sub(r"\(choose from [^)]*\)", lambda choices: choices.group(0).replace("'", ""), failure)
+        for failure in failures
+    ]
+
+    assert checked == 5
+    assert failures == [
+        f"doc.md:4: {valid}\n    acm_switchover.py: error: the following arguments are required: --old-hub-action",
+        f"doc.md:5: nice python acm_switchover.py --help\n    {_UNSUPPORTED}",
+        f"doc.md:8: {_METHOD_CALL} --old-hub-action secondary\n"
+        "    acm_switchover.py: error: argument --method: invalid choice: 'invalid' (choose from passive, full)",
+        "doc.md:9: python acm_switchover.py --validate-only --method passive\n"
+        "    acm_switchover.py: error: the following arguments are required: --primary-context, --old-hub-action",
+    ]
+
+
+def test_operator_doc_cli_examples_parse(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    """Every CLI example an operator copies from these documents gets past the argument parser (#543).
+
+    Container examples are also parsed by the container test above, which keeps its own checks.
+    """
+    failures: list[str] = []
+    checked = 0
+    for pattern in CLI_EXAMPLE_DOCS:
+        paths = sorted(REPO_ROOT.glob(pattern))
+        assert paths, f"CLI_EXAMPLE_DOCS entry {pattern!r} matches no file"
+        for path in paths:
+            relative = path.relative_to(REPO_ROOT).as_posix()
+            doc_checked, doc_failures = _cli_example_failures(
+                relative, path.read_text(encoding="utf-8"), monkeypatch, capsys
+            )
+            checked += doc_checked
+            failures += doc_failures
+
+    assert not failures, f"{len(failures)} documented CLI example(s) fail to parse:\n" + "\n".join(failures)
+    assert checked >= CLI_EXAMPLE_MIN_CHECKED, (
+        f"only {checked} CLI examples were checked in {CLI_EXAMPLE_DOCS}; expected at least "
+        f"{CLI_EXAMPLE_MIN_CHECKED}. The guard must not pass while it checks nothing."
+    )

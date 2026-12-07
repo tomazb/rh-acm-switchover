@@ -30,9 +30,6 @@ class TestArgoCDManageMain:
     def setup_method(self):
         self.tasks = yaml.safe_load(ARGOCD_MAIN.read_text()) or []
 
-    def test_file_exists(self):
-        assert ARGOCD_MAIN.exists(), "argocd_manage/tasks/main.yml must exist"
-
     def test_discovery_is_the_first_import_and_follows_execution_mode_validation(self):
         entry = self.tasks[0]
         assert entry["ansible.builtin.assert"]["that"] == [
@@ -76,9 +73,6 @@ class TestArgoCDDiscover:
         raw = yaml.safe_load(self.file_text) or []
         self.tasks = raw
         self.flat_tasks = _flatten_tasks(raw)
-
-    def test_file_exists(self):
-        assert ARGOCD_DISCOVER.exists(), "argocd_manage/tasks/discover.yml must exist"
 
     def test_mock_path_guarded_by_mock_apps_defined(self):
         """Mock application path must only activate when acm_switchover_argocd_mock_apps is defined."""
@@ -179,9 +173,6 @@ class TestArgoCDPause:
         raw = yaml.safe_load(ARGOCD_PAUSE.read_text()) or []
         self.tasks = raw
         self.flat_tasks = _flatten_tasks(raw)
-
-    def test_file_exists(self):
-        assert ARGOCD_PAUSE.exists(), "argocd_manage/tasks/pause.yml must exist"
 
     def test_patch_task_runs_only_in_execute(self):
         """k8s patch task must be guarded by execute mode — dry_run and validate must not patch (#284).
