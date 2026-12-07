@@ -3298,18 +3298,27 @@ def test_a_changed_controller_lane_refuses_before_the_barrier_or_a_resumed_delet
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "journal, repair",
-    [(CLEANUP_RECOVERY, REPAIR_REQUEST), (CLEANUP_DONE, None), (CLEANUP_REPAIRED, None)],
-    ids=["repair", "terminal", "terminal-after-repair"],
+    [
+        (CLEANUP_RECOVERY, REPAIR_REQUEST),
+        (CLEANUP_DONE, None),
+        (CLEANUP_REPAIRED, None),
+        (CLEANUP_RECOVERY, None),
+    ],
+    ids=["repair", "terminal", "terminal-after-repair", "recovery-without-repair"],
 )
 def test_a_changed_controller_lane_refuses_every_cleanup_step(tmp_path, cleanup_secondary, journal, repair):
     """#422 (amendment 2026-12-01 section 4.2 rule 2): the lane check precedes the step decision, so a
-    repair or a terminal pass on an upgraded destination refuses too, before any read or write."""
+    repair or a terminal pass on an upgraded destination refuses too, before any read or write; a
+    recovery_required journal without a repair request refuses with the lane, not with
+    cleanup_recovery_required."""
     cleanup_secondary.list_custom_resources_strict.return_value = _mch("2.17.1")
     cleanup_secondary.get_custom_resource_strict.return_value = ABSENT  # a repair would otherwise proceed
     fin = _cleanup_fin(_cleanup_state(tmp_path, journal), cleanup_secondary, migration_cleanup_repair=repair)
 
-    with pytest.raises(FatalError, match=r"frozen on ACM 2\.14.*\(controller_lane_changed\)"):
+    with pytest.raises(FatalError, match=r"frozen on ACM 2\.14.*\(controller_lane_changed\)") as refused:
         fin._run_restore_cleanup_transaction()
+
+    assert "cleanup_recovery_required" not in str(refused.value)
 
     cleanup_secondary.get_custom_resource_strict.assert_not_called()  # the repair's locator read
     cleanup_secondary.delete_restore_guarded.assert_not_called()
