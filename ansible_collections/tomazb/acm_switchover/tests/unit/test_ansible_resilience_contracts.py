@@ -751,6 +751,7 @@ def test_collection_mutation_tasks_default_missing_execution_mode_to_dry_run():
         ARGOCD_TASKS / "resume.yml",
         ACTIVATION_TASKS / "manage_auto_import.yml",
         ACTIVATION_TASKS / "apply_immediate_import.yml",
+        ACTIVATION_TASKS / "clear_destination_auto_import.yml",
         FINALIZATION_TASKS / "reset_auto_import.yml",
         POST_ACTIVATION_TASKS / "verify_observability.yml",
         POST_ACTIVATION_TASKS / "cleanup_auto_import_annotations.yml",

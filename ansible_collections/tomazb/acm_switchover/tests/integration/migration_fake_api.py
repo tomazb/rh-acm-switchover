@@ -28,6 +28,7 @@ RES_B = f"acm-resources-schedule-{STAMP}"
 GEN_B = f"acm-resources-generic-schedule-{STAMP}"
 PASSIVE = "restore-acm-passive-sync"
 _MC_FIELD = "veleroManagedClustersBackupName"
+_DISABLE_AUTO_IMPORT = "import.open-cluster-management.io/disable-auto-import"
 
 
 def backup(name: str, start: str = START, uid: str | None = None, phase: str = "Completed", **status) -> dict:
@@ -190,8 +191,17 @@ class FakeMigrationHub:
         self.unavailable_clusters: set[str] = set()
         # Optional explicit per-cluster status overrides (e.g. None or {"conditions": None}).
         self.managed_cluster_status_overrides: dict[str, Any] = {}
-        # ManagedClusters served with a stale disable-auto-import annotation (the fake never patches them).
+        # ManagedClusters served with a stale disable-auto-import annotation. The fake patches them
+        # only when managed_cluster_patches_served is set; otherwise a ManagedCluster GET or PATCH by
+        # name is a 404, so a kubernetes.core.k8s patch changes nothing and the annotation stays.
         self.annotated_clusters: set[str] = set()
+        self.managed_cluster_patches_served = False
+        # Served ManagedCluster PATCHes that answer 200 but change nothing (a lost patch).
+        self.ignored_managed_cluster_patches: set[str] = set()
+        # Annotations other than disable-auto-import, as served PATCHes set them.
+        self.managed_cluster_annotations: dict[str, dict] = {}
+        # (cluster, annotations merge patch, restore completion journaled at that instant)
+        self.managed_cluster_patches: list[tuple[str, dict, bool]] = []
         # Successive ManagedCluster LISTs serve these name lists first, then managed_clusters.
         self.managed_cluster_reads: list[list[str]] = []
         # A hub with self-management disabled serves no local-cluster at all.
@@ -279,7 +289,14 @@ class FakeMigrationHub:
             "/apis/cluster.open-cluster-management.io/v1": {
                 "kind": "APIResourceList",
                 "groupVersion": "cluster.open-cluster-management.io/v1",
-                "resources": [_resource("managedclusters", "ManagedCluster", namespaced=False)],
+                "resources": [
+                    _resource(
+                        "managedclusters",
+                        "ManagedCluster",
+                        namespaced=False,
+                        verbs=("get", "list", "patch") if self.managed_cluster_patches_served else ("get", "list"),
+                    )
+                ],
             },
             "/apis/velero.io/v1": {
                 "kind": "APIResourceList",
@@ -351,33 +368,7 @@ class FakeMigrationHub:
         if path == "/apis/cluster.open-cluster-management.io/v1/managedclusters":
             names = self.managed_cluster_reads.pop(0) if self.managed_cluster_reads else self.managed_clusters
             items = [
-                {
-                    "apiVersion": "cluster.open-cluster-management.io/v1",
-                    "kind": "ManagedCluster",
-                    "metadata": {
-                        "name": name,
-                        "resourceVersion": "3",
-                        **(
-                            {"annotations": {"import.open-cluster-management.io/disable-auto-import": ""}}
-                            if name in self.annotated_clusters
-                            else {}
-                        ),
-                    },
-                    "status": (
-                        copy.deepcopy(self.managed_cluster_status_overrides[name])
-                        if name in self.managed_cluster_status_overrides
-                        else {
-                            "conditions": [
-                                {
-                                    "type": "ManagedClusterConditionAvailable",
-                                    "status": "False" if name in self.unavailable_clusters else "True",
-                                },
-                                {"type": "ManagedClusterJoined", "status": "True"},
-                            ]
-                        }
-                    ),
-                }
-                for name in names + (["local-cluster"] if self.serve_local_cluster else [])
+                self._managed_cluster(name) for name in names + (["local-cluster"] if self.serve_local_cluster else [])
             ]
             return {
                 "kind": "ManagedClusterList",
@@ -386,6 +377,60 @@ class FakeMigrationHub:
                 "items": items,
             }
         return None
+
+    def _managed_cluster(self, name: str) -> dict:
+        annotations = dict(self.managed_cluster_annotations.get(name) or {})
+        if name in self.annotated_clusters:
+            annotations[_DISABLE_AUTO_IMPORT] = ""
+        return {
+            "apiVersion": "cluster.open-cluster-management.io/v1",
+            "kind": "ManagedCluster",
+            "metadata": {
+                "name": name,
+                "resourceVersion": "3",
+                **({"annotations": annotations} if annotations else {}),
+            },
+            "status": (
+                copy.deepcopy(self.managed_cluster_status_overrides[name])
+                if name in self.managed_cluster_status_overrides
+                else {
+                    "conditions": [
+                        {
+                            "type": "ManagedClusterConditionAvailable",
+                            "status": "False" if name in self.unavailable_clusters else "True",
+                        },
+                        {"type": "ManagedClusterJoined", "status": "True"},
+                    ]
+                }
+            ),
+        }
+
+    def _served_managed_cluster(self, path: str) -> str | None:
+        """The name of a served ManagedCluster object path, when ManagedCluster patches are served."""
+        prefix = "/apis/cluster.open-cluster-management.io/v1/managedclusters/"
+        if not self.managed_cluster_patches_served or not path.startswith(prefix):
+            return None
+        name = path[len(prefix) :]
+        served = self.managed_clusters + (["local-cluster"] if self.serve_local_cluster else [])
+        return name if name in served else None
+
+    def _patch_managed_cluster(self, name: str, body: dict) -> dict:
+        annotations = dict(((body or {}).get("metadata") or {}).get("annotations") or {})
+        journal = self.journal_probe() or {}
+        completed = ((journal.get("restore") or {}).get("completed_at")) is not None
+        self.managed_cluster_patches.append((name, annotations, completed))
+        if name not in self.ignored_managed_cluster_patches:
+            for key, value in annotations.items():
+                if key == _DISABLE_AUTO_IMPORT:
+                    if value is None:
+                        self.annotated_clusters.discard(name)
+                    else:
+                        self.annotated_clusters.add(name)
+                elif value is None:
+                    self.managed_cluster_annotations.get(name, {}).pop(key, None)
+                else:
+                    self.managed_cluster_annotations.setdefault(name, {})[key] = value
+        return self._managed_cluster(name)
 
     def _record(self, method: str, path: str) -> None:
         with self._lock:
@@ -479,6 +524,10 @@ class FakeMigrationHub:
                     if listed is not None:
                         self._json(listed)
                         return
+                    cluster = hub._served_managed_cluster(path)
+                    if cluster is not None:
+                        self._json(hub._managed_cluster(cluster))
+                        return
                     target = hub._collection(path)
                     if target is None:
                         self._status(404, "NotFound")
@@ -508,6 +557,15 @@ class FakeMigrationHub:
                     return
                 body = self._body()
                 with hub._lock:
+                    cluster = hub._served_managed_cluster(path)
+                    if cluster is not None:
+                        # A ManagedCluster annotation patch: a JSON merge patch only, as for any
+                        # custom resource.
+                        if "strategic-merge-patch" in (self.headers.get("Content-Type") or ""):
+                            self._status(415, "UnsupportedMediaType", "strategic merge patch is not supported")
+                            return
+                        self._json(hub._patch_managed_cluster(cluster, body or {}))
+                        return
                     target = hub._collection(path)
                     if target is not None and target[0] is hub.schedules and target[3] in hub.schedules:
                         # A BackupSchedule update (kubernetes.core.k8s state: present over an existing

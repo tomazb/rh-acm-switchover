@@ -158,7 +158,8 @@ Shared behavior:
 - **Guards.** Restore PATCH and DELETE requests use UID/resourceVersion guards. CREATE sends one POST, never adopts or reconciles an existing object, and records identity only after validating the accepted response and a strict post-create read.
 - **Completion.** The ACM Restore must be `Finished` (`passive_patch` also `Enabled` with the full
   child proof); required Velero children must be `Completed`. `restore.completed_at` is the final
-  activation-journal evidence write; immediate-import annotations follow before activation
+  activation-journal evidence write; the destination's stale `disable-auto-import` is then
+  removed and read back (#600), and immediate-import annotations follow before activation
   succeeds. `post_activation.completed_at` is written after all required post-activation work
   succeeds.
 - **Count and name additivity.** An explicit minimum is an additional floor; recorded names stay
