@@ -448,15 +448,49 @@ def test_omitted_mode_ignores_a_seeded_secret_read(run_preflight_fixture, prefli
     assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
 
 
-def test_preview_fixture_secret_content_is_withheld(run_preflight_fixture, preflight_hubs):
-    """In validate the seam publishes the seeded fixture; return_resources: false must withhold its resources."""
+_PRESENT = "thanos-object-storage present on secondary hub"
+_UNREADABLE = "thanos-object-storage could not be read on secondary hub"
+
+
+@pytest.mark.parametrize(
+    ("seed", "status"),
+    [
+        pytest.param(
+            {"read_status": "ok", "resources": [OBJECT_STORAGE_SECRET], "resource_version": "11"},
+            "pass",
+            id="mapping-with-resources",
+        ),
+        pytest.param(
+            {"read_status": "ok", "resources": [], "resource_version": "11", "data": {"thanos.yaml": SECRET_CANARY}},
+            "pass",
+            id="mapping-with-extra-keys",
+        ),
+        pytest.param([{"read_status": "ok", "data": SECRET_CANARY}], "error", id="list"),
+        pytest.param(SECRET_CANARY, "error", id="string"),
+        pytest.param(
+            "{'read_status': 'ok', 'resources': [], 'resource_version': '1', 'data': '%s'}" % SECRET_CANARY,
+            "error",
+            id="string-like-a-mapping",
+        ),
+        pytest.param(
+            {"read_status": ["ok", SECRET_CANARY], "resources": [], "resource_version": "1"},
+            "error",
+            id="list-valued-status",
+        ),
+    ],
+)
+def test_preview_fixture_secret_content_is_withheld(run_preflight_fixture, preflight_hubs, seed, status):
+    """In validate the seam publishes the seeded fixture; with return_resources: false it publishes only
+    the outcome, and only a well-formed ok passes."""
     overrides = _overrides(preflight_hubs, "validate")
-    overrides["acm_switchover_test_overrides"]["migration_reads"] = {
-        _SECRET_READ_KEY: {"read_status": "ok", "resources": [OBJECT_STORAGE_SECRET], "resource_version": "11"}
-    }
+    overrides["acm_switchover_test_overrides"]["migration_reads"] = {_SECRET_READ_KEY: seed}
     completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, verbosity=3)
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    _assert_secret_check(report, "pass", "thanos-object-storage present on secondary hub", "ok")
+    output = completed.stdout + completed.stderr
+    assert (completed.returncode == 0) is (status == "pass"), output
+    if status == "pass":
+        _assert_secret_check(report, "pass", _PRESENT, "ok")
+    else:
+        _assert_secret_check(report, "error", _UNREADABLE, "error")
     assert _secret_requests(preflight_hubs["secondary"]) == []
-    for output in (completed.stdout, completed.stderr, json.dumps(report)):
-        assert SECRET_CANARY not in output
+    for text in (completed.stdout, completed.stderr, json.dumps(report)):
+        assert SECRET_CANARY not in text

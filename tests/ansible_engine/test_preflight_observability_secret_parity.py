@@ -124,20 +124,32 @@ def test_both_form_factors_reach_the_same_secret_result(namespace_present, secre
 
 
 @pytest.mark.parametrize(
-    "read_fact",
+    ("read_fact", "detail"),
     [
-        {"read_status": "kind_not_served", "resources": [], "resource_version": None},
-        {"read_status": None},
-        {"resources": []},
-        {},
+        ({"read_status": "kind_not_served", "resources": [], "resource_version": None}, "kind_not_served"),
+        ({"read_status": None}, "error"),
+        ({"resources": []}, "error"),
+        ({}, "error"),
+        ({"read_status": "OK"}, "error"),
+        ({"read_status": ["ok"]}, "error"),
+        ("ok", "error"),
     ],
-    ids=["kind-not-served", "status-none", "status-missing", "never-read"],
+    ids=[
+        "kind-not-served",
+        "status-none",
+        "status-missing",
+        "never-read",
+        "unknown-status",
+        "list-valued-status",
+        "not-a-mapping",
+    ],
 )
-def test_a_read_that_proves_neither_is_an_error(read_fact):
+def test_a_read_that_proves_neither_is_an_error(read_fact, detail):
     result = _render_collection(WITH_NAMESPACE, read_fact, False)
     assert result["status"] == "error"
     assert result["severity"] == "critical"
     assert result["message"] == "thanos-object-storage could not be read on secondary hub"
+    assert result["details"]["read_status"] == detail
 
 
 @pytest.mark.parametrize(
