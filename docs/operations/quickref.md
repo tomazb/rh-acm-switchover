@@ -36,7 +36,9 @@ sudo ./scripts/install-completions.sh --system
 python acm_switchover.py \
   --validate-only \
   --primary-context <primary> \
-  --secondary-context <secondary>
+  --secondary-context <secondary> \
+  --method passive \
+  --old-hub-action secondary
 
 # Dry-run to preview actions
 python acm_switchover.py \
@@ -151,11 +153,14 @@ python acm_switchover.py \
 # View current state
 cat .state/switchover-<primary>__<secondary>.json | python -m json.tool
 
-# Use custom state file
+# Run a switchover with a custom state file
+# (this executes the switchover; add --validate-only or --dry-run to preview)
 python acm_switchover.py \
   --state-file .state/custom-state.json \
   --primary-context <primary> \
-  --secondary-context <secondary>
+  --secondary-context <secondary> \
+  --method passive \
+  --old-hub-action secondary
 
 # Reset state (start fresh)
 python acm_switchover.py \
@@ -240,7 +245,7 @@ will handle Observability separately.
 
 ```bash
 # Detection only (preflight)
-python acm_switchover.py --validate-only --primary-context <p> --secondary-context <s>
+python acm_switchover.py --validate-only --primary-context <p> --secondary-context <s> --method passive --old-hub-action secondary
 
 # Pause ACM-touching Applications during switchover
 python acm_switchover.py ... --argocd-manage
@@ -289,8 +294,8 @@ oc rollout restart deployment/observability-observatorium-api \
 |--------|-------------|
 | `--primary-context` | Kubernetes context for primary hub (required) |
 | `--secondary-context` | Kubernetes context for secondary hub (required for switchover) |
-| `--method {passive,full}` | Switchover method: `passive` or `full` (required) |
-| `--old-hub-action {secondary,decommission,none}` | Action for old hub after switchover (required) |
+| `--method {passive,full}` | Switchover method: `passive` or `full` (required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
+| `--old-hub-action {secondary,decommission,none}` | Action for old hub after switchover (required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
 | `--activation-method {patch,restore}` | Activation method for passive restores (default: patch) |
 | `--min-managed-clusters N` | Require at least `N` non-local `ManagedCluster` resources after restore. `N` must be non-negative. Omitted: derives the expected names and count from primary preflight (switchover) or defaults to `1` (`--restore-only`). An explicit `N` is an additional floor; the derived names stay enforced, so explicit `0` permits an empty restore target only when no name is expected. |
 | `--skip-managed-cluster-expectations` | Audited waiver of the expected `ManagedCluster` name check only (never the count floor). Requires `--managed-cluster-expectation-waiver-scope {activation,post_activation,both}`, `--managed-cluster-expectation-waiver-actor` and `--managed-cluster-expectation-waiver-reason`; `--managed-cluster-expectation-waiver-request-id` is optional |
@@ -372,18 +377,49 @@ For issues or questions:
 
 This section covers using the ACM Switchover container image.
 
-### Pull Image
+### Published image
+
+Every release from 2.0.0 on publishes a signed container image for `linux/amd64` and
+`linux/arm64`. Two registries carry it under the same tags:
+
+- `quay.io/tomazborstnar/acm-switchover`
+- `ghcr.io/tomazb/acm-switchover`
+
+| Tag | Example | Points at |
+| --- | --- | --- |
+| `X.Y.Z` | `2.0.0` | One release. Pin this tag, or the image digest, for a switchover you must be able to repeat or audit. |
+| `X.Y` | `2.0` | The most recently published `2.0.z` release. |
+| `X` | `2` | The most recently published `2.y.z` release. The examples in this documentation use it. |
+
+The registries also hold `latest` and `sha-<commit>` tags. They track individual builds,
+including builds of the `main` branch, not releases. Do not run a switchover from them.
+Image publishing starts with release 2.0.0. To run an earlier release, build the image
+from source.
 
 ```bash
-podman pull quay.io/tomazborstnar/acm-switchover:latest
+podman pull quay.io/tomazborstnar/acm-switchover:2
 ```
+
+Verify the signature with cosign 2.0 or later. The release workflow of this repository
+signs the image through GitHub's identity service, without a stored key. The command
+names that workflow and accepts only an image built from a release tag:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/tomazb/rh-acm-switchover/\.github/workflows/container-build\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  quay.io/tomazborstnar/acm-switchover:2
+```
+
+Each [GitHub Release](https://github.com/tomazb/rh-acm-switchover/releases) from 2.0.0 on carries
+the image's SBOM as `sbom.spdx.json`.
 
 ### Container Basic Commands
 
 #### Help
 
 ```bash
-podman run --rm quay.io/tomazborstnar/acm-switchover:latest --help
+podman run --rm quay.io/tomazborstnar/acm-switchover:2 --help
 ```
 
 #### Validate Only (Container)
@@ -391,7 +427,7 @@ podman run --rm quay.io/tomazborstnar/acm-switchover:latest --help
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --validate-only \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -405,7 +441,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --dry-run \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -419,7 +455,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
   --method passive \
@@ -434,7 +470,7 @@ To switch back to your original primary hub after a successful switchover, perfo
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context secondary-hub \
   --secondary-context primary-hub \
   --method passive \
@@ -456,11 +492,11 @@ podman run -it --rm \
 |------|-------------|
 | `--validate-only` | Run validations only, no changes |
 | `--dry-run` | Preview actions without executing |
-| `--method passive` | Use passive sync method (required) |
-| `--method full` | Use full restore method (required) |
+| `--method passive` | Use passive sync method (`--method` is required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
+| `--method full` | Use full restore method (`--method` is required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
 | `--activation-method {patch,restore}` | Activation option for passive method |
 | `--min-managed-clusters N` | Enforce a non-negative minimum restored non-local `ManagedCluster` count, in addition to the expected names. Omitted defaults to `1` in `--restore-only` (and to the derived primary names and count in switchover); explicit `0` permits an empty restore target only when no name is expected. |
-| `--old-hub-action` | Action for old hub: `secondary`, `decommission`, or `none` (required) |
+| `--old-hub-action` | Action for old hub: `secondary`, `decommission`, or `none` (required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
 | `--disable-observability-on-secondary` | Deprecated compatibility flag; `--old-hub-action secondary` now deletes MCO automatically |
 | `--acknowledge-observability-not-migrated` | Acknowledge a proven-absent destination observability stack and proceed (only with `--old-hub-action decommission`; not valid with `--decommission`, `--validate-only`, `--restore-only`, `--setup` or `--argocd-resume-only`) |
 | `--verbose` | Enable debug logging |
@@ -473,7 +509,7 @@ Add to your `~/.bashrc` or `~/.zshrc`:
 alias acm-switchover='podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  quay.io/tomazborstnar/acm-switchover:latest'
+  quay.io/tomazborstnar/acm-switchover:2'
 ```
 
 Then use:
@@ -488,7 +524,7 @@ acm-switchover --validate-only --primary-context primary-hub --secondary-context
 podman run -it --rm \
   -v /path/to/kubeconfig:/config:ro \
   -e KUBECONFIG=/config/kubeconfig \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --help
 ```
 
@@ -497,7 +533,7 @@ podman run -it --rm \
 #### Check Prerequisites
 
 ```bash
-podman run --rm --entrypoint sh quay.io/tomazborstnar/acm-switchover:latest \
+podman run --rm --entrypoint sh quay.io/tomazborstnar/acm-switchover:2 \
   -c "oc version --client && jq --version && python3 --version"
 ```
 
@@ -507,7 +543,7 @@ podman run --rm --entrypoint sh quay.io/tomazborstnar/acm-switchover:latest \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   --entrypoint /bin/bash \
-  quay.io/tomazborstnar/acm-switchover:latest
+  quay.io/tomazborstnar/acm-switchover:2
 ```
 
 #### List Contexts
@@ -516,7 +552,7 @@ podman run -it --rm \
 podman run --rm \
   -v ~/.kube:/app/.kube:ro \
   --entrypoint oc \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   config get-contexts
 ```
 

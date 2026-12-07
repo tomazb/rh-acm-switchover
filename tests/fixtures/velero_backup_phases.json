@@ -1,0 +1,86 @@
+{
+  "description": "Velero Backup phases as declared upstream, with the class each form factor gives them. in_flight: not finished and can still reach Completed; completed: the only proof; refused: never proof. Product code never reads this file; tests/test_velero_backup_phase_parity.py holds the Python, collection and Bash constants equal to it (#429).",
+  "source": {
+    "repository": "https://github.com/vmware-tanzu/velero",
+    "tag": "v1.18.4",
+    "commit": "4ee1e79a7aed367fd9b767b8219ec65bd0c96892",
+    "path": "pkg/apis/velero/v1/backup_types.go",
+    "sha256": "8831d8eb3d74701a82e76b63b58c14a6426d44d0c9d11a3c70ec49846a4bac99",
+    "reviewed": "2026-12-06"
+  },
+  "identical_at": [
+    {
+      "repository": "https://github.com/vmware-tanzu/velero",
+      "tag": "v1.18.0",
+      "commit": "6adcf06b5b0e6fb93998d3e101e2cbdc134fa3c3"
+    },
+    {
+      "repository": "https://github.com/openshift/velero",
+      "branch": "oadp-1.6",
+      "commit": "6ec33ac9e956d7b0c40d31e8b0f488e3d8f195ed"
+    }
+  ],
+  "absent_before": {
+    "repository": "https://github.com/vmware-tanzu/velero",
+    "tag": "v1.17.2",
+    "commit": "7013a4097f17a97a0201c0ad3c9dd3f810d32bf6",
+    "phases": [
+      "Queued",
+      "ReadyToStart"
+    ]
+  },
+  "phases": [
+    {
+      "phase": "New",
+      "class": "in_flight"
+    },
+    {
+      "phase": "Queued",
+      "class": "in_flight"
+    },
+    {
+      "phase": "ReadyToStart",
+      "class": "in_flight"
+    },
+    {
+      "phase": "FailedValidation",
+      "class": "refused"
+    },
+    {
+      "phase": "InProgress",
+      "class": "in_flight"
+    },
+    {
+      "phase": "WaitingForPluginOperations",
+      "class": "in_flight"
+    },
+    {
+      "phase": "WaitingForPluginOperationsPartiallyFailed",
+      "class": "refused"
+    },
+    {
+      "phase": "Finalizing",
+      "class": "in_flight"
+    },
+    {
+      "phase": "FinalizingPartiallyFailed",
+      "class": "refused"
+    },
+    {
+      "phase": "Completed",
+      "class": "completed"
+    },
+    {
+      "phase": "PartiallyFailed",
+      "class": "refused"
+    },
+    {
+      "phase": "Failed",
+      "class": "refused"
+    },
+    {
+      "phase": "Deleting",
+      "class": "refused"
+    }
+  ]
+}

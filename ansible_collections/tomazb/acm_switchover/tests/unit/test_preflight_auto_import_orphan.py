@@ -18,10 +18,6 @@ def _flatten(tasks):
     return result
 
 
-def test_orphan_check_file_exists():
-    assert ORPHAN_FILE.exists()
-
-
 def test_orphan_check_reads_both_hubs_non_fatally():
     tasks = yaml.safe_load(ORPHAN_FILE.read_text())
     read_task = next(t for t in _flatten(tasks) if "kubernetes.core.k8s_info" in t)

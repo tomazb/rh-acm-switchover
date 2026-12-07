@@ -7,6 +7,10 @@
 # primary) and _acm_read_fact. A non-live test may pre-seed the result in
 # acm_switchover_test_overrides.migration_reads[key]; that seam is honoured only in the
 # dry_run and validate modes, so an executing run always reads the live hub.
+# _acm_read.return_resources: false keeps the read objects inside the module (a Secret
+# existence check). The fact then holds exactly read_status, resources: [] and
+# resource_version, for a live read and for a pre-seeded fixture of any shape: a fixture's
+# read_status is kept only when it is one of the module's outcomes, otherwise it is error.
 # A caller can disable preview fixtures with _acm_read_allow_fixtures, as
 # preflight does when its effective mode defaults to execute.
 
@@ -28,11 +32,32 @@
     namespace: "{{ _acm_read.namespace | default(omit) }}"
     name: "{{ _acm_read.name | default(omit) }}"
     request_timeout: "{{ _acm_read.request_timeout | default(omit) }}"
+    return_resources: "{{ _acm_read.return_resources | default(omit) }}"
     kubeconfig: "{{ acm_switchover_hubs[_acm_read.hub | default('secondary')].kubeconfig }}"
     context: "{{ acm_switchover_hubs[_acm_read.hub | default('secondary')].context }}"
   register: _acm_live_read
   no_log: true
   when: not (_acm_read_overridden | bool)
+
+# A pre-seeded read whose caller withholds resources publishes a fresh mapping: nothing the
+# fixture holds besides a known outcome and its resource_version reaches the fact.
+- name: Publish the pre-seeded read of {{ _acm_read.key }} without its content
+  ansible.builtin.set_fact:
+    "{{ _acm_read_fact }}": >-
+      {%- set seeded = acm_switchover_test_overrides.migration_reads[_acm_read.key] -%}
+      {%- set status = seeded.get('read_status') if seeded is mapping else none -%}
+      {{
+        {
+          'read_status': status
+            if (status is string and status in ['ok', 'not_found', 'kind_not_served', 'error'])
+            else 'error',
+          'resources': [],
+          'resource_version': seeded.get('resource_version') if seeded is mapping else none,
+        }
+      }}
+  when:
+    - _acm_read_overridden | bool
+    - not (_acm_read.return_resources | default(true) | bool)
 
 # Only the outcome is published: the registered result also echoes the module arguments.
 - name: Publish the strict read of {{ _acm_read.key }}
@@ -47,3 +72,4 @@
           'resource_version': _acm_live_read.resource_version | default(none),
         }
       }}
+  when: not ((_acm_read_overridden | bool) and not (_acm_read.return_resources | default(true) | bool))

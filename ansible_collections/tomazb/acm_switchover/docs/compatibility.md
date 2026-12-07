@@ -213,7 +213,9 @@ and the newest series is where upstream behaviour changes land.
 
 Each lane runs: dependency resolution, the compatibility guardrail, unit tests,
 integration tests, scenario tests, playbook syntax checks for every shipped
-playbook, and the collection archive build.
+playbook, the collection archive build, a check of the archive's contents
+against the tracked collection files, and a syntax check of every playbook from
+an installed copy of the archive.
 
 ### Unsupported-version warnings are failures
 
@@ -260,9 +262,18 @@ for playbook in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
   ansible-playbook "$playbook" --syntax-check
 done
 
-# 6. Collection archive build
+# 6. Collection archive build, content check, and syntax checks from an installed copy
+# --force installs the archive also when another directory on the collections path holds the same version.
+dist="$(mktemp -d)"; installed="$(mktemp -d)"
 (cd ansible_collections/tomazb/acm_switchover && \
-   ansible-galaxy collection build --output-path /tmp/dist --force)
+   ansible-galaxy collection build --output-path "$dist")
+python scripts/release/check_collection_archive.py "$dist"/tomazb-acm_switchover-*.tar.gz &&
+(export ANSIBLE_COLLECTIONS_PATH="$installed:$HOME/.ansible/collections"
+ ansible-galaxy collection install --force "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed" || exit 1
+ cd "$installed"
+ for playbook in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
+   ansible-playbook "$playbook" --syntax-check || exit 1
+ done)
 ```
 
 **Reproducing a specific lane.** The repository's root development environment

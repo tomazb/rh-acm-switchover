@@ -109,7 +109,17 @@
     result_id: preflight-rbac-managed-clusters
     failure_message: missing required RBAC permissions on configured managed clusters
     success_message: all required RBAC permissions validated on configured managed clusters
-    recommended_action: Grant the documented managed-cluster RBAC role before running preflight again
+    recommended_action: >-
+      On the hub that governs the managed cluster, apply
+      deploy/acm-policies/policy-managed-cluster-rbac.yaml from the project repository (the
+      collection does not ship it) to deploy the policy, or re-apply it only where the policy there
+      is that file, unchanged, since re-applying resets a changed mode, a disabled policy or a
+      changed placement. Where the policy there was changed, or the Roles are maintained another
+      way (your own policy, or by hand), do not apply the file: add the missing rules, without
+      resourceNames, to the acm-switchover Roles in open-cluster-management-agent through the
+      configuration you maintain or by hand on the managed cluster; the Roles now include get on
+      that Namespace. docs/deployment/rbac-requirements.md in the project repository gives the
+      check. Then run preflight again
   register: acm_managed_cluster_rbac_validation
   when: (_rbac_managed_cluster_targets | default([]) | length) > 0
 

@@ -311,6 +311,38 @@ acm_version_has_contract() {
     [[ " $ACM_CONTRACT_MINORS " == *" $minor "* ]]
 }
 
+# Check whether a Velero Backup phase is in flight: not finished, and able to reach Completed.
+# The list is VELERO_BACKUP_IN_FLIGHT_PHASES (constants.sh). Empty and unknown phases are not.
+# Usage: velero_backup_phase_in_flight "$PHASE"
+# Returns 0 (true) for an in-flight phase, 1 (false) otherwise
+velero_backup_phase_in_flight() {
+    local phase
+    for phase in $VELERO_BACKUP_IN_FLIGHT_PHASES; do
+        if [[ "$1" == "$phase" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# List the Velero Backups that are still in flight on a hub, in one LIST. A JSONPath filter
+# takes a single comparison, so the phase is chosen here rather than in the query.
+# Usage: list_in_flight_velero_backups "$CONTEXT"
+# Prints the in-flight Backup names separated by spaces (nothing when there are none).
+# Returns non-zero, with the CLI's stderr untouched, when the LIST fails.
+list_in_flight_velero_backups() {
+    local ctx="$1" listing name phase
+    local -a names=()
+    listing=$("$CLUSTER_CLI_BIN" --context="$ctx" get "$RES_BACKUP" -n "$BACKUP_NAMESPACE" \
+        -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}') || return 1
+    while IFS=$'\t' read -r name phase; do
+        if [[ -n "$name" ]] && velero_backup_phase_in_flight "$phase"; then
+            names+=("$name")
+        fi
+    done <<< "$listing"
+    echo "${names[*]:-}"
+}
+
 # =============================================================================
 # Managed Cluster Helpers
 # =============================================================================

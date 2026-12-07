@@ -16,13 +16,13 @@ This document owns the commands.
 
 | # | Surface | Nature | What it does not prove |
 | --- | --- | --- | --- |
-| 1 | Root Python and Bash tests | Local, fake-backed | Nothing about live clusters. Of the collection it proves only the root parity contracts (`tests/test_*parity*.py`, plus the two engine-dependent files under `tests/ansible_engine/`, which run in their own [Ansible-engine parity lane](#root-lane-without-ansible-and-the-ansible-engine-parity-lane)). Some compare declared values across the two runtimes — shared constants (`tests/test_constants_parity.py`), Argo CD `ACM_KINDS`/`ACM_NAMESPACES` (`tests/test_argocd_constants_parity.py`), cross-phase state key names (`tests/test_checkpoint_state_parity.py`), and RBAC expansion (`tests/test_rbac_collection_parity.py`). Others call collection `module_utils` and module functions in-process over shared vectors or identical fake hubs — for example the R4-04 migration-evidence model and transactions (`tests/test_migration_evidence_parity.py`, `tests/test_activation_transaction_parity.py`, `tests/test_post_activation_transaction_parity.py`, `tests/test_restore_cleanup_transaction_parity.py`, `tests/ansible_engine/test_restore_guarded_mutation_parity.py`) — or render one role task file's expressions with Ansible's templar (`tests/ansible_engine/test_managed_cluster_expectation_parity.py`). No collection role or playbook is executed |
+| 1 | Root Python and Bash tests | Local, fake-backed | Nothing about live clusters. Of the collection it proves only the root parity contracts (`tests/test_*parity*.py`, plus the engine-dependent files under `tests/ansible_engine/`, which run in their own [Ansible-engine parity lane](#root-lane-without-ansible-and-the-ansible-engine-parity-lane)). Some compare declared values across the two runtimes — shared constants (`tests/test_constants_parity.py`), Argo CD `ACM_KINDS`/`ACM_NAMESPACES` (`tests/test_argocd_constants_parity.py`), cross-phase state key names (`tests/test_checkpoint_state_parity.py`), and RBAC expansion (`tests/test_rbac_collection_parity.py`). Others call collection `module_utils` and module functions in-process over shared vectors or identical fake hubs — for example the R4-04 migration-evidence model and transactions (`tests/test_migration_evidence_parity.py`, `tests/test_activation_transaction_parity.py`, `tests/test_post_activation_transaction_parity.py`, `tests/test_restore_cleanup_transaction_parity.py`, `tests/ansible_engine/test_restore_guarded_mutation_parity.py`) — or render one role task file's expressions with Ansible's templar (`tests/ansible_engine/test_managed_cluster_expectation_parity.py`, `tests/ansible_engine/test_preflight_observability_secret_parity.py`). No collection role or playbook is executed |
 | 2 | Release-framework helpers | Local and fake-backed **only when no release profile is supplied** | Not certification evidence. Non-live only while neither `--release-profile` (including one injected through `PYTEST_ADDOPTS`) nor `ACM_RELEASE_PROFILE` resolves a profile |
 | 3 | Collection unit tests | Local, static and fake-backed | Nothing about live cluster behaviour. Playbook and cross-role wiring is checked statically against the YAML, not by executing it |
 | 4 | Collection integration tests | Local, fake-backed | Nothing about real cluster responses |
 | 5 | Collection scenario tests | Local, fixture-backed | Nothing about live timing or live partial failure. Interruption and resume are exercised, but only against checked-in fixtures |
 | 6 | Playbook syntax check | Local | Only that playbooks parse and resolve — no behaviour at all |
-| 7 | Collection archive build | Local | Only that the archive builds — not that it works |
+| 7 | Collection archive build, content check and installed-copy syntax check | Local | Only that the archive holds exactly the collection files that git tracks outside `tests/`, without `galaxy.yml`, plus the `MANIFEST.json` and `FILES.json` that the build generates, and that its playbooks parse from an installed copy — nothing from the archive is executed |
 | 8 | On-demand E2E | Live, real hubs | Not certification evidence. Running it under a release profile does not promote its results to certification evidence |
 | 9 | Profile-driven live release certification | Live, certification-eligible | Bounded by the supplied profile. Driven by the profile-based release orchestrator, not gated by the lab controller |
 
@@ -121,9 +121,32 @@ if grep -qE "does not support Ansible version" "${log}"; then
   exit 1
 fi
 
-# 7. Collection archive build
-ansible-galaxy collection build --output-path /tmp/dist \
+# 7. Collection archive build, content check and installed-copy syntax check
+# The check fails unless the archive is one complete gzip tar that holds exactly the collection
+# files git tracks outside tests/, without galaxy.yml, plus the two manifests the build generates;
+# the collection's docs/distribution.md lists every problem it reports. The syntax check keeps the
+# checkout off the collections path; kubernetes.core comes from the dependency install, which
+# argocd_resume.yml needs to parse. The install runs only after the check passes, and the syntax
+# checks only after the install succeeds; without `&&` and `|| exit 1` a failure would not stop it.
+# The install carries `--force` because without it ansible-galaxy installs nothing, and exits 0,
+# when another directory on the collections path, such as ~/.ansible/collections, holds the same version.
+dist="$(mktemp -d)"; installed="$(mktemp -d)"
+ansible-galaxy collection build --output-path "${dist}" \
   ansible_collections/tomazb/acm_switchover
+python scripts/release/check_collection_archive.py "${dist}"/tomazb-acm_switchover-*.tar.gz &&
+(
+  export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"
+  ansible-galaxy collection install --force "${dist}"/tomazb-acm_switchover-*.tar.gz -p "${installed}" || exit 1
+  cd "${installed}"
+  status=0
+  for playbook in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
+    ansible-playbook "${playbook}" --syntax-check || status=1
+  done
+  if [ "${status}" -ne 0 ]; then
+    echo "playbook syntax check failed on the installed archive"
+    exit 1
+  fi
+)
 ```
 
 #### Collection sanity in the release gates
@@ -246,7 +269,7 @@ For what a result proves about a claim, see
 `.github/workflows/ci-cd.yml` and `./run_tests.sh` run a separate probe after installing and
 before pytest that fails if `ansible` is importable.
 
-Two root parity files compare the form factors through the real Ansible engine: Ansible's
+Root parity files compare the form factors through the real Ansible engine: Ansible's
 templar renders a role task file, and a real `AnsibleModule` runs the collection module. They
 live in `tests/ansible_engine/`, which the root lane excludes with
 `--ignore=tests/ansible_engine`. The `ansible-engine-parity` job in `ci-cd.yml` runs exactly that
@@ -443,17 +466,12 @@ full contract.
 
 ### Full Real E2E (On Demand)
 
-These commands run real switchover cycles against actual hubs. Ensure the
-output directory exists before running (it is not created automatically):
-
-```bash
-mkdir -p ./e2e-results
-```
+These commands use live hubs. Each test creates a private directory under the requested artifact root. Add `--log-cli-level INFO` to see the run directory.
 
 Single-cycle real switchover (passive -> secondary):
 
 ```bash
-python -m pytest tests/e2e/test_e2e_switchover.py -v -m e2e \
+python -m pytest tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_single_switchover_cycle -v -m e2e \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-method passive \
@@ -465,7 +483,7 @@ python -m pytest tests/e2e/test_e2e_switchover.py -v -m e2e \
 Multi-cycle soak with limits:
 
 ```bash
-python -m pytest tests/e2e/test_e2e_switchover.py -v -m e2e \
+python -m pytest tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover -v -m e2e \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-method passive \
@@ -475,6 +493,12 @@ python -m pytest tests/e2e/test_e2e_switchover.py -v -m e2e \
   --e2e-max-failures 2 \
   --e2e-output-dir ./e2e-results
 ```
+
+The multicycle test requires one metrics file per requested cycle, so a time limit can end a run before it meets the test's acceptance criteria. Live pytest switchover tests require a fresh run. They reject `--e2e-resume` before connecting to either hub. [Issue #538](https://github.com/tomazb/rh-acm-switchover/issues/538) tracks checkpoint reuse and early-stop reporting.
+
+The method/action matrix selects the row matching the requested method and old-hub action. The secondary rows verify a ready passive Restore and the absence of an active BackupSchedule on the old hub.
+
+For a decommission case, obtain the lab owner’s approval for that run and prepare a disposable hub pair. Select the single matrix row explicitly, for example `TestE2ESwitchover::test_switchover_method_and_action_combinations[full-decommission]` in the same module, and pass `--e2e-method full --e2e-old-hub-action decommission`. Quote the full pytest node ID in the shell. Start fresh for each case. Pytest rejects bulk decommission selections and resumed decommission runs before fixtures execute.
 
 ### Historical observations
 
@@ -803,7 +827,7 @@ do not set them in an operator run.
 | `_acm_mc_readiness_poll_delays` | `roles/post_activation/tasks/verify_managed_clusters.yml` (bounded readiness wait) | `[0] + [30] * 20` |
 | `_acm_cleanup_poll_delays` | `roles/finalization/tasks/cleanup_journaled_restore.yml` (absence poll waits) | the shared `cleanup_schedule` poll delays |
 | `_acm_cleanup_poll_timeout` | `roles/finalization/tasks/cleanup_journaled_restore.yml` (elapsed absence-poll deadline) | the shared `cleanup_schedule` poll timeout (300 seconds) |
-| `acm_switchover_test_overrides.migration_reads` | `roles/activation/tasks/strict_read.yml` and `read_frozen_backups.yml` (pre-seeded strict-read results keyed by read; preflight's primary ManagedCluster read uses key `primary_managedclusters`) | none; honoured only in `dry_run` and `validate`, so an executing run always reads the live hub |
+| `acm_switchover_test_overrides.migration_reads` | `roles/activation/tasks/strict_read.yml` and `read_frozen_backups.yml` (pre-seeded strict-read results keyed by read; preflight's primary ManagedCluster read uses key `primary_managedclusters`, its `thanos-object-storage` Secret read `secondary_observability_object_storage_secret`) | none; honoured only in `dry_run` and `validate`, so an executing run always reads the live hub |
 | Legacy `acm_primary_*_info` and `acm_secondary_*_info` preflight inventories | `roles/preflight/tasks/discover_resources.yml` | API read. Fixtures apply only to explicit `dry_run` or `validate`. |
 
 Preflight execution fixtures serve the required Kubernetes API discovery and resource
@@ -900,9 +924,10 @@ open htmlcov/index.html
 - Release certification sequencing and remaining framework work: [#121](https://github.com/tomazb/rh-acm-switchover/issues/121) and the [release framework authority](release-validation-framework.md).
 
 These are links to pending work, not active gates or authorization to implement the tracked
-slices. Issue trackers own current disposition. Installed-archive and execution-environment
-smoke testing are also not part of the current foundation workflow: it tests the checkout
-and builds an archive. The [compatibility authority](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md)
+slices. Issue trackers own current disposition. Execution-environment smoke testing is also
+not part of the current foundation workflow. It tests the checkout, builds an archive, checks
+the archive's contents and syntax-checks the playbooks from an installed copy; nothing from the
+installed copy is executed. The [compatibility authority](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md)
 states the execution environment's evidence tier.
 
 ### Test Environment Setup

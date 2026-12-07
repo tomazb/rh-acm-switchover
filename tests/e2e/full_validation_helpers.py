@@ -8,6 +8,7 @@ Python utilities, plus a class-level phase tracker for ordered tests.
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ from typing import Dict, List, Optional
 
 import pytest
 
-from lib.constants import LOCAL_CLUSTER_NAME
+from lib.constants import EXIT_FAILURE, LOCAL_CLUSTER_NAME
 
 logger = logging.getLogger("e2e_full_validation")
 
@@ -68,7 +69,8 @@ class RunResult:
 
     def assert_success(self, msg: str = "") -> "RunResult":
         label = msg or f"Command failed: {' '.join(self.cmd)}"
-        assert self.ok, f"{label}\n--- stdout ---\n{self.stdout}\n--- stderr ---\n{self.stderr}"
+        status = f"{label} (return code {self.returncode})"
+        assert self.ok, f"{status}\n--- stdout ---\n{self.stdout}\n--- stderr ---\n{self.stderr}"
         return self
 
 
@@ -166,6 +168,25 @@ def run_python_tool(
         cmd.extend(args)
 
     return _safe_run(cmd, timeout=timeout, cwd=str(REPO_ROOT))
+
+
+def show_state(state_file: str) -> None:
+    """Display the checkpoint produced for this phase."""
+    result = run_python_tool("show_state.py", [state_file])
+    result.assert_success(f"show_state failed for {state_file}")
+    logger.info("show_state %s:\n%s", state_file, result.stdout[:1000])
+
+
+def only_pending_multiclusterhub(result: RunResult) -> bool:
+    """Recognize a completed postflight report whose sole failed check is a Pending MCH."""
+    if result.returncode != EXIT_FAILURE:
+        return False
+    report = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    return "✗ VERIFICATION FAILED" in report.splitlines() and bool(
+        re.search(
+            r"^Failed Checks:\n  - MultiClusterHub '[^'\n]+' in unexpected phase: Pending\n\n", report, re.MULTILINE
+        )
+    )
 
 
 def kubectl(context: str, *args: str, timeout: float = 30) -> RunResult:

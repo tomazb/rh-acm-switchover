@@ -15,12 +15,80 @@ Usage:
         tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover
 """
 
+import logging
 from pathlib import Path
 
 import pytest
 
+from lib.constants import (
+    BACKUP_NAMESPACE,
+    BACKUP_SCHEDULE_PLURAL,
+    CLEANUP_BEFORE_RESTORE_VALUE,
+    CLUSTER_BACKUP_API_GROUP,
+    CLUSTER_BACKUP_API_VERSION,
+    RESTORE_FAST_POLL_INTERVAL,
+    RESTORE_FAST_POLL_TIMEOUT,
+    SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME,
+    VELERO_BACKUP_LATEST,
+    VELERO_BACKUP_SKIP,
+)
+from lib.migration_evidence import go_normalize
+from lib.waiter import WaitConditionResult, wait_for_condition
+from modules.restore_discovery import find_passive_sync_restore_strict, restore_messages_are_benign_already_available
 from tests.e2e.orchestrator import E2EOrchestrator, RunConfig
-from tests.e2e.phase_handlers import CycleResult
+
+
+def _assert_old_hub_ready_for_switchback(old_hub):
+    """Check the old hub as a prospective passive destination once controllers reconcile."""
+
+    def restore_ready():
+        restore = find_passive_sync_restore_strict(old_hub)
+        if restore is None:
+            return WaitConditionResult.pending("No sync-enabled Restore")
+        spec = restore["spec"]
+        expected = {
+            SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME: VELERO_BACKUP_SKIP,
+            "veleroCredentialsBackupName": VELERO_BACKUP_LATEST,
+            "veleroResourcesBackupName": VELERO_BACKUP_LATEST,
+        }
+        if any(
+            not isinstance(spec.get(key), str) or go_normalize(spec[key]) != value for key, value in expected.items()
+        ):
+            return WaitConditionResult.pending("Passive Restore requires skip/latest/latest backup selectors")
+        status = restore.get("status")
+        if not isinstance(status, dict):
+            return WaitConditionResult.pending("Passive Restore status unavailable")
+        if (
+            spec.get("cleanupBeforeRestore") != CLEANUP_BEFORE_RESTORE_VALUE
+            or status.get("veleroManagedClustersRestoreName", "") != ""
+        ):
+            return WaitConditionResult.pending(
+                "Passive Restore has an incompatible cleanup policy or a managed-cluster Restore"
+            )
+        phase = status.get("phase")
+        ready = phase in ("Enabled", "Finished", "Completed", "Running") or (
+            phase == "FinishedWithErrors" and restore_messages_are_benign_already_available(status.get("messages"))
+        )
+        return WaitConditionResult(done=ready, public_detail=f"Restore phase {phase}")
+
+    assert wait_for_condition(
+        "old-hub passive Restore",
+        restore_ready,
+        timeout=RESTORE_FAST_POLL_TIMEOUT,
+        interval=RESTORE_FAST_POLL_INTERVAL,
+        logger=logging.getLogger(__name__),
+    ), f"Old hub {old_hub.context} has no ready passive Restore"
+
+    schedules = old_hub.list_custom_resources_strict(
+        group=CLUSTER_BACKUP_API_GROUP,
+        version=CLUSTER_BACKUP_API_VERSION,
+        namespace=BACKUP_NAMESPACE,
+        plural=BACKUP_SCHEDULE_PLURAL,
+    )
+    assert schedules.is_success, f"Could not read old-hub BackupSchedules on {old_hub.context}"
+    assert all(
+        schedule.get("spec", {}).get("paused") is True for schedule in schedules.items
+    ), f"Old hub {old_hub.context} still has an active BackupSchedule"
 
 
 @pytest.mark.e2e
@@ -99,6 +167,7 @@ class TestE2ESwitchover:
         metrics_files = list(orchestrator.run_output_dir.glob("metrics/metrics_*.json"))
         assert len(metrics_files) == cycles, f"Expected {cycles} cycle metrics files, found {len(metrics_files)}"
 
+    @pytest.mark.switchover_case
     @pytest.mark.parametrize(
         "method,old_hub_action",
         [
@@ -109,26 +178,19 @@ class TestE2ESwitchover:
             ("full", "decommission"),
             ("full", "none"),
         ],
-        ids=[
-            "passive-secondary",
-            "passive-decommission",
-            "passive-none",
-            "full-secondary",
-            "full-decommission",
-            "full-none",
-        ],
     )
     def test_switchover_method_and_action_combinations(
         self,
         e2e_config: RunConfig,
         require_cluster_contexts,
         validate_cluster_access,
+        primary_client,
         cycle_output_dir: Path,
         method: str,
         old_hub_action: str,
     ):
         """
-        Test switchover with all supported method and old-hub-action combinations.
+        Run the selected combination on one hub pair.
 
         This parametrized test verifies that all CLI-supported combinations
         of --method (passive/full) and --old-hub-action (secondary/decommission/none)
@@ -140,14 +202,8 @@ class TestE2ESwitchover:
         """
         from dataclasses import replace
 
-        config = replace(
-            e2e_config,
-            cycles=1,
-            method=method,
-            old_hub_action=old_hub_action,
-            output_dir=cycle_output_dir,
-            stop_on_failure=True,
-        )
+        assert (method, old_hub_action) == (e2e_config.method, e2e_config.old_hub_action)
+        config = replace(e2e_config, cycles=1, output_dir=cycle_output_dir, stop_on_failure=True)
 
         orchestrator = E2EOrchestrator(config)
         result = orchestrator.run_all_cycles()
@@ -160,42 +216,12 @@ class TestE2ESwitchover:
         assert len(orchestrator.cycle_results) == 1
         cycle_result = orchestrator.cycle_results[0]
         assert cycle_result.success, f"Cycle failed: {cycle_result.error}"
+        if old_hub_action == "secondary":
+            assert cycle_result.primary_context == primary_client.context
+            _assert_old_hub_ready_for_switchback(primary_client)
 
         # Verify manifest was written with correct config
         assert orchestrator.manifest_path.exists(), "Manifest should be created"
-
-    def test_switchover_with_secondary_action(
-        self,
-        e2e_config: RunConfig,
-        require_cluster_contexts,
-        validate_cluster_access,
-        cycle_output_dir: Path,
-    ):
-        """
-        Test switchover with old hub configured as secondary.
-
-        This test verifies that after switchover, the old primary hub
-        is correctly configured as a secondary (ready for future switchback).
-        """
-        from dataclasses import replace
-
-        config = replace(
-            e2e_config,
-            cycles=1,
-            old_hub_action="secondary",
-            output_dir=cycle_output_dir,
-            stop_on_failure=True,
-        )
-
-        orchestrator = E2EOrchestrator(config)
-        result = orchestrator.run_all_cycles()
-
-        assert result.success_rate == 100.0, "Switchover with secondary action should succeed"
-
-        # Verify the cycle result
-        assert len(orchestrator.cycle_results) == 1
-        cycle_result = orchestrator.cycle_results[0]
-        assert cycle_result.success, f"Cycle failed: {cycle_result.error}"
 
     def test_phase_timing_collection(
         self,

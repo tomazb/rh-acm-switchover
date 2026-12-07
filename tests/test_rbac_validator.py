@@ -918,6 +918,40 @@ class TestRBACValidator:
         assert len(errors) > 0
         assert any("does not exist" in error for error in errors)
 
+    def test_validate_managed_cluster_permissions_forbidden_namespace_read_is_named(self, validator):
+        """A 403 on the agent Namespace read is a named RBAC failure, not an exception (#433)."""
+        validator.client.namespace_exists.side_effect = ApiException(status=403, reason="Forbidden")
+        validator.check_permission = MagicMock(return_value=(True, ""))
+
+        all_valid, errors = validator.validate_managed_cluster_permissions()
+
+        assert all_valid is False
+        assert errors == [
+            "Missing permission in open-cluster-management-agent: get core/namespaces (agent_namespace_forbidden)"
+        ]
+        validator.check_permission.assert_not_called()
+
+    def test_validate_managed_cluster_permissions_other_namespace_errors_still_raise(self, validator):
+        """Only a 403 is an RBAC answer; every other 4xx and 5xx from the read still raises.
+
+        Tolerating 401, 429, 503 or every 4xx would report an expired token, throttling or an
+        outage as a missing permission. 404 is answered inside KubeClient.namespace_exists.
+        """
+        validator.check_permission = MagicMock(return_value=(True, ""))
+        tolerated = []
+        for status in range(400, 600):
+            if status in (403, 404):
+                continue
+            validator.client.namespace_exists.side_effect = ApiException(status=status, reason="fixture")
+            try:
+                validator.validate_managed_cluster_permissions()
+            except ApiException as e:
+                assert e.status == status
+            else:
+                tolerated.append(status)
+
+        assert tolerated == []
+
     def test_validate_managed_cluster_permissions_failure(self, validator):
         """Test validate_managed_cluster_permissions when some permissions missing."""
         validator.client.namespace_exists.return_value = True
@@ -934,6 +968,14 @@ class TestRBACValidator:
         assert all_valid is False
         assert len(errors) > 0
         assert any("secrets" in error for error in errors)
+
+    def test_managed_cluster_tables_grant_get_on_the_agent_namespace(self):
+        """Preflight reads the agent Namespace before the reviews; both roles need that read (#433)."""
+        for table in (
+            RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS,
+            RBACValidator.VALIDATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS,
+        ):
+            assert ("", "namespaces", ["get"]) in table[MANAGED_CLUSTER_AGENT_NAMESPACE]
 
     def test_operator_managed_cluster_secret_permissions_patch_without_delete(self):
         """Operator remediation should patch or create bootstrap secrets, not delete them."""

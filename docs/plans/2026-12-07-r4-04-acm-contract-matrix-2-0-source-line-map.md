@@ -33,12 +33,15 @@ The 2.12 (`74b54988…`) and 2.13 (`7a7b240b…`) lanes left the matrix (design 
 1. **2.14–2.17, 79 rows.** The cited lines at the August pin must appear unchanged at the new pin,
    exactly once in the same file. The new range is where they appear. 77 rows pass.
 2. **5.0, 16 rows.** The 2.17 new range must hold byte-identical text at `a92dcaa6`, on the same line
-   numbers. 15 rows pass. The design (§7.2) says 2.17.4 and 5.0 share line numbers for every cited
-   declaration, and this confirms it.
-3. **Diff alignment, 3 rows:** `status` on 2.16, 2.17 and 5.0. Rule 1 fails for these rows, and with
-   it the 5.0 row that depends on the 2.17 result. The new range is the old range carried through a
-   line-level alignment of the two file versions (Python `difflib.SequenceMatcher`). The rows are
-   marked **diff-aligned** in the table. Owner confirmation was requested on 2026-12-07; the rows
+   numbers. All 16 rows pass, including `status`, whose 2.17 range comes from rule 3. The design
+   (§7.2) says 2.17.4 and 5.0 share line numbers for every cited declaration, and this confirms it.
+   The August-to-December count above therefore takes 15 of these rows from rule 2 and counts the
+   5.0 `status` row with its 2.17 partner under rule 3.
+3. **Diff alignment, 3 rows:** `status` on 2.16, 2.17 and 5.0. Rule 1 fails for the 2.16 and 2.17
+   rows; the 5.0 row matches 2.17 text (rule 2) but its August provenance runs through the 2.17
+   alignment. The new range is the old range carried through a line-level alignment of the two
+   file versions (Python `difflib.SequenceMatcher`). The rows are marked **diff-aligned** in the
+   table. Owner confirmation was requested on 2026-12-07; the rows
    are provisional until it is given.
 
 Method check: the design (§3 rule 6) gives one translation, `restore_controller.go:554-566` at the

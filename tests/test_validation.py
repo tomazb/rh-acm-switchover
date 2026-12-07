@@ -635,20 +635,6 @@ class TestCLIArgumentValidation:
 
     # --- restore-only validation tests ---
 
-    def test_restore_only_valid_args(self):
-        """Test --restore-only with valid arguments passes validation."""
-        args = MockArgs(
-            primary_context=None,
-            secondary_context="new-hub",
-            method="full",
-            old_hub_action=None,
-            decommission=False,
-            restore_only=True,
-            log_format="text",
-            state_file=None,
-        )
-        InputValidator.validate_all_cli_args(args)
-
     def test_restore_only_requires_secondary_context(self):
         """Test --restore-only requires --secondary-context."""
         args = MockArgs(

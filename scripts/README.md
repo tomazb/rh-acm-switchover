@@ -231,7 +231,7 @@ Automates all prerequisite checks before starting an ACM switchover to catch con
    - Checks ClusterOperators are healthy (Available=True, Degraded=False) with cached JSON output
    - Validates no cluster upgrade is in progress (ClusterVersion Progressing=False)
    - Displays current cluster version
-9. **Backup Status** - Confirms latest backup completed, no in-progress backups
+9. **Backup Status** - Confirms latest backup completed; first waits up to `BACKUP_IN_PROGRESS_WAIT_SECONDS` for Backups still in flight (`New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`)
    - Warns if multiple BackupSchedules are detected (checks first one only)
 10. **ClusterDeployment Safety** - **CRITICAL:** Verifies `preserveOnDelete=true` on ALL ClusterDeployments
 11. **Passive Sync** (Method 1 only) - Validates passive restore is running and up-to-date (dynamically finds latest restore)
@@ -345,7 +345,7 @@ graph TD
     L5 --> L6{Nodes Ready,<br/>ClusterOps Healthy,<br/>No Upgrade?}
     L6 -->|No| L7[FAIL: Cluster Unhealthy<br/>or Upgrade in Progress]
     L6 -->|Yes| M[Check Backup Status]
-    M --> M2[Wait for in-progress backups<br/>within timeout]
+    M --> M2[Wait for in-flight backups<br/>New, Queued, ReadyToStart, InProgress,<br/>WaitingForPluginOperations, Finalizing<br/>within timeout]
     M2 --> M3[Check latest backup phase,<br/>age/cadence, and cluster coverage]
     M3 --> M4{Backups OK?}
     M4 -->|No| M5[FAIL: Backup Issues]
@@ -420,7 +420,7 @@ Verifies that the ACM switchover completed successfully by validating all critic
 3. **Observability Components** - Checks all observability pods are running (Grafana, Observatorium, Thanos)
 4. **Metrics Collection** - Validates Grafana route and observatorium-api status
 5. **Backup Configuration** - Ensures BackupSchedule is enabled and creating backups
-   - Validates latest backup status, age, and scans recent Velero logs for errors
+   - Validates latest backup status, age, and scans recent Velero logs for errors; a latest Backup still in flight (for example `Queued`) is a warning
 5b. **BackupStorageLocation** - Verifies BSL is in "Available" phase (storage accessible for backups)
 6. **ACM Hub Components** - Verifies MultiClusterHub and ACM pods are healthy
 7. **Old Hub Comparison** (if `--old-hub-context` provided) - Checks old hub clusters are disconnected and that the old hub is not still acting as an active observability hub:
@@ -524,7 +524,7 @@ graph TD
     Q --> R[Verify BackupSchedule Enabled]
     R --> S{BackupSchedule<br/>Enabled?}
     S -->|No| T[FAIL: Backups Not Enabled]
-    S -->|Yes| S2[Check BackupSchedule status,<br/>collision, recent backups,<br/>backup age, and Velero logs]
+    S -->|Yes| S2[Check BackupSchedule status,<br/>collision, recent backups,<br/>backup age, and Velero logs;<br/>in-flight latest backup warns]
     S2 --> S3[Check BackupStorageLocation]
     S3 --> S4{BSL Available?}
     S4 -->|No| S5[FAIL: Storage Inaccessible]
