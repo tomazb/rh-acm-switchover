@@ -186,9 +186,7 @@ podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   quay.io/tomazborstnar/acm-switchover:2 \
   --decommission \
-  --primary-context old-hub \
-  --method passive \
-  --old-hub-action none
+  --primary-context old-hub
 ```
 
 ### 7. Resume from Interruption

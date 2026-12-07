@@ -286,7 +286,9 @@ Notes:
 python acm_switchover.py \
   --validate-only \
   --primary-context your-primary-hub \
-  --secondary-context your-secondary-hub
+  --secondary-context your-secondary-hub \
+  --method passive \
+  --old-hub-action secondary
 
 # Expected output: Validation results with ✓ checks
 ```
@@ -575,7 +577,9 @@ After installation:
    ```bash
    python acm_switchover.py --validate-only \
      --primary-context <your-primary> \
-     --secondary-context <your-secondary>
+     --secondary-context <your-secondary> \
+     --method passive \
+     --old-hub-action secondary
    ```
 
 3. **Practice in test environment:**

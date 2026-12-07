@@ -178,6 +178,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `--decommission` no longer requires `--method` and `--old-hub-action`. A
+  standalone decommission never read either value. Both are still accepted,
+  and `decommission-report.json` records `null` for a value that was not
+  given. `--primary-context` stays required (#543).
 - CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,
   `ansible-collection-foundation.yml`, `security.yml`) and on pull requests that target it
   (`ci-cd.yml`; the collection workflow already runs on every pull request).
@@ -417,6 +421,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `uses:` reference or gives its `cosign-release` input a value, changes the `run` script of the signing step or
   the `if` of either step, sets a `COSIGN_*` variable other than `COSIGN_EXPERIMENTAL` in the workflow, job or
   signing-step `env`, or drops the job's `id-token: write`.
+- Twelve command examples in `README.md`, `docs/getting-started/install.md`,
+  `docs/operations/quickref.md` and `docs/operations/usage.md` were missing
+  `--method` or `--old-hub-action` and were rejected by the argument parser.
+  A documentation guardrail now runs every CLI example in `README.md`,
+  `docs/getting-started/` and `docs/operations/` through the parser (#543).
+  It reads the Markdown with `markdown-it-py`, now a development requirement.
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
@@ -503,7 +513,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated `.github/workflows/container-build.yml` `test-container` smoke checks to pass explicit `--entrypoint` overrides when invoking `python3.12`, `sh`, or `id`, and added smoke checks for `/app/check_rbac.py`, `/app/show_state.py`, `/app/deploy/rbac`, and default role-filtered `--setup --dry-run`.
   - Updated `docs/getting-started/container.md`, `docs/operations/quickref.md`, `docs/development/ci.md`, `docs/getting-started/install.md`, and the release-notes snippet in `.github/workflows/container-build.yml` to use allowed state paths (`/var/lib/acm-switchover`), explicit `--entrypoint` for diagnostic shell commands, kubeconfig volume mount examples, and required `--method` and `--old-hub-action` CLI flags.
 
-- Fixed live-hub release-validation defects across `tests/release/` (#477): baseline discovery now queries `BackupSchedule`, `Restore`, and `BackupStorageLocation` in `open-cluster-management-backup`; spoke name assertions compare order-independently while rejecting duplicates/malformed entries; `BashAdapter` emits per-script CLI flags (`--method` for preflight, `--contexts` for discovery, `--new-hub-context`/`--old-hub-context` for postflight) and always constructs `KUBECONFIG`; `PythonCliAdapter` supplies required `--method` and `--old-hub-action none` for `decommission`; `orchestrator.py` evaluates initial fingerprint discovery once and derives `mandatory_argocd` directly from evaluated Argo CD readiness checks; and `lab_controller/gitops.py` accepts cluster-scoped Argo CD tracking IDs with an empty namespace segment.
+- Fixed live-hub release-validation defects across `tests/release/` (#477): baseline discovery now queries `BackupSchedule`, `Restore`, and `BackupStorageLocation` in `open-cluster-management-backup`; spoke name assertions compare order-independently while rejecting duplicates/malformed entries; `BashAdapter` emits per-script CLI flags (`--method` for preflight, `--contexts` for discovery, `--new-hub-context`/`--old-hub-context` for postflight) and always constructs `KUBECONFIG`; `PythonCliAdapter` supplies `--method` and `--old-hub-action none` for `decommission`; `orchestrator.py` evaluates initial fingerprint discovery once and derives `mandatory_argocd` directly from evaluated Argo CD readiness checks; and `lab_controller/gitops.py` accepts cluster-scoped Argo CD tracking IDs with an empty namespace segment.
 
 - **Integrated finalization decommission honors embedded confirmation even when `acm_switchover_decommission` is passed via `-e` (#457, Collection).** `handle_old_hub.yml` now passes embedded confirmation via internal role parameter `_acm_embedded_decommission_confirmed` instead of overriding `acm_switchover_decommission`, so operator `-e acm_switchover_decommission` extra-vars (such as `acknowledge_observability_not_migrated: true` without `confirmed: true` or with `confirmed: false`) no longer shadow integrated finalization confirmation, while `roles/decommission/tasks/main.yml` restricts `_acm_embedded_decommission_confirmed` strictly to invocations from `tomazb.acm_switchover.finalization` with `old_hub_action: decommission` (so standalone `playbooks/decommission.yml` and direct role calls ignore it).
 

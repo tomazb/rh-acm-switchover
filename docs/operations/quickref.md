@@ -36,7 +36,9 @@ sudo ./scripts/install-completions.sh --system
 python acm_switchover.py \
   --validate-only \
   --primary-context <primary> \
-  --secondary-context <secondary>
+  --secondary-context <secondary> \
+  --method passive \
+  --old-hub-action secondary
 
 # Dry-run to preview actions
 python acm_switchover.py \
@@ -151,11 +153,14 @@ python acm_switchover.py \
 # View current state
 cat .state/switchover-<primary>__<secondary>.json | python -m json.tool
 
-# Use custom state file
+# Run a switchover with a custom state file
+# (this executes the switchover; add --validate-only or --dry-run to preview)
 python acm_switchover.py \
   --state-file .state/custom-state.json \
   --primary-context <primary> \
-  --secondary-context <secondary>
+  --secondary-context <secondary> \
+  --method passive \
+  --old-hub-action secondary
 
 # Reset state (start fresh)
 python acm_switchover.py \
@@ -240,7 +245,7 @@ will handle Observability separately.
 
 ```bash
 # Detection only (preflight)
-python acm_switchover.py --validate-only --primary-context <p> --secondary-context <s>
+python acm_switchover.py --validate-only --primary-context <p> --secondary-context <s> --method passive --old-hub-action secondary
 
 # Pause ACM-touching Applications during switchover
 python acm_switchover.py ... --argocd-manage
@@ -289,8 +294,8 @@ oc rollout restart deployment/observability-observatorium-api \
 |--------|-------------|
 | `--primary-context` | Kubernetes context for primary hub (required) |
 | `--secondary-context` | Kubernetes context for secondary hub (required for switchover) |
-| `--method {passive,full}` | Switchover method: `passive` or `full` (required) |
-| `--old-hub-action {secondary,decommission,none}` | Action for old hub after switchover (required) |
+| `--method {passive,full}` | Switchover method: `passive` or `full` (required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
+| `--old-hub-action {secondary,decommission,none}` | Action for old hub after switchover (required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
 | `--activation-method {patch,restore}` | Activation method for passive restores (default: patch) |
 | `--min-managed-clusters N` | Require at least `N` non-local `ManagedCluster` resources after restore. `N` must be non-negative. Omitted: derives the expected names and count from primary preflight (switchover) or defaults to `1` (`--restore-only`). An explicit `N` is an additional floor; the derived names stay enforced, so explicit `0` permits an empty restore target only when no name is expected. |
 | `--skip-managed-cluster-expectations` | Audited waiver of the expected `ManagedCluster` name check only (never the count floor). Requires `--managed-cluster-expectation-waiver-scope {activation,post_activation,both}`, `--managed-cluster-expectation-waiver-actor` and `--managed-cluster-expectation-waiver-reason`; `--managed-cluster-expectation-waiver-request-id` is optional |
@@ -487,11 +492,11 @@ podman run -it --rm \
 |------|-------------|
 | `--validate-only` | Run validations only, no changes |
 | `--dry-run` | Preview actions without executing |
-| `--method passive` | Use passive sync method (required) |
-| `--method full` | Use full restore method (required) |
+| `--method passive` | Use passive sync method (`--method` is required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
+| `--method full` | Use full restore method (`--method` is required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
 | `--activation-method {patch,restore}` | Activation option for passive method |
 | `--min-managed-clusters N` | Enforce a non-negative minimum restored non-local `ManagedCluster` count, in addition to the expected names. Omitted defaults to `1` in `--restore-only` (and to the derived primary names and count in switchover); explicit `0` permits an empty restore target only when no name is expected. |
-| `--old-hub-action` | Action for old hub: `secondary`, `decommission`, or `none` (required) |
+| `--old-hub-action` | Action for old hub: `secondary`, `decommission`, or `none` (required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
 | `--disable-observability-on-secondary` | Deprecated compatibility flag; `--old-hub-action secondary` now deletes MCO automatically |
 | `--acknowledge-observability-not-migrated` | Acknowledge a proven-absent destination observability stack and proceed (only with `--old-hub-action decommission`; not valid with `--decommission`, `--validate-only`, `--restore-only`, `--setup` or `--argocd-resume-only`) |
 | `--verbose` | Enable debug logging |
