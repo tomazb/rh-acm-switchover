@@ -147,6 +147,10 @@
       ansible.builtin.include_tasks: validate_namespaces.yml
       when: acm_switchover_preflight_summary.passed
 
+    - name: Validate the secondary hub Observability object-storage Secret
+      ansible.builtin.include_tasks: validate_observability_secret.yml
+      when: acm_switchover_preflight_summary.passed
+
     - name: Record effective Observability detection
       ansible.builtin.set_fact:
         acm_switchover_primary_has_observability: >-

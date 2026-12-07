@@ -1,6 +1,17 @@
 ---
 - name: Validate backup progress has settled
   ansible.builtin.include_tasks: validate_backups/progress.yml
+  vars:
+    # Velero Backup phases that can still reach Completed (Velero 1.18 / OADP 1.6). Not an operator
+    # setting; held equal to VELERO_BACKUP_IN_FLIGHT_PHASES in plugins/module_utils/constants.py by
+    # tests/unit/test_preflight_parity.py.
+    _acm_velero_backup_in_flight_phases:
+      - New
+      - Queued
+      - ReadyToStart
+      - InProgress
+      - WaitingForPluginOperations
+      - Finalizing
 
 - name: Validate backup artifact availability and completion
   ansible.builtin.include_tasks: validate_backups/artifacts.yml

@@ -76,8 +76,8 @@ intended old hub; the operator contract is in the repository
 ## Preflight backup validation
 
 Preflight checks the latest Velero Backup on the primary hub during switchover
-and on the target hub during restore-only. If any Backup is `InProgress`,
-preflight waits and uses a new inventory read for its checks. Otherwise, it
+and on the target hub during restore-only. If any Backup is still in flight
+(`New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`), preflight waits and uses a new inventory read for its checks. Otherwise, it
 uses the inventory it already discovered.
 
 ## Preflight ACM minor contract
@@ -97,6 +97,15 @@ fresh strict reads at its entry (`roles/common/tasks/require_controller_contract
 refuses before its own writes. The `argocd_manage` `repause_recovery` a retry runs after a failure
 rescue is not gated and runs before them. The accepted minors are listed in the repository's
 `docs/reference/validation-rules.md`.
+
+## Preflight Observability object-storage secret
+
+When the secondary hub has the `open-cluster-management-observability` namespace, preflight
+requires the `thanos-object-storage` Secret there, for a switchover and for restore-only. It is
+one strict named read with `return_resources: false`, so no Secret content leaves the module.
+The critical result `preflight-observability-object-storage-secret` is `pass` when the Secret is
+present, `fail` when it is absent and `error` when the read proves neither.
+`acm_switchover_features.skip_observability_checks` does not bypass it.
 
 ## Explicit Non-Scope
 

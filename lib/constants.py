@@ -192,6 +192,8 @@ MCE_NAMESPACE = "multicluster-engine"
 GLOBAL_SET_NAMESPACE = "open-cluster-management-global-set"
 # Managed cluster agent namespace (on spoke clusters)
 MANAGED_CLUSTER_AGENT_NAMESPACE = "open-cluster-management-agent"
+# Fixed reason: the identity may not read the agent Namespace object (#433)
+AGENT_NAMESPACE_FORBIDDEN = "agent_namespace_forbidden"
 
 # Secrets (these are Kubernetes secret names, not passwords)
 THANOS_OBJECT_STORAGE_SECRET = "thanos-object-storage"  # nosec B105
@@ -386,6 +388,17 @@ except (ValueError, TypeError, OverflowError) as e:
 BACKUP_VERIFY_TIMEOUT = 600
 BACKUP_POLL_INTERVAL = 30
 BACKUP_INTEGRITY_MAX_AGE_SECONDS = 600
+# Velero Backup phases that are not finished but can still reach Completed. Upstream
+# backup_types.go was reviewed at v1.18.4 (OADP 1.6); tests/fixtures/velero_backup_phases.json
+# records it, and tests/test_velero_backup_phase_parity.py holds every form factor's copy to it.
+VELERO_BACKUP_IN_FLIGHT_PHASES = (
+    "New",
+    "Queued",
+    "ReadyToStart",
+    "InProgress",
+    "WaitingForPluginOperations",
+    "Finalizing",
+)
 ACM_BACKUP_SCHEDULE_TYPE_LABEL = f"{CLUSTER_BACKUP_API_GROUP}/backup-schedule-type"
 ACM_BACKUP_SCHEDULE_TYPES = frozenset({"managedClusters", "credentials", "resources"})
 ACM_BACKUP_NAME_RE = re.compile(r"^acm-(managed-clusters|credentials|resources)-")

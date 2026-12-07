@@ -95,6 +95,8 @@ class FakeArgoCDHub:
         # decides the controller contract at primary_prep and restore-only entry (#418).
         self.multiclusterhubs: list[dict] | None = None
         self.preflight_failures: set[str] = set()
+        # GET paths answered 403 Forbidden, as an identity without the permission sees them.
+        self.preflight_denials: set[str] = set()
         self._kube_system_status = kube_system_status
         self._kube_system_body = copy.deepcopy(kube_system_body)
         self._requests: list[dict[str, str]] = []
@@ -177,6 +179,9 @@ class FakeArgoCDHub:
                 hub._record_request("GET", path, urlsplit(self.path).query)
                 if path in hub.preflight_failures:
                     self._status(500, message="fixture LIST failed", reason="InternalError")
+                    return
+                if path in hub.preflight_denials:
+                    self._status(403, message="fixture GET forbidden", reason="Forbidden")
                     return
                 kube_system_response = hub._configured_kube_system_response(path)
                 if kube_system_response is not None:

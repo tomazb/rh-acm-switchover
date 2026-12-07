@@ -96,7 +96,7 @@ managed-cluster client is built. See `docs/operations/usage.md`
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `manage_auto_import_strategy` | bool | `false` | Temporarily set ACM 2.14+ auto-import strategy for activation |
-| `skip_observability_checks` | bool | `false` | Explicitly bypass Observability preflight, primary prep, post-activation, and old-hub finalization checks. Observability failures are blocking by default when this is `false` |
+| `skip_observability_checks` | bool | `false` | Explicitly bypass Observability preflight, primary prep, post-activation, and old-hub finalization checks, except the critical preflight `thanos-object-storage` Secret check, which runs whenever preflight runs and the secondary hub has the observability namespace. Observability failures are blocking by default when this is `false` |
 | `skip_gitops_check` | bool | `false` | Skip read-only GitOps marker checks |
 | `skip_rbac_validation` | bool | `false` | Skip RBAC self-validation in preflight |
 | `disable_observability_on_secondary` | bool | `false` | Deprecated compatibility setting; old-hub MCO deletion is now automatic when keeping the old hub as secondary |
