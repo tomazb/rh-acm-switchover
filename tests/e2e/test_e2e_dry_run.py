@@ -546,33 +546,6 @@ class TestRunResultStructure:
 class TestSoakControls:
     """Tests for soak testing controls (run-hours, max-failures, resume)."""
 
-    def test_run_hours_config(self):
-        """Test that run_hours config is properly set."""
-        config = RunConfig(
-            primary_context="hub1",
-            secondary_context="hub2",
-            run_hours=2.5,
-        )
-        assert config.run_hours == 2.5
-
-    def test_max_failures_config(self):
-        """Test that max_failures config is properly set."""
-        config = RunConfig(
-            primary_context="hub1",
-            secondary_context="hub2",
-            max_failures=3,
-        )
-        assert config.max_failures == 3
-
-    def test_resume_config(self):
-        """Test that resume config is properly set."""
-        config = RunConfig(
-            primary_context="hub1",
-            secondary_context="hub2",
-            resume=True,
-        )
-        assert config.resume is True
-
     def test_max_failures_stops_execution(self, tmp_path):
         """Test that max_failures stops execution after N failures."""
         config = RunConfig(

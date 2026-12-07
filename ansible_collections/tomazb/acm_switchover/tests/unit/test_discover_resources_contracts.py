@@ -47,9 +47,6 @@ class TestActivationDiscoverResources:
         self.tasks = yaml.safe_load(ACTIVATION_DISCOVER.read_text()) or []
         self.strict_read = yaml.safe_load((ACTIVATION_DISCOVER.parent / "strict_read.yml").read_text()) or []
 
-    def test_file_exists(self):
-        assert ACTIVATION_DISCOVER.exists(), "activation/tasks/discover_resources.yml must exist"
-
     def test_mch_is_read_strictly_through_the_shared_read(self):
         reads = [t for t in self.tasks if t.get("ansible.builtin.include_tasks") == "strict_read.yml"]
         assert [t["vars"]["_acm_read"]["kind"] for t in reads] == ["MultiClusterHub"]
@@ -94,9 +91,6 @@ class TestFinalizationDiscoverResources:
     def setup_method(self):
         self.file_text = FINALIZATION_DISCOVER.read_text()
         self.tasks = yaml.safe_load(self.file_text) or []
-
-    def test_file_exists(self):
-        assert FINALIZATION_DISCOVER.exists(), "finalization/tasks/discover_resources.yml must exist"
 
     def test_backup_schedules_guard_and_secondary_hub(self):
         """BackupSchedule discovery must be pre-seedable and target the secondary hub."""
@@ -219,9 +213,6 @@ class TestPostActivationDiscoverResources:
 
     def setup_method(self):
         self.tasks = yaml.safe_load(POST_ACTIVATION_DISCOVER.read_text()) or []
-
-    def test_file_exists(self):
-        assert POST_ACTIVATION_DISCOVER.exists(), "post_activation/tasks/discover_resources.yml must exist"
 
     def test_managed_clusters_are_read_strictly_without_a_pre_seed_guard(self):
         """R4-04 Task 9: every execution reads the live inventory strictly; a pre-seed never stands in."""

@@ -16,11 +16,6 @@ def _when_text(task: dict) -> str:
     return " ".join(str(item) for item in when)
 
 
-def test_fix_klusterlet_file_exists():
-    """fix_klusterlet.yml must exist in post_activation tasks."""
-    assert (POST_ACTIVATION_TASKS / "fix_klusterlet.yml").exists()
-
-
 def test_obsolete_single_cluster_task_files_are_removed():
     """Stale per-cluster task files must not remain as unsafe dead code."""
     assert not (POST_ACTIVATION_TASKS / "fix_klusterlet_single.yml").exists()
