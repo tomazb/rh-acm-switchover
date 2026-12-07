@@ -431,6 +431,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mode reports them, and the collection's `dry_run` and `validate` skip the step. No new
   permission: the destination's `managedclusters` `patch` was already required for
   `immediate-import`. Refs [#600](https://github.com/tomazb/rh-acm-switchover/issues/600).
+
+- `scripts/postflight-check.sh` no longer passes a BackupSchedule whose phase is unhealthy or
+  cannot be read. For a schedule that is not paused, only phase `Enabled` passes. `FailedValidation`, `Failed`,
+  `Unknown`, `Paused`, any phase the script does not know, and a failed read of the phase now fail
+  the check and make the script exit non-zero; failures name the phase and the controller's last
+  message. `New` and an empty phase, which occur briefly after creation, are reported as a warning
+  that the schedule is not verified. Paused schedules and `BackupCollision` are handled as before
+  (#596).
+
 - The full-validation E2E suite now fails the phase or soak cycle when a required command
   fails or times out. It passes both hub contexts and the passive method to shell preflight,
   checks Argo CD through Python validation, and displays the checkpoint for each switchover.
