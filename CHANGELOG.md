@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Python 3.14 support for the Python CLI.** The root test matrix in `ci-cd.yml` now runs Python
+  3.11, 3.12, 3.13 and 3.14; 3.13 is added so the declared range has no untested version. The
+  container image and the collection execution environment stay on Python 3.12.
+  `tests/test_ci_guardrails.py` now holds `setup.cfg`, the root test matrix, the CLI floor job and
+  every document that states the supported range to one list. Refs
+  [#427](https://github.com/tomazb/rh-acm-switchover/issues/427).
+
+- **Collection lane `newest-python`: `ansible-core` 2.21 on Python 3.14.** The collection foundation
+  workflow and the `ansible-engine-parity` job in `ci-cd.yml` gain a third lane; `min` (2.16 on
+  Python 3.11) and `current` (2.21 on Python 3.12, the execution environment's Python) are
+  unchanged. See `docs/compatibility.md` (Python, CI lanes). Refs
+  [#428](https://github.com/tomazb/rh-acm-switchover/issues/428).
+
 - **Preflight refuses an ACM minor with no pinned controller contract (Python + Collection).**
   Activation already refused such a minor with `unknown_acm_minor`, but only after PRIMARY_PREP had
   paused the BackupSchedule, disabled auto-import and scaled down the Thanos compactor on the
@@ -1132,6 +1145,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hardened bash completion context caching and candidate matching in `completions/` by using user-private (`0700`) cache directories, per-`KUBECONFIG` cache keys, `mktemp` staging, ownership/symlink checks with direct uncached fallback, and literal prefix matching.
 
 ### Removed
+
+- **Breaking: Python 3.10 is no longer supported by the Python CLI.** Python 3.10 reached end of
+  life on 2026-10-01. `setup.cfg` now declares `python_requires = >=3.11`, mypy targets 3.11, and
+  the root test matrix no longer runs 3.10. RHEL 8 and 9 ship Python 3.11 and 3.12 in AppStream.
+  Refs [#427](https://github.com/tomazb/rh-acm-switchover/issues/427).
 
 - **Removed unsupported `deploy/kustomize/` manifests and `quick-start.sh` wizard (#467, #474).**
   `deploy/kustomize/` failed Kustomize load-restrictor and multi-namespace Role ID validation and

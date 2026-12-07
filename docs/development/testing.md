@@ -250,7 +250,7 @@ Two root parity files compare the form factors through the real Ansible engine: 
 templar renders a role task file, and a real `AnsibleModule` runs the collection module. They
 live in `tests/ansible_engine/`, which the root lane excludes with
 `--ignore=tests/ansible_engine`. The `ansible-engine-parity` job in `ci-cd.yml` runs exactly that
-directory on the same `min` and `current` lanes as `ansible-collection-foundation.yml`, with the
+directory on the same `min`, `current` and `newest-python` lanes as `ansible-collection-foundation.yml`, with the
 root `requirements.txt` plus that lane's `ansible-core`; `tests/test_ci_guardrails.py` pins the
 matrix, the command and the root jobs' probe. `tests/ansible_engine/conftest.py` raises an error
 when Ansible cannot be imported, so the directory cannot pass with nothing run. It never skips.
@@ -692,7 +692,7 @@ So pip-audit is reported in CI and enforced nowhere. Read the job log or the
 #### CI/CD Pipeline (`.github/workflows/ci-cd.yml`)
 
 Runs on every push and pull request:
-- ✅ Unit tests (Python 3.10-3.12)
+- ✅ Unit tests (Python 3.11-3.14)
 - ✅ Code quality checks
 - ✅ Security scanning
 - ✅ Syntax validation

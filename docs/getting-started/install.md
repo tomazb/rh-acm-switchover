@@ -4,7 +4,7 @@
 
 ### Prerequisites
 
-- **Python**: 3.10 or later
+- **Python**: 3.11 or later
 - **Kubernetes CLI**: `kubectl` or `oc` (OpenShift CLI)
 - **Access**: Kubernetes contexts configured for both hubs
 - **Permissions**: RBAC access to ACM resources on both clusters
@@ -14,7 +14,7 @@
 ```bash
 # Check Python version
 python3 --version
-# Should show: Python 3.10.x or later
+# Should show: Python 3.11.x or later
 
 # Check kubectl/oc
 kubectl version --client
@@ -29,7 +29,7 @@ oc config get-contexts
 
 ### Upgrading Python (if needed)
 
-If your system has Python 3.9 or earlier, you must upgrade to Python 3.10+:
+If your system has Python 3.10 or earlier, you must upgrade to Python 3.11+:
 
 **RHEL 8.8+ / RHEL 9 (AppStream):**
 
@@ -42,8 +42,8 @@ source venv/bin/activate
 **Ubuntu 22.04+:**
 
 ```bash
-sudo apt install python3.10 python3.10-venv
-python3.10 -m venv venv
+sudo apt install python3.11 python3.11-venv
+python3.11 -m venv venv
 source venv/bin/activate
 ```
 

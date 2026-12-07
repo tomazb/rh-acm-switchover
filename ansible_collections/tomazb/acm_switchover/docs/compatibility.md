@@ -29,7 +29,7 @@ Declared in `meta/runtime.yml` as `requires_ansible: ">=2.16.0,<2.22"`.
 | 2.15 and older | **Not supported** | Below the floor. EOL upstream since November 2024, and `kubernetes.core` 6.x refuses it. |
 | 2.16 | **Repository-tested** (`min` lane) | The default `ansible-core` of AAP 2.5, 2.6, and 2.7. EOL upstream since July 2025, but maintained downstream by Red Hat for the RHEL 8 lifecycle. Supported here because AAP operators run it, not because upstream still ships fixes for it. |
 | 2.17 – 2.20 | Upstream-compatible, not repository-tested | Inside the declared range; no lane runs them. |
-| 2.21 | **Repository-tested** (`current` lane) | Latest upstream stable. |
+| 2.21 | **Repository-tested** (`current` and `newest-python` lanes) | Latest upstream stable. |
 | 2.22 and newer | **Not supported** | Above the ceiling; still in development upstream. |
 
 "Supported" means **both** conditions: repository-tested, *and* permitted by
@@ -42,7 +42,7 @@ Declared identically in `requirements.yml` and `galaxy.yml` as
 `kubernetes.core: ">=6.0.0,<7.0.0"`.
 
 Every 6.x release declares `requires_ansible: ">=2.16.0"`, so the constraint is
-satisfiable on both lanes. The upper bound excludes an unreleased 7.x from being
+satisfiable on every lane. The upper bound excludes an unreleased 7.x from being
 resolved into a lane that has never validated it.
 
 Resolution is **bounded, not pinned**: each lane installs the newest release
@@ -61,13 +61,20 @@ no Python requirement of its own.
 | --- | --- | --- | --- |
 | `min` | `2.16.*` | 3.10 – 3.12 | **Python 3.11** |
 | `current` | `2.21.*` | 3.12 – 3.14 | **Python 3.12** |
+| `newest-python` | `2.21.*` | 3.12 – 3.14 | **Python 3.14** |
 
 The two upstream ranges intersect only at 3.12, so **3.12 is the only Python
-version that could run both lanes**. The lanes deliberately do not both use it:
-running `min` on 3.11 and `current` on 3.12 means the matrix covers two
-interpreters instead of one, and 3.11 is the Python that AAP's `ansible-core`
-2.16 execution environments ship. Consolidating both lanes on 3.12 would be a
-valid choice; it would trade interpreter coverage for a smaller matrix.
+version that could run both `ansible-core` series**. The lanes deliberately do not
+all use it: running `min` on 3.11, `current` on 3.12 and `newest-python` on 3.14
+means the matrix covers three interpreters instead of one, and 3.11 is the Python
+that AAP's `ansible-core` 2.16 execution environments ship. Consolidating the lanes
+on 3.12 would be a valid choice; it would trade interpreter coverage for a smaller
+matrix.
+
+`newest-python` is a third lane rather than a move of `current` to 3.14 (#428):
+3.12 is the Python that the shipped `execution-environment.yml` selects, and
+`current` is the only lane that runs `ansible-core` 2.21 on it. Moving `current` to
+3.14 would leave that interpreter untested.
 
 Note that 3.11 is a valid Python for the `min` lane only. It is below the floor
 of `ansible-core` 2.21, so it cannot serve the `current` lane — which is why the
@@ -78,8 +85,11 @@ The execution environment is a separate case: it must satisfy the *whole*
 declared range from a single interpreter, so it pins 3.12 (see
 [Execution environment](#execution-environment)).
 
-The repository's Python CLI targets 3.10 – 3.12 (`setup.cfg`, `.github/workflows/ci-cd.yml`).
+The repository's Python CLI targets 3.11 – 3.14 (`setup.cfg`, `.github/workflows/ci-cd.yml`).
 That is a separate surface and is unaffected by this policy.
+
+The execution environment stays on Python 3.12, and so does the Python CLI
+container image (UBI 9, Python 3.12); neither changes for the 3.14 lane.
 
 ### Python `kubernetes` client
 
@@ -201,15 +211,17 @@ of those steps has been taken here.
 
 ## CI lanes
 
-Both lanes run on every pull request and on every push to `main`, `ansible`, and `release-2.0`.
-Two lanes are sufficient because compatibility risk in a bounded range is
-concentrated at its endpoints: the floor is where dependency resolution fails,
-and the newest series is where upstream behaviour changes land.
+Every lane runs on every pull request and on every push to `main`, `ansible`, and `release-2.0`.
+Two `ansible-core` series are sufficient because compatibility risk in a bounded
+range is concentrated at its endpoints: the floor is where dependency resolution
+fails, and the newest series is where upstream behaviour changes land. The newest
+series runs twice, on Python 3.12 and on Python 3.14 (see [Python](#python)).
 
 | Lane | `ansible-core` | Python | Purpose |
 | --- | --- | --- | --- |
 | `min` | `2.16.*` | 3.11 | the declared floor and the AAP default |
-| `current` | `2.21.*` | 3.12 | the newest tested series |
+| `current` | `2.21.*` | 3.12 | the newest tested series, on the execution environment's Python |
+| `newest-python` | `2.21.*` | 3.14 | the newest tested series on the newest Python it supports |
 
 Each lane runs: dependency resolution, the compatibility guardrail, unit tests,
 integration tests, scenario tests, playbook syntax checks for every shipped
@@ -281,12 +293,13 @@ export ANSIBLE_COLLECTIONS_PATH="$PWD:$HOME/.ansible/collections"
 ```
 
 Then run steps 2 – 6 above unchanged; that is the full `min` lane. The `current`
-lane is the same with Python 3.12 and `ansible-core==2.21.*`.
+lane is the same with Python 3.12 and `ansible-core==2.21.*`, and the
+`newest-python` lane with Python 3.14 and `ansible-core==2.21.*`.
 
 The repository-root `requirements.txt` and `requirements-dev.txt` declare no
 `ansible-core`: root test jobs run without Ansible. The root parity tests that need
 the real engine (`tests/ansible_engine/`) run in the `ansible-engine-parity` job of
-`ci-cd.yml`, on the same `min` and `current` lanes as the table above, with the root
+`ci-cd.yml`, on the same `min`, `current` and `newest-python` lanes as the table above, with the root
 `requirements.txt` plus that lane's `ansible-core`.
 
 **Scope of this section.** The commands above reproduce the *collection* lanes in
