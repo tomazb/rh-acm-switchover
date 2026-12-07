@@ -8,7 +8,11 @@ This document provides a comprehensive plan for end-to-end validation of the ACM
 
 ### Current Environment Discovery
 
-Based on the `discover-hub.sh` output, your test environment includes:
+The environment below is a dated example: one lab, as `discover-hub.sh` reported it in December 2025.
+The 2.0 release accepts ACM 2.14, 2.15, 2.16, 2.17 and 5.0 (see
+[ACM, MCE and OpenShift](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift)); a lab on another minor is refused at preflight.
+
+Based on the `discover-hub.sh` output, that test environment included:
 
 **ACM Hubs:**
 - **mgmt1**: Primary hub (ACM 2.12.7, OCP 4.16.54) - 3/3 clusters connected
@@ -27,7 +31,7 @@ Based on the `discover-hub.sh` output, your test environment includes:
 ### Environment Prerequisites
 
 **Cluster Requirements:**
-- ✅ ACM 2.12.7 on both hubs (version compatible)
+- ✅ ACM 2.12.7 on both hubs (the December 2025 lab)
 - ✅ OCP 4.16.54 on all clusters
 - ✅ Network connectivity between all clusters
 - ✅ 3 managed clusters currently connected to primary hub

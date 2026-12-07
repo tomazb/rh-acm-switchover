@@ -1,5 +1,7 @@
 # Project Deliverables - Complete Inventory
 
+> **Historical record.** This is the 1.0 record (November 2025), kept unchanged. For the ACM versions 2.0 supports (2.14, 2.15, 2.16, 2.17 and 5.0), see the [README](../../README.md) and [ACM, MCE and OpenShift](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift).
+
 **Project**: ACM Hub Switchover Automation  
 **Version**: 1.0.0  
 **Date**: November 18, 2025  
