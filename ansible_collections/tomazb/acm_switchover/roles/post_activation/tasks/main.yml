@@ -23,8 +23,9 @@
 - name: Refuse a completed post_activation marker over an invalid migration journal
   ansible.builtin.fail:
     msg: >-
-      The recorded migration journal is invalid and blocks post-activation. Repair the checkpoint, or
-      start a new migration with the full checkpoint reset (checkpoint.reset).
+      The recorded migration journal is invalid and blocks post-activation:
+      {{ ((_checkpoint_enter | default({})).get('facts') or {}).get('migration_journal_error') }}. Repair the
+      checkpoint, or start a new migration with the full checkpoint reset (checkpoint.reset).
   when:
     - (_checkpoint_enter | default({})).skipped_phase | default(false)
     - >-
@@ -56,8 +57,9 @@
     - name: Refuse an invalid recorded migration journal
       ansible.builtin.fail:
         msg: >-
-          The recorded migration journal is invalid and blocks post-activation. Repair the checkpoint, or
-          start a new migration with the full checkpoint reset (checkpoint.reset).
+          The recorded migration journal is invalid and blocks post-activation:
+          {{ ((_checkpoint_enter | default({})).get('facts') or {}).get('migration_journal_error') }}. Repair the
+          checkpoint, or start a new migration with the full checkpoint reset (checkpoint.reset).
       when: >-
         (((_checkpoint_enter | default({})).get('facts') or {}).get('migration_journal_outcome', 'absent'))
         not in ['absent', 'valid']

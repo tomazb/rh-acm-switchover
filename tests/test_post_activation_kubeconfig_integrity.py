@@ -155,9 +155,13 @@ def test_verify_reports_failure_when_the_klusterlet_gate_cannot_run(tmp_path, mo
     state.step.side_effect = lambda name, logger=None: _RealStep()
     pav = PostActivationVerification(secondary_client=_secondary(), state_manager=state, has_observability=False)
 
-    with patch.object(pav, "_load_post_activation_journal"), patch.object(pav, "_post_activation_waiver"), patch.object(
-        pav, "_verify_managed_clusters_connected"
-    ), patch.object(pav, "_record_names_evidence"), patch.object(pav, "_verify_auto_import_cleanup_step"), patch.object(
+    with patch.object(pav, "_load_post_activation_journal", return_value=None), patch.object(
+        pav, "_post_activation_waiver"
+    ), patch.object(pav, "_verify_managed_clusters_connected"), patch.object(
+        pav, "_record_names_evidence"
+    ), patch.object(
+        pav, "_verify_auto_import_cleanup_step"
+    ), patch.object(
         pav, "_record_completion_evidence"
     ) as complete:
         assert pav.verify() is False
@@ -225,7 +229,7 @@ def test_a_load_failure_never_leaks_key_material(tmp_path, state, monkeypatch, c
     monkeypatch.setenv("KUBECONFIG", _write(tmp_path / "secrets.yaml", content))
     pav = _pav(state)
 
-    with caplog.at_level("DEBUG"), patch.object(pav, "_load_post_activation_journal"), patch.object(
+    with caplog.at_level("DEBUG"), patch.object(pav, "_load_post_activation_journal", return_value=None), patch.object(
         pav, "_post_activation_waiver"
     ), patch.object(pav, "_verify_managed_clusters_connected"):
         assert pav.verify() is False
@@ -247,7 +251,7 @@ def test_verify_never_records_key_material_from_a_constructor_error(tmp_path, mo
     state.step.side_effect = lambda name, logger=None: _RealStep()
     pav = PostActivationVerification(secondary_client=_secondary(), state_manager=state, has_observability=False)
 
-    with caplog.at_level("DEBUG"), patch.object(pav, "_load_post_activation_journal"), patch.object(
+    with caplog.at_level("DEBUG"), patch.object(pav, "_load_post_activation_journal", return_value=None), patch.object(
         pav, "_post_activation_waiver"
     ), patch.object(pav, "_verify_managed_clusters_connected"):
         assert pav.verify() is False

@@ -79,6 +79,13 @@ class SyntheticHub:
     def get_cluster_identity(self):
         return {"context": self.context, "cluster_uid": f"synthetic-physical-{self.context}"}
 
+    def list_custom_resources_strict(self, **kwargs):
+        # The destination MultiClusterHub on the journal's minor: post-activation proves the lane first (#422).
+        assert kwargs["plural"] == "multiclusterhubs", kwargs
+        return StrictReadOutcome.from_items(
+            [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.3"}}]
+        )
+
     def list_managed_clusters_strict(self):
         self.inventory_reads += 1
         self.events.append("inventory")

@@ -92,6 +92,8 @@ from lib.run_record import RunRecord, StateStructureError
 from lib.utils import Phase, StateManager, dry_run_skip
 from lib.waiter import WaitConditionResult, wait_for_condition
 
+from .activation import SecondaryActivation
+
 logger = logging.getLogger("acm_switchover")
 
 
@@ -192,6 +194,10 @@ class PostActivationVerification:
         try:
             # R4-04: the journal and the waiver are proven before any work mutates anything.
             journal = self._load_post_activation_journal()
+            if journal is not None:
+                # #422 (amendment 2026-12-01 section 4.2 rule 2): the journaled controller lane
+                # is proven against the destination before any read or evidence write.
+                SecondaryActivation(self.secondary, self.state).require_journaled_controller_contract(journal)
             waiver = self._post_activation_waiver(journal)
 
             # Phase 1: Cluster connectivity verification, then its name evidence

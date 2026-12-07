@@ -319,6 +319,7 @@ python acm_switchover.py --restore-only \
    - Scale down Thanos compactor (if Observability detected; failures block unless `--skip-observability-checks` is set)
 
 3. **Secondary Hub Activation**
+   - Before any activation write, refuse a recorded migration journal that is invalid, was frozen on another ACM minor than the destination now runs, or records another activation method; post-activation and finalization prove the journal and the minor the same way before their own writes (see [usage](docs/operations/usage.md#a-recorded-journal-must-belong-to-this-run))
    - Verify latest passive restore (Method 1) or create full restore (Method 2)
    - Durably journal the Backups the restore controller will use (the migration journal) before any Restore mutation
    - Activate managed clusters on secondary hub (guarded patch, or create `restore-acm-activate`; Method 2 creates `restore-acm-full` with concrete Backup names)
@@ -332,7 +333,7 @@ python acm_switchover.py --restore-only \
    - Check metrics collection
 
 5. **Finalization**
-   - Delete the journaled Restore through the durable Restore-cleanup transaction (recoverable; see [usage](docs/operations/usage.md#migration-evidence))
+   - Prove the recorded journal against the destination's live ACM minor, then delete the journaled Restore through the durable Restore-cleanup transaction (recoverable; see [usage](docs/operations/usage.md#migration-evidence))
    - Enable BackupSchedule on new hub, after a fresh read proves the journaled Restore gone
    - Repair the BackupSchedule only if a fresh read shows `BackupCollision` (delete and re-create); a healthy schedule is left alone
    - Prove Backup creation after the retained enable boundary and clean completion from current strict reads

@@ -70,6 +70,9 @@ class BackupTransport:
     def list_namespaced_custom_object(self, **kwargs):
         if kwargs["plural"] == "backupschedules":
             return page([])
+        if kwargs["plural"] == "multiclusterhubs":
+            # The destination on the journal's minor: finalization proves the lane first (#422).
+            return page([{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.3"}}])
         assert (
             kwargs["group"],
             kwargs["version"],
@@ -100,6 +103,16 @@ class BackupTransport:
         return self._next(self.objects)
 
     def call_api(self, path, method, **kwargs):
+        if path == "/apis/operator.open-cluster-management.io/v1":
+            return SimpleNamespace(
+                data=json.dumps(
+                    {
+                        "kind": "APIResourceList",
+                        "groupVersion": "operator.open-cluster-management.io/v1",
+                        "resources": [{"name": "multiclusterhubs", "kind": "MultiClusterHub", "namespaced": True}],
+                    }
+                ).encode()
+            )
         if path == "/apis/cluster.open-cluster-management.io/v1beta1":
             return SimpleNamespace(
                 data=json.dumps(

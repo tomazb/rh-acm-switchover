@@ -136,13 +136,14 @@ def _collection(journal, reads, deletes, repair=None, live_version="2.14.3"):
     """The collection decisions in cleanup_journaled_restore.yml order; return (writes, outcome)."""
     reads, deletes, writes = iter(reads), iter(deletes), []
     try:
+        # The journaled controller lane, before the step decision and for every step (#422).
+        if journal is not None:
+            minor = col_activation.acm_minor(_mch_read(live_version))["acm_minor"]
+            col_activation.require_journal_matches_run(journal, journal["restore"]["mutation_kind"], minor)
         step = col.cleanup_step(journal=journal, repair_requested=repair is not None)["step"]
         if step == "repair":
             writes.append(col.repair_cleanup(journal=journal, request=repair, live=next(reads), now=NOW)["candidate"])
             return writes, "ok"
-        if step in ("revalidate", "delete"):
-            minor = col_activation.acm_minor(_mch_read(live_version))["acm_minor"]
-            col_activation.require_journal_matches_run(journal, journal["restore"]["mutation_kind"], minor)
         if step == "revalidate":
             decision = col.teardown_revalidated(journal=journal, now=NOW)
             if decision["write"]:
@@ -220,6 +221,8 @@ SCENARIOS = {
     "no-journal": (None, [], [], None),
     "changed-lane-before-the-barrier": (POST, [], [], None, "2.17.1"),
     "changed-lane-before-a-resumed-delete": (ACCEPTED, [], [], None, "2.17.1"),
+    "changed-lane-before-a-repair": (RECOVERY, [ABSENT], [], REPAIR, "2.17.1"),
+    "changed-lane-on-a-terminal-journal": (DONE, [], [], None, "2.17.1"),
     "truncated-poll-response": (
         INTENT,
         [_live(), {"metadata": {"uid": UID, "resourceVersion": "123"}}],
@@ -248,6 +251,8 @@ EXPECTED = {
     "no-journal": "journal_required",
     "changed-lane-before-the-barrier": "controller_lane_changed",
     "changed-lane-before-a-resumed-delete": "controller_lane_changed",
+    "changed-lane-before-a-repair": "controller_lane_changed",
+    "changed-lane-on-a-terminal-journal": "controller_lane_changed",
     "truncated-poll-response": "malformed_restore_read",
 }
 

@@ -390,14 +390,16 @@ class Finalization:
         if self.dry_run:
             return self._preview_restore_cleanup()
         journal = self._load_cleanup_journal()
+        if journal is not None:
+            # #422 (amendment 2026-12-01 section 4.2 rule 2): the journaled controller lane is
+            # proven before the step decision, so it covers the barrier, the guarded delete, an
+            # operator repair and a terminal journal alike.
+            SecondaryActivation(self.secondary, self.state).require_journaled_controller_contract(journal)
         step = self._evidence(
             cleanup_step, journal=journal, repair_requested=self.migration_cleanup_repair is not None
         )["step"]
         if step == "repair":
             return self._repair_restore_cleanup(journal)
-        if step in ("revalidate", "delete"):
-            # The journaled controller lane decides the barrier and the guarded delete alike.
-            SecondaryActivation(self.secondary, self.state).require_journaled_controller_contract(journal)
         if step == "revalidate":
             journal = self._revalidate_for_teardown(journal)
             operation_id = str(uuid.uuid4())

@@ -1,0 +1,32 @@
+---
+# #422 (amendment 2026-12-01 section 4.2 rule 2): the recorded migration journal is proven
+# against the destination's live ACM minor before the including phase's first write. The
+# collection mirror of SecondaryActivation.require_journaled_controller_contract. Input: the
+# fact _acm_journal; the caller owns the when (a recorded journal).
+
+- name: Read the destination MultiClusterHub strictly for the journaled controller lane
+  ansible.builtin.include_tasks: "{{ role_path }}/../activation/tasks/strict_read.yml"
+  vars:
+    _acm_read:
+      key: multiclusterhubs
+      read_mode: list
+      api_version: operator.open-cluster-management.io/v1
+      kind: MultiClusterHub
+      resource_name: multiclusterhubs
+      namespace: open-cluster-management
+    _acm_read_fact: _acm_journaled_lane_mch_read
+
+- name: Resolve the destination's live ACM minor
+  tomazb.acm_switchover.acm_migration_evidence:
+    operation: acm_minor
+    inputs:
+      mch_read: "{{ _acm_journaled_lane_mch_read }}"
+  register: _acm_journaled_lane_minor
+
+- name: Require the live ACM minor the journal was frozen on
+  tomazb.acm_switchover.acm_migration_evidence:
+    operation: journal_matches
+    inputs:
+      journal: "{{ _acm_journal }}"
+      kind: "{{ _acm_journal.restore.mutation_kind }}"
+      acm_minor: "{{ _acm_journaled_lane_minor.acm_minor }}"

@@ -1004,21 +1004,29 @@ _REPAUSE_FIELDS = frozenset({"failed_phase", "recorded_at"})
 
 FACT_MIGRATION_JOURNAL = "migration_journal"
 FACT_MIGRATION_JOURNAL_OUTCOME = "migration_journal_outcome"
+FACT_MIGRATION_JOURNAL_ERROR = "migration_journal_error"
 
 
 def _migration_journal_facts(checkpoint) -> dict:
-    """The journal outcome and, only when valid, the validated journal.
+    """The journal outcome, only when valid the validated journal, and only when invalid the
+    validator's message ("<code>: <reason>", "" otherwise).
 
-    An invalid journal publishes no value: its consumers refuse on the outcome. A
-    journal-free or unreadable operational_data is reported absent here; the checkpoint
-    transitions refuse an unreadable one on their own path.
+    An invalid journal publishes no value: its consumers refuse on the outcome and carry the
+    message, as the Python CLI's refusals do. A journal-free or unreadable operational_data
+    is reported absent here; the checkpoint transitions refuse an unreadable one on their own
+    path.
     """
     if not has_migration_backups(checkpoint):
-        return {FACT_MIGRATION_JOURNAL_OUTCOME: MIGRATION_JOURNAL_ABSENT, FACT_MIGRATION_JOURNAL: None}
+        return {
+            FACT_MIGRATION_JOURNAL_OUTCOME: MIGRATION_JOURNAL_ABSENT,
+            FACT_MIGRATION_JOURNAL: None,
+            FACT_MIGRATION_JOURNAL_ERROR: "",
+        }
     outcome, value = classify_migration_backups(checkpoint)
     return {
         FACT_MIGRATION_JOURNAL_OUTCOME: outcome,
         FACT_MIGRATION_JOURNAL: value if outcome == MIGRATION_JOURNAL_VALID else None,
+        FACT_MIGRATION_JOURNAL_ERROR: str(value) if outcome == MIGRATION_JOURNAL_INVALID else "",
     }
 
 
