@@ -112,8 +112,8 @@ because of an untracked file.
 - By the same rule, that command installs nothing when another directory on
   the collections path already holds the same version of
   `tomazb.acm_switchover`. It prints "Nothing to do. All requested collections
-  are already installed." and exits 0; the new directory stays empty and the
-  syntax-check loop then runs on an unmatched glob. Reproduced offline on
+  are already installed." and exits 0; the new directory stays empty, so the
+  glob of the syntax-check loop matches no playbook. Reproduced offline on
   ansible-core 2.16.20 and 2.21.7. At the owner's request on the pull request
   (2026-12-07), the install carries `--force`. With it the command installs the
   archive also in that case, leaves the other directory as it is, and uses the
