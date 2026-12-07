@@ -840,12 +840,21 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
      selected Restore. The target check and the list are separate reads, so a sync-enabled Restore
      created at the target name between them can also be selected. A tie for the newest timestamp
      refuses before any delete.
-   - *Delete.* Before it creates the one-shot Restore, activation deletes the selected Restore,
-     bound to the UID it listed and the resourceVersion of a fresh read, and only if that read still
-     shows it sync-enabled and in an activation-ready phase (see the passive Restore requirements
-     under [Method 1](#method-1-continuous-passive-restore-recommended)); otherwise it refuses
-     without deleting it. With no sync-enabled Restore it deletes nothing. Restores it does not
-     select on this attempt are left in place.
+   - *Delete.* Before it creates the one-shot Restore, activation reads the selected Restore again
+     by name and acts on what that read returns:
+     - the listed UID, still `syncRestoreWithNewBackups: true` and in an activation-ready phase
+       (see the passive Restore requirements under
+       [Method 1](#method-1-continuous-passive-restore-recommended)): it sends a DELETE bound to
+       that UID and the resourceVersion of this read, refuses if the DELETE is not accepted, and
+       waits until the name is absent before the create (another UID appearing there during the
+       wait refuses);
+     - nothing at the name: it sends no DELETE and continues to the one-shot create;
+     - another UID at the name, a sync flag that is no longer `true`, or a phase that is not
+       activation-ready: it refuses and sends no DELETE, so that object stays in place;
+     - the read fails: it refuses and sends no DELETE.
+
+     With no sync-enabled Restore in the list it sends no DELETE. Restores it does not select on
+     this attempt are left in place.
    - *Failure and retry.* If the create then fails, the deleted Restore is **not** recreated. A
      re-run repeats the target check and the selection from the migration journal: it refuses a
      Restore the failed create left at the target name, and otherwise may delete the next newest
@@ -858,16 +867,24 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
    passive sync Restore (any name), `restore-acm-activate`, or `restore-acm-full`.
    Then, before BackupSchedule enablement (step 3), finalization lists the namespace. An object at
    the journaled name is never deleted by this cleanup, even when it also matches the rule below:
-   it refuses it (`locator_occupied`) before classifying anything. Otherwise every Restore must
-   match the rule: named `restore-acm-passive-sync`, `restore-acm-full` or `restore-acm-activate`,
-   or `spec.syncRestoreWithNewBackups: true`. If all match, finalization deletes them and a failed
-   delete stops finalization. If any does not, finalization stops with
-   `Found unexpected Restore resource(s) blocking BackupSchedule enablement` and this pass deletes
-   none of them. Move or delete that Restore, then re-run.
+   it refuses it (`locator_occupied`) before classifying anything. Otherwise finalization
+   classifies the Restores it listed: each must be named `restore-acm-passive-sync`,
+   `restore-acm-full` or `restore-acm-activate`, or have `spec.syncRestoreWithNewBackups: true`.
+   If any listed Restore matches neither, finalization stops with
+   `Found unexpected Restore resource(s) blocking BackupSchedule enablement` and sends no DELETE
+   in this cleanup; move or delete that Restore, then re-run. If all listed Restores match, it
+   sends a DELETE for each listed name. The DELETE goes by name, with no UID or resourceVersion
+   precondition, so it acts on whatever holds that name at that moment: a Restore created at a
+   listed name after the list is deleted without being classified
+   ([#611](https://github.com/tomazb/rh-acm-switchover/issues/611) tracks the code). A failed
+   DELETE stops finalization.
    - *First pass.* When this stop happens on the first finalization pass, activation and
      post-activation are complete, the journaled Restore cleanup is complete or repaired, and with
      `--old-hub-action secondary` the old hub's observability teardown (step 2) has run where it
-     applies; the BackupSchedule has not been enabled and the old-hub disposition has not run.
+     applies. Finalization has not reached its BackupSchedule step or the old-hub disposition on
+     this pass. That is not the schedule's live state, which an operator or a controller can
+     change: check it with `oc get backupschedule -n open-cluster-management-backup` before you
+     decide how to handle the unexpected Restore.
    - *Later passes.* A retry can find work an earlier pass already did. The Python CLI skips this
      cleanup once BackupSchedule enablement is recorded complete, and skips the old-hub disposition
      once it is recorded complete. The collection repeats this cleanup on every finalization pass
@@ -881,17 +898,32 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
    `restoreSyncInterval: 10m`, `cleanupBeforeRestore: CleanupRestored`, ManagedClusters `skip`,
    credentials and resources `latest`), whatever the existing object's spec or phase. This step
    reads, deletes and creates that name only; it touches no other Restore on the old hub.
-   - *Delete.* The delete goes by name, without a UID or resourceVersion precondition, and
-     finalization waits for the name to disappear before the create. The Python CLI reads the name
-     at the disposition and deletes what it finds there. The collection decides from a read taken
-     earlier in the finalization pass, before the promoted-hub Restore cleanup: if the name was
-     absent then and a Restore appears there before the disposition, the collection skips the
-     delete and its create task (`state: present`) applies the standard spec to that existing
-     object in place instead of replacing it.
-   - *Failed create.* If the create is rejected after the delete, finalization fails and the old
-     hub has no `restore-acm-passive-sync` until a re-run creates it; a sync-enabled Restore under
-     another name, if one exists, is unaffected. If the create request fails without a definite
-     answer, its outcome is unknown: check the old hub before you re-run.
+   - *Steps.* Every request in this step goes by name, with no UID or resourceVersion
+     precondition, so it acts on whatever holds `restore-acm-passive-sync` at that moment
+     ([#611](https://github.com/tomazb/rh-acm-switchover/issues/611) tracks the code). The Python
+     CLI reads the name at the disposition: if the read returns an object, it sends a DELETE,
+     waits until the name is absent and then sends a create with the standard body; if it returns
+     nothing, it sends only the create; if the read fails, the step fails before any write. The
+     collection decides whether to send the DELETE from a read taken earlier in the finalization
+     pass, before the promoted-hub Restore cleanup; after a DELETE it waits until the name is
+     absent, then writes the standard body with `state: present`.
+   - *Outcomes.* If the Python create is rejected with HTTP 409, the CLI reads the name back: an
+     object that matches the requested body is accepted; any other object fails the step and is
+     left in place; an empty read-back also fails the step. Any other rejection fails the step. The
+     collection's `state: present` updates an object it finds at the name in place by merge, so
+     fields outside the standard body survive; if its create gets HTTP 409 for an object that
+     appeared after its read, `kubernetes.core` 6.5.0 warns and continues, and the run can report
+     success with another object at the name. A create that fails without a definite answer
+     leaves the outcome unknown.
+   - *Check after every run.* After every switchover with `--old-hub-action secondary`, whatever
+     its result, check on the old hub that `restore-acm-passive-sync` exists, that it has
+     `spec.syncRestoreWithNewBackups: true`, and which phase it reports:
+
+     ```bash
+     oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync \
+       -n open-cluster-management-backup \
+       -o custom-columns=NAME:.metadata.name,SYNC:.spec.syncRestoreWithNewBackups,PHASE:.status.phase
+     ```
    - *Resume.* The Python CLI skips this step on a resume once it is recorded complete. The
      collection runs it on every finalization pass until finalization completes, so a re-run also
      replaces a `restore-acm-passive-sync` that an earlier pass created.
@@ -1371,7 +1403,7 @@ python acm_switchover.py \
 4. **Finalization** — deletes the journaled Restore through the Restore-cleanup transaction, then attempts to enable BackupSchedule on the new hub; if none is found (ACM excludes BackupSchedule from Velero backups to avoid circular backup-of-backup), a warning is emitted and the operator must create one manually after restore
 
 Activation deletes the new hub's newest sync-enabled Restore, if any, before it creates the full
-Restore, and finalization stops if the new hub holds a Restore that matches neither cleanup rule; see
+Restore, and finalization stops if a Restore it lists on the new hub matches neither cleanup rule; see
 [Restores the tool deletes or replaces](#restores-the-tool-deletes-or-replaces).
 
 **Key differences from normal switchover:**

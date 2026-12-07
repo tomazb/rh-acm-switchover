@@ -74,27 +74,37 @@ precondition.
   `activation_method: restore`) refuses when its target read finds a Restore at its own target
   name (`restore-acm-full`, or `restore-acm-activate` for `activation_method: restore`). It then
   lists the namespace and, before it creates the target, deletes the newest Restore with
-  `spec.syncRestoreWithNewBackups: true` under any name, reserved names included, under its UID
-  and resourceVersion. It refuses instead when that Restore is no longer sync-enabled or not in an
-  activation-ready phase, or when two share the newest `creationTimestamp`. If the create fails,
+  `spec.syncRestoreWithNewBackups: true` under any name, reserved names included. Before the
+  DELETE it reads that Restore again: the listed UID, still sync-enabled and activation-ready gets
+  a DELETE bound to that UID and the fresh resourceVersion; an absent Restore gets no DELETE and
+  activation continues to the create; another UID, a sync flag no longer `true`, a phase that is
+  not ready or a failed read refuses with no DELETE. Two Restores sharing the newest
+  `creationTimestamp` also refuse. If the create fails,
   the deleted Restore is not recreated, and a re-run may delete the next newest sync-enabled
   Restore.
 - **Finalization** deletes the journaled Restore. Then, before BackupSchedule enablement, it
   refuses (`locator_occupied`) any object at the journaled name, even one that matches the rule
-  that follows; otherwise it deletes every Restore named `restore-acm-passive-sync`,
-  `restore-acm-full` or `restore-acm-activate` and every Restore with
-  `spec.syncRestoreWithNewBackups: true`. Any other Restore stops the pass before this cleanup
-  deletes anything. On the first pass the BackupSchedule is then not yet enabled; the role repeats
-  this cleanup on every finalization pass until the phase completes, so a retry can stop here
-  after an earlier pass enabled the BackupSchedule and ran the old-hub disposition.
-- **`old_hub_action: secondary`** replaces the old hub's `restore-acm-passive-sync` with the
-  standard passive spec, healthy or not. The role decides whether to delete it from a read taken
-  early in the finalization pass: if the name was absent then and a Restore appears before the
-  disposition, the role skips the delete and applies the standard spec to that object in place
-  (the Python CLI reads at the disposition and deletes what it finds). If the create is rejected
-  after the delete, the old hub has no `restore-acm-passive-sync` until a re-run; an unanswered
-  create leaves the outcome unknown. Each finalization pass repeats this step until the phase
-  completes.
+  that follows. Otherwise it classifies the Restores it listed: if any listed Restore is not named
+  `restore-acm-passive-sync`, `restore-acm-full` or `restore-acm-activate` and lacks
+  `spec.syncRestoreWithNewBackups: true`, the pass stops before this cleanup sends any DELETE;
+  otherwise it sends a DELETE for each listed name. That DELETE goes by name with no UID or
+  resourceVersion precondition, so a Restore created at a listed name after the list is deleted
+  without being classified (#611). A pass that stops here has not reached the BackupSchedule step
+  or the old-hub disposition, but that is not the schedule's live state: check it with
+  `oc get backupschedule -n open-cluster-management-backup`. The role repeats this cleanup on
+  every finalization pass until the phase completes, so a retry can stop here after an earlier
+  pass enabled the BackupSchedule and ran the old-hub disposition.
+- **`old_hub_action: secondary`** works on the old hub's `restore-acm-passive-sync` by name, with
+  no UID or resourceVersion precondition (#611). The role decides whether to send a DELETE from a
+  read taken early in the finalization pass (the Python CLI reads at the disposition); after a
+  DELETE it waits until the name is absent, then writes the standard passive spec with
+  `state: present`. That task updates an object it finds at the name in place by merge, keeping
+  fields outside the standard body, and if its create gets HTTP 409 for an object that appeared
+  after its read, `kubernetes.core` 6.5.0 warns and continues, so the run can report success with
+  another object at the name. Each finalization pass repeats this step until the phase completes.
+  After every run, whatever its result, check on the old hub that `restore-acm-passive-sync`
+  exists, has `spec.syncRestoreWithNewBackups: true`, and which phase it reports:
+  `oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync -n open-cluster-management-backup -o yaml`.
 
 The full statement is in the repository's `docs/operations/usage.md` ("Restores the tool deletes or
 replaces").
