@@ -260,6 +260,21 @@ in-test stubs. Each such loader must remove its stubs again after the import: a 
 left in `sys.modules` would let a later file's module-scope `import ansible` collect in the
 no-Ansible lane and hide a hard engine dependency.
 
+### Helm in the root lane
+
+The Helm render tests in `tests/test_rbac_integration.py` run `helm template` against
+`deploy/helm/acm-switchover-rbac/`. In hosted CI, `helm` comes from GitHub's `ubuntu-latest`
+runner image; the workflow installs nothing for it. The root test steps in
+`.github/workflows/ci-cd.yml` set `ACM_SWITCHOVER_REQUIRE_HELM=1`, and with that variable set a
+missing `helm` binary fails those tests, so a runner-image change cannot turn them into silent
+skips. Locally the variable is normally unset: without `helm` on `PATH` the render tests skip
+with the reason `helm binary not available`, and the rest of the file still runs. Set the variable
+yourself to make a local run fail the same way CI would. `tests/test_ci_guardrails.py` fails if a
+root test step loses the variable or the tests stop honouring it.
+
+Missing committed RBAC manifests are a different case: the chart, its templates, and
+`deploy/rbac/` files that the tests read fail the test whether or not Helm is present.
+
 ## Test Structure
 
 | Location | Maintained test surface |

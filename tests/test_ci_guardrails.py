@@ -544,6 +544,47 @@ def test_dry_run_skips_live_cleanup_with_configured_contexts(tmp_path, monkeypat
     assert "1 skipped" in result.stdout
 
 
+# #268 item 4: hosted CI must not let the Helm render tests turn into skips.
+_REQUIRE_HELM_ENV = "ACM_SWITCHOVER_REQUIRE_HELM"
+_HELM_RENDER_TESTS = (
+    "tests/test_rbac_integration.py::TestRBACManifestConsistency::test_helm_allows_read_only_custom_validator_rules",
+    "tests/test_rbac_integration.py::TestHelmRenderMatchesRawManifests::test_default_render_omits_the_decommission_clusterrole",
+)
+
+
+def test_root_ci_steps_require_helm():
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text())
+    root_steps = []
+    for job_id, job in workflow["jobs"].items():
+        for step in job.get("steps", []):
+            lines = _executed_pytest_lines([_executable_shell(step.get("run") or "")])
+            if any(" tests/ " in f" {line} " and "--ignore=tests/release" in line for line in lines):
+                env = {**(workflow.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+                root_steps.append((job_id, step.get("name"), str(env.get(_REQUIRE_HELM_ENV))))
+    assert root_steps, "no root test step found in ci-cd.yml"
+    missing = [(job_id, name) for job_id, name, value in root_steps if value != "1"]
+    assert not missing, f"root test steps must set {_REQUIRE_HELM_ENV}=1: {missing}"
+
+
+@pytest.mark.parametrize("required", [True, False], ids=["required", "not-required"])
+def test_helm_render_tests_fail_only_when_helm_is_required(tmp_path, monkeypatch, required):
+    monkeypatch.setenv("PATH", str(tmp_path))  # no helm on PATH; the child runs sys.executable directly
+    if required:
+        monkeypatch.setenv(_REQUIRE_HELM_ENV, "1")
+    else:
+        monkeypatch.delenv(_REQUIRE_HELM_ENV, raising=False)  # the hosted root lane exports it
+    result = _run_pytest(*_HELM_RENDER_TESTS, "-rs")
+    output = result.stdout + result.stderr
+    if required:
+        assert result.returncode != 0, output
+        assert f"{_REQUIRE_HELM_ENV}=1 requires" in output, output
+        assert "skipped" not in _summary(result) and "passed" not in _summary(result), output
+    else:
+        assert result.returncode == 0, output
+        assert f"{len(_HELM_RENDER_TESTS)} skipped" in result.stdout, output
+        assert "helm binary not available" in result.stdout, output
+
+
 def _summary(result: subprocess.CompletedProcess) -> str:
     return [line for line in (result.stdout + result.stderr).splitlines() if line.strip()][-1]
 

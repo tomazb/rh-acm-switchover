@@ -1130,6 +1130,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed release validation artifact handling so static gates and stream adapters route captured stdout/stderr through the shared redaction audit, live discovery subprocess failures surface explicitly instead of degrading to empty fingerprints, and paused backup schedules no longer misclassify passive hubs as primary during baseline discovery.
 - Fixed Ansible collection activation role so `activation_method: restore` (Option B) can resume after `restore-acm-passive-sync` was deleted and `restore-acm-activate` was already created. The precheck in `verify_passive_sync.yml` no longer fails with "no passive Restore" in this valid resume state; it now detects the lone-activation-restore condition, skips the passive-sync assertion, and publishes the activation Restore as the selection so the planner returns `action: none` without re-creating it. Python CLI already handled this case.
 - Hardened bash completion context caching and candidate matching in `completions/` by using user-private (`0700`) cache directories, per-`KUBECONFIG` cache keys, `mktemp` staging, ownership/symlink checks with direct uncached fallback, and literal prefix matching.
+- `tests/test_rbac_integration.py` now fails, instead of skipping, when a committed RBAC manifest it
+  checks is missing (the Helm chart directory and its `clusterrole.yaml`, `_helpers.tpl` and
+  `namespace.yaml` templates, and `deploy/rbac/role.yaml` and `deploy/rbac/clusterrole.yaml`), so
+  a deleted or renamed manifest can no longer turn those checks green (#268 item 3).
+- The Helm render tests in `tests/test_rbac_integration.py` can no longer stop running silently in
+  hosted CI. The root test steps in `ci-cd.yml` set `ACM_SWITCHOVER_REQUIRE_HELM=1`, and with it set
+  a missing `helm` binary fails those tests instead of skipping them; without it (local runs) they
+  still skip with a reason. `tests/test_ci_guardrails.py` fails if a root test step loses the
+  variable or the tests stop honouring it (#268 item 4).
 
 ### Removed
 
@@ -1153,6 +1162,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the unit tests certifying its unshipped patch shape; parity tests now guard the shipped
   `pause.yml`/`resume.yml` task YAML directly.
 - Removed the deprecated `modules/preflight_validators.py` compatibility shim (past its announced 2026-06-30 removal date) and its backward-compatibility test. Downstream code importing `modules.preflight_validators` now raises `ModuleNotFoundError`; import validators directly from `modules.preflight` instead.
+- Removed the deprecated bash E2E scripts `tests/e2e/quick_start_e2e.sh`,
+  `tests/e2e/e2e_test_orchestrator.sh` and `tests/e2e/phase_monitor.sh`, as announced for 2.0.
+  Run E2E tests with pytest (`pytest -m e2e tests/e2e/`); monitoring runs inside the pytest
+  orchestrator. `tests/e2e/MIGRATION.md` maps each old invocation to its pytest equivalent, and
+  `tests/e2e/e2e_analyzer.py` remains for the report workflow (#268 item 8).
 
 ## [1.7.10] - 2026-05-12
 
