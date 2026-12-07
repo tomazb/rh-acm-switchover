@@ -15,6 +15,7 @@ import acm_switchover
 from lib.path_safety import validate_safe_filesystem_path
 from lib.validation import InputValidator
 from scripts.release import run_lab_role_controller as lab_controller_cli
+from tests.markdown_code import code_blocks, code_spans
 from tests.release.scenarios.catalog import SCENARIOS_BY_ID
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -2638,3 +2639,701 @@ def test_container_docs_state_dirs_and_cli_examples_are_valid(monkeypatch: pytes
 
     assert cli_checked >= 12, f"Expected at least 12 parsed container CLI examples, checked {cli_checked}"
     assert entrypoint_checked >= 6, f"Expected at least 6 --entrypoint override examples, checked {entrypoint_checked}"
+
+
+CONTAINER_BUILD_WORKFLOW = ".github/workflows/container-build.yml"
+UPSTREAM_REPOSITORY = "tomazb/rh-acm-switchover"
+PUBLISHED_IMAGE_STATEMENT_DOCS = (
+    "docs/getting-started/container.md",
+    "docs/getting-started/install.md",
+    "docs/operations/quickref.md",
+)
+OPERATOR_IMAGE_DOCS = (*PUBLISHED_IMAGE_STATEMENT_DOCS, "deploy/helm/acm-switchover-rbac/README.md")
+CI_SETUP_DOC = "docs/development/ci.md"
+LOCAL_IMAGE_NAME = "localhost/acm-switchover"
+SIGNING_ISSUER = "https://token.actions.githubusercontent.com"
+# The Fulcio certificate identity of an image signed by a run of container-build.yml for a release tag.
+_WORKFLOW_PATH_PATTERN = CONTAINER_BUILD_WORKFLOW.replace(".", "\\.")
+SIGNING_IDENTITY_REGEXP = (
+    rf"^https://github\.com/{UPSTREAM_REPOSITORY}/{_WORKFLOW_PATH_PATTERN}@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$"
+)
+_SIGNER_FLAGS = ("--certificate-identity-regexp", SIGNING_IDENTITY_REGEXP, "--certificate-oidc-issuer", SIGNING_ISSUER)
+# The one cosign command the documents may show, as shell words. One published image follows it.
+COSIGN_VERIFY = ("cosign", "verify", *_SIGNER_FLAGS)
+# The documents say "cosign 2.0 or later". That holds while the workflow signs with cosign 2.x, which stores the
+# signature under the legacy `sha256-<digest>.sig` tag; cosign 3 `verify` falls back to that tag when the image has
+# no Sigstore bundle. A cosign 3 signer stores a bundle instead, which cosign 2 `verify` does not read by default.
+COSIGN_INSTALLER = "sigstore/cosign-installer@v3"
+SIGNING_CONDITION = "github.event_name != 'pull_request'"
+# The whole `run` script of the signing step.
+SIGNING_SCRIPT = """set -euo pipefail
+while IFS= read -r tag; do
+  [[ -z "${tag}" ]] && continue
+  cosign sign --yes "${tag}@${IMAGE_DIGEST}"
+done <<< "${META_TAGS}"
+"""
+_PUBLISHED_IMAGE_HEADING = re.compile(r"^#{2,4} Published image\n", re.MULTILINE)
+# A run of the characters an image reference can hold, so quotes, `=`, `$(` and `*` end a word. One `*` directly
+# after a `:` belongs to the word: `name:*` names a tag set.
+_CODE_WORD = re.compile(r"[\w.:/@-]+(?:(?<=:)\*)?")
+# An image name: a registry host with an optional port, or a first path component, then more path components.
+_IMAGE_NAME = re.compile(r"[\w.-]+(?::\d+)?(?:/[\w.-]+)*")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+# The tags the workflow's semver patterns produce. No release is below 2.0.0.
+_RELEASE_TAG = re.compile(r"(?:[2-9]|[1-9]\d+)(?:\.\d+){0,2}")
+_DEVELOPMENT_TAG = re.compile(rf"{_RELEASE_TAG.pattern}|latest|sha-[\w.-]*|\*")
+# A shell word as written: unquoted characters, escapes and quoted strings. An unclosed quote runs to the end.
+# A shell operator does not end a word, so a `#` directly after one (`;#`) starts no comment and the text is read.
+_SHELL_WORD = re.compile(r"""(?:[^\s"'\\]|\\.|'[^']*'?|"(?:[^"\\]|\\.)*"?)+""")
+# `cosign` as a name of its own, not inside a longer name such as `cosign-installer`.
+_COSIGN = re.compile(r"(?<![\w.-])cosign(?![\w.-])")
+
+
+def _published_image_names() -> tuple[str, ...]:
+    """Return the image names `container-build.yml` pushes release tags to, Quay first."""
+    workflow = yaml.safe_load(_read(CONTAINER_BUILD_WORKFLOW))
+    env = workflow["env"]
+    assert env["GHCR_IMAGE_NAME"] == "${{ github.repository_owner }}/acm-switchover", (
+        "container-build.yml no longer names the GHCR image after the repository owner; "
+        "update this guardrail and the documents together"
+    )
+    steps = {step.get("id"): step for step in (workflow["jobs"].get("build-and-push") or {}).get("steps", [])}
+    assert "meta" in steps, "container-build.yml has no job `build-and-push` with a step `id: meta`"
+    tag_rules = [line.strip() for line in steps["meta"]["with"]["tags"].splitlines()]
+    for pattern in ("{{version}}", "{{major}}.{{minor}}", "{{major}}"):
+        assert (
+            f"type=semver,pattern={pattern}" in tag_rules
+        ), f"container-build.yml no longer publishes the {pattern} release tag that the documents describe"
+    return (
+        f"{env['QUAY_REGISTRY']}/{env['QUAY_IMAGE_NAME']}",
+        f"{env['GHCR_REGISTRY']}/{UPSTREAM_REPOSITORY.split('/')[0]}/acm-switchover",
+    )
+
+
+def _signing_problem(workflow_text: str) -> str:
+    """Return how the workflow's cosign installer and signing steps differ from the allowlist, or ""."""
+    workflow = yaml.safe_load(workflow_text)
+    job = workflow["jobs"].get("build-and-push")
+    if job is None:
+        return "there is no job `build-and-push`"
+    installers = [step for step in job["steps"] if str(step.get("uses")).startswith("sigstore/cosign-installer@")]
+    signers = [step for step in job["steps"] if "cosign sign" in str(step.get("run"))]
+    environments = [workflow.get("env"), job.get("env"), *(step.get("env") for step in signers)]
+    variables = {name for env in environments for name in env or {} if name.startswith("COSIGN_")}
+    found = (
+        [(step["uses"], (step.get("with") or {}).get("cosign-release"), step.get("if")) for step in installers],
+        [(step["run"], step.get("if")) for step in signers],
+        sorted(variables - {"COSIGN_EXPERIMENTAL"}),
+        (job.get("permissions") or {}).get("id-token"),
+    )
+    expected = ([(COSIGN_INSTALLER, None, SIGNING_CONDITION)], [(SIGNING_SCRIPT, SIGNING_CONDITION)], [], "write")
+    return "" if found == expected else f"found {found}, expected {expected}"
+
+
+def _published_image_statement(path: str, problems: list[str]) -> str:
+    """Return the body of the one `Published image` section, or "" after recording why there is none."""
+    content = _read(path)
+    headings = list(_PUBLISHED_IMAGE_HEADING.finditer(content))
+    if len(headings) != 1:
+        problems.append(f"{path}: expected one 'Published image' heading, found {len(headings)}")
+        return ""
+    rest = content[headings[0].end() :]
+    following = _ANY_HEADING.search(rest)
+    body = (rest[: following.start()] if following else rest).strip()
+    if not body:
+        problems.append(f"{path}: the 'Published image' section is empty")
+    return body
+
+
+def _code(path: str, text: str, problems: list[str]) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """Return `(line, code)` for every line of a fenced or indented block and every inline code span, and
+    `(line, command)` for the commands: the spans, and the block lines without comment lines and with continuations
+    joined. A comment line inside a continuation, and a continuation still open at the end of its block, are
+    problems."""
+    code = [(span.line, span.text) for span in code_spans(text)]
+    commands = list(code)
+    for block in code_blocks(text):
+        pending, start = "", 0
+        for number, line in enumerate(block.lines, block.line):
+            stripped = line.strip()
+            code.append((number, stripped))
+            if stripped.startswith("#"):
+                if pending:
+                    problems.append(f"{path}:{number}: a comment line interrupts `{pending.strip()}`")
+                continue
+            start, pending = (start if pending else number), pending + stripped
+            if (len(stripped) - len(stripped.rstrip("\\"))) % 2:  # an odd number of backslashes continues the line
+                pending = pending[:-1] + " "
+            else:
+                commands.append((start, pending.strip()))
+                pending = ""
+        if pending:
+            problems.append(f"{path}:{start}: `{pending.strip()}` is still open at the end of its code block")
+    return sorted(code), sorted(commands)
+
+
+def _cosign_commands(commands: list[tuple[int, str]]) -> list[tuple[int, list[str]]]:
+    """Return `(line, words)` for each command that names cosign, as POSIX shell words without a trailing comment.
+
+    A comment starts at an unquoted `#` at the start of a word. A command names cosign when, read without quotes
+    and backslashes, it holds `cosign` as a name of its own, whatever stands around it.
+    """
+    found = []
+    for line, command in commands:
+        comment = next((word.start() for word in _SHELL_WORD.finditer(command) if word.group()[0] == "#"), None)
+        command = command[:comment]
+        if _COSIGN.search(re.sub(r"[\"'\\]", "", command)):
+            try:
+                words = shlex.split(command)
+            except ValueError:  # an unclosed quote
+                words = command.split()
+            found.append((line, words))
+    return found
+
+
+def _image_problem(word: str, published: tuple[str, ...], development: bool, unpinned: bool) -> str | None:
+    """Return None for a word that is not the project's image or is not checked, "" for a correct one, else why not.
+
+    A word is the project's image when its name is valid, ends in `acm-switchover`, and comes with a registry or
+    namespace, a `:` or a digest. `unpinned` lets a name go without a tag or digest; the local build name is free.
+    """
+    reference, at, digest = word.removeprefix("docker://").partition("@")
+    name, colon, tag = reference.rpartition(":")
+    if not colon or "/" in tag:  # the tag follows the last `:` that has no `/` behind it
+        name, colon, tag = reference, "", ""
+    if not _IMAGE_NAME.fullmatch(name) or name.split("/")[-1] != "acm-switchover" or not ("/" in name or colon or at):
+        return None
+    if name == LOCAL_IMAGE_NAME or (unpinned and not (colon or at)):
+        return None
+    tags = _DEVELOPMENT_TAG if development else _RELEASE_TAG
+    if name in published and (tags.fullmatch(tag) if colon else at) and (not at or _DIGEST.fullmatch(digest)):
+        return ""
+    allowed = "a release tag" + (", `latest`, `sha-<commit>`" if development else "")
+    return f"`{word}` is not {' or '.join(published)} at {allowed} or an `@sha256:` digest of 64 hex digits"
+
+
+def _document_problems(path: str, statement: str, published: tuple[str, ...]) -> list[str]:
+    """Check the image references and the cosign commands in the code of one document."""
+    content = _read(path)
+    problems: list[str] = []
+    code, commands = _code(path, content, problems)
+    development = path == CI_SETUP_DOC
+    # The statement's registry list names the published images without a tag; only those spans may: on each list
+    # line, one span that is the item's own name. A span reports the line its paragraph starts on, so a span on an
+    # item's continuation line carries the item's line too, and the spans of one line come sorted by text.
+    first = content.count("\n", 0, content.find(statement)) + 1
+    bullets = {f"- `{name}`": name for name in published}
+    listed = {first + offset: bullets[text] for offset, text in enumerate(statement.splitlines()) if text in bullets}
+    for line, text in code:
+        unpinned = development or (listed.get(line) == text and listed.pop(line) == text)
+        for word in _CODE_WORD.findall(text):
+            problem = _image_problem(word, published, development, unpinned)
+            if problem:
+                problems.append(f"{path}:{line}: {problem}")
+    for line, words in _cosign_commands(commands):
+        if (
+            tuple(words[:-1]) != COSIGN_VERIFY
+            or words[-1].startswith("docker://")
+            or _image_problem(words[-1], published, False, False) != ""
+        ):
+            problems.append(
+                f"{path}:{line}: `{shlex.join(words)}` is not `{shlex.join(COSIGN_VERIFY)}` "
+                "followed by one published image at a release tag or digest"
+            )
+    return problems
+
+
+def _container_image_problems() -> list[str]:
+    """Return every way the documents' code disagrees with the images, tags and signer the workflow publishes."""
+    published = _published_image_names()
+    problems: list[str] = []
+    statements = {path: _published_image_statement(path, problems) for path in PUBLISHED_IMAGE_STATEMENT_DOCS}
+    first, reference = PUBLISHED_IMAGE_STATEMENT_DOCS[0], statements[PUBLISHED_IMAGE_STATEMENT_DOCS[0]]
+    for path, statement in statements.items():
+        if statement and statement != reference:
+            problems.append(f"{path}: 'Published image' statement differs from {first}")
+    # The other copies equal the first, so its registry list and its cosign command stand for all three.
+    bullets = [text for text in reference.splitlines() if text.startswith("- `")]
+    if reference and bullets != [f"- `{name}`" for name in published]:
+        problems.append(f"{first}: 'Published image' statement lists {bullets}, not exactly {list(published)}")
+    cosign = _cosign_commands(_code(first, reference, [])[1])
+    if reference and len(cosign) != 1:
+        problems.append(f"{first}: 'Published image' statement needs one cosign command, found {len(cosign)}")
+    for path in (*OPERATOR_IMAGE_DOCS, CI_SETUP_DOC):
+        problems.extend(_document_problems(path, statements.get(path, ""), published))
+    return problems
+
+
+def test_container_image_references_match_release_workflow():
+    """The documents' code may name only the images, tags and signer that container-build.yml publishes (#545)."""
+    problems = _container_image_problems()
+    assert not problems, "Container image documentation disagrees with the release workflow:\n" + "\n".join(problems)
+
+
+def test_container_build_signs_as_the_documents_assume():
+    """The documents' "cosign 2.0 or later" rests on how container-build.yml installs and runs cosign (#545)."""
+    problem = _signing_problem(_read(CONTAINER_BUILD_WORKFLOW))
+    assert not problem, (
+        f"{CONTAINER_BUILD_WORKFLOW} changed its cosign steps (installers, signing script, COSIGN_* variables, "
+        f"id-token permission): {problem}. Re-check the documents' 'cosign 2.0 or later' and the signature format, "
+        "then update the allowlist."
+    )
+
+
+def _fenced(body: str, info: str = "bash") -> str:
+    """Return `body` as a fenced block to append to a document."""
+    return f"\n\n```{info}\n{body}\n```\n"
+
+
+_CONTAINER, _INSTALL, _QUICKREF = PUBLISHED_IMAGE_STATEMENT_DOCS
+_HELM = OPERATOR_IMAGE_DOCS[-1]
+_QUAY = "quay.io/tomazborstnar/acm-switchover"
+_GHCR = "ghcr.io/tomazb/acm-switchover"
+_GHCR_BULLET = f"- `{_GHCR}`\n"
+_HEX = "a" * 64
+_GOOD_VERIFY = shlex.join(COSIGN_VERIFY)
+_STATEMENT = _published_image_statement(_CONTAINER, [])
+# Each row changes the documents and says whether the guard must reject the result. A row marked "limit" records
+# what the guard does not see or refuses on purpose; the PR for #545 lists the same limits. A name in brackets is
+# the probe of the review harness that the row repeats.
+_IMAGE_GUARD_PROBES = [
+    # (id, documents, text to replace or "" to append, new text, rejected)
+    # A. Words that are not the project's image are not this guard's business.
+    ("A file:line reference", (CI_SETUP_DOC,), "", "\nSee `acm_switchover.py:42`.\n", False),
+    ("A base image", (_CONTAINER,), "", _fenced("podman pull registry.access.redhat.com/ubi9/ubi-minimal:9.4"), False),
+    (
+        "A must-gather image",
+        (_CONTAINER,),
+        "",
+        _fenced("oc adm must-gather --image=quay.io/stolostron/must-gather:2.11"),
+        False,
+    ),
+    ("A label key", (_CONTAINER,), "", "\nThe hub carries `open-cluster-management.io/role:hub`.\n", False),
+    (
+        "A URL with a port",
+        (_CONTAINER,),
+        "",
+        _fenced("curl https://quay.io:443/api/v1/repository/tomazborstnar/acm-switchover"),
+        False,
+    ),
+    (
+        "A link to the Quay page",
+        (_INSTALL,),
+        "",
+        f"\n[{_QUAY}](https://quay.io/repository/tomazborstnar/acm-switchover)\n",
+        False,
+    ),
+    (
+        "A service account",
+        (_HELM,),
+        "",
+        _fenced("- system:serviceaccount:acm-switchover:acm-switchover-operator", "yaml"),
+        False,
+    ),
+    (
+        "A state volume and a local build",
+        (_CONTAINER,),
+        "",
+        _fenced("podman run -v ./state:/var/lib/acm-switchover:Z localhost/acm-switchover:dev"),
+        False,
+    ),
+    # A. A word that names the project's image must be a published name at an allowed tag or a full digest.
+    ("A digest pin", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}@sha256:{_HEX}"), False),
+    ("A release tag and digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2.0.0@sha256:{_HEX}"), False),
+    ("A ci.md sha- tag", (CI_SETUP_DOC,), "", _fenced("podman pull ghcr.io/tomazb/acm-switchover:sha-1a2b3c4"), False),
+    ("A ci.md v-prefixed tag", (CI_SETUP_DOC,), "", _fenced("podman pull ghcr.io/tomazb/acm-switchover:v2.0.0"), True),
+    (
+        "A namespace without a registry",
+        (_QUICKREF,),
+        f"{_QUAY}:2 --help",
+        "tomazborstnar/acm-switchover:latest --help",
+        True,
+    ),
+    ("A namespace in a Job", (_INSTALL,), f"image: {_QUAY}:2", "image: tomazb/acm-switchover:1.0.0", True),
+    (
+        "A capital letter in the namespace",
+        (_CONTAINER,),
+        "",
+        _fenced("podman pull quay.io/Tomazborstnar/acm-switchover:latest"),
+        True,
+    ),
+    ("A latest before a digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:latest@sha256:{_HEX}"), True),
+    ("A v-prefixed tag before a digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:v1.0.0@sha256:{_HEX}"), True),
+    ("A empty tag before a digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:@sha256:{_HEX}"), True),
+    ("A empty tag on the bare name", (_CONTAINER,), "", _fenced('podman run acm-switchover:"latest"'), True),
+    ("A empty tag on a published name in ci.md", (CI_SETUP_DOC,), "", _fenced(f"podman pull {_GHCR}:${{TAG}}"), True),
+    ("A empty tag on another name in ci.md", (CI_SETUP_DOC,), "", "\nSee `evil.io/x/acm-switchover:`.\n", True),
+    ("A tag set of the other published name in ci.md", (CI_SETUP_DOC,), f"`{_QUAY}:*`", f"`{_GHCR}:*`", False),
+    ("A tag set of another name in ci.md", (CI_SETUP_DOC,), f"`{_QUAY}:*`", "`evil.io/x/acm-switchover:*`", True),
+    ("A tag set in an operator document", (_CONTAINER,), "", f"\nSee `{_QUAY}:*`.\n", True),
+    ("A major of 10", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:10.0.1 --help", False),
+    ("A name followed by an asterisk", (_CONTAINER,), "", _fenced(f"podman images {_QUAY}*"), True),
+    ("A short digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2.0.0@sha256:abcd1234"), True),
+    ("A 63-hex digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}@sha256:{_HEX[1:]}"), True),
+    ("A 65-hex digest", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}@sha256:{_HEX}a"), True),
+    ("A tag with a suffix", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2x"), True),
+    ("A four-part tag", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2.0.0.1"), True),
+    (
+        "A registry port",
+        (_QUICKREF,),
+        f"{_QUAY}:2 --help",
+        "quay.io:443/tomazborstnar/acm-switchover:latest --help",
+        True,
+    ),
+    (
+        "A registry port without a tag",
+        (_CONTAINER,),
+        "",
+        _fenced("podman pull quay.io:443/tomazborstnar/acm-switchover"),
+        True,
+    ),
+    ("A latest tag", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:latest --help", True),
+    ("A pre-2.0 tag", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:1.6.3 --help", True),
+    ("A variable tag", (_INSTALL,), f"image: {_QUAY}:2", f"image: {_QUAY}:${{TAG}}", True),
+    ("A assignment", (_CONTAINER,), "", _fenced(f'IMAGE="{_QUAY}:latest"'), True),
+    ("A comment in a fence", (_CONTAINER,), "", _fenced(f"# podman pull {_QUAY}:latest"), True),
+    ("A docker:// transport", (_CONTAINER,), "", _fenced(f"skopeo inspect docker://{_QUAY}:latest"), True),
+    ("A no tag, fenced", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}"), True),
+    ("A no tag, inline", (_INSTALL,), "", f"\nThe image `{_QUAY}` is multi-arch.\n", True),
+    (
+        "A no tag in the statement",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"podman pull {_QUAY}:2\n",
+        f"podman pull {_QUAY}\n",
+        True,
+    ),
+    ("A no tag in a list outside the statement", (_CONTAINER,), "", f"\n- `{_QUAY}`\n", True),
+    ("A no tag in the Helm README", (_HELM,), f"image: {_QUAY}:2", f"image: {_QUAY}", True),
+    # A. Code that a hand-written reader missed: CommonMark decides what is code.
+    ("A inline code that wraps", (_CONTAINER,), "", f"\nRun `podman pull\n{_QUAY}:latest` first.\n", True),
+    ("A fence after a list marker", (_CONTAINER,), "", f"\n\n- ```bash\n  podman pull {_QUAY}:latest\n  ```\n", True),
+    ("A inline code of three backticks", (_CONTAINER,), "", f"\n\n```podman pull {_QUAY}:latest```\n", True),
+    ("A limit: misspelled name", (_INSTALL,), f"image: {_QUAY}:2", "image: amc-switchover:2", False),
+    ("A limit: bare acm-switchover", (_CONTAINER,), "", _fenced("podman pull acm-switchover"), False),
+    ("A limit: a tag no release will have", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:2.9.9 --help", False),
+    ("A limit: a major no release has", (_QUICKREF,), f"{_QUAY}:2 --help", f"{_QUAY}:3 --help", False),
+    ("A limit: running text", (_INSTALL,), "", f"\nPull {_QUAY}:latest from Quay.\n", False),
+    (
+        "A limit: a mirrored copy",
+        (_CONTAINER,),
+        "",
+        _fenced(f"skopeo copy docker://{_QUAY}:2 docker://mirror.example.com/acm-switchover:2"),
+        True,
+    ),
+    (
+        "A limit: a name after a variable",
+        (_CONTAINER,),
+        "",
+        _fenced("podman pull ${REGISTRY}/acm-switchover:latest"),
+        False,
+    ),
+    ("A limit: user:group", (_CONTAINER,), "", _fenced("sudo chown acm-switchover:root ./state"), True),
+    ("A limit: a Kubernetes resource", (_CONTAINER,), "", _fenced("oc logs job/acm-switchover"), True),
+    ("A limit: a period after a reference", (_CONTAINER,), "", _fenced(f"# Pull {_QUAY}:2."), True),
+    (
+        "A limit: another transport",
+        (_CONTAINER,),
+        "",
+        _fenced(f"skopeo inspect containers-storage:{_QUAY}:latest"),
+        False,
+    ),
+    # S. One identical statement in each document: exactly the published names, one cosign command.
+    ("S copies differ", (_QUICKREF,), "Two registries carry it", "Both registries carry it", True),
+    ("S published name missing", PUBLISHED_IMAGE_STATEMENT_DOCS, _GHCR_BULLET, "", True),
+    (
+        "S third registry listed",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + "- `docker.io/tomazb/acm-switchover`\n",
+        True,
+    ),
+    (
+        "S second name on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + "  `docker.io/tomazb/acm-switchover`\n",
+        True,
+    ),
+    (
+        "S published name again on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + f"  `{_GHCR}`\n",
+        True,
+    ),
+    (
+        "S another span on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + "  `example`\n",
+        False,
+    ),
+    (
+        "S other name at a release tag on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"- `{_QUAY}`\n",
+        f"- `{_QUAY}`\n  mirrors `{_GHCR}:2`\n",
+        False,
+    ),
+    (
+        "S untagged pull on a list item's continuation line",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        _GHCR_BULLET,
+        _GHCR_BULLET + f"  `podman pull {_GHCR}`\n",
+        True,
+    ),
+    (
+        "S registry list in the other order",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"- `{_QUAY}`\n{_GHCR_BULLET}",
+        f"{_GHCR_BULLET}- `{_QUAY}`\n",
+        True,
+    ),
+    ("S published name listed twice", PUBLISHED_IMAGE_STATEMENT_DOCS, _GHCR_BULLET, _GHCR_BULLET * 2, True),
+    ("S heading renamed [3f]", (_QUICKREF,), "### Published image\n", "### Published Image\n", True),
+    ("S second heading [3g]", (_INSTALL,), "", "\n### Published image\n\nsee above\n", True),
+    ("S empty section in one copy [3a]", (_INSTALL,), _STATEMENT, "", True),
+    ("S empty section in all copies [3b]", PUBLISHED_IMAGE_STATEMENT_DOCS, _STATEMENT, "", True),
+    (
+        "S two cosign commands",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "```bash\ncosign verify \\\n",
+        f"```bash\n{_GOOD_VERIFY} {_QUAY}:2\ncosign verify \\\n",
+        True,
+    ),
+    # W. The names and the release tags come from container-build.yml.
+    (
+        "W GHCR name not the owner's",
+        (CONTAINER_BUILD_WORKFLOW,),
+        "GHCR_IMAGE_NAME: ${{ github.repository_owner }}/acm-switchover",
+        "GHCR_IMAGE_NAME: tomazb/acm-switchover",
+        True,
+    ),
+    (
+        "W semver major pattern removed [W9]",
+        (CONTAINER_BUILD_WORKFLOW,),
+        "            type=semver,pattern={{major}}\n",
+        "",
+        True,
+    ),
+    ("W meta step renamed", (CONTAINER_BUILD_WORKFLOW,), "        id: meta\n", "        id: metadata\n", True),
+    ("W limit: tag trigger removed [W10]", (CONTAINER_BUILD_WORKFLOW,), "    tags:\n      - 'v*.*.*'\n", "", False),
+    # C. Code that names cosign must be the statement's verify command, word for word.
+    (
+        "C statement verify commented out",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "cosign verify \\\n",
+        "# cosign verify \\\n",
+        True,
+    ),
+    (
+        "C statement verify open at its fence",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"  {_QUAY}:2\n```",
+        f"  {_QUAY}:2 \\\n```",
+        True,
+    ),
+    (
+        "C statement comment line inside the verify",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "  --certificate-oidc-issuer",
+        "  # the issuer\n  --certificate-oidc-issuer",
+        True,
+    ),
+    (
+        "C statement verify of latest [4k]",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"  {_QUAY}:2\n```",
+        f"  {_QUAY}:latest\n```",
+        True,
+    ),
+    (
+        "C statement verify of two images [4l]",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        f"  {_QUAY}:2\n```",
+        f"  {_QUAY}:2 ghcr.io/tomazb/acm-switchover:2\n```",
+        True,
+    ),
+    (
+        "C statement comment",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "```bash\ncosign",
+        "```bash\n# cosign verify prints the signer\ncosign",
+        False,
+    ),
+    (
+        "C statement identity of another repository",
+        PUBLISHED_IMAGE_STATEMENT_DOCS,
+        "/rh-acm-switchover/\\.github",
+        "/other/\\.github",
+        True,
+    ),
+    ("C continuation open at the fence", (_CONTAINER,), "", _fenced(f"cosign verify {_QUAY}:2 \\"), True),
+    ("C continuation open in an unclosed fence", (_CONTAINER,), "", f"\n\n```bash\npodman pull {_QUAY}:2 \\\n", True),
+    ("C two backslashes end a line", (_CONTAINER,), "", _fenced(f"echo done \\\\\n{_GOOD_VERIFY} {_QUAY}:2"), False),
+    (
+        "C comment ending in a backslash",
+        (_CONTAINER,),
+        "",
+        _fenced(f"# check the signer \\\ncosign verify {_QUAY}:2"),
+        True,
+    ),
+    ("C bare verify in ci.md", (CI_SETUP_DOC,), "", _fenced("cosign verify ghcr.io/tomazb/acm-switchover:2"), True),
+    ("C bare verify after &&", (_CONTAINER,), "", _fenced(f"podman pull {_QUAY}:2 && cosign verify {_QUAY}:2"), True),
+    ("C bare verify in $()", (_CONTAINER,), "", _fenced(f"out=$(cosign verify {_QUAY}:2)"), True),
+    (
+        "C bare verify behind a prompt",
+        (_CONTAINER,),
+        "",
+        _fenced(f"$ sudo COSIGN_X=1 cosign verify {_QUAY}:2", "console"),
+        True,
+    ),
+    ("C bare verify inline", (_CONTAINER,), "", f"\nRun `cosign verify {_QUAY}:2`.\n", True),
+    ("C bare verify in an indented block", (_CONTAINER,), "", f"\n\nCheck it:\n\n    cosign verify {_QUAY}:2\n", True),
+    (
+        "C option before verify",
+        (_CONTAINER,),
+        "",
+        _fenced(_GOOD_VERIFY.replace("cosign verify", "cosign --verbose verify") + f" {_QUAY}:2"),
+        True,
+    ),
+    ("C download sbom", (_CONTAINER,), "", _fenced(f"cosign download sbom {_QUAY}:2"), True),
+    ("C verify-attestation", (_CONTAINER,), "", _fenced(f"cosign verify-attestation --type spdxjson {_QUAY}:2"), True),
+    (
+        "C quoted subcommand",
+        (_CONTAINER,),
+        "",
+        _fenced(_GOOD_VERIFY.replace(" verify ", ' "verify" ') + f" {_QUAY}:2"),
+        False,
+    ),
+    ("C quoted name", (_CONTAINER,), "", _fenced(f'co"sign" verify {_QUAY}:2'), True),
+    ("C path to the binary", (_CONTAINER,), "", _fenced(f"/usr/local/bin/{_GOOD_VERIFY} {_QUAY}:2"), True),
+    ("C limit: comment directly after a semicolon", (_CONTAINER,), "", _fenced("echo ready;# cosign verify"), True),
+    (
+        "C cosign in a parameter default after a semicolon",
+        (_CONTAINER,),
+        "",
+        _fenced("echo ${some_var:-left;#$(cosign version)}"),
+        True,
+    ),
+    ("C cosign after a semicolon", (_CONTAINER,), "", _fenced(f"echo ready;cosign verify {_QUAY}:2"), True),
+    ("C trailing comment", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2  # checks the signer"), False),
+    ("C comment attached to the image", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2#typo"), True),
+    ("C piped into jq", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} {_QUAY}:2 | jq ."), True),
+    ("C docker:// image", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} docker://{_QUAY}:2"), True),
+    ("C unpublished image", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} registry.example.com/ubi9/ubi:9"), True),
+    (
+        "C ci.md verify of latest",
+        (CI_SETUP_DOC,),
+        "",
+        _fenced(f"{_GOOD_VERIFY} ghcr.io/tomazb/acm-switchover:latest"),
+        True,
+    ),
+    ("C GHCR digest", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} ghcr.io/tomazb/acm-switchover@sha256:{_HEX}"), False),
+    (
+        "C cosign container image",
+        (_CONTAINER,),
+        "",
+        _fenced(f"podman run ghcr.io/sigstore/cosign/cosign:v2.5.2 verify {_QUAY}:2"),
+        True,
+    ),
+    ("C limit: added flag", (_CONTAINER,), "", _fenced(f"{_GOOD_VERIFY} --output json {_QUAY}:2"), True),
+    ("C limit: cosign named inline", (_CONTAINER,), "", "\nInstall `cosign` 2.0 or later.\n", True),
+    ("C limit: running text", (_CONTAINER,), "", "\nFetch the SBOM with cosign download sbom.\n", False),
+    ("C limit: raw HTML", (_CONTAINER,), "", f"\n\n<pre>cosign verify {_QUAY}:2</pre>\n", False),
+    ("C limit: a name built by expansion", (_CONTAINER,), "", _fenced(f"co${{x}}sign verify {_QUAY}:2"), False),
+]
+_SIGNING_PROBES = [
+    # (id, text to replace in container-build.yml, new text, rejected)
+    ("B installer v4", "cosign-installer@v3", "cosign-installer@v4", True),
+    ("B installer pinned to v3.9.1, harmless but trips", "cosign-installer@v3", "cosign-installer@v3.9.1", True),
+    (
+        "B cosign-release input",
+        "cosign-installer@v3\n",
+        "cosign-installer@v3\n        with:\n          cosign-release: v3.1.6\n",
+        True,
+    ),
+    ("B new bundle format", "cosign sign --yes", "cosign sign --yes --new-bundle-format", True),
+    ("B referrers mode", "cosign sign --yes", "cosign sign --yes --registry-referrers-mode=oci-1-1", True),
+    ("B key", "cosign sign --yes", "cosign sign --yes --key env://COSIGN_KEY", True),
+    (
+        "B COSIGN_REPOSITORY",
+        '      COSIGN_EXPERIMENTAL: "true"\n',
+        '      COSIGN_EXPERIMENTAL: "true"\n          COSIGN_REPOSITORY: x\n',
+        True,
+    ),
+    (
+        "B COSIGN_REPOSITORY in the workflow env",
+        "  GHCR_IMAGE_NAME: ${{ github.repository_owner }}/acm-switchover\n",
+        "  GHCR_IMAGE_NAME: ${{ github.repository_owner }}/acm-switchover\n  COSIGN_REPOSITORY: x\n",
+        True,
+    ),
+    (
+        "B COSIGN_REPOSITORY in the job env",
+        "    name: Build and Push Multi-Arch Container Image\n",
+        "    name: Build and Push Multi-Arch Container Image\n    env:\n      COSIGN_REPOSITORY: x\n",
+        True,
+    ),
+    (
+        "B COSIGN_REPOSITORY exported in the script",
+        "          set -euo pipefail\n          while IFS= read -r tag; do\n",
+        "          set -euo pipefail\n          export COSIGN_REPOSITORY=x\n          while IFS= read -r tag; do\n",
+        True,
+    ),
+    (
+        "B second signing line",
+        'cosign sign --yes "${tag}@${IMAGE_DIGEST}"\n',
+        'cosign sign --yes "${tag}@${IMAGE_DIGEST}"\n            cosign sign --yes "${tag}"\n',
+        True,
+    ),
+    (
+        "B break after the first tag",
+        'cosign sign --yes "${tag}@${IMAGE_DIGEST}"\n',
+        'cosign sign --yes "${tag}@${IMAGE_DIGEST}"\n            break\n',
+        True,
+    ),
+    ("B installer step gone", "uses: sigstore/cosign-installer@v3", "run: echo cosign", True),
+    ("B id-token permission removed", "      id-token: write  # For cosign signing\n", "", True),
+    ("B job renamed", "\n  build-and-push:\n", "\n  build:\n", True),
+    ("B steps renamed", "- name: Install cosign", "- name: Install Cosign", False),
+    (
+        "B if on the signing step",
+        "Sign container image\n        if: github",
+        "Sign container image\n        if: false && github",
+        True,
+    ),
+    (
+        "B if on the installer step",
+        "Install cosign\n        if: github",
+        "Install cosign\n        if: false && github",
+        True,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("documents", "old", "new", "rejected"), [pytest.param(*row[1:], id=row[0]) for row in _IMAGE_GUARD_PROBES]
+)
+def test_container_image_guard_probes(monkeypatch, documents, old, new, rejected):
+    """Each probe from the #545 reviews, with the outcome the guard must give."""
+    texts = {path: _read(path) for path in documents}
+    for path in documents:
+        assert old in texts[path], f"{path} no longer holds the probe's anchor {old!r}"
+        texts[path] = texts[path].replace(old, new, 1) if old else texts[path] + new
+    read = _read
+    monkeypatch.setattr(sys.modules[__name__], "_read", lambda path: texts[path] if path in texts else read(path))
+    try:
+        _published_image_names()
+    except AssertionError as error:  # the workflow no longer publishes what the documents describe
+        problems = [str(error)]
+    else:
+        problems = _container_image_problems()
+    assert bool(problems) is rejected, "\n".join(problems) or "the guard found nothing"
+
+
+@pytest.mark.parametrize(("old", "new", "rejected"), [pytest.param(*row[1:], id=row[0]) for row in _SIGNING_PROBES])
+def test_container_build_signing_probes(old, new, rejected):
+    """Each change to the signing steps, with whether the cosign tripwire must fire."""
+    workflow = _read(CONTAINER_BUILD_WORKFLOW)
+    assert old in workflow, f"{CONTAINER_BUILD_WORKFLOW} no longer holds the probe's anchor {old!r}"
+    assert bool(_signing_problem(workflow.replace(old, new, 1))) is rejected

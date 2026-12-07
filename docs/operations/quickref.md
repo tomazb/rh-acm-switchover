@@ -372,18 +372,49 @@ For issues or questions:
 
 This section covers using the ACM Switchover container image.
 
-### Pull Image
+### Published image
+
+Every release from 2.0.0 on publishes a signed container image for `linux/amd64` and
+`linux/arm64`. Two registries carry it under the same tags:
+
+- `quay.io/tomazborstnar/acm-switchover`
+- `ghcr.io/tomazb/acm-switchover`
+
+| Tag | Example | Points at |
+| --- | --- | --- |
+| `X.Y.Z` | `2.0.0` | One release. Pin this tag, or the image digest, for a switchover you must be able to repeat or audit. |
+| `X.Y` | `2.0` | The most recently published `2.0.z` release. |
+| `X` | `2` | The most recently published `2.y.z` release. The examples in this documentation use it. |
+
+The registries also hold `latest` and `sha-<commit>` tags. They track individual builds,
+including builds of the `main` branch, not releases. Do not run a switchover from them.
+Image publishing starts with release 2.0.0. To run an earlier release, build the image
+from source.
 
 ```bash
-podman pull quay.io/tomazborstnar/acm-switchover:latest
+podman pull quay.io/tomazborstnar/acm-switchover:2
 ```
+
+Verify the signature with cosign 2.0 or later. The release workflow of this repository
+signs the image through GitHub's identity service, without a stored key. The command
+names that workflow and accepts only an image built from a release tag:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/tomazb/rh-acm-switchover/\.github/workflows/container-build\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  quay.io/tomazborstnar/acm-switchover:2
+```
+
+Each [GitHub Release](https://github.com/tomazb/rh-acm-switchover/releases) from 2.0.0 on carries
+the image's SBOM as `sbom.spdx.json`.
 
 ### Container Basic Commands
 
 #### Help
 
 ```bash
-podman run --rm quay.io/tomazborstnar/acm-switchover:latest --help
+podman run --rm quay.io/tomazborstnar/acm-switchover:2 --help
 ```
 
 #### Validate Only (Container)
@@ -391,7 +422,7 @@ podman run --rm quay.io/tomazborstnar/acm-switchover:latest --help
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --validate-only \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -405,7 +436,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --dry-run \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -419,7 +450,7 @@ podman run -it --rm \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
   --method passive \
@@ -434,7 +465,7 @@ To switch back to your original primary hub after a successful switchover, perfo
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context secondary-hub \
   --secondary-context primary-hub \
   --method passive \
@@ -473,7 +504,7 @@ Add to your `~/.bashrc` or `~/.zshrc`:
 alias acm-switchover='podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v $(pwd)/state:/var/lib/acm-switchover \
-  quay.io/tomazborstnar/acm-switchover:latest'
+  quay.io/tomazborstnar/acm-switchover:2'
 ```
 
 Then use:
@@ -488,7 +519,7 @@ acm-switchover --validate-only --primary-context primary-hub --secondary-context
 podman run -it --rm \
   -v /path/to/kubeconfig:/config:ro \
   -e KUBECONFIG=/config/kubeconfig \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   --help
 ```
 
@@ -497,7 +528,7 @@ podman run -it --rm \
 #### Check Prerequisites
 
 ```bash
-podman run --rm --entrypoint sh quay.io/tomazborstnar/acm-switchover:latest \
+podman run --rm --entrypoint sh quay.io/tomazborstnar/acm-switchover:2 \
   -c "oc version --client && jq --version && python3 --version"
 ```
 
@@ -507,7 +538,7 @@ podman run --rm --entrypoint sh quay.io/tomazborstnar/acm-switchover:latest \
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   --entrypoint /bin/bash \
-  quay.io/tomazborstnar/acm-switchover:latest
+  quay.io/tomazborstnar/acm-switchover:2
 ```
 
 #### List Contexts
@@ -516,7 +547,7 @@ podman run -it --rm \
 podman run --rm \
   -v ~/.kube:/app/.kube:ro \
   --entrypoint oc \
-  quay.io/tomazborstnar/acm-switchover:latest \
+  quay.io/tomazborstnar/acm-switchover:2 \
   config get-contexts
 ```
 

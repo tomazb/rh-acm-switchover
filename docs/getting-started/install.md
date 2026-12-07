@@ -370,6 +370,43 @@ The project includes a production-ready `Containerfile` in `container-bootstrap/
 - Pre-installed prerequisites (oc, kubectl, jq)
 - Non-root execution
 
+### Published image
+
+Every release from 2.0.0 on publishes a signed container image for `linux/amd64` and
+`linux/arm64`. Two registries carry it under the same tags:
+
+- `quay.io/tomazborstnar/acm-switchover`
+- `ghcr.io/tomazb/acm-switchover`
+
+| Tag | Example | Points at |
+| --- | --- | --- |
+| `X.Y.Z` | `2.0.0` | One release. Pin this tag, or the image digest, for a switchover you must be able to repeat or audit. |
+| `X.Y` | `2.0` | The most recently published `2.0.z` release. |
+| `X` | `2` | The most recently published `2.y.z` release. The examples in this documentation use it. |
+
+The registries also hold `latest` and `sha-<commit>` tags. They track individual builds,
+including builds of the `main` branch, not releases. Do not run a switchover from them.
+Image publishing starts with release 2.0.0. To run an earlier release, build the image
+from source.
+
+```bash
+podman pull quay.io/tomazborstnar/acm-switchover:2
+```
+
+Verify the signature with cosign 2.0 or later. The release workflow of this repository
+signs the image through GitHub's identity service, without a stored key. The command
+names that workflow and accepts only an image built from a release tag:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/tomazb/rh-acm-switchover/\.github/workflows/container-build\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  quay.io/tomazborstnar/acm-switchover:2
+```
+
+Each [GitHub Release](https://github.com/tomazb/rh-acm-switchover/releases) from 2.0.0 on carries
+the image's SBOM as `sbom.spdx.json`.
+
 ### Quick Container Run
 
 ```bash
@@ -377,7 +414,7 @@ The project includes a production-ready `Containerfile` in `container-bootstrap/
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
   -v ./state:/var/lib/acm-switchover \
-  quay.io/tomazborstnar/acm-switchover:latest --help
+  quay.io/tomazborstnar/acm-switchover:2 --help
 ```
 
 ## Kubernetes Job Deployment
@@ -396,7 +433,7 @@ spec:
       serviceAccountName: acm-switchover
       containers:
       - name: switchover
-        image: acm-switchover:latest
+        image: quay.io/tomazborstnar/acm-switchover:2
         args:
         - --primary-context
         - primary-hub
