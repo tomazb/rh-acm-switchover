@@ -819,8 +819,9 @@ Finalization runs in this order on every pass:
 Read this before running the tool against hubs that already hold ACM Restores. The Python CLI and
 the collection apply the same rules. Every Restore below is in `open-cluster-management-backup`,
 and the rules go by name and spec only: neither form factor checks who created a Restore.
-Preflight does not inspect the destination's Restores, so a Restore that stops finalization
-(point 2) is reported only after activation. List them on both hubs first:
+Preflight checks only that the destination holds a sync-enabled passive Restore where the method
+needs one; it does not look for Restores that would stop finalization (point 2), so such a Restore
+is reported only after activation. List the Restores on both hubs first:
 
 ```bash
 oc get restore.cluster.open-cluster-management.io -n open-cluster-management-backup \
@@ -835,12 +836,14 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
    activation-ready phase (see the passive Restore requirements under
    [Method 1](#method-1-continuous-passive-restore-recommended)); otherwise activation refuses
    before deleting anything, as it does when two sync-enabled Restores share the newest
-   `creationTimestamp`. Older sync-enabled Restores are left to finalization (point 2). An existing
-   `restore-acm-full` or `restore-acm-activate` is never deleted or adopted here: activation
-   refuses it as unowned. If the create then fails, the deleted Restore is **not** recreated. A
-   re-run applies the same rule again from the migration journal, so it deletes the next newest
-   sync-enabled Restore if one is left, then creates the one-shot Restore. Once the create is
-   journaled, a resume deletes nothing more. The default patch activation (`--method passive`)
+   `creationTimestamp`. Older sync-enabled Restores are left to finalization (point 2). A Restore
+   already at this run's target name (`restore-acm-full`, or `restore-acm-activate` for
+   `--activation-method restore`) is never deleted or adopted: activation refuses it as unowned.
+   The other reserved name is neither refused nor deleted at activation; finalization deletes it.
+   If the create then fails, the deleted Restore is **not** recreated. A re-run applies the same
+   rule again from the migration journal: it refuses a target Restore the failed create left
+   behind, and otherwise deletes the next newest sync-enabled Restore if one is left, then creates
+   the one-shot Restore. Once the create is journaled, a resume deletes nothing more. The default patch activation (`--method passive`)
    deletes no Restore at activation.
 2. **Finalization on the promoted hub.** Step 1 of the order above deletes the journaled Restore:
    the patched passive sync Restore (any name), `restore-acm-activate`, or `restore-acm-full`.
@@ -855,7 +858,8 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
    is not enabled and the
    old-hub disposition has not run. Move or delete that Restore, then re-run. The Python CLI
    records the details of each Restore it deletes in this step in its state file
-   (`archived_restores`); the collection keeps no such record. The Python CLI does not repeat
+   (`archived_restores`); the collection reports only their names and count in its finalization
+   result (`cleanup_restores`). The Python CLI does not repeat
    this step once BackupSchedule enablement is recorded complete; the collection repeats it on
    every finalization pass until finalization completes.
 3. **Old hub kept as `secondary`.** At the old-hub disposition, finalization deletes the old hub's

@@ -193,13 +193,16 @@ Shared behavior:
 - **Restores deleted outside the journaled cleanup (#594).** The generic cleanup deletes every
   Restore named `restore-acm-passive-sync`, `restore-acm-full` or `restore-acm-activate` and every
   Restore with `spec.syncRestoreWithNewBackups: true`, whoever created it; any other Restore stops
-  finalization before any deletion. Activation's one-shot paths delete the destination's newest
+  finalization before the generic cleanup deletes anything (the journaled Restore is already
+  deleted by then). Activation's one-shot paths delete the destination's newest
   sync-enabled Restore, whatever its name, under its UID and resourceVersion, and do not recreate
   it when the create fails. `old_hub_action: secondary` deletes the old hub's
   `restore-acm-passive-sync` by name, without a UID precondition, and recreates it with the
-  standard passive spec. The generic cleanup and the old-hub delete are name-based deletes, not
-  guarded ones. Differences: Python records the Restores the generic cleanup deletes in its state
-  file (`archived_restores`) and the collection does not; Python step markers keep a resume from
+  standard passive spec. The generic cleanup and the old-hub delete are name-based deletes without
+  a UID or resourceVersion precondition; the UID/resourceVersion guards in the "Guards" entry cover
+  the journaled Restore, the passive PATCH and the one-shot passive sync delete. Differences: Python records the Restores the generic cleanup deletes in its state
+  file (`archived_restores`) and the collection reports only their names and count in its
+  finalization result (`cleanup_restores`); Python step markers keep a resume from
   repeating the generic cleanup or the old-hub delete and recreate once recorded complete, while
   the collection repeats both on every finalization pass until the phase completes. Operator
   statement: the repository's `docs/operations/usage.md` ("Restores the tool deletes or
