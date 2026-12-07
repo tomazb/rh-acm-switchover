@@ -860,7 +860,7 @@ def test_an_incompatible_journal_refuses_before_the_auto_import_write(
     in every mode. The refusal is the early check's own: the later check in activate_restore.yml
     would mask an early check skipped in a preview."""
     journal = _vector_journal(journal_id)
-    snapshot = {}
+    snapshot: dict[str, bytes] = {}
     completed, checkpoint, fake = _run_whole_role(
         tmp_path,
         kind,
