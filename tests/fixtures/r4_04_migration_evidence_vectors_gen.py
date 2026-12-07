@@ -13,52 +13,56 @@ import json
 import sys
 
 NS = "open-cluster-management-backup"
-ALL = ["2.12", "2.13", "2.14", "2.15", "2.16", "2.17"]
-LEGACY = ALL[:5]
+ALL = ["2.14", "2.15", "2.16", "2.17", "5.0"]
+LEGACY = ALL[:3]
+# The active_2_17 lanes (2026-12-01 amendment section 3).
+V17 = ALL[3:]
 ABSENT = object()
 
 LANES = {
-    "2.12": ("74b54988a5bd6712ea3fe3e9ceb770e06db91e8b", "legacy_2_12_2_16"),
-    "2.13": ("7a7b240b3df71105da3f15620e4116498f9e2a23", "legacy_2_12_2_16"),
-    "2.14": ("8b489db488739e7d9adca50cb3be0eae79293f22", "legacy_2_12_2_16"),
-    "2.15": ("25b28b762355a14b4fb7f145efe173f73659e740", "legacy_2_12_2_16"),
-    "2.16": ("9efe77eaec2139f106c957051e2297dafc84b482", "legacy_2_12_2_16"),
-    "2.17": ("c8578f94df09deab561e1aa5a7e9fc9b57f7d113", "active_2_17"),
+    "2.14": ("f424f4229a1ad8d53de07ca699d09cc6c1f339cc", "legacy_2_12_2_16"),
+    "2.15": ("7359da0b03282cd16da6a0ffb5a9d583a08e9e65", "legacy_2_12_2_16"),
+    "2.16": ("7605595e002b86d0fa50afe3390b302269205254", "legacy_2_12_2_16"),
+    "2.17": ("0538731187d36fd7d033515600a9674039a0c559", "active_2_17"),
+    "5.0": ("a92dcaa6803cf9a05f97390b371145c7dc19b1ab", "active_2_17"),
 }
 
-# Per-lane pinned source ranges.
-TOKENS = {"2.12": "58-65", "2.13": "58-65", "2.14": "65-72", "2.15": "65-72", "2.16": "65-72", "2.17": "65-72"}
+# Per-lane pinned source ranges at the LANES commits. The August-pin ranges they replace and
+# the method are in docs/plans/2026-12-07-r4-04-acm-contract-matrix-2-0-source-line-map.md.
+TOKENS = {
+    "2.14": "65-72",
+    "2.15": "65-72",
+    "2.16": "65-72",
+    "2.17": "65-72",
+    "5.0": "65-72",
+}
 LATEST = {
-    "2.12": "502-529",
-    "2.13": "502-529",
-    "2.14": "509-536",
-    "2.15": "509-536",
-    "2.16": "509-536",
-    "2.17": "597-624",
+    "2.14": "529-556",
+    "2.15": "529-556",
+    "2.16": "529-556",
+    "2.17": "617-644",
+    "5.0": "617-644",
 }
 SORT = {
-    "2.12": "385-386",
-    "2.13": "385-386",
-    "2.14": "488-489",
-    "2.15": "488-489",
-    "2.16": "488-489",
-    "2.17": "611-612",
+    "2.14": "505-506",
+    "2.15": "505-506",
+    "2.16": "507-508",
+    "2.17": "630-631",
+    "5.0": "630-631",
 }
 CORRELATED = {
-    "2.12": "537-587",
-    "2.13": "537-587",
-    "2.14": "544-594",
-    "2.15": "544-594",
-    "2.16": "544-594",
-    "2.17": "630-674",
+    "2.14": "564-614",
+    "2.15": "564-614",
+    "2.16": "564-614",
+    "2.17": "650-694",
+    "5.0": "650-694",
 }
 TIMESTAMP = {
-    "2.12": "132-139",
-    "2.13": "132-139",
     "2.14": "141-148",
     "2.15": "140-147",
     "2.16": "140-147",
     "2.17": "140-147",
+    "5.0": "140-147",
 }
 
 
@@ -155,10 +159,13 @@ for minor, (_, contract) in LANES.items():
     )
 for label, minor in [
     ("future", "2.18"),
+    ("next-major", "5.1"),
     ("older", "2.11"),
-    ("patch-level", "2.12.3"),
+    ("dropped-2.12", "2.12"),
+    ("dropped-2.13", "2.13"),
+    ("patch-level", "2.14.3"),
     ("empty", ""),
-    ("float", 2.12),
+    ("float", 2.14),
     ("null", None),
 ]:
     # No pinned lane serves this minor; every pinned lane refuses it the same way.
@@ -518,7 +525,7 @@ case(
 fn = "predict_correlated_backup"
 C = refs(ALL, "tokens", "correlated", "timestamp")
 CL = refs(LEGACY, "tokens", "correlated", "timestamp")
-C17 = refs(["2.17"], "tokens", "correlated", "timestamp")
+C17 = refs(V17, "tokens", "correlated", "timestamp")
 SRC = "acm-resources-schedule-20240101120000"
 
 
@@ -667,7 +674,7 @@ case("correlated-empty-inventory-none", ALL, C, fn, corr([]), ok(["none", None])
 cred_src = backup("acm-credentials-schedule-20240101120000")
 case(
     "correlated-credentials-active-exact-is-source",
-    ["2.17"],
+    V17,
     C17,
     fn,
     corr([cred_src], source=cred_src["metadata"]["name"], rtype="CredentialsActive"),
@@ -675,7 +682,7 @@ case(
 )
 case(
     "correlated-generic-active-exact",
-    ["2.17"],
+    V17,
     C17,
     fn,
     corr([near, exact], rtype="ResourcesGenericActive"),
@@ -945,37 +952,83 @@ case(
 )
 
 # --- Task 2b: child evidence (August §5, amendment-2 §§3-4) --------------------------------
-V17 = ["2.17"]
 REF_TABLES = {
-    "name": {"2.12": "utils.go:118-125", "2.13": "utils.go:118-125", "2.14": "utils.go:127-134"},
-    "owner": {"2.12": "restore.go:735", "2.13": "restore.go:735", "2.17": "restore.go:828"},
-    "index": {"2.12": "restore_controller.go:353-366", "2.13": "restore_controller.go:353-366"},
-    "status": {"2.12": "restore_controller.go:472-496", "2.13": "restore_controller.go:472-496"},
-    "phases": {"2.17": "restore_types.go:31-46"},
-    "cohort": {"2.12": "restore.go:185-273", "2.13": "restore.go:185-273", "2.17": "restore.go:206-256"},
-    "only_mc": {"2.12": "restore.go:607-621", "2.13": "restore.go:607-621", "2.17": "restore.go:692-731"},
-    "one_shot_types": {"2.12": "restore.go:609-621", "2.13": "restore.go:609-621", "2.17": "restore.go:692-723"},
-    "substitute": {"2.12": "restore.go:667-670", "2.13": "restore.go:667-670"},
-    "ignore_missing": {"2.12": "restore.go:700-719", "2.13": "restore.go:700-719"},
-    "hive": {"2.12": "restore.go:503-539", "2.13": "restore.go:503-539"},
+    "name": {
+        "2.14": "utils.go:127-134",
+        "2.15": "utils.go:126-133",
+        "2.16": "utils.go:126-133",
+        "2.17": "utils.go:126-133",
+        "5.0": "utils.go:126-133",
+    },
+    "owner": {
+        "2.14": "restore.go:765",
+        "2.15": "restore.go:765",
+        "2.16": "restore.go:762",
+        "2.17": "restore.go:848",
+        "5.0": "restore.go:848",
+    },
+    "index": {
+        "2.14": "restore_controller.go:410-423",
+        "2.15": "restore_controller.go:410-423",
+        "2.16": "restore_controller.go:412-425",
+        "2.17": "restore_controller.go:535-548",
+        "5.0": "restore_controller.go:535-548",
+    },
+    "status": {
+        "2.14": "restore_controller.go:592-616",
+        "2.15": "restore_controller.go:592-616",
+        "2.16": "restore_controller.go:594-620",
+        "2.17": "restore_controller.go:764-788",
+        "5.0": "restore_controller.go:764-788",
+    },
+    "phases": {
+        "2.14": "restore_types.go:29-41",
+        "2.15": "restore_types.go:29-41",
+        "2.16": "restore_types.go:29-41",
+        "2.17": "restore_types.go:31-46",
+        "5.0": "restore_types.go:31-46",
+    },
+    "cohort": {
+        "2.14": "restore.go:212-300",
+        "2.15": "restore.go:212-300",
+        "2.16": "restore.go:212-300",
+        "2.17": "restore.go:226-276",
+        "5.0": "restore.go:226-276",
+    },
+    "only_mc": {
+        "2.14": "restore.go:634-648",
+        "2.15": "restore.go:634-648",
+        "2.16": "restore.go:634-648",
+        "2.17": "restore.go:712-751",
+        "5.0": "restore.go:712-751",
+    },
+    "one_shot_types": {
+        "2.14": "restore.go:636-648",
+        "2.15": "restore.go:636-648",
+        "2.16": "restore.go:636-648",
+        "2.17": "restore.go:712-743",
+        "5.0": "restore.go:712-743",
+    },
+    "substitute": {
+        "2.14": "restore.go:694-697",
+        "2.15": "restore.go:694-697",
+        "2.16": "restore.go:694-697",
+    },
+    "ignore_missing": {
+        "2.14": "restore.go:727-746",
+        "2.15": "restore.go:727-746",
+        "2.16": "restore.go:727-746",
+    },
+    "hive": {
+        "2.14": "restore.go:530-566",
+        "2.15": "restore.go:530-566",
+        "2.16": "restore.go:530-566",
+    },
+    "active": {
+        "2.17": "restore_controller.go:824-844",
+        "5.0": "restore_controller.go:824-844",
+    },
 }
-for lane in ("2.14", "2.15", "2.16"):
-    REF_TABLES["owner"][lane] = "restore.go:742"
-    REF_TABLES["index"][lane] = "restore_controller.go:393-406"
-    REF_TABLES["status"][lane] = "restore_controller.go:575-599"
-    REF_TABLES["cohort"][lane] = "restore.go:192-280"
-    REF_TABLES["only_mc"][lane] = "restore.go:614-628"
-    REF_TABLES["one_shot_types"][lane] = "restore.go:616-628"
-    REF_TABLES["substitute"][lane] = "restore.go:674-677"
-    REF_TABLES["ignore_missing"][lane] = "restore.go:707-726"
-    REF_TABLES["hive"][lane] = "restore.go:510-546"
-for lane in ("2.15", "2.16", "2.17"):
-    REF_TABLES["name"][lane] = "utils.go:126-133"
-for lane in LEGACY:
-    REF_TABLES["phases"][lane] = "restore_types.go:29-41"
-REF_TABLES["index"]["2.17"] = "restore_controller.go:516-529"
-REF_TABLES["status"]["2.17"] = "restore_controller.go:745-767"
-REF_TABLES["active"] = {"2.17": "restore_controller.go:803-823"}
 
 
 def refs2(lanes, *kinds):
@@ -3610,22 +3663,19 @@ for label, inventory in [
 # Backups are the roles; historical owner children are not.
 fn = "predict_passive_patch_child_names"
 REF_TABLES["sync_branch"] = {
-    "2.12": "restore_controller.go:399-424",
-    "2.13": "restore_controller.go:399-424",
-    "2.14": "restore_controller.go:502-527",
-    "2.15": "restore_controller.go:502-527",
-    "2.16": "restore_controller.go:502-527",
-    "2.17": "restore_controller.go:656-692",
+    "2.14": "restore_controller.go:519-544",
+    "2.15": "restore_controller.go:519-544",
+    "2.16": "restore_controller.go:521-546",
+    "2.17": "restore_controller.go:675-711",
+    "5.0": "restore_controller.go:675-711",
 }
 # Legacy activation renames the activation-step Credentials and ResourcesGeneric children with
 # "-active" when those options are not skip (U2.12 restore_controller.go:549-552 and equivalents);
 # the sync branch's unsuffixed Credentials output is the one the hive/cluster shortcut shares (D §1.2).
 REF_TABLES["legacy_active"] = {
-    "2.12": "restore_controller.go:549-552",
-    "2.13": "restore_controller.go:548-551",
-    "2.14": "restore_controller.go:723-726",
-    "2.15": "restore_controller.go:723-726",
-    "2.16": "restore_controller.go:723-726",
+    "2.14": "restore_controller.go:740-743",
+    "2.15": "restore_controller.go:740-743",
+    "2.16": "restore_controller.go:744-747",
 }
 case(
     "patch-names-legacy",
@@ -4255,26 +4305,21 @@ case(
 # and cluster tokens from its name (U2.12-2.16 restore.go getVeleroBackupName).
 DOCS["D"] = "2026-09-30-r4-04-pr-c-decisions-amendment.md"
 REF_TABLES["shortcut"] = {
-    "2.12": "restore.go:502-580",
-    "2.13": "restore.go:502-580",
-    "2.14": "restore.go:509-587",
-    "2.15": "restore.go:509-587",
-    "2.16": "restore.go:509-587",
+    "2.14": "restore.go:529-607",
+    "2.15": "restore.go:529-607",
+    "2.16": "restore.go:529-607",
 }
 REF_TABLES["variant_requests"] = {
-    "2.12": "restore.go:607-625",
-    "2.13": "restore.go:607-625",
-    "2.14": "restore.go:614-632",
-    "2.15": "restore.go:614-632",
-    "2.16": "restore.go:614-632",
+    "2.14": "restore.go:634-652",
+    "2.15": "restore.go:634-652",
+    "2.16": "restore.go:634-652",
     "2.17": "restore.go:53-73",
+    "5.0": "restore.go:53-73",
 }
 REF_TABLES["variant_substring"] = {
-    "2.12": "restore.go:561-573",
-    "2.13": "restore.go:561-573",
-    "2.14": "restore.go:568-580",
-    "2.15": "restore.go:568-580",
-    "2.16": "restore.go:568-580",
+    "2.14": "restore.go:588-600",
+    "2.15": "restore.go:588-600",
+    "2.16": "restore.go:588-600",
 }
 DEFAULT_SPOTS["predict_passive_patch_credential_variants"] = ("D:61-78",)
 DEFAULT_SPOTS["require_no_credential_variant_children"] = ("D:79-94",)
