@@ -1212,6 +1212,18 @@ To return to the original hub after a switchover, perform a **reverse switchover
 
 > **Prerequisite:** Your original switchover must have used `--old-hub-action secondary` to set up passive sync on the old hub. This is why `secondary` is the recommended value for this option.
 
+> **Stale `disable-auto-import` on the original hub:** primary preparation of the first switchover
+> set `import.open-cluster-management.io/disable-auto-import` on the original hub's non-local
+> ManagedClusters, and it stays there. The import controller skips a ManagedCluster that carries
+> it, and `immediate-import` does not override it. Activation therefore removes it from the
+> destination's non-local ManagedClusters after the Restore wait and before `immediate-import` is
+> applied (step `clear_destination_disable_auto_import`; collection
+> `roles/activation/tasks/clear_destination_auto_import.yml`), reads them back, and fails naming
+> the clusters if a removal does not hold. A retry runs the step again. A destination without the
+> annotation gets no write, the hub being demoted keeps it, and post-activation still checks that
+> it is gone. A dry run lists the clusters it would clear; collection check mode reports them,
+> and the collection's `dry_run` and `validate` modes skip the step.
+
 ### Step 1: Verify Old Hub Has Passive Sync
 
 On the original primary hub (now acting as secondary):

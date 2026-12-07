@@ -411,6 +411,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Activation clears a stale `disable-auto-import` on the destination hub before
+  `immediate-import` (Python + Collection).** The hub being demoted keeps
+  `import.open-cluster-management.io/disable-auto-import` on its non-local ManagedClusters. When
+  that hub is the destination of the next switchover, the import controller skips a ManagedCluster
+  that still carries it, and `immediate-import` does not override it. Until now the annotation
+  left the destination only as a side effect of the activation Restore, and the tool's own removal
+  ran in post-activation after the wait for connected clusters, so a run whose restored backup
+  carried the annotation, or whose Velero patch was rejected, stalled at that wait. Activation now
+  has a step after the Restore wait and before the immediate-import step (Python
+  `clear_destination_disable_auto_import`, collection `clear_destination_auto_import.yml`) on
+  every activation path: passive (patch or restore), full restore and restore-only. It reads the
+  destination's ManagedClusters strictly, removes the annotation from each non-local cluster that
+  carries it (a hub without it gets no write), reads them back, and fails before `immediate-import`
+  naming the clusters when a removal or the read-back fails; a retry runs the step again. It does
+  not depend on the ACM version or the auto-import strategy. The hub being demoted keeps the
+  annotation, primary preparation is unchanged, and the post-activation cleanup stays as the later
+  check. Previews write nothing: a CLI dry run reports the clusters it would clear, collection check
+  mode reports them, and the collection's `dry_run` and `validate` skip the step. No new
+  permission: the destination's `managedclusters` `patch` was already required for
+  `immediate-import`. Refs [#600](https://github.com/tomazb/rh-acm-switchover/issues/600).
 - The full-validation E2E suite now fails the phase or soak cycle when a required command
   fails or times out. It passes both hub contexts and the passive method to shell preflight,
   checks Argo CD through Python validation, and displays the checkpoint for each switchover.
