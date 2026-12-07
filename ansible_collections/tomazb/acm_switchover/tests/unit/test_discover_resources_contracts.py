@@ -280,24 +280,26 @@ def _names_a_secret(args):
 
 
 def _secret_read(task):
-    """(reads a Secret, why its content could be published) for one task mapping.
+    """(reads a Secret, why its content could be published) for one mapping.
 
     This is a check of the spellings it names, not a proof that no Secret can reach the output;
     the canary tests in tests/integration/test_preflight_discovery_runtime.py are that
     protection. It recognises a read by a literal `kind: Secret` or `resource_name: secrets`,
     compared without case, in the arguments of `kubernetes.core.k8s_info` / `k8s_info` and
     `tomazb.acm_switchover.acm_k8s_read_outcome` / `acm_k8s_read_outcome` (also as keys of a
-    `module_defaults` mapping), and in a task's literal `vars: {_acm_read: ...}` mapping, whatever
-    file the task includes or imports. Every YAML document in the files named `.yml` or `.yaml`
-    under `roles/` and `playbooks/` is read, Kubernetes manifests under `files/` included.
+    `module_defaults` mapping), and in the literal `vars: {_acm_read: ...}` of any task, block or
+    play, whatever the task does. The rule does not ask whether anything reads that `_acm_read`,
+    so one that names a Secret under `vars` is reported even where no task includes the seam.
+    Every YAML document in the files named `.yml` or `.yaml` under `roles/` and `playbooks/` is
+    read, Kubernetes manifests under `files/` included.
 
     It does not see: a templated `kind` with no `resource_name`; a loop over kinds; `kind:
     SecretList`; a Secret written or read with `kubernetes.core.k8s`; `lookup('kubernetes.core.k8s',
     ...)`; the same modules under another collection name (`community.kubernetes.k8s_info`,
     `redhat.openshift.k8s_info`); `action:` and `local_action:`; `k8s_info` arguments given with the
-    `args:` keyword; module arguments given as one string; `_acm_read` set in block or play `vars`;
-    `ansible.legacy.include_tasks`; `include_role` with `tasks_from`; and a `return_resources: false`
-    in `module_defaults` that a task sets back to true.
+    `args:` keyword; module arguments given as one string; an `_acm_read` that is not under a
+    `vars` keyword (`set_fact`, `include_vars`, a role's `defaults` or `vars` file, extra vars); and
+    a `return_resources: false` in `module_defaults` that a task sets back to true.
     """
     reads = False
     for module in sorted((_K8S_INFO | _READ_OUTCOME) & task.keys()):
@@ -405,6 +407,21 @@ _SECRET_READ_ROWS = [
         {"ansible.builtin.include_tasks": _STRICT_READ, "vars": {"_acm_read": "{{ item }}"}, "loop": [{}]},
         (False, None),
         id="templated-acm-read",
+    ),
+    pytest.param(
+        {"block": [], "vars": {"_acm_read": {"kind": "Secret", "name": "s"}}},
+        (True, "_acm_read without return_resources: false"),
+        id="block-vars",
+    ),
+    pytest.param(
+        {"ansible.builtin.debug": {"msg": "no read"}, "vars": {"_acm_read": {"kind": "Secret", "name": "s"}}},
+        (True, "_acm_read without return_resources: false"),
+        id="vars-on-a-task-that-reads-nothing",
+    ),
+    pytest.param(
+        {"ansible.builtin.set_fact": {"_acm_read": {"kind": "Secret", "name": "s"}}},
+        (False, None),
+        id="acm-read-outside-vars",
     ),
 ]
 
