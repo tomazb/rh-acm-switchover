@@ -282,35 +282,53 @@ def _names_a_secret(args):
 def _secret_read(task):
     """(reads a Secret, why its content could be published) for one task mapping.
 
-    A read is recognised by a literal `kind: Secret` or `resource_name: secrets`, compared without
-    case. A templated `kind` with no `resource_name` cannot be seen by this static rule.
+    This is a check of the spellings it names, not a proof that no Secret can reach the output;
+    the canary tests in tests/integration/test_preflight_discovery_runtime.py are that
+    protection. It recognises a read by a literal `kind: Secret` or `resource_name: secrets`,
+    compared without case, in the arguments of `kubernetes.core.k8s_info` / `k8s_info` and
+    `tomazb.acm_switchover.acm_k8s_read_outcome` / `acm_k8s_read_outcome` (also as keys of a
+    `module_defaults` mapping), and in a task's literal `vars: {_acm_read: ...}` mapping, whatever
+    file the task includes or imports. Every YAML document in the files named `.yml` or `.yaml`
+    under `roles/` and `playbooks/` is read, Kubernetes manifests under `files/` included.
+
+    It does not see: a templated `kind` with no `resource_name`; a loop over kinds; `kind:
+    SecretList`; a Secret written or read with `kubernetes.core.k8s`; `lookup('kubernetes.core.k8s',
+    ...)`; the same modules under another collection name (`community.kubernetes.k8s_info`,
+    `redhat.openshift.k8s_info`); `action:` and `local_action:`; `k8s_info` arguments given with the
+    `args:` keyword; module arguments given as one string; `_acm_read` set in block or play `vars`;
+    `ansible.legacy.include_tasks`; `include_role` with `tasks_from`; and a `return_resources: false`
+    in `module_defaults` that a task sets back to true.
     """
+    reads = False
     for module in sorted((_K8S_INFO | _READ_OUTCOME) & task.keys()):
         args = task[module] if isinstance(task[module], dict) else {}
         if not _names_a_secret(args):
-            return False, None
+            continue
         if module in _K8S_INFO:
             return True, "k8s_info returns the whole Secret"
         if args.get("return_resources") is not False:
             return True, "acm_k8s_read_outcome without return_resources: false"
-        return True, None
-    target = task.get("ansible.builtin.include_tasks") or task.get("include_tasks") or task.get("import_tasks")
-    if isinstance(target, dict):
-        target = target.get("file")
-    if isinstance(target, str) and target.endswith("strict_read.yml"):
-        read = (task.get("vars") or {}).get("_acm_read") or {}
-        if not _names_a_secret(read):
-            return False, None
+        reads = True
+    task_vars = task.get("vars") if isinstance(task.get("vars"), dict) else {}
+    read = task_vars.get("_acm_read") if isinstance(task_vars.get("_acm_read"), dict) else {}
+    if _names_a_secret(read):
         if read.get("return_resources") is not False:
-            return True, "strict_read.yml without _acm_read.return_resources: false"
-        return True, None
-    return False, None
+            return True, "_acm_read without return_resources: false"
+        reads = True
+    return reads, None
 
 
-def _secret_reads():
+def _secret_read_rule(node):
+    """(reads a Secret, the first reason its content could be published) over every mapping in node."""
+    results = [_secret_read(mapping) for mapping in _mappings(node)]
+    reasons = [reason for _, reason in results if reason]
+    return any(reads for reads, _ in results), (reasons[0] if reasons else None)
+
+
+def _secret_reads(roots=(ROLES_DIR, PLAYBOOKS_DIR)):
     found = []
-    for path in sorted([*ROLES_DIR.rglob("*.yml"), *PLAYBOOKS_DIR.rglob("*.yml")]):
-        for task in _mappings(yaml.safe_load(path.read_text())):
+    for path in sorted(path for root in roots for pattern in ("*.yml", "*.yaml") for path in root.rglob(pattern)):
+        for task in _mappings(list(yaml.safe_load_all(path.read_text()))):
             reads, reason = _secret_read(task)
             if reads:
                 found.append((path, task.get("name"), reason))
@@ -343,7 +361,7 @@ _SECRET_READ_ROWS = [
             "ansible.builtin.include_tasks": _STRICT_READ,
             "vars": {"_acm_read": {"key": "k", "read_mode": "get", "kind": "{{ _kind }}", "resource_name": "secrets"}},
         },
-        (True, "strict_read.yml without _acm_read.return_resources: false"),
+        (True, "_acm_read without return_resources: false"),
         id="strict-read-templated-kind",
     ),
     pytest.param(
@@ -360,6 +378,33 @@ _SECRET_READ_ROWS = [
         {"kubernetes.core.k8s_info": {"api_version": "v1", "kind": "ConfigMap", "namespace": "ns"}},
         (False, None),
         id="not-a-secret",
+    ),
+    pytest.param(
+        {"ansible.builtin.import_tasks": _STRICT_READ, "vars": {"_acm_read": {"kind": "Secret", "name": "s"}}},
+        (True, "_acm_read without return_resources: false"),
+        id="builtin-import-tasks",
+    ),
+    pytest.param(
+        {"ansible.builtin.include_tasks": "{{ _seam }}", "vars": {"_acm_read": {"resource_name": "secrets"}}},
+        (True, "_acm_read without return_resources: false"),
+        id="templated-include-path",
+    ),
+    pytest.param(
+        {
+            "name": "Read with module defaults",
+            "module_defaults": {
+                "acm_k8s_read_outcome": {"kind": "ConfigMap", "resource_name": "configmaps"},
+                "kubernetes.core.k8s_info": {"api_version": "v1", "kind": "Secret"},
+            },
+            "tasks": [],
+        },
+        (True, "k8s_info returns the whole Secret"),
+        id="module-defaults-second-module",
+    ),
+    pytest.param(
+        {"ansible.builtin.include_tasks": _STRICT_READ, "vars": {"_acm_read": "{{ item }}"}, "loop": [{}]},
+        (False, None),
+        id="templated-acm-read",
     ),
 ]
 
@@ -398,7 +443,13 @@ class TestPreflightObservabilitySecretRead:
 
     @pytest.mark.parametrize(("task", "expected"), _SECRET_READ_ROWS)
     def test_the_secret_read_rule(self, task, expected):
-        assert _secret_read(task) == expected
+        assert _secret_read_rule(task) == expected
+
+    def test_the_secret_read_rule_reads_yaml_task_files(self, tmp_path):
+        (tmp_path / "tasks.yaml").write_text(
+            yaml.safe_dump([{"kubernetes.core.k8s_info": {"api_version": "v1", "kind": "Secret", "name": "s"}}])
+        )
+        assert [reason for _, _, reason in _secret_reads((tmp_path,))] == ["k8s_info returns the whole Secret"]
 
     def test_post_identity_includes_the_secret_check_after_namespaces(self):
         tasks = list(_walk(yaml.safe_load((PREFLIGHT_TASKS / "post_identity.yml").read_text())))
