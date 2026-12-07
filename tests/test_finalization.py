@@ -3308,8 +3308,8 @@ def test_a_changed_controller_lane_refuses_before_the_barrier_or_a_resumed_delet
 )
 def test_a_changed_controller_lane_refuses_every_cleanup_step(tmp_path, cleanup_secondary, journal, repair):
     """#422 (amendment 2026-12-01 section 4.2 rule 2): the lane check precedes the step decision, so a
-    repair or a terminal pass on an upgraded destination refuses too, before any read or write; a
-    recovery_required journal without a repair request refuses with the lane, not with
+    repair or a terminal pass on an upgraded destination refuses too, before any Restore-cleanup read or
+    write; a recovery_required journal without a repair request refuses with the lane, not with
     cleanup_recovery_required."""
     cleanup_secondary.list_custom_resources_strict.return_value = _mch("2.17.1")
     cleanup_secondary.get_custom_resource_strict.return_value = ABSENT  # a repair would otherwise proceed

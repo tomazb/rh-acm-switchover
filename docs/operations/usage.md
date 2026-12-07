@@ -679,10 +679,11 @@ file nor the checkpoint.
 
 In the collection's restore-only playbook, the ordinary Argo CD pause runs only when no journal is
 recorded; without one it runs as before. Under a recorded journal it does not run and writes no
-pause record; only the re-pause marker of a failure rescue re-pauses the Applications. A retry that turns `argocd.manage`
-on after the journal exists, or that follows a manual resume of the Applications, therefore pauses
-none of them, and activation goes on with auto-sync as it is. The CLI's retry does not pause there
-either: its restore-only pause runs only at preflight, and a journaled retry does not return there.
+pause record; only the re-pause marker of a failure rescue re-pauses the Applications. With no
+re-pause marker pending, a retry that turns `argocd.manage` on after the journal exists, or that
+follows a manual resume of the Applications, therefore pauses none of them, and the retry goes on
+with auto-sync as it is. The CLI's retry does not pause there either: its restore-only pause runs
+only at preflight, and a journaled retry does not return there.
 
 To recover, by refusal:
 
