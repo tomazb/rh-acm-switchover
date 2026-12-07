@@ -98,24 +98,30 @@
               ansible.builtin.meta: end_play
               when: acm_switchover_execution.mode | default('') == 'validate'
 
-            # As the Python CLI, which runs its restore-only pause only while the run is at
-            # preflight (lib/operation_runners.py, restore_only_pause_handler): a run resumed
-            # past preflight pauses nothing here and writes no checkpoint before activation proves
-            # the recorded journal (#422). A pending re-pause is repause_recovery's, above. The
-            # stored checkpoint is read as written; the preflight enter reports its own phase.
-            - name: Read the recorded checkpoint phase before the Argo CD pause
+            # #422: the ordinary restore-only pause runs exactly when no migration journal is
+            # recorded. Without one it runs on every run, as before. Under one it never runs: a
+            # pause here would be a hub write before activation proves the journal (amendment
+            # 2026-12-01 section 4.2), and the journal rescue's durable marker drives the
+            # re-pause (repause_recovery, above). A retry that turns argocd.manage on after the
+            # journal exists, or that follows a manual resume, therefore pauses nothing here
+            # (an open owner ruling). The Python CLI reaches the same result another way: its
+            # pause handler runs only at preflight (lib/operation_runners.py), a journal-free
+            # rescue rewinds the retry to preflight (lib/argocd_resume.py), and a journaled
+            # retry never rewinds. The stored phase does not decide: an already-done preflight
+            # enter, as the identity barrier's, can rewrite it to preflight.
+            - name: Read whether a migration journal is recorded before the Argo CD pause
               tomazb.acm_switchover.checkpoint_phase:
                 read_facts: true
                 checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
               register: _acm_restore_only_recorded
               when: acm_switchover_features.argocd.manage | default(false)
 
-            - name: Decide whether the restore-only run is still at preflight
+            - name: Decide whether the ordinary Argo CD pause runs (no recorded migration journal)
               ansible.builtin.set_fact:
-                _acm_restore_only_at_preflight: >-
+                _acm_restore_only_unjournaled: >-
                   {{
-                    ((((_acm_restore_only_recorded | default({})).get('checkpoint')) or {}).get('phase') or 'preflight')
-                    == 'preflight'
+                    not (((((_acm_restore_only_recorded | default({})).get('facts')) or {})
+                    .get('migration_journal_present', false)) | bool)
                   }}
               when: acm_switchover_features.argocd.manage | default(false)
 
@@ -197,7 +203,7 @@
                 _argocd_discover_hub: secondary
               when:
                 - acm_switchover_features.argocd.manage | default(false)
-                - _acm_restore_only_at_preflight | default(false) | bool
+                - _acm_restore_only_unjournaled | default(false) | bool
 
             - name: Persist Argo CD pause run_id in checkpoint for standalone resume
               tomazb.acm_switchover.checkpoint_phase:
@@ -213,7 +219,7 @@
                   argocd_discovery_namespaces: "{{ acm_switchover_argocd_discovery_namespaces | default({}) }}"
               when:
                 - acm_switchover_features.argocd.manage | default(false)
-                - _acm_restore_only_at_preflight | default(false) | bool
+                - _acm_restore_only_unjournaled | default(false) | bool
                 - acm_switchover_execution.checkpoint.enabled | default(false)
                 - >-
                   (((acm_switchover_argocd | default({})).get('run_id') | default('', true))

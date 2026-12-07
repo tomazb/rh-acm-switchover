@@ -507,10 +507,10 @@ def test_a_finalization_retry_repauses_then_refuses_an_incomplete_journal(run_di
 def test_a_restore_only_resume_past_preflight_refuses_a_changed_lane_before_any_pause(
     run_distinct_hub_playbook, recorded_run_id
 ):
-    """#422 (amendment 2026-12-01 section 4.2 rule 2), as the Python CLI: the restore-only pause runs
-    only while the run is at preflight (lib/operation_runners.py restore_only_pause_handler). A run
-    resumed at activation with no re-pause marker pauses nothing and writes no checkpoint before
-    activation refuses a journal frozen on ACM 2.14 on a destination since upgraded to 2.15."""
+    """#422 (amendment 2026-12-01 section 4.2 rule 2): under a recorded journal the ordinary restore-only
+    pause never runs. A run resumed at activation with no re-pause marker sends no Application PATCH
+    and writes no pause record before activation refuses a journal frozen on ACM 2.14 on a destination
+    since upgraded to 2.15. The Python CLI does not pause there either (lib/operation_runners.py)."""
     journal = _vector_journal("journal-pre-mutation-full-restore-legacy")
     checkpoint = _restore_only_checkpoint(migration_backups=journal)
     checkpoint.update(phase="activation", phase_status="fail")
@@ -558,11 +558,9 @@ def test_a_finalization_retry_repauses_then_refuses_a_changed_controller_lane(
     checkpoint.update(
         phase="post_activation", completed_phases=["preflight", "primary_prep", "activation", "post_activation"]
     )
-    variables = (
-        _variables(manage=True, resume_on_failure=True)
-        if resume_on_failure
-        else _variables(manage=False, resume_on_failure=False)
-    )
+    # argocd.manage stays on in both cases: only resume_on_failure differs (manage off alone would
+    # disable both the re-pause and the rescue).
+    variables = _variables(manage=True, resume_on_failure=resume_on_failure)
     variables["acm_secondary_mch_info"] = {
         "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.15.1"}}]
     }
@@ -601,8 +599,219 @@ def test_a_finalization_retry_repauses_then_refuses_a_changed_controller_lane(
 
 
 def _automated(body) -> bool:
-    """Whether an Application patch body leaves auto-sync on (a resume) or removes it (a pause)."""
-    return bool(((body.get("spec") or {}).get("syncPolicy") or {}).get("automated"))
+    """Whether an Application patch body leaves auto-sync on (a resume) or removes it (a pause).
+
+    As the product's own predicate (plugins/module_utils/argocd.py): an `automated` key that is
+    present and not null is auto-sync on, `automated: {}` included."""
+    policy = (body.get("spec") or {}).get("syncPolicy") or {}
+    return "automated" in policy and policy["automated"] is not None
+
+
+# -- #422 round 2: the ordinary restore-only pause runs exactly when no journal is recorded -------
+
+_PAUSE_TASK = "Pause Argo CD auto-sync on secondary hub before restore"
+_PERSIST_TASK = "Persist Argo CD pause run_id in checkpoint for standalone resume"
+_EARLY_ACTIVATION_CHECK = (
+    "tomazb.acm_switchover.activation : Require a recorded migration journal to belong to this run before any "
+    "activation write"
+)
+_RESTORE_API = "/apis/cluster.open-cluster-management.io/v1beta1"
+
+
+def _restore_only_vars(*, resume_on_failure=False, minor="2.14.3", run_id=True):
+    variables = _variables(resume_on_failure=resume_on_failure)
+    if not run_id:
+        del variables["acm_switchover_argocd"]["run_id"]
+    # Preflight of a first run reads the Backups; a run past preflight reads only the MultiClusterHub.
+    variables["acm_secondary_backups_info"] = {
+        "resources": [{"metadata": {"name": "backups"}, "status": {"phase": "Completed"}}]
+    }
+    variables["acm_secondary_mch_info"] = {
+        "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": minor}}]
+    }
+    return variables
+
+
+def _index(requests, predicate):
+    return next((index for index, request in enumerate(requests) if predicate(request)), None)
+
+
+def _paused_before_activation(run) -> bool:
+    """The ordinary pause ran before activation: its task precedes the activation role's first task,
+    and its PATCH precedes activation's request to the Restore API (the run's last, since preflight's
+    Restore reads come earlier and these runs fail in activation's Restore discovery or later)."""
+    output, requests = _output(run), run.secondary_requests
+    pause = _index(requests, lambda request: request["method"] == "PATCH")
+    restore_api = [index for index, request in enumerate(requests) if request["path"].startswith(_RESTORE_API)]
+    pause_task = output.find(f"TASK [{_PAUSE_TASK}]")
+    activation_task = output.find("TASK [tomazb.acm_switchover.activation : ")
+    return (
+        pause is not None
+        and bool(restore_api)
+        and pause < restore_api[-1]
+        and not _skipped(output, _PAUSE_TASK)
+        and -1 < pause_task < activation_task
+    )
+
+
+def _skipped(output, task) -> bool:
+    return re.search(rf"TASK \[{re.escape(task)}\] \*+\nskipping", output) is not None
+
+
+@pytest.mark.parametrize("state", ["first-run", "failed-preflight", "stopped-before-activation"])
+def test_a_journal_free_restore_only_run_pauses_before_activation(run_distinct_hub_playbook, state):
+    """#422 round 2: without a journal the ordinary pause runs on every run, as at the base. A first
+    run, a run whose preflight failed, and a run stopped after preflight before activation entry each
+    pause the running Application before activation's first Restore request, and record the pause."""
+    checkpoint = None if state == "first-run" else _restore_only_checkpoint()
+    if state == "failed-preflight":
+        checkpoint.update(phase_status="fail", completed_phases=[])
+    run = run_distinct_hub_playbook(
+        restore_only=True,
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=checkpoint,
+        variables=_restore_only_vars(),
+    )
+    output = _output(run)
+
+    assert [_automated(patch["body"]) for patch in run.secondary_patches] == [False], output
+    assert _paused_before_activation(run), run.secondary_requests
+    assert run.checkpoint["operational_data"]["argocd_run_id"] == RUN_ID
+    assert "migration_backups" not in run.checkpoint["operational_data"]
+
+
+def test_a_journal_free_restore_only_retry_after_a_rescue_pauses_again(run_distinct_hub_playbook):
+    """#422 round 2: run 1 pauses, fails in activation before any journal exists, and its rescue
+    resumes Argo CD (resume_on_failure on), leaving no journal and no re-pause marker. The retry
+    against the same checkpoint, stored at activation, pauses again before activation's first Restore
+    request. The Python CLI reaches this by rewinding a journal-free rescue to preflight."""
+    variables = _restore_only_vars(resume_on_failure=True)
+    first = run_distinct_hub_playbook(
+        restore_only=True,
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=_restore_only_checkpoint(),
+        variables=variables,
+    )
+    assert first.completed.returncode != 0, _output(first)
+    assert (first.checkpoint["phase"], first.checkpoint["phase_status"]) == ("activation", "fail")
+    assert "migration_backups" not in first.checkpoint["operational_data"]
+    assert "argocd_repause_required" not in first.checkpoint["operational_data"]
+    assert [_automated(patch["body"]) for patch in first.secondary_patches] == [False, True]
+
+    retry = run_distinct_hub_playbook(
+        restore_only=True,
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=None,
+        variables=variables,
+    )
+    output = _output(retry)
+
+    assert retry.completed.returncode != 0, output
+    assert [_automated(patch["body"]) for patch in retry.secondary_patches] == [False, True], output
+    assert _paused_before_activation(retry), retry.secondary_requests
+
+
+def test_a_journal_free_checkpoint_past_activation_still_pauses_as_at_the_base(run_distinct_hub_playbook):
+    """#422 round 2, noticed and not changed: a checkpoint without a journal whose activation completed
+    (a state a release through 1.7.10 can leave) still takes the ordinary pause, as at the base, before
+    post-activation refuses it with journal_required. The Python CLI does not pause there (its handler
+    runs at preflight only); behaviour without a journal stays as it was (PR C section 2.2 rule 1)."""
+    checkpoint = _restore_only_checkpoint()
+    checkpoint.update(phase="post_activation", phase_status="fail", completed_phases=["preflight", "activation"])
+    run = run_distinct_hub_playbook(
+        restore_only=True,
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=checkpoint,
+        variables=_restore_only_vars(),
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "journal_required" in output
+    assert [_automated(patch["body"]) for patch in run.secondary_patches] == [False], output
+
+
+# The run's own bookkeeping an executing refusal writes: the phase entry (resume summary, phase) and
+# the failure record. Neither is the pause's record, which would set argocd_run_id or the namespaces.
+_ENTRY_AND_FAILURE_KEYS = {"errors", "updated_at", "phase", "phase_status"}
+_ENTRY_AND_FAILURE_DATA = {"resume_summary", "auto_import_strategy_changed"}
+
+
+@pytest.mark.parametrize("mode", ["execute", "check"])
+@pytest.mark.parametrize(
+    "shape", ["reset-from-post-activation", "retained-preflight-phase"], ids=["reset-from", "retained-preflight"]
+)
+def test_a_journaled_restore_only_run_pauses_nothing_before_the_lane_refusal(run_distinct_hub_playbook, shape, mode):
+    """#422 round 2: under a recorded journal the ordinary pause and its record never run, whatever
+    phase the checkpoint stores. With checkpoint.reset_from the identity barrier's preflight enter
+    rewrites the stored phase to preflight; a checkpoint can also keep phase preflight beside an
+    activation journal. Either way no Application PATCH and no pause record precede the refusal of a
+    journal frozen on ACM 2.14 on a destination since upgraded to 2.15. In check mode the checkpoint
+    stays byte-identical; an executing run writes only its phase entry and the refusal's failure
+    record (open owner ruling 1)."""
+    if shape == "reset-from-post-activation":
+        journal = _vector_journal("journal-completed-full-restore-legacy")
+        checkpoint = _restore_only_checkpoint(migration_backups=journal)
+        checkpoint.update(phase="post_activation", phase_status="fail", completed_phases=["preflight", "activation"])
+        variables = _restore_only_vars(minor="2.15.1")
+        variables["acm_switchover_execution"] = {"checkpoint": {"reset_from": "post_activation"}}
+    else:
+        journal = _vector_journal("journal-pre-mutation-full-restore-legacy")
+        checkpoint = _restore_only_checkpoint(migration_backups=journal)
+        variables = _restore_only_vars(minor="2.15.1")
+    run = run_distinct_hub_playbook(
+        restore_only=True,
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=checkpoint,
+        variables=variables,
+        native_check=mode == "check",
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "(controller_lane_changed)" in output
+    assert run.secondary_patches == [] and _writes(run.secondary_requests) == []
+    assert _skipped(output, _PAUSE_TASK) and _skipped(output, _PERSIST_TASK), output
+    if mode == "check":
+        assert run.checkpoint_after == run.checkpoint_before
+        return
+    before = json.loads(run.checkpoint_before)
+    after = run.checkpoint
+    changed = {key for key in set(before) | set(after) if before.get(key) != after.get(key)}
+    data_before, data_after = before["operational_data"], after["operational_data"]
+    changed_data = {key for key in set(data_before) | set(data_after) if data_before.get(key) != data_after.get(key)}
+    assert changed - {"operational_data"} <= _ENTRY_AND_FAILURE_KEYS, changed
+    assert changed_data <= _ENTRY_AND_FAILURE_DATA, changed_data
+    assert data_after["migration_backups"] == journal
+
+
+def test_open_ruling_a_journaled_retry_that_turns_argocd_management_on_pauses_nothing(run_distinct_hub_playbook):
+    """Pins a decision put to the owner (#422 round 2, open owner ruling 3), not a settled rule.
+
+    Run 1 ran with argocd.manage off, froze the journal and failed in activation: no re-pause marker
+    and no Argo CD run_id. This retry turns argocd.manage on, over a journal on the destination's own
+    lane. Today it pauses nothing: no Application PATCH, the journal check passes, and activation goes
+    on to its Restore work with auto-sync as it is. The Python CLI does not pause there either. A retry
+    after the Applications were resumed by hand (the standalone resume) reaches the same checkpoint
+    state from the retry's point of view, so this one case covers both."""
+    journal = _vector_journal("journal-pre-mutation-full-restore-legacy")
+    checkpoint = _restore_only_checkpoint(migration_backups=journal)
+    checkpoint.update(phase="activation", phase_status="fail")
+    del checkpoint["operational_data"]["argocd_run_id"]
+    run = run_distinct_hub_playbook(
+        restore_only=True,
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=checkpoint,
+        variables=_restore_only_vars(run_id=False),
+    )
+    output = _output(run)
+
+    assert run.secondary_patches == [] and _writes(run.secondary_requests) == []
+    assert _skipped(output, _PAUSE_TASK) and _skipped(output, _PERSIST_TASK), output
+    assert re.search(rf"TASK \[{re.escape(_EARLY_ACTIVATION_CHECK)}\] \*+\nok:", output), output
+    assert "controller_lane_changed" not in output
+    assert _index(run.secondary_requests, lambda request: request["path"].startswith(_RESTORE_API)) is not None
+    assert "argocd_run_id" not in run.checkpoint["operational_data"]
 
 
 def test_repause_rejects_conflicting_explicit_run_id_without_clearing_marker(run_distinct_hub_playbook):
