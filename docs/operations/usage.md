@@ -645,6 +645,31 @@ independent: each form factor reads and writes only its own journal, and a migra
 started by one cannot be resumed by the other. The schema, transitions, reason codes, and
 refusals are the same on both sides and are held equal by the root parity tests.
 
+### A recorded journal must belong to this run
+
+A recorded journal that is invalid, records another activation method, or was frozen on another
+ACM minor than the destination hub now runs is refused at the start of activation,
+post-activation and finalization, before any change other than a pending Argo CD re-pause. The
+refusal carries the journal validator's existing code (for example `malformed_restore`,
+`controller_contract_mismatch` or `controller_lane_changed`), and a run without a journal is
+unaffected.
+
+To recover:
+
+1. Preferred, and only while the destination hub still runs the minor the journal records:
+   complete or recover the in-flight migration with the build that froze the journal, then upgrade
+   both hubs to a minor this build accepts. Once the hub has been upgraded, that build refuses the
+   lane change too, so this option is gone.
+2. Otherwise, including after a hub upgrade: review the destination hub's ACM Restore, its Velero
+   Restores and the BackupSchedules on both hubs by hand, following the
+   [runbook](../ACM_SWITCHOVER_RUNBOOK.md#rollback-procedure-if-needed), and discard the
+   transaction with the explicit full reset: Python `--reset-state`, or collection
+   `acm_switchover_execution.checkpoint.reset: true`. A collection `reset_from` rewind does not
+   help: it refuses an invalid journal and otherwise keeps the journal; only the full reset drops
+   it.
+3. Never edit `acm_minor` or `controller_contract` in a journal by hand: that binds frozen
+   evidence to a controller it was not frozen for.
+
 ### What activation freezes
 
 Before any Restore mutation — including the guarded delete of the passive sync Restore for
