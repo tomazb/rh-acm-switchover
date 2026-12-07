@@ -20,6 +20,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
 
 _MC_LIST = "/apis/cluster.open-cluster-management.io/v1/managedclusters"
+_MCH_LIST = "/apis/operator.open-cluster-management.io/v1/namespaces/open-cluster-management/multiclusterhubs"
 _REQUEST = {"scope": "post_activation", "actor": "operator@example.com", "reason": "stale list", "request_id": None}
 
 
@@ -275,13 +276,31 @@ def test_an_executing_run_without_a_journal_refuses_before_any_inventory_read(ru
     assert run.journal is None
 
 
-def test_a_changed_controller_lane_refuses_before_any_evidence(run_post_activation, hub):
+@pytest.mark.parametrize("mode", ["execute", "validate", "check"])
+def test_a_changed_controller_lane_refuses_before_any_evidence(run_post_activation, hub, mode):
     """#422 (amendment 2026-12-01 section 4.2 rule 2): a journal frozen on ACM 2.14 refuses on a
-    destination now on 2.15 before any ManagedCluster read or evidence write, as the Python CLI does."""
+    destination now on 2.15 before any ManagedCluster read or evidence write, as the Python CLI does,
+    in validate and native check mode too (operator decision 3). dry_run ends this phase before its
+    evidence inputs and reads nothing."""
     hub.version = "2.15.1"
-    run = run_post_activation(hub)
+    run = run_post_activation(hub, mode="execute" if mode == "check" else mode, check=mode == "check")
     assert run.completed.returncode != 0
     assert "(controller_lane_changed)" in run.output
+    assert hub.writes == []
+    assert run.mc_reads == 0
+    assert run.journal == COMPLETED
+    if mode != "execute":
+        assert run.after == run.before
+
+
+def test_an_unreadable_destination_refuses_as_a_read_failure_before_any_evidence(run_post_activation, hub):
+    """#422 review: with a recorded journal, a failed destination MultiClusterHub read refuses as the
+    read failure, never as a lane change and never by going on, before any ManagedCluster read."""
+    hub.failures[("GET", _MCH_LIST)] = 503
+    run = run_post_activation(hub)
+    assert run.completed.returncode != 0
+    assert "MultiClusterHub read failed" in run.output
+    assert "controller_lane_changed" not in run.output
     assert hub.writes == []
     assert run.mc_reads == 0
     assert run.journal == COMPLETED
@@ -368,7 +387,7 @@ def test_an_invalid_recorded_journal_is_refused_in_every_mode(run_post_activatio
         hub, journal={"schema_version": 9}, mode="execute" if mode == "check" else mode, check=mode == "check"
     )
     assert run.completed.returncode != 0
-    assert "The recorded migration journal is invalid and blocks post-activation" in run.output
+    assert "The recorded migration journal is invalid and blocks post-activation: malformed_journal:" in run.output
     assert hub.writes == []
     assert run.journal == {"schema_version": 9}
     if mode != "execute":
@@ -394,7 +413,7 @@ def test_a_completed_phase_preview_refuses_an_invalid_recorded_journal(run_post_
         check=preview == "check",
     )
     assert run.completed.returncode != 0
-    assert "The recorded migration journal is invalid and blocks post-activation" in run.output
+    assert "The recorded migration journal is invalid and blocks post-activation: malformed_journal:" in run.output
     assert hub.writes == []
     assert run.after == run.before
     assert run.unwritten

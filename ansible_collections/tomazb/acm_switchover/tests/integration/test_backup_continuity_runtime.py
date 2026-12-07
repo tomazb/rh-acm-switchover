@@ -655,6 +655,42 @@ def test_historical_finalization_missing_boundary_refuses_before_mutation(
     assert not p.writes and not s.writes
 
 
+@pytest.mark.parametrize("route", ["role", "playbook"])
+@pytest.mark.parametrize("restore", [False, True])
+def test_an_invalid_journal_refuses_before_the_historical_backup_proof(run_backup_entry, route, restore):
+    """#422 review: as the Python CLI (lib/workflow.py refuses the journal before the continuity
+    guard), a finalization retry with Backup enable history and an invalid recorded journal reports
+    the invalid journal, not the continuity proof's missing_enable_boundary, and mutates nothing."""
+
+    def historical(state):
+        state["phase_status"] = "fail"
+        state["operational_data"]["migration_backups"] = {"schema_version": 9}
+        state["operational_data"]["saved_backup_schedule"] = {
+            "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+            "kind": "BackupSchedule",
+            "metadata": {"name": "fixture-schedule", "namespace": "open-cluster-management-backup"},
+            "spec": {"paused": True, "veleroSchedule": "*/5 * * * *", "veleroTTL": "24h0m0s"},
+        }
+
+    result, p, s, path, before, stat = run_backup_entry(
+        route=route,
+        restore=restore,
+        completed=False,
+        boundary="missing",
+        state_edit=historical,
+        old_action="none",
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    # The playbook's post-activation pass refuses the journal first; the direct role entry is
+    # finalization's own refusal.
+    phase = "finalization" if route == "role" else "post-activation"
+    assert f"The recorded migration journal is invalid and blocks {phase}: malformed_journal:" in output, output
+    assert "missing_enable_boundary" not in output, output
+    assert not p.writes and not s.writes
+    assert not any(r["path"] == BACKUPS for r in s.requests), s.requests
+
+
 @pytest.mark.parametrize("restore", [False, True])
 def test_fresh_predecessor_missing_boundary_still_allows_shipped_readonly_preview(run_backup_entry, restore):
     result, p, s, path, before, stat = run_backup_entry(

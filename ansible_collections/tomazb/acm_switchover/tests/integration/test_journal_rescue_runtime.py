@@ -503,15 +503,66 @@ def test_a_finalization_retry_repauses_then_refuses_an_incomplete_journal(run_di
     assert not [request for request in run.secondary_requests if _restore_read(request)]
 
 
-def test_a_finalization_retry_repauses_then_refuses_a_changed_controller_lane(run_distinct_hub_playbook):
+@pytest.mark.parametrize("recorded_run_id", [False, True], ids=["no-run-id", "recorded-run-id"])
+def test_a_restore_only_resume_past_preflight_refuses_a_changed_lane_before_any_pause(
+    run_distinct_hub_playbook, recorded_run_id
+):
+    """#422 (amendment 2026-12-01 section 4.2 rule 2), as the Python CLI: the restore-only pause runs
+    only while the run is at preflight (lib/operation_runners.py restore_only_pause_handler). A run
+    resumed at activation with no re-pause marker pauses nothing and writes no checkpoint before
+    activation refuses a journal frozen on ACM 2.14 on a destination since upgraded to 2.15."""
+    journal = _vector_journal("journal-pre-mutation-full-restore-legacy")
+    checkpoint = _restore_only_checkpoint(migration_backups=journal)
+    checkpoint.update(phase="activation", phase_status="fail")
+    if not recorded_run_id:
+        del checkpoint["operational_data"]["argocd_run_id"]
+    variables = _variables(resume_on_failure=False)
+    if not recorded_run_id:
+        del variables["acm_switchover_argocd"]["run_id"]
+    variables["acm_secondary_mch_info"] = {
+        "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.15.1"}}]
+    }
+    run = run_distinct_hub_playbook(
+        restore_only=True,
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=checkpoint,
+        variables=variables,
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "(controller_lane_changed)" in output
+    assert run.secondary_patches == [] and _writes(run.secondary_requests) == []
+    for task in (
+        "Pause Argo CD auto-sync on secondary hub before restore",
+        "Persist Argo CD pause run_id in checkpoint for standalone resume",
+    ):
+        assert re.search(rf"TASK \[{re.escape(task)}\] \*+\nskipping", output), task
+    stored = run.checkpoint["operational_data"]
+    assert stored["migration_backups"] == journal
+    assert ("argocd_run_id" in stored) is recorded_run_id
+
+
+@pytest.mark.parametrize("resume_on_failure", [True, False], ids=["resume-on-failure", "no-resume-on-failure"])
+def test_a_finalization_retry_repauses_then_refuses_a_changed_controller_lane(
+    run_distinct_hub_playbook, resume_on_failure
+):
     """#422 (amendment 2026-12-01 section 4.2 rule 2), as the Python CLI: re-pause first, then refuse a
-    journal frozen on ACM 2.14 on a destination since upgraded to 2.15, though its cleanup is terminal."""
+    journal frozen on ACM 2.14 on a destination since upgraded to 2.15, though its cleanup is terminal.
+
+    Both resume-on-failure settings, as they are today (an open owner ruling, not decided): on, the
+    refusal takes the journal rescue, which resumes Argo CD again and records a new marker; off, the
+    marker stays cleared and Argo CD stays paused."""
     journal = _vector_journal("journal-cleanup-completed")
     checkpoint = _checkpoint(migration_backups=journal, argocd_repause_required=_marker("finalization"))
     checkpoint.update(
         phase="post_activation", completed_phases=["preflight", "primary_prep", "activation", "post_activation"]
     )
-    variables = _variables(manage=False, resume_on_failure=False)
+    variables = (
+        _variables(manage=True, resume_on_failure=True)
+        if resume_on_failure
+        else _variables(manage=False, resume_on_failure=False)
+    )
     variables["acm_secondary_mch_info"] = {
         "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.15.1"}}]
     }
@@ -528,12 +579,30 @@ def test_a_finalization_retry_repauses_then_refuses_a_changed_controller_lane(ru
     assert output.index("Clear the Argo CD re-pause marker after the re-pause") < output.index(
         "(controller_lane_changed)"
     )
-    # The Argo CD re-pause patches are the only writes.
-    for patches, name in ((run.primary_patches, "primary-owned"), (run.secondary_patches, "secondary-owned")):
-        assert [patch["name"] for patch in patches] == [name]
-    assert len(_writes(run.primary_requests)) == len(_writes(run.secondary_requests)) == 1
-    assert "argocd_repause_required" not in run.checkpoint["operational_data"]
-    assert run.checkpoint["operational_data"]["migration_backups"] == journal
+    stored = run.checkpoint["operational_data"]
+    assert stored["migration_backups"] == journal
+    if resume_on_failure:
+        # Pause, refusal, resume: the rescue resumes each hub's Application again, and a new
+        # marker for the failed finalization is recorded for the next retry.
+        for patches, name in ((run.primary_patches, "primary-owned"), (run.secondary_patches, "secondary-owned")):
+            assert [patch["name"] for patch in patches] == [name, name]
+            assert [_automated(patch["body"]) for patch in patches] == [False, True]
+        assert len(_writes(run.primary_requests)) == len(_writes(run.secondary_requests)) == 2
+        assert "Argo CD resume-on-failure resumed the paused Applications" in output
+        assert stored["argocd_repause_required"]["failed_phase"] == "finalization"
+        assert stored["argocd_repause_required"] != _marker("finalization")
+    else:
+        # Pause, refusal, marker cleared, left paused: the re-pause patches are the only writes.
+        for patches, name in ((run.primary_patches, "primary-owned"), (run.secondary_patches, "secondary-owned")):
+            assert [patch["name"] for patch in patches] == [name]
+            assert [_automated(patch["body"]) for patch in patches] == [False]
+        assert len(_writes(run.primary_requests)) == len(_writes(run.secondary_requests)) == 1
+        assert "argocd_repause_required" not in stored
+
+
+def _automated(body) -> bool:
+    """Whether an Application patch body leaves auto-sync on (a resume) or removes it (a pause)."""
+    return bool(((body.get("spec") or {}).get("syncPolicy") or {}).get("automated"))
 
 
 def test_repause_rejects_conflicting_explicit_run_id_without_clearing_marker(run_distinct_hub_playbook):

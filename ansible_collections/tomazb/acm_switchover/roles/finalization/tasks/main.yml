@@ -56,11 +56,6 @@
     - not (acm_switchover_backup_completed_assessed | bool)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
   block:
-    # Historical boundary proof runs after required re-pause, before cleanup/enable.
-    - name: Prove historical Backup continuity before finalization mutations
-      ansible.builtin.include_tasks: verify_backup_proof.yml
-      when: acm_switchover_historical_backup_continuity | bool
-
     # R4-04: the journal comes only from the checkpoint enter and is validated before any
     # Restore cleanup, old-hub action or BackupSchedule enablement. Restore-only and full
     # runs journal at activation too, so an executing run has no journal-free path.
@@ -85,11 +80,18 @@
     - name: Refuse an invalid recorded migration journal
       ansible.builtin.fail:
         msg: >-
-          The recorded migration journal is invalid and blocks finalization. Repair the checkpoint, or
-          start a new migration with the full checkpoint reset (checkpoint.reset).
+          The recorded migration journal is invalid and blocks finalization:
+          {{ ((_checkpoint_enter | default({})).get('facts') or {}).get('migration_journal_error') }}. Repair the
+          checkpoint, or start a new migration with the full checkpoint reset (checkpoint.reset).
       when: >-
         (((_checkpoint_enter | default({})).get('facts') or {}).get('migration_journal_outcome', 'absent'))
         not in ['absent', 'valid']
+
+    # Historical boundary proof runs after required re-pause and after the invalid-journal
+    # refusal (as lib/workflow.py), before cleanup/enable.
+    - name: Prove historical Backup continuity before finalization mutations
+      ansible.builtin.include_tasks: verify_backup_proof.yml
+      when: acm_switchover_historical_backup_continuity | bool
 
     # Ahead of every old-hub action and of BackupSchedule enablement, on every pass: the
     # journal, not a phase marker, decides what the journaled Restore cleanup still owes.
