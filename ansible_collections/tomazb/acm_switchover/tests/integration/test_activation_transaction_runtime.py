@@ -642,11 +642,13 @@ def _run_whole_role(
     check=False,
     snapshot=None,
     failures=None,
+    configure_hub=None,
 ):
     """The activation role entered directly, with only the checkpoint as recorded state.
 
     check runs the play in native check mode (--check). A snapshot dict receives the checkpoint
     file's bytes before and after the run. failures maps (method, path) to a status the fake returns.
+    configure_hub, when given, is called with the fake hub before the run.
     """
     fake = FakeMigrationHub(
         version=version,
@@ -655,6 +657,8 @@ def _run_whole_role(
         managed_clusters=managed_clusters,
     )
     fake.failures.update(failures or {})
+    if configure_hub is not None:
+        configure_hub(fake)
     try:
         operation = dict(KIND_OPERATION[kind])
         identity = _identity(operation)
@@ -1176,3 +1180,64 @@ def test_600_previews_neither_read_nor_write_managed_clusters(run_activation, an
     assert annotated_hub.writes == []
     assert not [request for request in annotated_hub.requests if request["path"].startswith(_MC_PATH)]
     assert run.checkpoint_after == run.checkpoint_before
+
+
+def _annotate(*clusters):
+    def configure(fake):
+        fake.managed_cluster_patches_served = True
+        fake.annotated_clusters.update(clusters)
+
+    return configure
+
+
+def test_600_an_incompatible_journal_refuses_before_the_clear(tmp_path):
+    """#584 still comes first: a journal recorded on another controller lane refuses at the early
+    journal check, so the destination's annotated ManagedCluster gets no write. The control is
+    test_600_the_clear_follows_completion_and_precedes_immediate_import."""
+    journal = _vector_journal("journal-passive-patch-pre-patch-null-generation-legacy")
+    completed, checkpoint, fake = _run_whole_role(
+        tmp_path,
+        "passive_patch",
+        operational_data={
+            "expected_managed_cluster_names": ["cluster-a"],
+            "expected_managed_cluster_count": 1,
+            "migration_backups": journal,
+        },
+        managed_clusters=["cluster-a"],
+        version="2.15.1",
+        configure_hub=_annotate("cluster-a", "local-cluster"),
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "(controller_lane_changed)" in output
+    assert _EARLY_CHECK in output, output
+    assert fake.managed_cluster_patches == []
+    assert fake.annotated_clusters == {"cluster-a", "local-cluster"}
+    assert fake.writes == [], output
+    assert checkpoint["operational_data"]["migration_backups"] == journal
+
+
+def test_600_restore_only_entry_clears_the_destination(tmp_path):
+    """The restore-only path enters the same activation role; the clear runs there too, on an ACM
+    version without immediate-import."""
+    checkpoint_path = tmp_path / "checkpoint.json"
+
+    def configure(fake):
+        _annotate("cluster-a", "local-cluster")(fake)
+        fake.journal_probe = lambda: json.loads(checkpoint_path.read_text(encoding="utf-8"))["operational_data"].get(
+            "migration_backups"
+        )
+
+    completed, stored, fake = _run_whole_role(
+        tmp_path,
+        "full_restore",
+        operational_data={"expected_managed_cluster_names": [], "expected_managed_cluster_count": 0},
+        managed_clusters=["cluster-a"],
+        restore_only=True,
+        configure_hub=configure,
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert _clears(fake) == [("cluster-a", True)]
+    assert fake.annotated_clusters == {"local-cluster"}
+    assert stored["operational_data"]["migration_backups"]["restore"]["completed_at"]
