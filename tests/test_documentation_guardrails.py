@@ -3476,7 +3476,7 @@ _VARIABLE_REFERENCE = re.compile(r"\$(?:(\w+)|\{(\w+)\}|\{[^}]*\})")
 _CLI_MENTION_LINES = (
     "-v ./state:/var/lib/acm-switchover",
     "alias acm-switchover=podman run -it --rm \n  -v ~/.kube:/app/.kube:ro \n"
-    "  -v $(pwd)/state:/var/lib/acm-switchover \n  quay.io/tomazborstnar/acm-switchover:latest",
+    "  -v $(pwd)/state:/var/lib/acm-switchover \n  quay.io/tomazborstnar/acm-switchover:2",
     "chmod +x acm_switchover.py",
     "sudo chmod +x /usr/local/bin/acm-switchover",
     "sudo cp acm_switchover.py /usr/local/bin/acm-switchover",
