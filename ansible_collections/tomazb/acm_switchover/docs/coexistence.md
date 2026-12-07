@@ -150,7 +150,7 @@ Shared behavior:
   (the collection's `allow_zero_managed_clusters` lowers the post-activation floor to zero, like an
   explicit `0`), and exactly the explicit minimum otherwise. The collection's
   `acm_switchover_managed_clusters` klusterlet map never supplies names or a count.
-- **Legacy `passive_patch` hive/cluster rule.** On ACM 2.12–2.16 the `CredentialsHive` and
+- **Legacy `passive_patch` hive/cluster rule.** On ACM 2.14–2.16 the `CredentialsHive` and
   `CredentialsCluster` requests are predicted before the PATCH (frozen-credentials reuse or a
   proven "no candidate" only), and any owner child bound to a dedicated hive or cluster credential
   Backup blocks completion — including a historical child, which restricts installations whose

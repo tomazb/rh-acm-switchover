@@ -24,8 +24,8 @@ For `--setup`, `--include-decommission` is only valid with `--role operator` or 
   `kube-system` Namespace UIDs prove they are different physical clusters
 - ✓ Required namespaces exist on both hubs
 - ✓ ACM versions match between hubs
-- ✓ Each hub's ACM minor has a pinned controller contract; any other minor (for example 2.11 or
-  5.0), or a hub without exactly one MultiClusterHub, fails preflight before any change; primary
+- ✓ Each hub's ACM minor has a pinned controller contract; any other minor (for example 2.13 or
+  5.1), or a hub without exactly one MultiClusterHub, fails preflight before any change; primary
   preparation and activation decide it again at every entry, so a resumed run is refused before
   their own writes. A retry's Argo CD re-pause after a failure rescue is not gated and runs first.
   See
@@ -692,7 +692,9 @@ To recover, by refusal:
   `--method passive --activation-method restore`, and `full_restore` is `--method full` or
   `--restore-only` (collection: `acm_switchover_operation.method` and `.activation_method`). No
   reset is needed.
-- **A journal frozen on a minor this build no longer accepts:**
+- **A journal frozen on a minor this build no longer accepts:** this build accepts ACM 2.14, 2.15,
+  2.16, 2.17 and 5.0, so a journal that a development build froze on ACM 2.12 or 2.13 is refused
+  here (`malformed_restore`, "restore.acm_minor is invalid").
   1. Preferred, and only while the destination hub still runs the minor the journal records:
      complete or recover the in-flight migration with the build that froze the journal, then
      upgrade both hubs to a minor this build accepts. Once the hub has been upgraded, that build
@@ -734,7 +736,7 @@ and Velero child Restore that activation accepts as evidence is concrete and jou
 completion re-reads each frozen Backup and fails if it was replaced or its status drifted.
 A resume never refreezes: it reuses the journaled Backups even if newer ones exist.
 
-On ACM 2.12–2.16 a patched passive sync Restore may also request `CredentialsHive` and
+On ACM 2.14–2.16 a patched passive sync Restore may also request `CredentialsHive` and
 `CredentialsCluster` Velero Restores. Activation predicts both before the patch: reuse of the
 frozen credentials Backup (the selector shortcut of the supported Backup schedules) or a
 proven "no candidate" is permitted; a selected distinct hive or cluster Backup, or a
@@ -870,7 +872,7 @@ Why there is no proactive re-create any more:
 - Upstream keeps a schedule in `BackupCollision` until it is deleted and re-created, and has
   already stopped its Velero schedules in that phase.
 - Enablement by create already initialises the Velero schedules for this hub.
-- On ACM 2.12–2.14, unpausing also re-creates them. On 2.15 and later, pause and unpause only
+- On ACM 2.14, unpausing also re-creates them. On 2.15 and later, pause and unpause only
   flip the Velero schedules' `paused` flag.
 - An extra pause/unpause, or a re-create of a healthy schedule, therefore buys nothing on the
   default path. On 2.15/2.16 a toggle can even trigger a collision that would otherwise not

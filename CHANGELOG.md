@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   paused the BackupSchedule, disabled auto-import and scaled down the Thanos compactor on the
   primary hub. Preflight now maps each hub's MultiClusterHub `status.currentVersion` (both hubs for a
   switchover, the secondary for restore-only) through the same `ACM_MINOR_CONTRACTS` table and fails
-  with `unknown_acm_minor` when the minor is unmapped (for example ACM 2.11 or 5.0) or the version
+  with `unknown_acm_minor` when the minor is unmapped (for example ACM 2.13 or 5.1) or the version
   does not parse. The inventory must be one complete LIST with exactly one MultiClusterHub
   (`multiclusterhub_unreadable`, `multiclusterhub_not_unique`); Python preflight no longer falls back
   to the first of several. Python reports `ACM controller contract (primary|secondary)`, the
@@ -89,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never changes mid-transaction.
 
 - R4-04 PR B migration-evidence model, dormant (Python + Collection, mirrored, pure): pinned
-  cluster-backup-operator Backup selection for ACM 2.12–2.17 (direct `latest` and exact-first
+  cluster-backup-operator Backup selection for the accepted ACM minors (direct `latest` and exact-first
   correlated generic selection, seven-field Backup projection), Velero child evidence (owner,
   role, cohort and completion rules for `passive_patch`, `passive_restore` and `full_restore`,
   generated-name collision prediction before mutation), and the `migration_backups` journal
@@ -178,6 +178,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: the ACM support set for 2.0 is 2.14, 2.15, 2.16, 2.17 and 5.0 (Python + Collection +
+  Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: preflight refuses them with
+  `unknown_acm_minor` before any change, as do the primary-preparation and activation entry gates.
+  ACM 5.0 is accepted on the `active_2_17` controller contract; 2.14–2.16 stay on
+  `legacy_2_12_2_16` (contract names are historical identifiers and are not renamed). Each minor is
+  re-pinned to the cluster-backup-operator commit of its newest z-stream on 2026-12-01: 2.14
+  `f424f422` (2.14.7), 2.15 `7359da0b` (2.15.9), 2.16 `7605595e` (2.16.7), 2.17 `05387311` (2.17.4)
+  and 5.0 `a92dcaa6` (5.0.1). `ACM_MINOR_CONTRACTS` and `PINNED_CONTROLLER_SHAS` change in both form
+  factors, `ACM_CONTRACT_MINORS` in `scripts/constants.sh` follows, and the shared R4-04 vectors run
+  on the five lanes with their source ranges moved to the new pins
+  (`docs/plans/2026-12-07-r4-04-acm-contract-matrix-2-0-source-line-map.md`). A migration journal
+  that a development build froze on ACM 2.12 or 2.13 is invalid (`malformed_restore`) and is
+  refused by the early journal check before any activation, post-activation or finalization write,
+  the `import-controller-config` ConfigMap included; only a failure-rescue retry's Argo CD re-pause
+  may run first. Recovery is in `docs/operations/usage.md` (Migration Evidence): finish with the
+  build that froze the journal while the hub still runs that minor, otherwise inspect by hand and use
+  the full reset (`--reset-state`, or `acm_switchover_execution.checkpoint.reset: true`). ACM 2.14
+  means 2.14.2 or later (upstream fix #1449); the tool does not check the z-stream. The evidence
+  tier is "upstream-compatible, not repository-tested": the controller contract is fixture-tested
+  against pinned source, not lab-validated (#424). See
+  `ansible_collections/tomazb/acm_switchover/docs/compatibility.md` (ACM, MCE and OpenShift). Refs
+  [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
+
 - CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,
   `ansible-collection-foundation.yml`, `security.yml`) and on pull requests that target it
   (`ci-cd.yml`; the collection workflow already runs on every pull request).
@@ -212,7 +235,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Finished` (a patched passive sync Restore also `Enabled`, with the full child proof) and requires
   every required Velero child Restore to be `Completed`; `Completed` and benign `FinishedWithErrors`
   are no longer accepted for the activated Restore. The benign `FinishedWithErrors` rule remains for
-  the pre-activation passive sync readiness check only. On ACM 2.12–2.16, a `passive_patch` whose
+  the pre-activation passive sync readiness check only. On ACM 2.14–2.16, a `passive_patch` whose
   passive sync Restore has an owner child bound to a dedicated hive or cluster credential Backup,
   including a historical one, cannot complete.
 - Activation no longer recreates the passive sync Restore after a failed `restore-acm-activate`
@@ -591,7 +614,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Failure messages.** Every failure once the DELETE may have deleted, except a proven
     restoration, says the hub may have no BackupSchedule and gives the spec to re-create it. This
     closes parity-audit divergence H4.
-  - **Why the proactive re-create was removed.** Enablement by create, and on ACM 2.12–2.14 by
+  - **Why the proactive re-create was removed.** Enablement by create, and on ACM 2.14 by
     unpause, already initialises the Velero schedules for this hub. Upstream holds a collided
     schedule until it is re-created.
   - **Residual risks.** On ACM 2.15/2.16 the tool no longer resets a healthy schedule. A collision

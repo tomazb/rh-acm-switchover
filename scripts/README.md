@@ -126,9 +126,9 @@ discover-hub.sh v1.7.10 (2026-05-12)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Analyzing Contexts
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Checking mgmt1... ACM hub detected (ACM 2.12.7)
-  Checking mgmt2... ACM hub detected (ACM 2.12.7)
-  Checking open-cluster-management/api-mgmt1-htz1-all-it-tech:6443/system:admin... ACM hub detected (ACM 2.12.7)
+  Checking mgmt1... ACM hub detected (ACM 2.17.4)
+  Checking mgmt2... ACM hub detected (ACM 2.17.4)
+  Checking open-cluster-management/api-mgmt1-htz1-all-it-tech:6443/system:admin... ACM hub detected (ACM 2.17.4)
   Checking prod1... not an ACM hub (skipped) (OCP: 4.16.54, channel: eus-4.16)
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -139,7 +139,7 @@ Discovered ACM Hubs
     API Server: https://api.mgmt1.htz1.all-it.tech:6443
     Contexts:   mgmt1, open-cluster-management/api-mgmt1-htz1-all-it-tech:6443/system:admin
     Role:       primary
-    ACM:        2.12.7
+    ACM:        2.17.4
     OCP:        4.16.54 (channel: stable-4.16)
     Clusters:   3/3
     State:      Active primary hub (BackupSchedule running, 3/3 clusters available)
@@ -147,7 +147,7 @@ Discovered ACM Hubs
   ● mgmt2
     API Server: https://api.mgmt2.htz1.all-it.tech:6443
     Role:       secondary
-    ACM:        2.12.7
+    ACM:        2.17.4
     OCP:        4.16.54 (channel: stable-4.16)
     Clusters:   0/3
     State:      Secondary hub in passive-sync mode (ready for switchover)
@@ -220,8 +220,8 @@ Automates all prerequisite checks before starting an ACM switchover to catch con
 4. **ACM Versions** - Ensures versions match between hubs
    - **Warns** when a hub's ACM minor has no pinned controller contract (`unknown_acm_minor`).
      The Python CLI and the Ansible collection refuse such a minor at preflight; this script only
-     warns. The accepted minors are `ACM_CONTRACT_MINORS` in `constants.sh`, held equal to the
-     Python table by a parity test
+     warns. The accepted minors are `ACM_CONTRACT_MINORS` in `constants.sh` (`2.14 2.15 2.16 2.17 5.0`
+     at this release), held equal to the Python table by a parity test
    - Also gathers managed cluster counts and displays a **Hub Summary**
 5. **OADP Operator** - Checks OADP is installed and Velero pods running
 6. **DataProtectionApplication** - Verifies DPA is configured and reconciled
@@ -312,7 +312,7 @@ Warnings:        0
 You are ready to proceed with the switchover.
 ```
 
-On a minor without a pinned controller contract (for example 2.11.0 or 5.0.1) the two contract
+On a minor without a pinned controller contract (for example 2.13.7 or 5.1.0) the two contract
 lines are warnings instead, `Warnings:` counts them and lists them in the summary, and the exit
 code stays `0`. Do not proceed in that case: the Python CLI and the Ansible collection refuse that
 minor at preflight with `unknown_acm_minor`.
@@ -1151,7 +1151,8 @@ To add a new shared helper function:
 ### Version Compatibility
 
 These scripts are compatible with:
-- ACM 2.11+
+- ACM 2.14 (2.14.2 or later), 2.15, 2.16, 2.17 and 5.0, both hubs on the identical version; see
+  [ACM, MCE and OpenShift](../ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift)
 - OpenShift 4.12+
 - OADP 1.2+
 

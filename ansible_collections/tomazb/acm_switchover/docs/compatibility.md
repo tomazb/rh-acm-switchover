@@ -322,6 +322,46 @@ this document.
 | ansible-builder v3 definition schema and its minimal example base image. | <https://docs.ansible.com/projects/builder/en/latest/definition/> |
 | Red Hat certification requirements for Ansible Certified Content. | <https://access.redhat.com/articles/4916901> |
 
+## ACM, MCE and OpenShift
+
+Both form factors, the Python CLI and this collection, accept the same ACM minors
+from the same contract table (`ACM_MINOR_CONTRACTS` in `lib/migration_evidence.py`
+and `plugins/module_utils/migration_evidence.py`; the Bash scripts' list follows
+it). Any other minor, including ACM 2.11, 2.12, 2.13 and a future 5.1, is refused
+at preflight with `unknown_acm_minor`, before any change. This section states no MCE
+or OpenShift version of its own: the tool reads the ACM version only, and the hubs
+should run the MCE and OpenShift versions Red Hat supports with that ACM release.
+
+| ACM minor | Tier | Pinned cluster-backup-operator commit (z-stream) | Controller contract | Evidence |
+| --- | --- | --- | --- | --- |
+| 2.14 (2.14.2 or later) | Upstream-compatible, not repository-tested | `f424f4229a1ad8d53de07ca699d09cc6c1f339cc` (2.14.7) | `legacy_2_12_2_16` | controller contract fixture-tested against pinned source (shared vectors, both form factors); not lab-validated (#424) |
+| 2.15 | Upstream-compatible, not repository-tested | `7359da0b03282cd16da6a0ffb5a9d583a08e9e65` (2.15.9) | `legacy_2_12_2_16` | controller contract fixture-tested against pinned source (shared vectors, both form factors); not lab-validated (#424) |
+| 2.16 | Upstream-compatible, not repository-tested | `7605595e002b86d0fa50afe3390b302269205254` (2.16.7) | `legacy_2_12_2_16` | controller contract fixture-tested against pinned source (shared vectors, both form factors); not lab-validated (#424) |
+| 2.17 | Upstream-compatible, not repository-tested | `0538731187d36fd7d033515600a9674039a0c559` (2.17.4) | `active_2_17` | controller contract fixture-tested against pinned source (shared vectors, both form factors); not lab-validated (#424) |
+| 5.0 | Upstream-compatible, not repository-tested | `a92dcaa6803cf9a05f97390b371145c7dc19b1ab` (5.0.1) | `active_2_17` | controller contract fixture-tested against pinned source (shared vectors, both form factors); not lab-validated (#424) |
+
+- **Identical versions.** Both hubs must run the identical ACM version, z-stream
+  included (for example 2.17.4 on both). Two hubs on the same minor but different
+  z-streams are refused at preflight.
+- **Pins.** Each pin is the controller commit of the minor's newest shipped z-stream
+  on **2026-12-01**, traced through Red Hat's container catalog. The design and the
+  review evidence are
+  [`docs/plans/2026-12-01-r4-04-acm-contract-matrix-2-0-amendment.md`](../../../../docs/plans/2026-12-01-r4-04-acm-contract-matrix-2-0-amendment.md)
+  §2–§3.
+- **ACM 2.14 means 2.14.2 or later.** ACM 2.14.0 and 2.14.1 predate upstream fix
+  #1449 (`61f359c`): their controller gives a `full_restore` credentials restore the
+  activation-only label selector, so it restores only activation-labelled
+  credentials. The tool does not detect the z-stream; upgrade to 2.14.2 or later
+  first.
+- **Residual risk.** The tool checks the ACM minor, not the z-stream. A z-stream
+  released after 2026-12-01 has not been source-reviewed. Z-streams are reviewed
+  only when a minor is added to the set, so a controller change in a later z-stream
+  of an accepted minor would go unnoticed until then.
+- **Contract names are historical identifiers.** `legacy_2_12_2_16` and
+  `active_2_17` name the controller models first pinned at those snapshots, not
+  version ranges: `legacy_2_12_2_16` serves 2.14–2.16 and `active_2_17` serves 2.17
+  and 5.0. They are recorded in migration journals and are not renamed.
+
 ## Change process
 
 Changing any supported version means changing this document **and** the surfaces

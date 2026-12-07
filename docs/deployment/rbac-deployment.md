@@ -15,7 +15,7 @@ This guide provides step-by-step instructions for deploying RBAC resources for t
 ## Prerequisites
 
 - Kubernetes 1.19+ or OpenShift 4.11+
-- ACM (Advanced Cluster Management) 2.11+ installed
+- ACM (Advanced Cluster Management) installed, on a [supported version](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift)
 - `kubectl` or `oc` CLI configured
 - Cluster admin privileges to create RBAC resources
 

@@ -21,7 +21,7 @@ This chart bootstraps RBAC resources required for ACM Switchover operations on a
 
 - Kubernetes 1.19+
 - Helm 3.0+
-- ACM (Advanced Cluster Management) 2.11+ installed
+- ACM (Advanced Cluster Management) installed, on a [supported version](../../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift)
 
 ## Installing the Chart
 
