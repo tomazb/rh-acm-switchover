@@ -62,27 +62,42 @@ and the shared contract is in [`docs/coexistence.md`](docs/coexistence.md).
 
 ### Restores the roles delete or replace
 
-These rules match the Python CLI. They apply to Restores in `open-cluster-management-backup`, go by
-name and spec only (never by who created the Restore), and preflight does not look for a Restore
-that would stop finalization, so list the Restores on both hubs before you run:
+The selection rules below match the Python CLI; the differences are named. They apply to Restores
+in `open-cluster-management-backup` and go by name, spec and creation time, never by who created
+the Restore. Preflight does not look for a Restore that would stop finalization, so list the
+Restores on both hubs before you run. Of the Restore DELETE requests, the UID/resourceVersion
+guard named above covers only the activation delete and the journaled Restore cleanup; the
+generic finalization cleanup and the old-hub delete below go by name, with no UID or resourceVersion
+precondition.
 
 - **Activation** (`method: full`, `restore_only`, and `method: passive` with
-  `activation_method: restore`) deletes the destination's newest Restore with
-  `spec.syncRestoreWithNewBackups: true`, whatever its name, under its UID and resourceVersion,
-  before it creates `restore-acm-full` or `restore-acm-activate`. It refuses instead when that
-  Restore is not in an activation-ready phase, and when a Restore already holds the target name.
-  If the create fails, the deleted Restore is not recreated.
-- **Finalization** deletes the journaled Restore, then, before BackupSchedule enablement, every
-  Restore named `restore-acm-passive-sync`, `restore-acm-full` or `restore-acm-activate` and every
-  Restore with `spec.syncRestoreWithNewBackups: true`. Any other Restore stops finalization after
-  activation and before BackupSchedule enablement; by then the journaled Restore is already deleted,
-  but none of the others is. Each finalization pass repeats this until the phase completes.
-- **`old_hub_action: secondary`** deletes the old hub's `restore-acm-passive-sync`, healthy or not,
-  and creates a fresh one with the standard passive spec. If the create fails, the old hub has no
-  passive Restore until a re-run; each finalization pass deletes and recreates it again.
+  `activation_method: restore`) refuses when its target read finds a Restore at its own target
+  name (`restore-acm-full`, or `restore-acm-activate` for `activation_method: restore`). It then
+  lists the namespace and, before it creates the target, deletes the newest Restore with
+  `spec.syncRestoreWithNewBackups: true` under any name, reserved names included, under its UID
+  and resourceVersion. It refuses instead when that Restore is no longer sync-enabled or not in an
+  activation-ready phase, or when two share the newest `creationTimestamp`. If the create fails,
+  the deleted Restore is not recreated, and a re-run may delete the next newest sync-enabled
+  Restore.
+- **Finalization** deletes the journaled Restore. Then, before BackupSchedule enablement, it
+  refuses (`locator_occupied`) any object at the journaled name, even one that matches the rule
+  that follows; otherwise it deletes every Restore named `restore-acm-passive-sync`,
+  `restore-acm-full` or `restore-acm-activate` and every Restore with
+  `spec.syncRestoreWithNewBackups: true`. Any other Restore stops the pass before this cleanup
+  deletes anything. On the first pass the BackupSchedule is then not yet enabled; the role repeats
+  this cleanup on every finalization pass until the phase completes, so a retry can stop here
+  after an earlier pass enabled the BackupSchedule and ran the old-hub disposition.
+- **`old_hub_action: secondary`** replaces the old hub's `restore-acm-passive-sync` with the
+  standard passive spec, healthy or not. The role decides whether to delete it from a read taken
+  early in the finalization pass: if the name was absent then and a Restore appears before the
+  disposition, the role skips the delete and applies the standard spec to that object in place
+  (the Python CLI reads at the disposition and deletes what it finds). If the create is rejected
+  after the delete, the old hub has no `restore-acm-passive-sync` until a re-run; an unanswered
+  create leaves the outcome unknown. Each finalization pass repeats this step until the phase
+  completes.
 
-The full statement, with the differences from the Python CLI, is in the repository's
-`docs/operations/usage.md` ("Restores the tool deletes or replaces").
+The full statement is in the repository's `docs/operations/usage.md` ("Restores the tool deletes or
+replaces").
 
 ## Distinct physical-hub guard
 
