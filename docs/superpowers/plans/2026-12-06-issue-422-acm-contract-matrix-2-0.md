@@ -109,7 +109,7 @@ Each line is pinned by a test in the task named.
 
 The spec is one document but holds three units a reviewer could accept or reject separately. §7
 says "One PR"; it was written before the size was known (see "Rough size"). Recommendation: three
-pull requests, each leaving the tree passing. This is open point 2.
+pull requests, each leaving the tree passing. Operator decision 2 adopted it.
 
 | Slice | Tasks | Branch | Depends on |
 |---|---|---|---|
@@ -148,7 +148,7 @@ keeps one pull request: same task order, one commit group per slice, on
 | `tests/fixtures/r4_04_migration_evidence_vectors_gen.py`, `…_vectors.json` | lanes, 95 source ranges, contract cases; regenerated JSON |
 | `docs/plans/<date>-r4-04-acm-contract-matrix-2-0-source-line-map.md` (new) | the per-lane line map (see "Evidence to record") |
 | Tests | `tests/test_migration_evidence.py`, `tests/test_migration_evidence_parity.py`, `tests/test_preflight_acm_minor_parity.py`, `tests/test_preflight_acm_minor_contract.py`, `tests/test_activation_transaction_parity.py`; collection `tests/unit/plugins/module_utils/test_migration_evidence.py`, `tests/unit/test_preflight_acm_minor_contract.py`, `tests/integration/test_acm_minor_contract_gate_runtime.py`, `test_preflight_role.py`, `test_restore_only_extra_vars_runtime.py`, `test_activation_transaction_runtime.py`, `fixtures/preflight/version_mismatch.yml`, `test_switchover_roles.py` |
-| Documents | collection `docs/compatibility.md`, `README.md`, `docs/operations/usage.md`, `docs/reference/validation-rules.md`, `scripts/README.md`, collection `docs/coexistence.md`, `CHANGELOG.md`; open point 6: `deploy/acm-policies/README.md`, `deploy/helm/acm-switchover-rbac/README.md`, `docs/deployment/rbac-deployment.md` |
+| Documents | collection `docs/compatibility.md`, `README.md`, `docs/operations/usage.md`, `docs/reference/validation-rules.md`, `scripts/README.md`, collection `docs/coexistence.md`, `CHANGELOG.md`; operator decision 6: `deploy/acm-policies/README.md`, `deploy/helm/acm-switchover-rbac/README.md`, `docs/deployment/rbac-deployment.md` |
 
 ### Slice C
 
@@ -357,7 +357,7 @@ Expected: FAIL. Finalization repairs or returns the terminal journal; post-activ
 and before `cleanup_step`, call `require_journaled_controller_contract(journal)` when the journal is
 not `None`; delete the `if step in ("revalidate", "delete"):` call it replaces (nothing but pure
 decision code lay between). The dry-run branch (`_preview_restore_cleanup`) is not changed: it keeps
-its documented "reads nothing" contract (open point 3).
+its documented "reads nothing" contract (operator decision 3).
 
 `modules/post_activation.py`: in `verify()`, after `journal = self._load_post_activation_journal()`,
 call the same method when the journal is not `None`; add `from .activation import SecondaryActivation`
@@ -583,7 +583,7 @@ def test_every_lane_of_a_contract_runs_the_same_vectors():
   5.0, check each 2.17 new range for identical text at `a92dcaa6` (16 entries; the spec says the
   line numbers are shared). Cross-check against the one translation the spec gives:
   `restore_controller.go:554-566` becomes `571-583` (2.14.7, 2.15.9) and `573-585` (2.16.7). This
-  is a text-identity lookup, not a new source review (open point 1). Write the 95 rows to the
+  is a text-identity lookup, not a new source review (operator decision 1). Write the 95 rows to the
   line-map document with the retrieval date and the `gh api` command that reproduces one row.
 - [ ] **Step 4: Edit the generator.**
   - `ALL = ["2.14", "2.15", "2.16", "2.17", "5.0"]`, `LEGACY = ALL[:3]`, `V17 = ["2.17", "5.0"]`
@@ -679,11 +679,11 @@ paths); run them in the checkout and treat any failure that names a minor as par
 - `scripts/README.md:214-226,315`: the accepted list and the example; `:129-150` sample output
   "ACM 2.12.7" becomes an accepted version; `:1154` "ACM 2.11+" becomes the supported set.
 - collection `docs/coexistence.md:153`: the accepted set.
-- Open point 6, recommended in this task: `deploy/acm-policies/README.md:65`,
+- Operator decision 6: `deploy/acm-policies/README.md:65`,
   `deploy/helm/acm-switchover-rbac/README.md:24`, `docs/deployment/rbac-deployment.md:18` ("ACM
   2.11+" becomes "a supported ACM version" with a link to the compatibility section).
 - `CHANGELOG.md` `[Unreleased]`: one entry marked **Breaking**, with the content of §7.4 minus the
-  module sentence (slice C owns it). Open point 5 covers earlier `[Unreleased]` lines `:17`, `:92`,
+  module sentence (slice C owns it). Operator decision 5: correct in place the earlier `[Unreleased]` lines `:17`, `:92`,
   `:215`, `:560`.
 
 - [ ] **Step 1:** Make the edits above.
@@ -743,7 +743,7 @@ recreate tests stay as they are.
   schedule is deleted; `ensure_enabled` returns or creates).
 - [ ] **Step 3: Implement.** `PrimaryPreparation._pause_backup_schedule` and
   `BackupScheduleManager.ensure_enabled` call `require_backup_schedule_pause_support` as their first
-  statement (open point 4), then lose their `else:` branches; the `delete_custom_resource` call and
+  statement (operator decision 4), then lose their `else:` branches; the `delete_custom_resource` call and
   an unused `DELETE_REQUEST_TIMEOUT` import go with them.
 - [ ] **Step 4:** Run `$ROOT tests/test_primary_prep.py tests/test_backup_schedule.py tests/test_finalization.py tests/test_finalization_backup_strict.py -n 4`. Expected: PASS.
 - [ ] **Step 5: Commit** `refactor(backup-schedule): refuse a version without spec.paused instead of deleting (#422)`
@@ -883,30 +883,27 @@ Nothing else needs recording: manifest-list digests and review links are already
 - **#427** edits the README "Python 3.10+" line beside Prerequisites. **#424** owns
   `docs/development/e2e-testing.md` (lab on 2.12.7); not touched here.
 
-## Open points for the operator
+## Operator decisions (2026-12-06)
 
-1. **Source of the line map.** The spec says to rebase the ranges "with the review's line map" but
-   gives one row. Recommendation: derive the 95 ranges by identical text at the pinned commits (all
-   five exist upstream; checked 2026-12-06) and commit them as described above. If the review's own
-   map exists, attach it to #422 and Task 6 cross-checks against it instead.
-2. **One pull request or three.** Recommendation: three (A, B, C), for the reasons in "Scope check".
-3. **Previews.** The spec does not say whether the early check runs in previews. Recommendation:
-   follow each phase's existing preview contract. Activation: every mode. Post-activation: Python in
-   every mode with a journal, collection in `validate`, check mode and `execute` (its `dry_run`
-   already reads nothing). Finalization: executing runs only, in both form factors, because both
-   previews are documented as reading nothing.
-4. **Where the below-2.12 refusal sits in Python.** Criterion 47 says "before any BackupSchedule
-   write"; the collection decides the mode before anything else. Recommendation: first statement of
-   `_pause_backup_schedule` and `ensure_enabled`. Consequence to accept: an unparseable recorded
-   version is then refused before the BackupSchedule read, where today it is refused only when a
-   patch is needed. The alternative (refuse only where the old branch stood) lets a hub below 2.12
-   receive the saved-schedule create.
-5. **Earlier `[Unreleased]` changelog lines** that name old ranges or 5.0 as refused
-   (`CHANGELOG.md:17,92,215,560`). Recommendation: correct them in place in Task 8; they are
-   unreleased and would ship false in the 2.0 notes.
-6. **Documents outside the spec's list** that advertise "ACM 2.11+" (`deploy/acm-policies/README.md:65`,
-   `deploy/helm/acm-switchover-rbac/README.md:24`, `docs/deployment/rbac-deployment.md:18`).
-   Recommendation: fix in Task 8; criterion 48 says "advertises no 2.11–2.13 path".
+The operator approved this plan on 2026-12-06 and decided its six open points:
+
+1. **Line map: derive it.** Task 6 derives the 95 ranges by identical text at the five pinned
+   upstream commits and commits them as "Evidence to record in the repository" describes. There is
+   no separate map from the review.
+2. **Three pull requests**, slices A, B and C, in that order, as in "Scope check and pull request
+   slices".
+3. **Previews:** the early check follows each phase's existing preview contract. Activation: every
+   mode. Post-activation: Python in every mode with a journal; collection in `validate`, check mode
+   and `execute` (its `dry_run` already reads nothing). Finalization: executing runs only, in both
+   form factors, because both previews are documented as reading nothing.
+4. **Below-2.12 refusal in Python:** the first statement of `_pause_backup_schedule` and
+   `ensure_enabled`. Accepted consequence: an unparseable recorded version is refused before the
+   BackupSchedule read.
+5. **Changelog:** Task 8 corrects the four stale `[Unreleased]` lines (`CHANGELOG.md:17,92,215,560`
+   at `5d47f42f`) in place.
+6. **Documents:** Task 8 fixes the three extra "ACM 2.11+" documents
+   (`deploy/acm-policies/README.md:65`, `deploy/helm/acm-switchover-rbac/README.md:24`,
+   `docs/deployment/rbac-deployment.md:18`).
 
 ## What no longer matches the code
 
