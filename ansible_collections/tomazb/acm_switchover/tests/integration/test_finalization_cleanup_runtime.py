@@ -20,19 +20,25 @@ import pytest
 import yaml
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.integration import (
+    test_activation_transaction_runtime as activation,
+)
+from ansible_collections.tomazb.acm_switchover.tests.integration import (
+    test_post_activation_evidence_runtime as post_activation,
+)
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import (
     FakeMigrationHub,
     passive_restore,
 )
-from ansible_collections.tomazb.acm_switchover.tests.integration.test_activation_transaction_runtime import (  # noqa: F401
+from ansible_collections.tomazb.acm_switchover.tests.integration.test_activation_transaction_runtime import (
     _identity,
     complete_on_mutation,
-    run_activation,
 )
-from ansible_collections.tomazb.acm_switchover.tests.integration.test_post_activation_evidence_runtime import (  # noqa: F401
-    run_post_activation,
-)
+
+# Register the shared fixtures for pytest in this module.
+run_activation = activation.run_activation
+run_post_activation = post_activation.run_post_activation
 
 KIND_OPERATION = {
     "passive_patch": {"method": "passive", "activation_method": "patch"},
@@ -70,7 +76,7 @@ class Run:
         )
 
 
-def completed_journal(run_activation, kind, hub):  # noqa: F811
+def completed_journal(run_activation, kind, hub):
     """A real activation run, then the post-activation completion the cleanup needs."""
     run = run_activation(kind, hub)
     assert run.completed.returncode == 0, run.output
@@ -301,9 +307,7 @@ def _deletes(hub):
 
 
 @pytest.mark.parametrize("kind", ["passive_patch", "passive_restore", "full_restore"])
-def test_the_cleanup_revalidates_records_intent_then_deletes_and_completes(
-    run_activation, run_finalization, hub, kind  # noqa: F811
-):
+def test_the_cleanup_revalidates_records_intent_then_deletes_and_completes(run_activation, run_finalization, hub, kind):
     journal = completed_journal(run_activation, kind, hub)
     name = journal["restore"]["name"]
     revision = hub.acm[name]["metadata"]["resourceVersion"]
@@ -314,7 +318,7 @@ def test_the_cleanup_revalidates_records_intent_then_deletes_and_completes(
     assert run.completed.returncode == 0, run.output
     assert "FINALIZATION_CLEANUP=ok" in run.output
     deletes = _deletes(hub)[before:]
-    assert [deleted for deleted, _ in deletes] == [name]
+    assert [deleted for deleted, _journal in deletes] == [name]
     # The intent was durable at the instant of the DELETE.
     assert deletes[0][1]["cleanup"]["state"] == "intent_persisted"
     assert deletes[0][1]["restore"]["teardown_revalidated_at"]
@@ -328,7 +332,7 @@ def test_the_cleanup_revalidates_records_intent_then_deletes_and_completes(
     assert name not in hub.acm
 
 
-def test_a_resumed_completed_cleanup_touches_nothing(run_activation, run_finalization, hub):  # noqa: F811
+def test_a_resumed_completed_cleanup_touches_nothing(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     first = run_finalization("full_restore", hub, journal)
     assert first.completed.returncode == 0, first.output
@@ -341,7 +345,7 @@ def test_a_resumed_completed_cleanup_touches_nothing(run_activation, run_finaliz
     assert len(hub.writes) == writes
 
 
-def test_a_failed_barrier_records_nothing_and_deletes_nothing(run_activation, run_finalization, hub):  # noqa: F811
+def test_a_failed_barrier_records_nothing_and_deletes_nothing(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     child = journal["restore"]["velero_restores"]["managed_clusters"][0]["name"]
     hub.velero[child]["metadata"]["uid"] = "uid-replacement"
@@ -354,7 +358,7 @@ def test_a_failed_barrier_records_nothing_and_deletes_nothing(run_activation, ru
     assert _deletes(hub)[before:] == []
 
 
-def test_a_replacement_on_resume_recovers_and_is_kept(run_activation, run_finalization, hub):  # noqa: F811
+def test_a_replacement_on_resume_recovers_and_is_kept(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     name = journal["restore"]["name"]
     first = run_finalization("full_restore", hub, journal, extra={"_acm_cleanup_poll_delays": []})
@@ -382,9 +386,7 @@ def test_a_replacement_on_resume_recovers_and_is_kept(run_activation, run_finali
     assert _deletes(hub)[before:] == []
 
 
-def test_absence_on_resume_without_completion_recovers_never_succeeds(
-    run_activation, run_finalization, hub  # noqa: F811
-):
+def test_absence_on_resume_without_completion_recovers_never_succeeds(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     first = run_finalization("full_restore", hub, journal, extra={"_acm_cleanup_poll_delays": []})
     assert first.journal["cleanup"]["state"] == "delete_accepted"
@@ -398,9 +400,7 @@ def test_absence_on_resume_without_completion_recovers_never_succeeds(
     assert cleanup["recovery"]["observed_uid"] is None
 
 
-def test_recovery_blocks_until_an_audited_repair_with_a_proven_absence(
-    run_activation, run_finalization, hub  # noqa: F811
-):
+def test_recovery_blocks_until_an_audited_repair_with_a_proven_absence(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     run_finalization("full_restore", hub, journal, extra={"_acm_cleanup_poll_delays": []})
     recovered = run_finalization("full_restore", hub, None)
@@ -432,7 +432,7 @@ def test_recovery_blocks_until_an_audited_repair_with_a_proven_absence(
     assert len(hub.writes) == writes
 
 
-def test_a_repair_with_an_occupied_locator_is_refused(run_activation, run_finalization, hub):  # noqa: F811
+def test_a_repair_with_an_occupied_locator_is_refused(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     run_finalization("full_restore", hub, journal, extra={"_acm_cleanup_poll_delays": []})
     recovered = run_finalization("full_restore", hub, None)
@@ -450,9 +450,7 @@ def test_a_repair_with_an_occupied_locator_is_refused(run_activation, run_finali
     assert hub.acm[name]["metadata"]["uid"] == "uid-replacement"
 
 
-def test_the_role_entry_derives_the_repair_request_from_the_operator_input(
-    run_activation, run_finalization, hub  # noqa: F811
-):
+def test_the_role_entry_derives_the_repair_request_from_the_operator_input(run_activation, run_finalization, hub):
     """Task 10 carry-forward: main.yml takes the request from the role entry guard's validated inputs."""
     journal = completed_journal(run_activation, "full_restore", hub)
     run_finalization("full_restore", hub, journal, extra={"_acm_cleanup_poll_delays": []})
@@ -474,7 +472,7 @@ def test_the_role_entry_derives_the_repair_request_from_the_operator_input(
     assert cleanup["recovery"] == recovered.journal["cleanup"]["recovery"]
 
 
-def test_enablement_refuses_a_replacement_at_the_completed_locator(run_activation, run_finalization, hub):  # noqa: F811
+def test_enablement_refuses_a_replacement_at_the_completed_locator(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     first = run_finalization("full_restore", hub, journal)
     assert first.journal["cleanup"]["state"] == "completed"
@@ -492,7 +490,7 @@ def test_enablement_refuses_a_replacement_at_the_completed_locator(run_activatio
     assert hub.acm[name]["metadata"]["uid"] == "uid-replacement"
 
 
-def test_generic_cleanup_never_routes_the_journaled_locator(run_activation, run_finalization, hub):  # noqa: F811
+def test_generic_cleanup_never_routes_the_journaled_locator(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     first = run_finalization("full_restore", hub, journal)
     assert first.journal["cleanup"]["state"] == "completed"
@@ -518,7 +516,7 @@ def test_a_missing_journal_blocks_the_executing_cleanup(run_finalization, hub):
 
 
 @pytest.mark.parametrize("preview", [{"mode": "dry_run"}, {"mode": "validate"}, {"check": True}])
-def test_a_preview_reads_and_writes_nothing(run_activation, run_finalization, hub, preview):  # noqa: F811
+def test_a_preview_reads_and_writes_nothing(run_activation, run_finalization, hub, preview):
     journal = completed_journal(run_activation, "full_restore", hub)
     reads = len(hub.requests)
 
@@ -533,7 +531,7 @@ def test_a_preview_reads_and_writes_nothing(run_activation, run_finalization, hu
 _RESTORES = "/apis/cluster.open-cluster-management.io/v1beta1/namespaces/open-cluster-management-backup/restores/"
 
 
-def test_a_persistent_conflict_exhausts_the_bounded_retry(run_activation, run_finalization, hub):  # noqa: F811
+def test_a_persistent_conflict_exhausts_the_bounded_retry(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     name = journal["restore"]["name"]
     hub.failures[("DELETE", _RESTORES + name)] = 409
@@ -548,7 +546,7 @@ def test_a_persistent_conflict_exhausts_the_bounded_retry(run_activation, run_fi
     assert name in hub.acm
 
 
-def test_an_unverifiable_delete_fails_at_once_and_stays_resumable(run_activation, run_finalization, hub):  # noqa: F811
+def test_an_unverifiable_delete_fails_at_once_and_stays_resumable(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     name = journal["restore"]["name"]
     hub.failures[("DELETE", _RESTORES + name)] = 500
@@ -616,7 +614,7 @@ def test_an_unproven_backup_schedule_inventory_blocks_the_executing_discovery(ru
 
 
 @pytest.mark.parametrize("resumed", [False, True], ids=["before-the-barrier", "before-a-resumed-delete"])
-def test_a_changed_controller_lane_refuses(run_activation, run_finalization, hub, resumed):  # noqa: F811
+def test_a_changed_controller_lane_refuses(run_activation, run_finalization, hub, resumed):
     """Finding 3: a 2.14 journal on a destination upgraded to 2.17 never changes contract (A section 10)."""
     journal = completed_journal(run_activation, "full_restore", hub)
     if resumed:
@@ -635,7 +633,7 @@ def test_a_changed_controller_lane_refuses(run_activation, run_finalization, hub
     assert _deletes(hub)[before:] == []
 
 
-def test_collision_recreation_requires_a_fresh_absent_locator(run_activation, run_finalization, hub):  # noqa: F811
+def test_collision_recreation_requires_a_fresh_absent_locator(run_activation, run_finalization, hub):
     """Finding 1: collision repair recreates an enabled BackupSchedule only over a proven-empty locator."""
     journal = completed_journal(run_activation, "full_restore", hub)
     first = run_finalization("full_restore", hub, journal)
@@ -692,7 +690,7 @@ def _schedule_writes(hub):
 
 
 def test_collision_repair_never_reads_the_locator_between_the_delete_and_the_recreate(
-    run_activation, run_finalization, hub  # noqa: F811
+    run_activation, run_finalization, hub
 ):
     """CodeRabbit 4274709915: the last locator proof precedes the BackupSchedule DELETE, as in
     Python, so a read failure there can never strike between the DELETE and the re-create."""
@@ -723,7 +721,7 @@ def test_collision_repair_never_reads_the_locator_between_the_delete_and_the_rec
 
 
 def test_a_locator_read_error_before_collision_repair_leaves_the_schedule_and_is_retryable(
-    run_activation, run_finalization, hub  # noqa: F811
+    run_activation, run_finalization, hub
 ):
     journal = completed_journal(run_activation, "full_restore", hub)
     assert run_finalization("full_restore", hub, journal).journal["cleanup"]["state"] == "completed"
@@ -790,7 +788,7 @@ def _schedule_mutations(hub):
     ]
 
 
-def _replay_collision_flow(run_activation, run_finalization, hub, flow):  # noqa: F811
+def _replay_collision_flow(run_activation, run_finalization, hub, flow):
     journal = completed_journal(run_activation, "full_restore", hub)
     assert run_finalization("full_restore", hub, journal).journal["cleanup"]["state"] == "completed"
     locator = _RESTORES + journal["restore"]["name"]
@@ -867,7 +865,7 @@ def _replay_collision_flow(run_activation, run_finalization, hub, flow):  # noqa
 
 
 @pytest.mark.parametrize("flow", _COLLISION_FLOWS, ids=lambda flow: flow["id"])
-def test_collision_repair_flow_vectors(run_activation, run_finalization, hub, flow):  # noqa: F811
+def test_collision_repair_flow_vectors(run_activation, run_finalization, hub, flow):
     run, writes = _replay_collision_flow(run_activation, run_finalization, hub, flow)
 
     assert writes == flow["writes"], run.output
@@ -885,7 +883,7 @@ def test_collision_repair_flow_vectors(run_activation, run_finalization, hub, fl
 
 
 def test_the_recreate_keeps_labels_and_annotations_without_server_managed_metadata(
-    run_activation, run_finalization, hub  # noqa: F811
+    run_activation, run_finalization, hub
 ):
     flow = next(flow for flow in _COLLISION_FLOWS if flow["id"] == "collision")
 
@@ -901,9 +899,7 @@ def test_the_recreate_keeps_labels_and_annotations_without_server_managed_metada
     assert "status" not in recreated
 
 
-def test_native_check_mode_plans_the_collision_repair_and_writes_nothing(
-    run_activation, run_finalization, hub  # noqa: F811
-):
+def test_native_check_mode_plans_the_collision_repair_and_writes_nothing(run_activation, run_finalization, hub):
     """CodeRabbit r4771278148: --check with execution mode execute is a preview: no DELETE, no wait,
     no restoration, and a planned recreate is published, as Python's dry-run logs it."""
     journal = completed_journal(run_activation, "full_restore", hub)
@@ -931,7 +927,7 @@ def test_native_check_mode_plans_the_collision_repair_and_writes_nothing(
     assert hub.schedules["schedule-rhacm"]["metadata"]["uid"] == "uid-bs"
 
 
-def test_the_poll_deadline_writes_no_completion(run_activation, run_finalization, hub):  # noqa: F811
+def test_the_poll_deadline_writes_no_completion(run_activation, run_finalization, hub):
     """Finding 4: the shared poll timeout is elapsed time; once spent, nothing completes."""
     journal = completed_journal(run_activation, "full_restore", hub)
 
@@ -948,9 +944,7 @@ _GATED = ("cleanup_journaled_restore", "require_old_hub_evidence")
 
 
 @pytest.mark.parametrize("kind", ["passive_patch", "passive_restore", "full_restore"])
-def test_the_old_hub_gate_opens_after_this_pass_completes_the_cleanup(
-    run_activation, run_finalization, hub, kind  # noqa: F811
-):
+def test_the_old_hub_gate_opens_after_this_pass_completes_the_cleanup(run_activation, run_finalization, hub, kind):
     journal = completed_journal(run_activation, kind, hub)
     name = journal["restore"]["name"]
 
@@ -962,7 +956,7 @@ def test_the_old_hub_gate_opens_after_this_pass_completes_the_cleanup(
     assert hub.requests[-1] == {"method": "GET", "path": _RESTORES + name}
 
 
-def test_the_old_hub_gate_refuses_a_replacement_after_completion(run_activation, run_finalization, hub):  # noqa: F811
+def test_the_old_hub_gate_refuses_a_replacement_after_completion(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     first = run_finalization("full_restore", hub, journal)
     assert first.journal["cleanup"]["state"] == "completed"
@@ -981,7 +975,7 @@ def test_the_old_hub_gate_refuses_a_replacement_after_completion(run_activation,
     assert hub.acm[name]["metadata"]["uid"] == "uid-replacement"
 
 
-def test_the_old_hub_gate_refuses_unverified_activation_names(run_activation, run_finalization, hub):  # noqa: F811
+def test_the_old_hub_gate_refuses_unverified_activation_names(run_activation, run_finalization, hub):
     journal = completed_journal(run_activation, "full_restore", hub)
     journal["restore"]["names_verified_at"] = None
 
@@ -993,9 +987,7 @@ def test_the_old_hub_gate_refuses_unverified_activation_names(run_activation, ru
     assert run.journal["cleanup"]["state"] == "completed"
 
 
-def test_a_sub_second_poll_budget_issues_no_read_and_completes_nothing(
-    run_activation, run_finalization, hub  # noqa: F811
-):
+def test_a_sub_second_poll_budget_issues_no_read_and_completes_nothing(run_activation, run_finalization, hub):
     """Edge 2 (Codex): under one second of budget left, no read (rounded up to 1 s) is allowed."""
     journal = completed_journal(run_activation, "full_restore", hub)
     name = journal["restore"]["name"]
@@ -1049,7 +1041,7 @@ def test_handle_old_hub_entered_directly_without_a_journal_creates_no_passive_re
 
 
 def test_handle_old_hub_creates_the_passive_restore_after_the_evidence_gate(
-    run_activation, run_finalization, hub, old_hub, tmp_path  # noqa: F811
+    run_activation, run_finalization, hub, old_hub, tmp_path
 ):
     primary, primary_hub = old_hub
     journal = completed_journal(run_activation, "full_restore", hub)
@@ -1069,7 +1061,7 @@ def test_handle_old_hub_creates_the_passive_restore_after_the_evidence_gate(
 
 
 def test_handle_old_hub_refuses_a_replacement_at_the_journaled_locator(
-    run_activation, run_finalization, hub, old_hub, tmp_path  # noqa: F811
+    run_activation, run_finalization, hub, old_hub, tmp_path
 ):
     primary, primary_hub = old_hub
     journal = completed_journal(run_activation, "full_restore", hub)
@@ -1094,9 +1086,7 @@ def test_handle_old_hub_refuses_a_replacement_at_the_journaled_locator(
 
 
 @pytest.mark.parametrize("tz", ["Etc/GMT-14", "Etc/GMT+12"], ids=["utc-plus-14", "utc-minus-12"])
-def test_the_poll_deadline_is_one_wall_clock_on_a_non_utc_controller(
-    run_activation, run_finalization, hub, tz  # noqa: F811
-):
+def test_the_poll_deadline_is_one_wall_clock_on_a_non_utc_controller(run_activation, run_finalization, hub, tz):
     """Clock sweep: the YAML deadline and the module's time.time() share one epoch whatever the
     controller's zone. A UTC wall time read as local (now(utc=true).timestamp()) puts the deadline
     14 hours in the past on a UTC+14 controller, so the cleanup would time out without a poll."""
@@ -1109,7 +1099,7 @@ def test_the_poll_deadline_is_one_wall_clock_on_a_non_utc_controller(
 
 
 def test_the_composed_lifecycle_reaches_the_old_hub_gate_without_inserted_evidence(
-    run_activation, run_post_activation, run_finalization  # noqa: F811
+    run_activation, run_post_activation, run_finalization
 ):
     """Activation, post-activation and the journaled cleanup each write their own evidence.
 

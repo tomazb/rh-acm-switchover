@@ -214,7 +214,7 @@ def test_a_direct_entry_without_a_recorded_expectation_is_refused(tmp_path, role
 
 def test_a_check_mode_direct_entry_without_a_recorded_expectation_is_not_refused(tmp_path):
     """A preview performs no ManagedCluster check, so the missing expectation does not refuse it."""
-    completed, _ = _run_role(tmp_path, "activation", recorded_names=None, check=True)
+    completed, _requests = _run_role(tmp_path, "activation", recorded_names=None, check=True)
     output = _output(completed)
     assert "Refuse a direct role entry without a recorded ManagedCluster expectation] ***\nskipping" in output
     assert "No managed-cluster expectation is recorded in the checkpoint" not in output

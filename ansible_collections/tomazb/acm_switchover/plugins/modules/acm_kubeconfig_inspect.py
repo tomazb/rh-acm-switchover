@@ -2,16 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import json
-import os
-from datetime import datetime, timezone
-from pathlib import Path
-
-import yaml
-from ansible.module_utils.basic import AnsibleModule
-from yaml import YAMLError
-
 DOCUMENTATION = r"""
 ---
 module: acm_kubeconfig_inspect
@@ -46,6 +36,14 @@ EXAMPLES = r"""
     warning_hours: 4
   register: kubeconfig_auth
 """
+
+import base64
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ansible.module_utils.basic import AnsibleModule
 
 
 def _find_named(items: list[dict], name: str) -> dict | None:
@@ -106,13 +104,18 @@ def _decode_jwt_exp(token: str) -> tuple[datetime | None, bool, str | None]:
 
 def _load_kubeconfig(kubeconfig: str) -> dict:
     try:
+        import yaml
+    except ImportError as exc:
+        raise ValueError("PyYAML is required to inspect a kubeconfig") from exc
+
+    try:
         content = Path(kubeconfig).read_text(encoding="utf-8")
     except OSError as exc:
         raise ValueError(f"unable to read kubeconfig '{kubeconfig}': {exc}") from exc
 
     try:
         config = yaml.safe_load(content)
-    except YAMLError as exc:
+    except yaml.YAMLError as exc:
         raise ValueError(f"invalid kubeconfig YAML in '{kubeconfig}': {exc}") from exc
 
     if not isinstance(config, dict):

@@ -98,7 +98,7 @@ def test_the_invoking_fixture_task_declares_no_log():
 def test_the_proved_object_is_deleted_and_reported_changed(tmp_path):
     api = FakeGuardedDeleteAPI(mco_object("uid-1"))
     try:
-        result, _ = _run(tmp_path, api, expected_uid="uid-1")
+        result, _completed = _run(tmp_path, api, expected_uid="uid-1")
         assert result.get("failed") is not True, result
         assert result["changed"] is True
         assert result["stage"] == "completed"
@@ -113,7 +113,7 @@ def test_a_replacement_is_refused_server_side_and_survives(tmp_path):
     precondition, and the module must not retry without it."""
     api = FakeGuardedDeleteAPI(mco_object("uid-REPLACEMENT"))
     try:
-        result, _ = _run(tmp_path, api, expected_uid="uid-1")
+        result, _completed = _run(tmp_path, api, expected_uid="uid-1")
         assert result["failed"] is True
         assert result["reason"] == "uid_mismatch"
         assert api.obj is not None, "the replacement must be left intact"
@@ -132,7 +132,7 @@ def test_a_replacement_swapped_in_between_read_and_delete_is_refused_by_the_serv
 
     api = FakeGuardedDeleteAPI(mco_object("uid-1"), on_delete=_swap)
     try:
-        result, _ = _run(tmp_path, api, expected_uid="uid-1")
+        result, _completed = _run(tmp_path, api, expected_uid="uid-1")
         assert result["failed"] is True
         assert result["reason"] == "uid_mismatch"
         assert api.obj is not None and api.obj["metadata"]["uid"] == "uid-REPLACEMENT"
@@ -144,7 +144,7 @@ def test_a_replacement_swapped_in_between_read_and_delete_is_refused_by_the_serv
 def test_an_already_absent_object_reports_no_change(tmp_path):
     api = FakeGuardedDeleteAPI(None)
     try:
-        result, _ = _run(tmp_path, api, expected_uid="uid-1")
+        result, _completed = _run(tmp_path, api, expected_uid="uid-1")
         assert result.get("failed") is not True, result
         assert result["changed"] is False
         assert result["stage"] == "absent"
@@ -164,7 +164,7 @@ def test_a_disappearance_before_the_delete_lands_is_proved_and_reported_unchange
 
     api = FakeGuardedDeleteAPI(mco_object("uid-1"), on_delete=_vanish)
     try:
-        result, _ = _run(tmp_path, api, expected_uid="uid-1")
+        result, _completed = _run(tmp_path, api, expected_uid="uid-1")
         assert result.get("failed") is not True, result
         assert result["changed"] is False
         assert result["stage"] == "absent"
@@ -180,7 +180,7 @@ def test_a_delete_404_contradicted_by_the_live_object_is_not_a_completion(tmp_pa
     fails rather than reporting a teardown."""
     api = FakeGuardedDeleteAPI(mco_object("uid-1"), delete_status=404)
     try:
-        result, _ = _run(tmp_path, api, expected_uid="uid-1")
+        result, _completed = _run(tmp_path, api, expected_uid="uid-1")
         assert result["failed"] is True
         assert result["reason"] == "unverifiable"
         assert result["stage"] == "completed"
@@ -199,7 +199,7 @@ def test_a_replacement_found_after_a_delete_404_is_refused_at_runtime(tmp_path):
 
     api = FakeGuardedDeleteAPI(mco_object("uid-1"), delete_status=404, on_delete=_replace)
     try:
-        result, _ = _run(tmp_path, api, expected_uid="uid-1")
+        result, _completed = _run(tmp_path, api, expected_uid="uid-1")
         assert result["failed"] is True
         assert result["reason"] == "uid_mismatch"
         assert result["changed"] is False
@@ -212,7 +212,7 @@ def test_a_replacement_found_after_a_delete_404_is_refused_at_runtime(tmp_path):
 def test_check_mode_issues_no_delete_and_predicts_the_change(tmp_path):
     api = FakeGuardedDeleteAPI(mco_object("uid-1"))
     try:
-        result, _ = _run(tmp_path, api, expected_uid="uid-1", check_mode=True)
+        result, _completed = _run(tmp_path, api, expected_uid="uid-1", check_mode=True)
         assert result.get("failed") is not True, result
         assert result["changed"] is False
         assert result["would_change"] is True
@@ -226,7 +226,7 @@ def test_check_mode_issues_no_delete_and_predicts_the_change(tmp_path):
 def test_a_server_precondition_failure_is_fatal_and_leaves_the_object(tmp_path, status):
     api = FakeGuardedDeleteAPI(mco_object("uid-1"), delete_status=status)
     try:
-        result, _ = _run(tmp_path, api, expected_uid="uid-1")
+        result, _completed = _run(tmp_path, api, expected_uid="uid-1")
         assert result["failed"] is True
         assert result["reason"] == "uid_mismatch"
         assert api.obj is not None

@@ -9,6 +9,8 @@ short_description: Remediate managed cluster klusterlet hub connections with bou
 description:
   - Re-applies the bootstrap hub kubeconfig from the new hub import secret and restarts klusterlet.
   - Returns per-cluster structured remediation results.
+author:
+  - ACM Switchover Contributors (@tomazb)
 options:
   secondary_hub:
     description: Secondary hub kubeconfig and optional context.

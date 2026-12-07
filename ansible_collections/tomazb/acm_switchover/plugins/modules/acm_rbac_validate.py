@@ -21,6 +21,7 @@ options:
   role:
     description: Role profile to expand. C(operator) includes write permissions; C(validator) is read-only.
     type: str
+    choices: [operator, validator]
     default: operator
   include_decommission:
     description:
@@ -53,6 +54,7 @@ options:
   argocd_mode:
     description: Argo CD integration mode affecting which Argo CD permissions are required.
     type: str
+    choices: [none, check, manage]
     default: none
   argocd_install_type:
     description: Argo CD installation type; affects operator-specific permissions.

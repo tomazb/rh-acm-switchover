@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 #
 # Generate a kubeconfig for a Kubernetes service account.
 # This role-packaged copy keeps collection RBAC bootstrap independent of the

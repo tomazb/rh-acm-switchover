@@ -5,20 +5,28 @@ import json
 
 import pytest
 
-from ansible_collections.tomazb.acm_switchover.tests.integration.test_activation_transaction_runtime import (  # noqa: F401
+from ansible_collections.tomazb.acm_switchover.tests.integration import (
+    test_activation_transaction_runtime as activation,
+)
+from ansible_collections.tomazb.acm_switchover.tests.integration import (
+    test_finalization_cleanup_runtime as finalization,
+)
+from ansible_collections.tomazb.acm_switchover.tests.integration.test_activation_transaction_runtime import (
     complete_on_mutation,
     passive_restore,
-    run_activation,
 )
 from ansible_collections.tomazb.acm_switchover.tests.integration.test_backup_continuity_runtime import (
     BACKUPS,
     BackupLifecycleHub,
 )
-from ansible_collections.tomazb.acm_switchover.tests.integration.test_finalization_cleanup_runtime import (  # noqa: F401
+from ansible_collections.tomazb.acm_switchover.tests.integration.test_finalization_cleanup_runtime import (
     REPAIR,
     completed_journal,
-    run_finalization,
 )
+
+# Register the shared fixtures for pytest in this module.
+run_activation = activation.run_activation
+run_finalization = finalization.run_finalization
 
 
 @pytest.fixture
@@ -34,7 +42,7 @@ def hub():
 @pytest.mark.parametrize("failure", ["poll-timeout", "recovery-required", "unreadable-controller"])
 @pytest.mark.parametrize("evidence", ["fresh", "no-schedule", "malformed-boundary", "wrong-uid"])
 def test_generated_cleanup_retry_reaches_repair_and_requires_new_backup_proof(
-    run_activation, run_finalization, hub, restore, failure, evidence  # noqa: F811
+    run_activation, run_finalization, hub, restore, failure, evidence
 ):
     journal = completed_journal(run_activation, "full_restore", hub)
     original_restore = copy.deepcopy(hub.acm[journal["restore"]["name"]])

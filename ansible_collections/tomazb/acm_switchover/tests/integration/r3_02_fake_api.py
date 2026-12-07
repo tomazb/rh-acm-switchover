@@ -434,7 +434,7 @@ class FakeR302API:
                     return
                 if path in {
                     "/api/v1/namespaces/test-ns/configmaps/test-config",
-                    "/api/v1/namespaces/multicluster-engine/configmaps/" "import-controller-config",
+                    "/api/v1/namespaces/multicluster-engine/configmaps/import-controller-config",
                 }:
                     if api.configmap_transport_error:
                         with api._lock:
@@ -480,7 +480,7 @@ class FakeR302API:
                         }
                     )
                     return
-                managed_cluster_prefix = "/apis/cluster.open-cluster-management.io/v1/" "managedclusters/"
+                managed_cluster_prefix = "/apis/cluster.open-cluster-management.io/v1/managedclusters/"
                 if path.startswith(managed_cluster_prefix):
                     name = path.removeprefix(managed_cluster_prefix)
                     with api._lock:
@@ -542,7 +542,7 @@ class FakeR302API:
                         }
                     )
                     return
-                prefix = "/apis/cluster.open-cluster-management.io/v1/" "managedclusters/"
+                prefix = "/apis/cluster.open-cluster-management.io/v1/managedclusters/"
                 if path.startswith(prefix):
                     name = path.removeprefix(prefix)
                     with api._lock:

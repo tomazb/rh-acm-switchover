@@ -213,14 +213,10 @@ def _run(monkeypatch, args: dict, *, resource: FakeResource | None = None, check
 
     try:
         module.main()
-    except ModuleExit as exc:
-        result = exc.results
-    except ModuleFail as exc:
-        result = exc.results
-    else:  # pragma: no cover
-        raise AssertionError("module returned without exit_json or fail_json")
-    result["_resolved"] = resolved
-    return result
+    except (ModuleExit, ModuleFail) as exc:
+        exc.results["_resolved"] = resolved
+        return exc.results
+    raise AssertionError("module returned without exit_json or fail_json")  # pragma: no cover
 
 
 def _accepted_restore(metadata: Any) -> dict:
@@ -253,7 +249,7 @@ def test_patch_failures_follow_the_shared_classification_and_are_never_retried(m
     assert (result["conflict"], result["reason"]) == (conflict, reason)
     assert (result["changed"], result["accepted"]) == (False, False)
     assert result["uid"] is None and result["generation"] is None
-    assert [name for name, _ in resource.calls] == ["patch"]
+    assert [name for name, _kwargs in resource.calls] == ["patch"]
 
 
 @pytest.mark.parametrize("status", sorted(GUARDED_RESTORE_DELETE_STATUS_VECTOR))
@@ -265,7 +261,7 @@ def test_delete_failures_follow_the_shared_classification_and_are_never_retried(
     assert result["failed"] is True
     assert (result["conflict"], result["reason"]) == (conflict, reason)
     assert (result["changed"], result["accepted"]) == (False, False)
-    assert [name for name, _ in resource.calls] == ["delete"]
+    assert [name for name, _kwargs in resource.calls] == ["delete"]
 
 
 @pytest.mark.parametrize(
@@ -282,7 +278,7 @@ def test_a_2xx_delete_whose_body_is_not_a_json_object_is_never_acceptance(monkey
     assert result["failed"] is True
     assert (result["accepted"], result["http_accepted"], result["changed"]) == (False, True, False)
     assert (result["reason"], result["uid"], result["resource_version"]) == ("malformed_response", None, None)
-    assert [name for name, _ in resource.calls] == ["delete"]
+    assert [name for name, _kwargs in resource.calls] == ["delete"]
 
 
 def test_a_delete_whose_body_cannot_be_read_is_never_acceptance(monkeypatch):
@@ -859,7 +855,7 @@ def test_an_accepted_create_reports_identity_and_generation_from_one_request(mon
     assert (result["accepted"], result["changed"], result["reason"]) == (True, True, "ok")
     assert (result["uid"], result["resource_version"], result["generation"]) == ("u-1", "10", 1)
     assert result["generation_reported"] is True and result["http_accepted"] is True
-    assert [call for call, _ in resource.calls] == ["create"]
+    assert [call for call, _kwargs in resource.calls] == ["create"]
     kwargs = resource.calls[0][1]
     assert (kwargs["body"], kwargs["namespace"], kwargs["serialize"]) == (_CREATE_BODY, _NAMESPACE, False)
 
@@ -905,7 +901,7 @@ def test_a_create_conflict_is_never_reconciled(monkeypatch):
         True,
         "already_exists",
     )
-    assert [call for call, _ in resource.calls] == ["create"]
+    assert [call for call, _kwargs in resource.calls] == ["create"]
     assert "abc123" not in json.dumps(result)
 
 
@@ -928,7 +924,7 @@ def test_a_create_timeout_or_failure_is_unverifiable_and_not_retried(monkeypatch
         False,
         "unverifiable",
     )
-    assert [call for call, _ in resource.calls] == ["create"]
+    assert [call for call, _kwargs in resource.calls] == ["create"]
     assert "abc123" not in json.dumps(result)
 
 
@@ -1000,7 +996,7 @@ def test_a_backup_schedule_create_is_one_post_resolved_to_its_own_kind(monkeypat
     resource = FakeResource(create_result=created)
     result = _run(monkeypatch, _schedule_args(), resource=resource)
     assert (result["accepted"], result["changed"], result["reason"], result["uid"]) == (True, True, "ok", "u-bs")
-    assert [call for call, _ in resource.calls] == ["create"]
+    assert [call for call, _kwargs in resource.calls] == ["create"]
     assert result["_resolved"][0][-1] == "BackupSchedule"
 
 
@@ -1014,7 +1010,7 @@ def test_a_backup_schedule_create_conflict_is_a_conflict_never_an_update(monkeyp
         "already_exists",
     )
     assert "the name is already taken. It is never adopted." in result["msg"]
-    assert [call for call, _ in resource.calls] == ["create"]
+    assert [call for call, _kwargs in resource.calls] == ["create"]
 
 
 @pytest.mark.parametrize("action", ["patch", "delete"])

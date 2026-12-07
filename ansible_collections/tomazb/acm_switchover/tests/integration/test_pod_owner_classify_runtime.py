@@ -177,7 +177,7 @@ def _classify_routes(*, namespace=(200, None)) -> dict:
             ],
         },
     }
-    namespace_status, _ = namespace
+    namespace_status, _body = namespace
     namespace_route = (
         (200, {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": ACM_NS, "resourceVersion": "ns-9"}})
         if namespace_status == 200

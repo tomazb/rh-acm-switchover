@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
-
 DOCUMENTATION = r"""
 ---
 module: acm_input_validate
@@ -54,6 +51,9 @@ EXAMPLES = r"""
     decommission: "{{ acm_switchover_decommission | default({}) }}"
   register: validation_result
 """
+
+from collections.abc import Callable
+from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 

@@ -19,7 +19,7 @@ def _get_report_contract(playbook: list[dict]) -> dict:
             task for task in playbook[0].get("tasks", []) if task.get("name") == "Run switchover phases with reporting"
         )
         assert "rescue" not in outer
-        _, _, _, phases = _workflow_entry_sections(outer)
+        _assessment, _identity, _recovery, phases = _workflow_entry_sections(outer)
         assert "always" not in phases
         tasks = outer.get("always", []) or []
     else:

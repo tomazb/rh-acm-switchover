@@ -148,7 +148,7 @@ def _is_read_only(action: str, args: dict) -> bool:
 
 def _validate_refusal_error(tasks: list[dict]) -> str | None:
     for task in tasks:
-        action, args, _ = _resolve(task)
+        action, args, _error = _resolve(task)
         if action == "ansible.builtin.assert" and _REFUSAL_ASSERTION in _as_list(args.get("that")):
             if task.get("when") != _REFUSAL_WHEN:
                 return "validate refusal must run outside native check mode and dry_run"

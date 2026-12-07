@@ -11,16 +11,21 @@ import json
 
 import pytest
 
-from ansible_collections.tomazb.acm_switchover.tests.integration.test_backup_continuity_runtime import (  # noqa: F401
-    COLLECTION,
-    run_backup_entry,
+from ansible_collections.tomazb.acm_switchover.tests.integration import (
+    test_backup_continuity_runtime as backup_continuity,
 )
+from ansible_collections.tomazb.acm_switchover.tests.integration.test_backup_continuity_runtime import (
+    COLLECTION,
+)
+
+# Register the shared fixtures for pytest in this module.
+run_backup_entry = backup_continuity.run_backup_entry
 
 
 @pytest.mark.parametrize("route", ["role", "playbook"])
 @pytest.mark.parametrize("restore", [False, True])
 @pytest.mark.parametrize("case", ["unproved", "proved", "interrupted"])
-def test_completed_paths_attempt_no_checkpoint_writes_or_replay(run_backup_entry, route, restore, case):  # noqa: F811
+def test_completed_paths_attempt_no_checkpoint_writes_or_replay(run_backup_entry, route, restore, case):
     result, p, s, path, before, stat = run_backup_entry(
         route=route, restore=restore, good=case != "unproved", trace=True, interrupt=case == "interrupted"
     )
@@ -59,7 +64,7 @@ def test_completed_paths_attempt_no_checkpoint_writes_or_replay(run_backup_entry
 @pytest.mark.parametrize("route", ["role", "playbook"])
 @pytest.mark.parametrize("restore", [False, True])
 @pytest.mark.parametrize("reset", [None, {"reset": True}, {"reset_from": "preflight"}])
-def test_completed_identity_and_reset_refusal_attempt_no_saves(run_backup_entry, route, restore, reset):  # noqa: F811
+def test_completed_identity_and_reset_refusal_attempt_no_saves(run_backup_entry, route, restore, reset):
     result, p, s, path, before, stat = run_backup_entry(
         route=route,
         restore=restore,

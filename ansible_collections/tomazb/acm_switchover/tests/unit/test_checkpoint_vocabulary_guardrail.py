@@ -547,7 +547,10 @@ def test_a_handler_flush_outside_the_producer_writer_span_is_admitted(tmp_path):
 def test_a_play_section_boundary_between_producer_and_writer_is_refused(tmp_path):
     """Handlers flush, and a play's roles run, between pre_tasks and tasks."""
     head, writer = _NOTIFYING_WRITER.split("- name: Persist the candidate")
-    indent = lambda text: "".join(f"    {line}\n" if line else "\n" for line in text.strip("\n").splitlines())
+
+    def indent(text):
+        return "".join(f"    {line}\n" if line else "\n" for line in text.strip("\n").splitlines())
+
     path = tmp_path / "play.yml"
     path.write_text(
         "- hosts: localhost\n  roles:\n    - overwrite\n  pre_tasks:\n"

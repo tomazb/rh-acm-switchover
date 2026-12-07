@@ -32,7 +32,7 @@ def resource_path(api_version: str, plural: str, namespace: str | None) -> str:
 def take_preflight_inventory(variables: dict, hub: str) -> dict[str, list[dict]]:
     """Move YAML fixture data to the fake server for a run that reads live."""
     inventory = {}
-    for key, *_ in PREFLIGHT_RESOURCES:
+    for key, *_resource in PREFLIGHT_RESOURCES:
         fact = variables.pop(f"acm_{hub}_{key}_info", {})
         inventory[key] = fact.get("resources", [])
     return inventory

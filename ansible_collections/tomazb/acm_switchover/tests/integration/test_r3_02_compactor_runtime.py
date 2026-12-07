@@ -18,9 +18,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.r3_02_fake_api 
     status_payload,
 )
 
-VERIFICATION_FAILURE = (
-    "Unable to verify Thanos compactor pod termination after scale-down; " "verify API access and retry"
-)
+VERIFICATION_FAILURE = "Unable to verify Thanos compactor pod termination after scale-down; verify API access and retry"
 POD_PATH = "/api/v1/namespaces/open-cluster-management-observability/pods"
 
 
@@ -74,7 +72,7 @@ def _run_role(
     completed = subprocess.run(
         [
             "ansible-playbook",
-            "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/" "run_r3_02_primary_prep.yml",
+            "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/run_r3_02_primary_prep.yml",
             "-i",
             "localhost,",
             "-e",

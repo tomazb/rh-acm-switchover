@@ -147,8 +147,8 @@ def world(tmp_path, monkeypatch):
     import kubernetes.client
 
     monkeypatch.setattr(klusterlet_utils, "new_private_dir", new_dir)
-    monkeypatch.setattr(kubernetes.client, "CoreV1Api", lambda api_client: wrap(api_client))
-    monkeypatch.setattr(kubernetes.client, "AppsV1Api", lambda api_client: wrap(api_client))
+    monkeypatch.setattr(kubernetes.client, "CoreV1Api", wrap)
+    monkeypatch.setattr(kubernetes.client, "AppsV1Api", wrap)
 
     creds = tmp_path / "creds"
     creds.mkdir()

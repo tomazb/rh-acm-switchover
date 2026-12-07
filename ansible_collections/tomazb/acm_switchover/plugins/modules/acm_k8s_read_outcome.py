@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-from typing import Any
-
 DOCUMENTATION = r"""
 ---
 module: acm_k8s_read_outcome
@@ -150,6 +147,9 @@ resource_version:
   type: str
   returned: always
 """
+
+from copy import deepcopy
+from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule  # noqa: E402
 from ansible_collections.kubernetes.core.plugins.module_utils.args_common import (  # noqa: E402

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import re
-
 DOCUMENTATION = r"""
 ---
 module: acm_restore_info
@@ -11,8 +9,8 @@ short_description: Analyze the passive sync restore for preflight
 description:
   - Selects the passive sync restore from a list and reports whether it is
     activation-ready. No API calls are made.
-  - Activation does not plan from this analysis: the R4-04 activation transaction
-    discovers, mutates and proves Restores through C(acm_migration_evidence).
+  - The R4-04 activation transaction discovers, mutates and proves Restores independently
+    through C(acm_migration_evidence).
 author:
   - ACM Switchover Contributors (@tomazb)
 options:
@@ -35,6 +33,8 @@ EXAMPLES = r"""
     restores: "{{ acm_secondary_restore_info.resources | default([]) }}"
   register: passive_restore_analysis
 """
+
+import re
 
 from ansible.module_utils.basic import AnsibleModule  # noqa: E402
 

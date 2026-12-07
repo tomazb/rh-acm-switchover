@@ -126,6 +126,25 @@ ansible-galaxy collection build --output-path /tmp/dist \
   ansible_collections/tomazb/acm_switchover
 ```
 
+#### Collection sanity in the release gates
+
+The Ansible release stream requires `ansible-test sanity --docker default -v`. The verified release
+toolchain uses Python 3.12 and Ansible Core 2.21 from the collection's
+[current compatibility lane](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md),
+with a working Docker or Podman runtime. Install the
+declared dependency before running the gate from the repository root:
+
+```bash
+ansible-galaxy collection install -r ansible_collections/tomazb/acm_switchover/requirements.yml
+python scripts/release/run_static_gates.py --stream ansible --gate collection-ansible-test-sanity --output-dir "$ARTIFACT_ROOT"
+```
+
+The gate stages the collection's current tracked and nonignored files in a private
+temporary directory. It places the installed `kubernetes.core` alongside them for
+the container, searching the repository first and then `~/.ansible/collections`.
+Sanity stdout, stderr and the exit code go to the release artifacts. The temporary
+collection and its `tests/output/` are removed after the command exits or times out.
+
 #### Folded into surface 3: the resolved-dependency compatibility check
 
 `ansible-collection-foundation.yml` runs one further collection-pytest step, "Verify resolved

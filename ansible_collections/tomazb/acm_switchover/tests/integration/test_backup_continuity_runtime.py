@@ -283,7 +283,9 @@ def run_backup_entry(tmp_path):
             ]
             env["ACM_BACKUP_TRACE_PATH"] = str(tmp_path / "backup-action-trace.jsonl")
             env["ACM_BACKUP_INTERRUPT_AFTER_PROOF"] = "1" if interrupt else "0"
-        completed = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, env=env, timeout=timeout)
+        completed = subprocess.run(
+            command, cwd=ROOT, text=True, capture_output=True, check=False, env=env, timeout=timeout
+        )
         (tmp_path / "api-requests.json").write_text(
             json.dumps({"primary": primary.requests, "secondary": secondary.requests}, indent=2)
         )
@@ -475,6 +477,7 @@ def test_real_module_transport_and_creation_health_contract(tmp_path, case):
             cwd=ROOT,
             text=True,
             capture_output=True,
+            check=False,
             env=_ansible_env(ROOT, tmp_path),
             timeout=40,
         )
@@ -553,6 +556,7 @@ def test_real_module_waits_through_plugin_operations_only(tmp_path, phases, prov
             cwd=ROOT,
             text=True,
             capture_output=True,
+            check=False,
             env=_ansible_env(ROOT, tmp_path),
             timeout=40,
         )
@@ -690,7 +694,7 @@ def test_fresh_predecessor_missing_boundary_still_allows_shipped_readonly_previe
     ],
 )
 def test_historical_restore_only_without_schedule_refuses_before_completion(run_backup_entry, route, phase, reset_from):
-    result, _, secondary, path, before, _ = run_backup_entry(
+    result, _primary, secondary, path, before, _stat = run_backup_entry(
         route=route,
         restore=True,
         good=True,
@@ -848,7 +852,7 @@ def test_shipped_fresh_execute_enables_reads_proves_and_publishes_pass(run_backu
             "spec": {"paused": True, "veleroSchedule": "*/5 * * * *", "veleroTTL": "24h0m0s"},
         }
 
-    result, primary, secondary, checkpoint, _, _ = run_backup_entry(
+    result, primary, secondary, checkpoint, _before, _stat = run_backup_entry(
         route=route,
         restore=restore,
         good=True,

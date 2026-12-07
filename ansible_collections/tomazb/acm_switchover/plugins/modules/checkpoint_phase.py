@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: MIT
+
+DOCUMENTATION = r"""
+module: checkpoint_phase
+short_description: Manage the controller-side switchover checkpoint
+version_added: "0.1.0"
+description:
+  - Used by the collection roles to enter, complete, fail, or reset phases and to persist migration and teardown evidence.
+  - The action plugin runs on the controller and stores the checkpoint at the configured file path.
+author:
+  - ACM Switchover Contributors (@tomazb)
+options:
+  phase:
+    type: str
+    description: Switchover phase for a transition. Omit for a checkpoint data operation.
+  status:
+    type: str
+    default: enter
+    choices: [enter, pass, fail, reset, update]
+    description: Phase transition to record. Use V(update) to persist a complete migration journal during a phase.
+  checkpoint:
+    type: dict
+    description: Checkpoint settings from C(acm_switchover_execution.checkpoint), including enablement, backend, path, and reset controls.
+  error:
+    type: str
+    description: Failure message to record for the phase.
+  report_ref:
+    type: path
+    description: Path to a report artifact to associate with the phase.
+  operational_data:
+    type: dict
+    description: Operational data associated with the phase.
+  identity_barrier:
+    type: bool
+    description: Verify the required hubs and establish the operation identity on entry to preflight.
+  standalone_decommission_identity:
+    type: bool
+    description: Establish the primary hub identity for a standalone decommission transition.
+  hubs:
+    type: dict
+    description: Hub contexts and kubeconfig paths for the preflight identity barrier.
+  operation:
+    type: dict
+    description: Effective switchover operation for the preflight identity barrier.
+  execution:
+    type: dict
+    description: Execution settings for the preflight identity barrier.
+  test_overrides:
+    type: dict
+    description: Fixture identities for the barrier in V(validate) or V(dry_run) mode.
+  collection_version:
+    type: str
+    description: Collection version to record in the operation identity.
+  read_facts:
+    type: bool
+    description: Read checkpoint facts without performing a phase transition.
+  teardown_record:
+    type: dict
+    description: Teardown evidence to persist for the specified resource key, expected UID, and teardown phase.
+  argocd_repause:
+    type: bool
+    description: Record that a retry must re-pause Argo CD when a journaled phase fails.
+  clear_argocd_repause:
+    type: bool
+    description: Clear the stored marker after a retry has re-paused Argo CD.
+"""
+
+EXAMPLES = r"""
+- name: Read facts from the configured checkpoint
+  tomazb.acm_switchover.checkpoint_phase:
+    read_facts: true
+    checkpoint: "{{ acm_switchover_execution.checkpoint }}"
+  register: checkpoint_result
+"""
+
+RETURN = r"""
+checkpoint:
+  type: dict
+  description: Checkpoint record for the requested operation.
+  returned: on successful checkpoint operations
+facts:
+  type: dict
+  description: Facts derived from the checkpoint for use by collection roles.
+  returned: when entering a phase or reading or updating teardown data
+skipped_phase:
+  type: bool
+  description: Whether the checkpoint indicates this phase should be skipped on resume.
+  returned: when entering a phase
+hub_identities:
+  type: dict
+  description: Identities established by the preflight barrier.
+  returned: when the preflight identity barrier succeeds
+argocd_repause_recorded:
+  type: bool
+  description: Whether the failed phase recorded the Argo CD re-pause requirement.
+  returned: when recording a failure with O(argocd_repause=true)
+"""

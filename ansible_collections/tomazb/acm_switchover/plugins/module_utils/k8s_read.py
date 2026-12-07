@@ -289,7 +289,7 @@ def _named_404_status(
 
 def _drain_list(get_page, params) -> tuple[list[dict] | None, str, str | None]:
     """Drain every page of one list, or fail closed. Never returns a partial prefix."""
-    for _ in range(STRICT_READ_MAX_RESTARTS + 1):
+    for _attempt in range(STRICT_READ_MAX_RESTARTS + 1):
         collected, status, revision = _drain_list_once(get_page, params)
         if status != "restart":
             return collected, status, revision
@@ -302,7 +302,7 @@ def _drain_list_once(get_page, params) -> tuple[list[dict] | None, str, str | No
     # Page 1 owns the snapshot revision, every later page must be served at that same value, and
     # a 410 restart re-enters this function and re-establishes it.
     snapshot_revision = None
-    for _ in range(STRICT_READ_MAX_PAGES):
+    for _page in range(STRICT_READ_MAX_PAGES):
         page_params = dict(params)
         page_params["limit"] = STRICT_READ_PAGE_LIMIT
         page_params["_request_timeout"] = STRICT_READ_REQUEST_TIMEOUT

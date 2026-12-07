@@ -41,7 +41,7 @@ def _reachable_preflight_task_files() -> set[pathlib.Path]:
                     pending.append(path.parent / target)
             include_role = task.get("ansible.builtin.include_role") or task.get("include_role")
             if isinstance(include_role, dict):
-                role_name = str(include_role.get("name", "")).split(".")[-1]
+                role_name = str(include_role.get("name", "")).rsplit(".", maxsplit=1)[-1]
                 tasks_from = str(include_role.get("tasks_from", "main"))
                 if role_name and "{{" not in role_name and "{{" not in tasks_from:
                     pending.append(ROLES_DIR / role_name / "tasks" / f"{tasks_from}.yml")

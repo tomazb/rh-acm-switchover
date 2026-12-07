@@ -79,7 +79,7 @@ def test_switchover_recovery_is_nested_after_the_identity_barrier():
 def test_switchover_rescue_resumes_argocd_on_secondary():
     """switchover.yml rescue must attempt ArgoCD resume on secondary hub."""
     playbook = _load_playbook("switchover.yml")
-    _, recovery_block = _get_switchover_recovery_blocks(playbook)
+    _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     rescue_tasks = recovery_block["rescue"]
 
     resume_tasks = [
@@ -101,7 +101,7 @@ def test_switchover_rescue_resumes_argocd_on_secondary():
 def test_switchover_rescue_resumes_argocd_on_primary():
     """switchover.yml rescue must attempt ArgoCD resume on primary hub."""
     playbook = _load_playbook("switchover.yml")
-    _, recovery_block = _get_switchover_recovery_blocks(playbook)
+    _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     rescue_tasks = recovery_block["rescue"]
 
     resume_tasks = [
@@ -126,7 +126,7 @@ def test_switchover_rescue_resumes_argocd_on_primary():
 def test_switchover_rescue_has_resume_on_failure_guard():
     """switchover.yml rescue resume tasks must be guarded by resume_on_failure flag."""
     playbook = _load_playbook("switchover.yml")
-    _, recovery_block = _get_switchover_recovery_blocks(playbook)
+    _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     rescue_tasks = recovery_block["rescue"]
 
     resume_tasks = [
@@ -143,7 +143,7 @@ def test_switchover_rescue_has_resume_on_failure_guard():
 def test_switchover_rescue_resets_primary_prep_checkpoint_after_resume_on_failure():
     """After best-effort resume, retry must rerun primary_prep and re-pause GitOps."""
     playbook = _load_playbook("switchover.yml")
-    _, recovery_block = _get_switchover_recovery_blocks(playbook)
+    _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     rescue_tasks = recovery_block["rescue"]
 
     reset_tasks = [
@@ -168,7 +168,7 @@ def test_switchover_rescue_resets_primary_prep_checkpoint_after_resume_on_failur
 def test_switchover_rescue_reset_preserves_argocd_run_id_for_retry():
     """Failed resume-on-failure retries must keep matching the original pause marker."""
     playbook = _load_playbook("switchover.yml")
-    _, recovery_block = _get_switchover_recovery_blocks(playbook)
+    _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     reset_tasks = [
         task
         for task in recovery_block["rescue"]
@@ -186,7 +186,7 @@ def test_switchover_rescue_reset_preserves_argocd_run_id_for_retry():
 def test_switchover_rescue_reset_preserves_argocd_discovery_namespaces_for_retry():
     """Failed resume-on-failure retries must keep trusted namespace hints for scoped rediscovery."""
     playbook = _load_playbook("switchover.yml")
-    _, recovery_block = _get_switchover_recovery_blocks(playbook)
+    _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     reset_tasks = [
         task
         for task in recovery_block["rescue"]
@@ -230,7 +230,7 @@ def _journal_resume_task(rescue_tasks):
 def test_switchover_rescue_uses_ignore_errors():
     """Journal-free resume tasks keep ignore_errors (unchanged since before R4-04)."""
     playbook = _load_playbook("switchover.yml")
-    _, recovery_block = _get_switchover_recovery_blocks(playbook)
+    _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     rescue_tasks = recovery_block["rescue"]
 
     resume_tasks = _journal_free_resume_tasks(rescue_tasks)
@@ -244,7 +244,7 @@ def test_switchover_rescue_uses_ignore_errors():
 def test_switchover_rescue_reraises_failure():
     """switchover.yml rescue must re-raise the original failure after resume attempt."""
     playbook = _load_playbook("switchover.yml")
-    _, recovery_block = _get_switchover_recovery_blocks(playbook)
+    _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     rescue_tasks = recovery_block["rescue"]
 
     fail_tasks = [t for t in rescue_tasks if "ansible.builtin.fail" in t]
@@ -253,7 +253,7 @@ def test_switchover_rescue_reraises_failure():
 
 def test_switchover_recovery_encloses_every_post_barrier_phase():
     """The block boundary, rather than a fact, decides recovery eligibility."""
-    _, recovery_block = _get_switchover_recovery_blocks(_load_playbook("switchover.yml"))
+    _outer, recovery_block = _get_switchover_recovery_blocks(_load_playbook("switchover.yml"))
 
     expected = [
         "Run remaining preflight validation",
