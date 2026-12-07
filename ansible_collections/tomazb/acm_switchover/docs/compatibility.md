@@ -263,12 +263,13 @@ for playbook in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
 done
 
 # 6. Collection archive build, content check, and syntax checks from an installed copy
+# --force installs the archive also when another directory on the collections path holds the same version.
 dist="$(mktemp -d)"; installed="$(mktemp -d)"
 (cd ansible_collections/tomazb/acm_switchover && \
    ansible-galaxy collection build --output-path "$dist")
 python scripts/release/check_collection_archive.py "$dist"/tomazb-acm_switchover-*.tar.gz &&
 (export ANSIBLE_COLLECTIONS_PATH="$installed:$HOME/.ansible/collections"
- ansible-galaxy collection install "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed" || exit 1
+ ansible-galaxy collection install --force "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed" || exit 1
  cd "$installed"
  for playbook in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
    ansible-playbook "$playbook" --syntax-check || exit 1

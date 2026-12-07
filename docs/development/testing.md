@@ -128,13 +128,15 @@ fi
 # checkout off the collections path; kubernetes.core comes from the dependency install, which
 # argocd_resume.yml needs to parse. The install runs only after the check passes, and the syntax
 # checks only after the install succeeds; without `&&` and `|| exit 1` a failure would not stop it.
+# The install carries `--force` because without it ansible-galaxy installs nothing, and exits 0,
+# when another directory on the collections path, such as ~/.ansible/collections, holds the same version.
 dist="$(mktemp -d)"; installed="$(mktemp -d)"
 ansible-galaxy collection build --output-path "${dist}" \
   ansible_collections/tomazb/acm_switchover
 python scripts/release/check_collection_archive.py "${dist}"/tomazb-acm_switchover-*.tar.gz &&
 (
   export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"
-  ansible-galaxy collection install "${dist}"/tomazb-acm_switchover-*.tar.gz -p "${installed}" || exit 1
+  ansible-galaxy collection install --force "${dist}"/tomazb-acm_switchover-*.tar.gz -p "${installed}" || exit 1
   cd "${installed}"
   status=0
   for playbook in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do

@@ -109,6 +109,15 @@ because of an untracked file.
   `--syntax-check` with exit 4 without it. `ansible-galaxy collection install
   <archive> -p <new dir>` does not copy a dependency that is already
   installed elsewhere.
+- By the same rule, that command installs nothing when another directory on
+  the collections path already holds the same version of
+  `tomazb.acm_switchover`. It prints "Nothing to do. All requested collections
+  are already installed." and exits 0; the new directory stays empty and the
+  syntax-check loop then runs on an unmatched glob. Reproduced offline on
+  ansible-core 2.16.20 and 2.21.7. At the owner's request on the pull request
+  (2026-12-07), the install carries `--force`. With it the command installs the
+  archive also in that case, leaves the other directory as it is, and uses the
+  `kubernetes.core` already installed ("already installed, skipping").
 - The installed syntax check is weak by itself. Five of eight playbooks load
   roles with `include_role`, which a syntax check does not open (`discovery.yml`,
   `preflight.yml` and `rbac_bootstrap.yml` use a static `roles:` list):
@@ -260,7 +269,7 @@ inline workflow shell because the comparison needs tests.
           # The checkout is not on this path. kubernetes.core comes from the
           # lane's dependency install; argocd_resume.yml does not parse without it.
           export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"
-          ansible-galaxy collection install "${RUNNER_TEMP}"/dist/tomazb-acm_switchover-*.tar.gz -p "${installed}"
+          ansible-galaxy collection install --force "${RUNNER_TEMP}"/dist/tomazb-acm_switchover-*.tar.gz -p "${installed}"
           cd "${installed}"
           status=0
           for playbook in "${installed}"/ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
@@ -329,7 +338,7 @@ ac ansible-galaxy collection install -r ansible_collections/tomazb/acm_switchove
 (cd ansible_collections/tomazb/acm_switchover && ac ansible-galaxy collection build --output-path "$dist") &&
 python3 scripts/release/check_collection_archive.py "$dist"/tomazb-acm_switchover-*.tar.gz &&
 (export ANSIBLE_COLLECTIONS_PATH="$installed:$HOME/.ansible/collections" &&
- ac ansible-galaxy collection install "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed" || exit
+ ac ansible-galaxy collection install --force "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed" || exit
  cd "$installed" && for p in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
    ac ansible-playbook "$p" --syntax-check || exit; done) &&
 

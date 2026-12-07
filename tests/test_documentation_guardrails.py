@@ -2060,6 +2060,25 @@ def test_testing_guide_links_compatibility_authority():
     ), "testing.md must not pin ansible-core versions; link the compatibility authority instead"
 
 
+ARCHIVE_INSTALL_DOCS = (TESTING_DOC, "ansible_collections/tomazb/acm_switchover/docs/compatibility.md")
+
+
+@pytest.mark.parametrize("path", ARCHIVE_INSTALL_DOCS)
+def test_documented_archive_install_carries_force(path):
+    """Without --force, `ansible-galaxy collection install <archive> -p <directory>` installs nothing and exits 0
+    when another directory on the collections path holds the same version, as ~/.ansible/collections can."""
+    installs = [
+        line.strip()
+        for line in _read(path).splitlines()
+        if "ansible-galaxy collection install" in line and "tomazb-acm_switchover-" in line
+    ]
+
+    assert installs, f"{path} no longer documents the install of the built archive"
+    assert all(
+        "--force" in line.split() for line in installs
+    ), f"{path} installs the built archive without --force: {installs}"
+
+
 def test_architecture_names_workflow_and_runner_extraction():
     """Architecture prose must describe the extracted flow, runner, and run-record layers."""
     content = _read(ARCHITECTURE_DOC)

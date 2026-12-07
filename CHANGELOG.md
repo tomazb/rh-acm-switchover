@@ -187,8 +187,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the tar's end, a member under `tests/`, a file git does not track, a directory that holds
   no shipped file, a missing tracked file, a link, a duplicate or a non-canonical member name each
   fail it. Both collection CI lanes run it on the archive they build, then install the archive
-  into a new directory and syntax-check every playbook from the installed copy with the checkout
-  off the collections path.
+  into a new directory, with `--force` because without it nothing is installed when another
+  directory on the collections path holds the same version, and syntax-check every playbook from
+  the installed copy with the checkout off the collections path.
   Refs [#544](https://github.com/tomazb/rh-acm-switchover/issues/544).
 
 - CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,

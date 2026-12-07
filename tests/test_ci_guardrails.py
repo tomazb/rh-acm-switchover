@@ -281,12 +281,17 @@ _RUNNER_ENVIRONMENT = {
     "GITHUB_BASE_REF": "ansible",
 }
 _INSTALL_TARGET_OPTIONS = ("-p", "--collections-path")
+# `--force` installs the archive also when another directory on the collections path holds the same version.
+# `-f` and `--force-with-deps` stay unknown; the second would reinstall kubernetes.core into the new directory.
+_KNOWN_INSTALL_FLAGS = ("--force",)
 
 # Stand-in for python and ansible-galaxy; its wrapper passes the program name first. Each call is recorded as
 # NUL-separated fields: program, working directory, whether ANSIBLE_COLLECTIONS_PATH is set, its value, then the
 # arguments. STUB_CHECKER_STATUS is the checker's exit status, and STUB_INSTALL_FAILS makes the install fail. A
-# failed install still leaves the collection in place, as when a dependency fails after it. The stub refuses to
-# write outside the scratch directory.
+# failed install still leaves the collection in place, as when a dependency fails after it. STUB_INSTALLED_ELSEWHERE
+# stands for another directory on the collections path that holds the built version: as with the real command,
+# an install without --force then writes nothing, prints that there is nothing to do and exits 0. The stub
+# refuses to write outside the scratch directory.
 _PYTHON_STUB = """
 import os
 import sys
@@ -336,6 +341,10 @@ if args[:2] == ["collection", "install"]:
     target, archives = option_and_positionals(args[2:], {"-p", "--collections-path"})
     if target is None or len(archives) != 1 or not Path(archives[0]).is_file():
         sys.exit(f"stub ansible-galaxy: expected one archive file and -p, got {args}")
+    if os.environ["STUB_INSTALLED_ELSEWHERE"] and "--force" not in args:
+        print("Nothing to do. All requested collections are already installed.")
+        print("If you want to reinstall them, consider using `--force`.")
+        sys.exit(0)
     playbooks = writable(target) / "ansible_collections" / "tomazb" / "acm_switchover" / "playbooks"
     playbooks.mkdir(parents=True, exist_ok=True)
     for name in os.environ["STUB_PLAYBOOKS"].split(":"):
@@ -452,7 +461,14 @@ class _StubDirectory:
         for directory in ("home", "tmp", "runner_temp", "logs", "scripts"):
             (self.root / directory).mkdir()
 
-    def run(self, runner: tuple, checker_status: int = 0, install_fails: bool = False, failing_playbook: str = ""):
+    def run(
+        self,
+        runner: tuple,
+        checker_status: int = 0,
+        install_fails: bool = False,
+        failing_playbook: str = "",
+        installed_elsewhere: bool = False,
+    ):
         """Run one step as GitHub would; return its exit status, output and the stub calls it made."""
         name, command, script, step_environment = runner
         self.runs += 1
@@ -474,6 +490,7 @@ class _StubDirectory:
             "STUB_CHECKER_STATUS": str(checker_status),
             "STUB_INSTALL_FAILS": "1" if install_fails else "",
             "STUB_FAILING_PLAYBOOK": failing_playbook,
+            "STUB_INSTALLED_ELSEWHERE": "1" if installed_elsewhere else "",
             **step_environment,
         }
         # Its own session, so that the step leads a process group of its own, which is what is stopped at the
@@ -551,8 +568,9 @@ def _install_target(calls: list, archive: Path, checkout: Path) -> tuple:
     if args[:2] != ["collection", "install"]:
         return None, f"ansible-galaxy is called with {args}, not to install the built archive"
     positionals, targets, others = _install_arguments(args[2:])
-    if others:
-        return None, f"the install is called with {others}, which this test does not know"
+    unknown = [option for option in others if option not in _KNOWN_INSTALL_FLAGS]
+    if unknown:
+        return None, f"the install is called with {unknown}, which this test does not know"
     if [(cwd / positional).resolve() for positional in positionals] != [archive]:
         return None, f"the install is called with {args}, not with the built archive alone"
     if len(targets) != 1 or _within((cwd / targets[0]).resolve(), checkout):
@@ -700,11 +718,61 @@ def test_a_step_that_does_not_finish_is_stopped_with_what_it_started(tmp_path):
     assert _gone(int((scratch.root / "runner_temp" / "background.pid").read_text()))
 
 
+def _installed_elsewhere_problems(workflow: dict, scratch: _StubDirectory) -> list:
+    """How the installed-copy step fares where another directory on the collections path holds the built version.
+
+    There `ansible-galaxy collection install <archive> -p <directory>` without --force installs nothing and exits 0.
+    """
+    job = workflow["jobs"]["foundation"]
+    runners = []
+    for name in (_ARCHIVE_STEP_NAMES[0], _ARCHIVE_STEP_NAMES[2]):
+        runner, reasons = _step_runner(workflow, job, next(step for step in job["steps"] if step.get("name") == name))
+        assert runner, reasons
+        runners.append(runner)
+    build, installed = runners
+    scratch.run(build)
+    archive = next(scratch.root.rglob("tomazb-acm_switchover-*.tar.gz"))
+    status, output, calls = scratch.run(installed, installed_elsewhere=True)
+    problems = []
+    if status != 0:
+        problems.append(
+            f"the installed-copy step fails when the built version is installed elsewhere (exit {status}): "
+            + output.strip()
+        )
+    target, problem = _install_target(calls, archive, scratch.checkout)
+    return problems + ([problem] if problem else _syntax_check_problems(calls, target, scratch))
+
+
+def test_installed_copy_step_installs_when_the_built_version_is_installed_elsewhere(tmp_path):
+    """The step installs the built archive and checks every playbook from it also when another directory on the
+    collections path, such as ~/.ansible/collections, holds the same version."""
+    workflow = yaml.safe_load(COLLECTION_WORKFLOW.read_text())
+
+    problems = _installed_elsewhere_problems(workflow, _StubDirectory(tmp_path))
+
+    assert not problems, "\n".join(problems)
+
+
+def test_installed_copy_step_without_force_fails_where_the_version_is_installed_elsewhere(tmp_path):
+    """Without --force the step installs nothing there and fails. A failing step still fails the lane, so the gate
+    test accepts this workflow; what is lost is the install, which only the test above sees."""
+    text = COLLECTION_WORKFLOW.read_text()
+    without_force = _INSTALL_LINE.replace(" install --force ", " install ")
+    assert without_force != _INSTALL_LINE, "the workflow's install line no longer carries --force"
+    assert text.count(_INSTALL_LINE) == 1, "the workflow's install line has changed"
+    workflow = yaml.safe_load(text.replace(_INSTALL_LINE, without_force))
+
+    problems = _installed_elsewhere_problems(workflow, _StubDirectory(tmp_path / "elsewhere"))
+
+    assert problems and problems[0].startswith("the installed-copy step fails when the built version"), problems
+    assert _archive_gate_problems(workflow, _StubDirectory(tmp_path / "gate")) == []
+
+
 _CHECK_STEP = "      - name: Check collection archive contents\n        run: |\n"
 _INSTALLED_STEP = "      - name: Syntax check playbooks from the installed archive\n        run: |\n"
 _ARCHIVE_GLOB = '"${RUNNER_TEMP}"/dist/tomazb-acm_switchover-*.tar.gz'
 _CHECK_LINE = f"          python scripts/release/check_collection_archive.py {_ARCHIVE_GLOB}\n"
-_INSTALL_LINE = f'          ansible-galaxy collection install {_ARCHIVE_GLOB} -p "${{installed}}"\n'
+_INSTALL_LINE = f'          ansible-galaxy collection install --force {_ARCHIVE_GLOB} -p "${{installed}}"\n'
 _EXPORT_LINE = '          export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"\n'
 _CD_LINE = '          cd "${installed}"\n'
 _LOOP_TAIL = '            ansible-playbook "${playbook}" --syntax-check || status=1\n          done\n'
