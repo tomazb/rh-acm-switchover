@@ -2,15 +2,13 @@
 
 This directory contains the end-to-end (E2E) testing tools for the ACM Hub Switchover process.
 
-## ⚠️ Important: Bash Scripts Deprecated
+## Bash Scripts Removed in 2.0
 
-**The bash scripts in this directory are deprecated and will be removed in version 2.0.**
+The legacy bash scripts `quick_start_e2e.sh`, `e2e_test_orchestrator.sh` and `phase_monitor.sh`
+were removed in 2.0. Run E2E tests with pytest (`pytest -m e2e tests/e2e/`); monitoring through
+`ResourceMonitor` runs automatically inside the pytest orchestrator.
 
-- ❌ `quick_start_e2e.sh` → ✅ Use `pytest -m e2e tests/e2e/`
-- ❌ `e2e_test_orchestrator.sh` → ✅ Use `pytest -m e2e tests/e2e/`
-- ❌ `phase_monitor.sh` → ✅ Use Python `ResourceMonitor` (automatic in pytest)
-
-**Migration Guide**: See [`MIGRATION.md`](./MIGRATION.md) for detailed instructions on migrating from bash to pytest.
+**Migration Guide**: [`MIGRATION.md`](./MIGRATION.md) maps each old script invocation to its pytest equivalent.
 
 ## Overview
 
@@ -20,11 +18,10 @@ The E2E testing framework provides:
 - **Real-time monitoring** — JSONL metrics, alert detection via `ResourceMonitor` (Phase 2)
 - **Failure injection testing** — Resilience testing with chaos scenarios (Phase 3)
 - **Metrics and artifacts** — Per-cycle manifests, states, timing, JSONL metrics
-- **Bash helpers** — Legacy scripts (deprecated, will be removed in v2.0)
 
 ## Files
 
-### Core Components (Use These)
+### Core Components
 
 - **`pytest` suite** — Primary entrypoint (`tests/e2e/test_e2e_switchover.py`, `test_e2e_dry_run.py`, `test_e2e_resilience.py`)
 - **`orchestrator.py`** — Python E2E orchestrator with soak controls and failure injection
@@ -32,12 +29,6 @@ The E2E testing framework provides:
 - **`failure_injection.py`** — FailureInjector class for chaos testing scenarios (Phase 3)
 - **`e2e_analyzer.py`** — Analyze result folders and generate HTML reports
 - **`conftest.py`** — Pytest fixtures and CLI options
-
-### Deprecated Components (Don't Use)
-
-- **`phase_monitor.sh`** — ⚠️ DEPRECATED: Legacy bash monitor (use `monitoring.py` instead)
-- **`quick_start_e2e.sh`** — ⚠️ DEPRECATED: Legacy bash wrapper (use pytest instead)
-- **`e2e_test_orchestrator.sh`** — ⚠️ DEPRECATED: Legacy bash orchestrator (use pytest instead)
 
 ## Quick Start (Recommended)
 
@@ -155,10 +146,6 @@ with MonitoringContext(primary_client, secondary_client, output_dir) as monitor:
         monitor.set_phase("activation")
     # ... run cycles ...
 ```
-
-### Phase Monitor (Legacy)
-
-`tests/e2e/phase_monitor.sh` remains for manual/legacy monitoring but is deprecated. Use pytest for automated runs. Alert types now include `OBSERVABILITY_NOT_READY` (replacing the previous scale-up wording).
 
 ### E2E Analyzer
 
@@ -330,7 +317,7 @@ pytest -m "e2e and slow" tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::te
 
 ### Debug Mode
 
-Enable verbose logging with pytest’s `-v` and review per-cycle logs/metrics under the run directory. Legacy bash orchestrators still accept `set -x` for debugging if needed.
+Enable verbose logging with pytest’s `-v` and review per-cycle logs/metrics under the run directory.
 
 ## Integration with CI/CD
 
@@ -383,27 +370,6 @@ stage('E2E Testing') {
 }
 ```
 
-### Legacy CI/CD Examples (Deprecated)
-
-<details>
-<summary>⚠️ Click to view deprecated bash script examples (use pytest instead)</summary>
-
-**GitHub Actions (deprecated):**
-```yaml
-- name: Run E2E Tests
-  run: |
-    ./tests/e2e/quick_start_e2e.sh --dry-run --cycles 1
-```
-
-**Jenkins (deprecated):**
-```groovy
-sh './tests/e2e/quick_start_e2e.sh --cycles 3'
-```
-
-**Migrate to pytest**: See [MIGRATION.md](./MIGRATION.md) for updated examples.
-
-</details>
-
 ## Best Practices
 
 1. **Always run dry-run first** before executing real switchovers
@@ -435,18 +401,18 @@ For issues with the E2E testing framework:
 4. Check for known issues in the project repository
 5. Create detailed bug reports with logs and configuration
 
-## Deprecation Notice & Migration
+## Migrating from the Removed Bash Scripts
 
 ### Timeline
 
 | Version | Bash Scripts Status | Recommended Action |
 |---------|--------------------|--------------------|
-| 1.x | Deprecated but functional | Migrate to pytest now |
-| 2.0 | **REMOVED** | pytest only |
+| 1.x | Deprecated but functional | Migrate to pytest |
+| 2.0 | **Removed** | pytest only |
 
-### Why Migrate?
+### What the Python Orchestrator Replaced
 
-The Python E2E orchestrator provides significant advantages over bash scripts:
+The Python E2E orchestrator provides these advantages over the removed bash scripts:
 
 | Feature | Bash Scripts | Python Orchestrator |
 |---------|--------------|---------------------|
@@ -465,7 +431,7 @@ The Python E2E orchestrator provides significant advantages over bash scripts:
 
 **Run 5 cycles:**
 ```bash
-# Before (bash - deprecated)
+# Before (bash, removed in 2.0)
 ./tests/e2e/quick_start_e2e.sh --cycles 5
 
 # After (pytest - recommended)
@@ -474,7 +440,7 @@ pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cy
 
 **Run with monitoring:**
 ```bash
-# Before (bash - deprecated)
+# Before (bash, removed in 2.0)
 ./tests/e2e/phase_monitor.sh --primary mgmt1 --secondary mgmt2 &
 ./tests/e2e/e2e_test_orchestrator.sh --cycles 5
 

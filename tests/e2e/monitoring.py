@@ -2,7 +2,7 @@
 E2E Resource Monitoring for ACM Switchover.
 
 This module provides real-time monitoring of critical Kubernetes resources
-during E2E switchover testing. It replaces the deprecated phase_monitor.sh
+during E2E switchover testing. It replaces the phase_monitor.sh script (removed in 2.0)
 with a Python-based solution that integrates with the E2E orchestrator.
 
 Features:

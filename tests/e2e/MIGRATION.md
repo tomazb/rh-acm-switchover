@@ -1,6 +1,7 @@
 # Migration Guide: Bash Scripts → Python E2E Orchestrator
 
-This guide helps you migrate from the deprecated bash scripts to the Python-based E2E testing framework.
+The bash scripts `quick_start_e2e.sh`, `e2e_test_orchestrator.sh` and `phase_monitor.sh` were removed in 2.0.
+This guide maps each old invocation to the Python-based E2E testing framework that replaces it.
 
 ## Why Migrate?
 
@@ -14,7 +15,7 @@ The Python E2E orchestrator provides:
 
 ## Migration Table
 
-| Bash Command | Python Equivalent | Notes |
+| Removed Bash Command | Python Equivalent | Notes |
 |--------------|-------------------|-------|
 | `./quick_start_e2e.sh --cycles 5` | `pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 5` | Single switchover cycles |
 | `./e2e_test_orchestrator.sh --cycles 10` | `pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 10` | Multiple cycles |
@@ -25,7 +26,7 @@ The Python E2E orchestrator provides:
 
 ### Basic Single Cycle Test
 
-**Before (bash):**
+**Before (bash, removed in 2.0):**
 ```bash
 ./quick_start_e2e.sh --cycles 1 --primary mgmt1 --secondary mgmt2
 ```
@@ -41,7 +42,7 @@ pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_single_s
 
 ### Multi-Cycle Soak Test
 
-**Before (bash):**
+**Before (bash, removed in 2.0):**
 ```bash
 CYCLES=20 ./e2e_test_orchestrator.sh
 ```
@@ -59,7 +60,7 @@ pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cy
 
 ### Dry-Run Test (CI)
 
-**Before (bash):**
+**Before (bash, removed in 2.0):**
 ```bash
 ./quick_start_e2e.sh --dry-run --cycles 1
 ```
@@ -75,7 +76,7 @@ Live pytest switchover tests require a fresh run. They reject `--e2e-resume` bef
 
 ### Monitoring Only
 
-**Before (bash):**
+**Before (bash, removed in 2.0):**
 ```bash
 ./phase_monitor.sh --primary mgmt1 --secondary mgmt2 --phase monitoring
 ```
@@ -113,7 +114,7 @@ Most bash environment variables map directly to pytest CLI options:
 
 If you were calling bash scripts from other scripts, use the Python API:
 
-**Before (bash):**
+**Before (bash, removed in 2.0):**
 ```bash
 #!/bin/bash
 source tests/e2e/e2e_test_orchestrator.sh
@@ -142,7 +143,7 @@ print(f"Success rate: {orchestrator.calculate_success_rate():.1f}%")
 
 ### GitHub Actions
 
-**Before (bash in workflow):**
+**Before (bash in workflow, removed in 2.0):**
 ```yaml
 - name: Run E2E Tests
   run: |
@@ -168,7 +169,7 @@ print(f"Success rate: {orchestrator.calculate_success_rate():.1f}%")
 
 ### Jenkins
 
-**Before:**
+**Before (removed in 2.0):**
 ```groovy
 sh './tests/e2e/quick_start_e2e.sh --cycles 5'
 ```
@@ -185,9 +186,9 @@ junit 'results.xml'
 
 ## Metrics and Artifacts
 
-### Bash Script Output
+### Bash Script Output (removed in 2.0)
 
-Bash scripts created:
+The bash scripts created:
 - `monitoring-TIMESTAMP/metrics.csv`
 - `e2e-results-TIMESTAMP/e2e-orchestrator.log`
 - Manual analysis required
@@ -260,11 +261,11 @@ with monitor:
 
 ### "Can't find bash script"
 
-The bash scripts are still present but deprecated. Use pytest instead.
+The bash scripts were removed in 2.0. Use the pytest commands in this guide instead.
 
 ### "Missing metrics.jsonl"
 
-JSONL metrics are only created by the Python orchestrator, not bash scripts. Bash scripts create CSV format.
+JSONL metrics are only created by the Python orchestrator. The removed bash scripts wrote CSV.
 
 ### "Monitoring not running"
 
@@ -277,8 +278,6 @@ Python orchestrator includes monitoring automatically. No separate script needed
 | 1.x | Bash scripts deprecated but functional |
 | 2.0 | Bash scripts removed, pytest only |
 
-**Current recommendation**: Migrate to pytest now to avoid disruption in version 2.0.
-
 ## Getting Help
 
 - **Documentation**: See `tests/e2e/README.md`
@@ -290,5 +289,5 @@ Python orchestrator includes monitoring automatically. No separate script needed
 
 ✅ **DO**: Use `pytest -m e2e tests/e2e/` for all E2E testing  
 ✅ **DO**: Use Python API for programmatic access  
-❌ **DON'T**: Rely on bash scripts - they will be removed  
-❌ **DON'T**: Use `phase_monitor.sh` - monitoring is automatic  
+❌ **DON'T**: Look for the bash scripts - they were removed in 2.0  
+❌ **DON'T**: Look for a separate monitor - monitoring is automatic  
