@@ -11,7 +11,10 @@ ansible_collections/tomazb/acm_switchover/tests/unit/test_preflight_acm_minor_co
 and tests/test_preflight_acm_minor_parity.py.
 """
 
+import copy
+import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -584,3 +587,104 @@ def test_a_pinned_destination_still_reaches_the_auto_import_write(tmp_path, meth
         run_switchover(args, state, _prep_hub("2.14.2"), secondary, logging.getLogger("acm_switchover"))
 
     secondary.create_or_patch_configmap.assert_called_once()
+
+
+# -- #422: the recorded journal is proven before activation's first write ------------------------
+# Amendment 2026-12-01 section 4.2 rule 2. The #418 gate reads the live MultiClusterHub only; a
+# journal that is invalid, records another activation method, or was frozen on another ACM minor
+# must refuse before the import-controller-config ConfigMap and any Restore or journal write.
+
+
+def _vector_journal(case_id):
+    path = Path(__file__).parent / "fixtures" / "r4_04_migration_evidence_vectors.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    return copy.deepcopy(next(case for case in cases if case["id"] == case_id)["input"]["candidate"])
+
+
+def _restore_with(case_id, **fields):
+    journal = _vector_journal(case_id)
+    journal["restore"].update(fields)
+    return journal
+
+
+_PATCH_ON_214 = "journal-passive-patch-pre-patch-null-generation-legacy"
+_FULL_ON_214 = "journal-pre-mutation-full-restore-legacy"
+
+
+@pytest.mark.parametrize(
+    "method, journal, live, refusal, dry_run",
+    [
+        pytest.param(
+            "passive",
+            _restore_with(_PATCH_ON_214, acm_minor="2.11"),
+            "2.14.2",
+            "restore.acm_minor is invalid",
+            False,
+            id="minor-outside-the-table",
+        ),
+        pytest.param(
+            "passive",
+            _restore_with(_PATCH_ON_214, controller_contract="active_2_17"),
+            "2.14.2",
+            "controller_contract_mismatch",
+            False,
+            id="contract-not-the-tables",
+        ),
+        pytest.param(
+            "passive", _vector_journal(_PATCH_ON_214), "2.15.1", "(controller_lane_changed)", False, id="lane-changed"
+        ),
+        pytest.param(
+            "full", _vector_journal(_FULL_ON_214), "2.15.1", "(controller_lane_changed)", False, id="lane-changed-full"
+        ),
+        pytest.param(
+            "full",
+            _vector_journal(_PATCH_ON_214),
+            "2.14.2",
+            "resume with the original activation method",
+            False,
+            id="kind-changed",
+        ),
+        pytest.param(
+            "passive",
+            _vector_journal(_PATCH_ON_214),
+            "2.15.1",
+            "(controller_lane_changed)",
+            True,
+            id="lane-changed-dry-run",
+        ),
+    ],
+)
+def test_a_resumed_activation_refuses_an_incompatible_journal_before_any_write(
+    tmp_path, caplog, method, journal, live, refusal, dry_run
+):
+    """Preflight and primary preparation are behind the run; --manage-auto-import-strategy, a
+    recorded 2.14+ secondary version and a non-local ManagedCluster would make activation write
+    ImportAndSync. The journal check must refuse first, in a dry run too."""
+    from lib.constants import MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT
+    from lib.run_record import HubFacts, RunRecord
+
+    args = _activation_resume_args(tmp_path, method)
+    args.dry_run = dry_run
+    state = StateManager(args.state_file)
+    record = RunRecord(state)
+    record.record_hub_facts(HubFacts(primary_version=live, secondary_version=live))
+    record.record_managed_cluster_expectation(["cluster-a"], 1, MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT)
+    state.mark_step_completed("verify_passive_sync")
+    state.state["config"]["migration_backups"] = journal
+    state.set_phase(Phase.ACTIVATION)
+    state.flush_state()
+    primary, secondary = _prep_hub(live), _destination(live)
+    primary.dry_run = secondary.dry_run = dry_run
+
+    with patch("acm_switchover._run_phase_post_activation") as post_activation:
+        result = run_switchover(args, state, primary, secondary, logging.getLogger("acm_switchover"))
+
+    assert result is False
+    post_activation.assert_not_called()
+    assert [name for name in _ACTIVATION_WRITES if getattr(secondary, name).called] == []
+    assert _writes(primary) == []
+    assert refusal in caplog.text
+    if not dry_run:  # a dry run rehearses the state (StateManager.rehearse) and keeps no error record
+        assert refusal in state.get_errors()[-1]["error"]
+    stored = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert stored["config"]["migration_backups"] == journal

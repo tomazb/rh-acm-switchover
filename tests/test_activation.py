@@ -137,6 +137,8 @@ def mock_state_manager():
     # caller-supplied default.
     config: dict = {}
     mock.config = config
+    # RunRecord reads the journal from state["config"]: activation checks it at entry (#422).
+    mock.state = {"config": config}
 
     def _set_config(key, value):
         config[key] = copy.deepcopy(value)
