@@ -71,7 +71,7 @@ export RES_CLUSTER_DEPLOYMENT="clusterdeployment.hive.openshift.io"
 # ACM_MINOR_CONTRACTS in lib/migration_evidence.py (and the collection's copy); the
 # Python CLI and the collection refuse any other minor at preflight with unknown_acm_minor.
 # tests/test_preflight_acm_minor_parity.py fails when this list and the table drift.
-export ACM_CONTRACT_MINORS="2.12 2.13 2.14 2.15 2.16 2.17"
+export ACM_CONTRACT_MINORS="2.14 2.15 2.16 2.17 5.0"
 
 # Auto-Import Strategy (ACM 2.14+)
 export MCE_NAMESPACE="multicluster-engine"

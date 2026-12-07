@@ -8,6 +8,12 @@ passive_patch completion cohorts. Normative sources: the August amendment
 (sections 4 and 5) and the controller child-evidence amendment (sections 3 and
 4) under docs/plans/.
 
+``U<lane>`` source citations refer to the August pins, which are ancestors of the
+current pins; docs/plans/2026-12-07-r4-04-acm-contract-matrix-2-0-source-line-map.md
+translates the shared-vector ranges. The U2.12 and U2.13 citations are historical
+(docs/plans/2026-12-01-r4-04-acm-contract-matrix-2-0-amendment.md section 3 rule 6). Prose that says "2.17" names the active_2_17 model, which also
+serves 5.0.
+
 Nothing here performs I/O or imports Ansible, so root tests load it directly.
 Every rule fails closed by raising MigrationEvidenceError with a stable
 ``code``. The two form factors share no code;

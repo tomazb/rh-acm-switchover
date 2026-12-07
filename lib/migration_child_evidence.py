@@ -9,6 +9,12 @@ and the controller child-evidence amendment
 (docs/plans/2026-09-30-r4-04-controller-child-evidence-amendment.md sections 3
 and 4).
 
+``U<lane>`` source citations refer to the August pins, which are ancestors of the
+current pins; docs/plans/2026-12-07-r4-04-acm-contract-matrix-2-0-source-line-map.md
+translates the shared-vector ranges. The U2.12 and U2.13 citations are historical
+(docs/plans/2026-12-01-r4-04-acm-contract-matrix-2-0-amendment.md section 3 rule 6). Prose that says "2.17" names the active_2_17 model, which also
+serves 5.0.
+
 Nothing here performs I/O. Every rule fails closed by raising
 MigrationEvidenceError with a stable ``code``. The Ansible collection mirrors
 this module in plugins/module_utils/migration_child_evidence.py; the two share
