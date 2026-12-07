@@ -19,7 +19,6 @@ import modules.primary_prep as primary_prep_module
 from lib import argocd as argocd_lib
 from lib.constants import (
     BACKUP_NAMESPACE,
-    DELETE_REQUEST_TIMEOUT,
     DISABLE_AUTO_IMPORT_ANNOTATION,
     OBSERVABILITY_NAMESPACE,
     OBSERVABILITY_TERMINATE_INTERVAL,
@@ -809,45 +808,28 @@ class TestPrimaryPreparation:
         )
         mock_primary_client.delete_custom_resource.assert_not_called()
 
-    def test_pause_backup_schedule_acm_211_delete_targets_backup_schedule(
-        self, mock_primary_client, mock_state_manager
+    @pytest.mark.parametrize("acm_version", ["2.11.6", "2.11.5", "2.10.0"])
+    def test_pause_backup_schedule_refuses_a_version_without_spec_paused(
+        self, mock_primary_client, mock_state_manager, acm_version
     ):
-        """ACM 2.11 pause must snapshot then delete the BackupSchedule by exact resource target."""
-        backup_schedule = {"metadata": {"name": "schedule-rhacm"}, "spec": {"paused": False}}
+        """#422: below 2.12 the pause refuses before any BackupSchedule read, save or write."""
         prep = PrimaryPreparation(
             primary_client=mock_primary_client,
             state_manager=mock_state_manager,
-            acm_version="2.11.6",
+            acm_version=acm_version,
             has_observability=False,
         )
-        mock_primary_client.list_custom_resources.return_value = [backup_schedule]
+        mock_primary_client.list_custom_resources.return_value = [
+            {"metadata": {"name": "schedule-rhacm"}, "spec": {"paused": False}}
+        ]
 
-        def delete_side_effect(**_kwargs):
-            # The snapshot must already be persisted — exactly once — before the delete.
-            assert mock_state_manager._set_config.call_count == 1
-            assert RunRecord(mock_state_manager).saved_backup_schedule() == backup_schedule
-            return True
+        with pytest.raises(SwitchoverError, match="no BackupSchedule spec.paused support"):
+            prep._pause_backup_schedule()
 
-        mock_primary_client.delete_custom_resource.side_effect = delete_side_effect
-
-        prep._pause_backup_schedule()
-
-        mock_primary_client.list_custom_resources.assert_called_once_with(
-            group="cluster.open-cluster-management.io",
-            version="v1beta1",
-            plural="backupschedules",
-            namespace=BACKUP_NAMESPACE,
-            max_items=2,
-        )
-        mock_primary_client.delete_custom_resource.assert_called_once_with(
-            group="cluster.open-cluster-management.io",
-            version="v1beta1",
-            plural="backupschedules",
-            name="schedule-rhacm",
-            namespace=BACKUP_NAMESPACE,
-            timeout_seconds=DELETE_REQUEST_TIMEOUT,
-        )
+        mock_primary_client.delete_custom_resource.assert_not_called()
         mock_primary_client.patch_custom_resource.assert_not_called()
+        mock_state_manager._set_config.assert_not_called()
+        assert RunRecord(mock_state_manager).saved_backup_schedule() is None
 
     def test_pause_backup_schedule_already_paused_persists_when_no_saved_schedule_exists(
         self, primary_prep_with_obs, mock_primary_client, mock_state_manager
@@ -897,19 +879,9 @@ class TestPrimaryPreparation:
         with pytest.raises(SwitchoverError, match="no name in metadata"):
             primary_prep_with_obs._pause_backup_schedule()
 
-    @pytest.mark.parametrize(
-        "acm_version,should_patch",
-        [
-            ("2.12.0", True),
-            ("2.13.0", True),
-            ("2.14.3-rc1", True),
-            ("2.14.3+build", True),
-            ("2.11.5", False),
-            ("2.10.0", False),
-        ],
-    )
-    def test_pause_version_handling(self, mock_primary_client, mock_state_manager, acm_version, should_patch):
-        """Test version-specific pause behavior."""
+    @pytest.mark.parametrize("acm_version", ["2.12.0", "2.13.0", "2.14.3-rc1", "2.14.3+build", "5.0.1"])
+    def test_pause_version_handling(self, mock_primary_client, mock_state_manager, acm_version):
+        """Every version with spec.paused support, 5.0.1 included, pauses by patch and never deletes."""
         prep = PrimaryPreparation(
             primary_client=mock_primary_client,
             state_manager=mock_state_manager,
@@ -923,17 +895,14 @@ class TestPrimaryPreparation:
 
         prep._pause_backup_schedule()
 
-        if should_patch:
-            mock_primary_client.patch_custom_resource.assert_called_once()
-        else:
-            # For ACM < 2.12, use delete instead
-            mock_primary_client.delete_custom_resource.assert_called_once()
+        mock_primary_client.patch_custom_resource.assert_called_once()
+        mock_primary_client.delete_custom_resource.assert_not_called()
 
     @pytest.mark.parametrize("acm_version", ["not-a-version", "2"])
     def test_pause_backup_schedule_fails_closed_for_unparseable_version(
         self, mock_primary_client, mock_state_manager, acm_version
     ):
-        """Unparseable ACM versions must not fall through to the delete path."""
+        """Unparseable ACM versions fail closed before any BackupSchedule write."""
         prep = PrimaryPreparation(
             primary_client=mock_primary_client,
             state_manager=mock_state_manager,

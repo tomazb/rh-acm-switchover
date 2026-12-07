@@ -16,7 +16,6 @@ from lib.constants import (
     BACKUP_SCHEDULE_PLURAL,
     CLUSTER_BACKUP_API_GROUP,
     CLUSTER_BACKUP_API_VERSION,
-    DELETE_REQUEST_TIMEOUT,
     DISABLE_AUTO_IMPORT_ANNOTATION,
     HUB_ROLE_PRIMARY,
     HUB_ROLE_SECONDARY,
@@ -34,7 +33,7 @@ from lib.run_record import RunRecord
 from lib.utils import Phase, StateManager
 from lib.waiter import WaitConditionResult, wait_for_condition
 
-from .backup_schedule import acm_supports_backup_schedule_pause, fail_on_multiple_backup_schedules
+from .backup_schedule import fail_on_multiple_backup_schedules, require_backup_schedule_pause_support
 
 logger = logging.getLogger("acm_switchover")
 
@@ -168,7 +167,8 @@ class PrimaryPreparation:
             )
 
     def _pause_backup_schedule(self):
-        """Pause BackupSchedule (version-aware)."""
+        """Pause BackupSchedule through spec.paused; a version without it is refused first (#422)."""
+        require_backup_schedule_pause_support(self.acm_version)
         logger.info("Pausing BackupSchedule...")
 
         # Get BackupSchedule
@@ -207,35 +207,16 @@ class PrimaryPreparation:
         # (common in passive sync scenarios where secondary only had a Restore)
         self.run_record.record_saved_backup_schedule(bs)
 
-        # ACM 2.12+ supports pausing via spec.paused
-        if acm_supports_backup_schedule_pause(self.acm_version):
-            logger.info("Using spec.paused for ACM %s", self.acm_version)
-
-            patch = {"spec": {"paused": True}}
-            self.primary.patch_custom_resource(
-                group=CLUSTER_BACKUP_API_GROUP,
-                version=CLUSTER_BACKUP_API_VERSION,
-                plural=BACKUP_SCHEDULE_PLURAL,
-                name=bs_name,
-                patch=patch,
-                namespace=BACKUP_NAMESPACE,
-            )
-
-            logger.info("BackupSchedule %s paused successfully (saved to state)", bs_name)
-        else:
-            # ACM 2.11: Need to delete BackupSchedule
-            logger.info("ACM %s requires deleting BackupSchedule", self.acm_version)
-
-            self.primary.delete_custom_resource(
-                group=CLUSTER_BACKUP_API_GROUP,
-                version=CLUSTER_BACKUP_API_VERSION,
-                plural=BACKUP_SCHEDULE_PLURAL,
-                name=bs_name,
-                namespace=BACKUP_NAMESPACE,
-                timeout_seconds=DELETE_REQUEST_TIMEOUT,
-            )
-
-            logger.info("BackupSchedule %s deleted (saved to state)", bs_name)
+        logger.info("Using spec.paused for ACM %s", self.acm_version)
+        self.primary.patch_custom_resource(
+            group=CLUSTER_BACKUP_API_GROUP,
+            version=CLUSTER_BACKUP_API_VERSION,
+            plural=BACKUP_SCHEDULE_PLURAL,
+            name=bs_name,
+            patch={"spec": {"paused": True}},
+            namespace=BACKUP_NAMESPACE,
+        )
+        logger.info("BackupSchedule %s paused successfully (saved to state)", bs_name)
 
     def _disable_auto_import(self):
         """Add disable-auto-import annotation to all ManagedClusters."""
