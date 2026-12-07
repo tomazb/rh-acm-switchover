@@ -363,6 +363,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The full-validation E2E suite now fails the phase or soak cycle when a required command
+  fails or times out. It passes both hub contexts and the passive method to shell preflight,
+  checks Argo CD through Python validation, and displays the checkpoint for each switchover.
+  See the [full-validation command checks](tests/e2e/README.md#full-validation-command-checks).
 - The collection release sanity gate now runs with the installed `kubernetes.core` dependency in a private
   directory and leaves its test output outside the checkout. See [#426](https://github.com/tomazb/rh-acm-switchover/issues/426).
 
