@@ -1,6 +1,6 @@
 #!/bin/bash
 # 12-Hour ACM Hub Switchover Soak Test
-# Runs continuous switchover cycles for 12 hours
+# Runs continuous switchover cycles for 12 hours. Exits nonzero if any cycle fails.
 
 set -e
 cd "$(dirname "$0")"
@@ -17,6 +17,7 @@ echo ""
 START_TIME=$(date +%s)
 DURATION_SECONDS=$((12 * 3600))  # 12 hours in seconds
 CYCLE=0
+FAILED=0
 
 # Create output directory
 mkdir -p ./e2e-soak-test-12h
@@ -33,6 +34,7 @@ while true; do
         echo "12-Hour Soak Test Completed"
         echo "========================================"
         echo "Total cycles completed: $CYCLE"
+        echo "Failed cycles: $FAILED"
         echo "Total time: $((ELAPSED / 3600))h $((($ELAPSED % 3600) / 60))m $((ELAPSED % 60))s"
         break
     fi
@@ -72,6 +74,7 @@ while true; do
         > "./e2e-soak-test-12h/cycle_${CYCLE}.log" 2>&1; then
         echo "✓ Cycle $CYCLE PASSED"
     else
+        FAILED=$((FAILED + 1))
         echo "✗ Cycle $CYCLE FAILED (see ./e2e-soak-test-12h/cycle_${CYCLE}.log)"
     fi
     
@@ -82,3 +85,6 @@ while true; do
 done
 
 echo "Logs: ./e2e-soak-test-12h/"
+if (( FAILED > 0 )); then
+    exit 1
+fi

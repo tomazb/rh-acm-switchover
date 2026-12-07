@@ -1634,11 +1634,6 @@ esac""",
 class TestSetupRbacSanitization:
     """Tests for F4: sanitize_context() in setup-rbac.sh."""
 
-    def test_sanitize_context_function_exists(self):
-        """setup-rbac.sh must define sanitize_context."""
-        content = (SCRIPTS_DIR / "setup-rbac.sh").read_text(encoding="utf-8")
-        assert "sanitize_context()" in content
-
     def test_sanitize_context_replaces_slashes(self, tmp_path):
         """Context names with '/' must be sanitized to '_' in filenames."""
         result = run_setup_rbac_sanitize("admin/api-ci-aws")

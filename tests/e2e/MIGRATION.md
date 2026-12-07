@@ -6,19 +6,18 @@ This guide helps you migrate from the deprecated bash scripts to the Python-base
 
 The Python E2E orchestrator provides:
 
-- **Soak testing controls**: Time limits (`--e2e-run-hours`), max failures (`--e2e-max-failures`), resume capability (`--e2e-resume`)
+- **Soak testing controls**: Time limits (`--e2e-run-hours`), max failures (`--e2e-max-failures`)
 - **Real-time monitoring**: Native Python monitoring with JSONL metrics emission
 - **Better error handling**: Transient error detection, structured logging
 - **Native integration**: Direct access to Kubernetes/ACM APIs without shell wrappers
-- **Resume capability**: Continue failed test runs from last successful cycle
 - **CI/CD friendly**: pytest integration with standard exit codes and reports
 
 ## Migration Table
 
 | Bash Command | Python Equivalent | Notes |
 |--------------|-------------------|-------|
-| `./quick_start_e2e.sh --cycles 5` | `pytest -m e2e tests/e2e/ --e2e-cycles 5` | Single switchover cycles |
-| `./e2e_test_orchestrator.sh --cycles 10` | `pytest -m e2e tests/e2e/ --e2e-cycles 10` | Multiple cycles |
+| `./quick_start_e2e.sh --cycles 5` | `pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 5` | Single switchover cycles |
+| `./e2e_test_orchestrator.sh --cycles 10` | `pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 10` | Multiple cycles |
 | `./phase_monitor.sh --primary mgmt1 --secondary mgmt2` | Built into pytest (automatic) | Monitoring runs automatically |
 | Manual cycle with bash | `pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_single_switchover_cycle` | More control |
 
@@ -33,7 +32,7 @@ The Python E2E orchestrator provides:
 
 **After (pytest):**
 ```bash
-pytest -m e2e tests/e2e/ \
+pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_single_switchover_cycle \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-cycles 1 \
@@ -49,7 +48,7 @@ CYCLES=20 ./e2e_test_orchestrator.sh
 
 **After (pytest with soak controls):**
 ```bash
-pytest -m e2e tests/e2e/ \
+pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover \
   --primary-context mgmt1 \
   --secondary-context mgmt2 \
   --e2e-cycles 20 \
@@ -70,19 +69,9 @@ pytest -m e2e tests/e2e/ \
 pytest -m e2e tests/e2e/ --e2e-dry-run
 ```
 
-### Resume Failed Test
+### Interrupted runs
 
-**Before (bash):**
-Not supported - had to start from scratch
-
-**After (pytest):**
-```bash
-# Original run that failed at cycle 15:
-pytest -m e2e tests/e2e/ --e2e-cycles 20 --e2e-output-dir ./test-run
-
-# Resume from cycle 15:
-pytest -m e2e tests/e2e/ --e2e-resume --e2e-output-dir ./test-run
-```
+Live pytest switchover tests require a fresh run. They reject `--e2e-resume` before connecting to either hub. [Issue #538](https://github.com/tomazb/rh-acm-switchover/issues/538) tracks checkpoint reuse.
 
 ### Monitoring Only
 
@@ -118,7 +107,6 @@ Most bash environment variables map directly to pytest CLI options:
 | `OUTPUT_DIR` | `--e2e-output-dir` | `--e2e-output-dir ./results` |
 | N/A (new) | `--e2e-run-hours` | `--e2e-run-hours 4` |
 | N/A (new) | `--e2e-max-failures` | `--e2e-max-failures 3` |
-| N/A (new) | `--e2e-resume` | `--e2e-resume` |
 | N/A (new) | `--e2e-dry-run` | `--e2e-dry-run` |
 
 ## Programmatic Usage
@@ -188,7 +176,7 @@ sh './tests/e2e/quick_start_e2e.sh --cycles 5'
 **After:**
 ```groovy
 sh '''
-  pytest -m e2e tests/e2e/ \
+  pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover \
     --e2e-cycles 5 \
     --junitxml=results.xml
 '''
@@ -274,15 +262,6 @@ with monitor:
 
 The bash scripts are still present but deprecated. Use pytest instead.
 
-### "Resume not working"
-
-Bash scripts don't support resume. This is a pytest-only feature:
-
-```bash
-# Enable resume
-pytest -m e2e tests/e2e/ --e2e-resume --e2e-output-dir ./my-test
-```
-
 ### "Missing metrics.jsonl"
 
 JSONL metrics are only created by the Python orchestrator, not bash scripts. Bash scripts create CSV format.
@@ -311,6 +290,5 @@ Python orchestrator includes monitoring automatically. No separate script needed
 
 ✅ **DO**: Use `pytest -m e2e tests/e2e/` for all E2E testing  
 ✅ **DO**: Use Python API for programmatic access  
-✅ **DO**: Leverage soak controls and resume capability  
 ❌ **DON'T**: Rely on bash scripts - they will be removed  
 ❌ **DON'T**: Use `phase_monitor.sh` - monitoring is automatic  

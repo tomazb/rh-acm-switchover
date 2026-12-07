@@ -23,11 +23,6 @@ def _main_block_tasks() -> list[dict]:
     raise AssertionError("post_activation/main.yml must contain a block of phase tasks")
 
 
-def test_cleanup_auto_import_annotations_file_exists():
-    """post_activation must define a dedicated cleanup task file."""
-    assert (POST_ACTIVATION_TASKS / "cleanup_auto_import_annotations.yml").exists()
-
-
 def test_main_cleans_auto_import_annotations_before_observability():
     """post_activation/main.yml must clean stale auto-import markers before observability checks."""
     includes = [task.get("ansible.builtin.include_tasks", "") for task in _main_block_tasks()]

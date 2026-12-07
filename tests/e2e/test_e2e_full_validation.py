@@ -30,17 +30,21 @@ from unittest.mock import patch
 
 import pytest
 
+from lib.constants import EXIT_FAILURE
 from lib.validation import K8S_NAME_MAX_LENGTH, K8S_NAME_PATTERN
 from tests.e2e.full_validation_helpers import get_argocd_apps  # noqa: F401
 from tests.e2e.full_validation_helpers import (
     PhaseTracker,
+    RunResult,
     assert_hub_is_primary,
     get_backup_schedule_phase,
     get_managed_cluster_count,
     kubectl,
+    only_pending_multiclusterhub,
     run_python_tool,
     run_shell_script,
     run_switchover,
+    show_state,
     wait_and_assert_hub_is_primary,
     wait_for_restore_settled,
 )
@@ -85,17 +89,7 @@ def test_soak_argocd_pause_resume_uses_original_cycle_hub_pair(tmp_path):
 
     def run_switchover_side_effect(primary, secondary, **kwargs):
         calls.append((primary, secondary, kwargs))
-        return type(
-            "Result",
-            (),
-            {
-                "ok": True,
-                "returncode": 0,
-                "stdout": "",
-                "stderr": "",
-                "output": "",
-            },
-        )()
+        return RunResult(0, "", "", [])
 
     with patch("tests.e2e.test_e2e_full_validation.run_switchover", side_effect=run_switchover_side_effect), patch(
         "tests.e2e.test_e2e_full_validation.run_shell_script"
@@ -103,9 +97,7 @@ def test_soak_argocd_pause_resume_uses_original_cycle_hub_pair(tmp_path):
         "tests.e2e.test_e2e_full_validation.time.time",
         side_effect=[0.0, 0.0, 0.05, 0.10, 1.0, 1.0, 1.0],
     ):
-        run_shell.return_value = type(
-            "Result", (), {"ok": True, "returncode": 0, "stdout": "", "stderr": "", "output": ""}
-        )()
+        run_shell.return_value = RunResult(0, "", "", [])
         suite.test_phase10_soak(request, require_cluster_contexts=None)
 
     assert len(calls) == 2
@@ -564,8 +556,8 @@ class TestFullValidation:
 
     # ── Phase 1: Shell Script Validation ──────────────────────────────
 
-    def test_phase1_shell_validation(self, require_cluster_contexts):
-        """Run discover-hub, preflight, argocd-check, check_rbac, show_state."""
+    def test_phase1_shell_validation(self, require_cluster_contexts, tmp_path):
+        """Check discovery, shell preflight, Python preflight with Argo CD, RBAC and state display."""
         PhaseTracker.require("phase0")
         passed = False
         try:
@@ -577,24 +569,33 @@ class TestFullValidation:
                 ["--contexts", contexts, "--verbose"],
                 timeout=60,
             )
+            ambiguous_roles = "Found 2 unique hub(s) but could not determine clear primary/secondary roles."
+            if result.returncode == EXIT_FAILURE and ambiguous_roles in result.stdout:
+                logger.warning("discover-hub could not distinguish the roles of the two hubs")
+            else:
+                result.assert_success("Phase 1 discover-hub failed")
             logger.info("discover-hub exit=%d\n%s", result.returncode, result.output[:2000])
 
-            # preflight-check against primary
             result = run_shell_script(
                 "preflight-check.sh",
-                ["--context", self._primary],
+                ["--primary-context", self._primary, "--secondary-context", self._secondary, "--method", "passive"],
                 timeout=120,
             )
+            result.assert_success("Phase 1 preflight-check failed")
             logger.info("preflight exit=%d\n%s", result.returncode, result.stdout[:2000])
 
-            # argocd-check via Python tool
+            # Validate-only checks Argo CD on both hubs. An explicit reset writes the
+            # initial checkpoint for the viewer in this test's private directory.
+            state = str(tmp_path / "phase1-state.json")
             result = run_switchover(
                 self._primary,
                 self._secondary,
-                extra_args=["--argocd-check"],
+                extra_args=["--validate-only", "--reset-state"],
+                state_file=state,
                 timeout=120,
             )
-            logger.info("argocd-check exit=%d\n%s", result.returncode, result.output[:2000])
+            result.assert_success("Phase 1 Python preflight with Argo CD failed")
+            logger.info("Python preflight with Argo CD:\n%s", result.output[:2000])
 
             # check_rbac.py
             result = run_python_tool(
@@ -602,16 +603,10 @@ class TestFullValidation:
                 ["--context", self._primary],
                 timeout=60,
             )
+            result.assert_success("Phase 1 check_rbac failed")
             logger.info("check_rbac exit=%d\n%s", result.returncode, result.output[:1000])
 
-            # show_state.py
-            state = self._state_file("phase1-show-state")
-            result = run_python_tool(
-                "show_state.py",
-                ["--state-file", state],
-                timeout=60,
-            )
-            logger.info("show_state exit=%d\n%s", result.returncode, result.output[:1000])
+            show_state(state)
 
             passed = True
         finally:
@@ -774,6 +769,7 @@ class TestFullValidation:
                 ["--new-hub-context", new_primary],
                 timeout=120,
             )
+            result.assert_success("Phase 5 postflight failed")
             logger.info(
                 "postflight exit=%d\n%s",
                 result.returncode,
@@ -794,9 +790,7 @@ class TestFullValidation:
             logger.info("discover-hub post-switchover:\n%s", result.stdout[:2000])
 
             # show_state.py for the phase4 state file
-            state = self._state_file("phase4-no-argocd")
-            result = run_python_tool("show_state.py", ["--state-file", state])
-            logger.info("show_state:\n%s", result.output[:1000])
+            show_state(self._state_file("phase4-no-argocd"))
 
             passed = True
         finally:
@@ -850,8 +844,7 @@ class TestFullValidation:
             assert st.get("current_phase") == "completed"
 
             # show_state.py after real switchover
-            result = run_python_tool("show_state.py", ["--state-file", state], timeout=60)
-            logger.info("Phase 6 show_state exit=%d", result.returncode)
+            show_state(state)
 
             passed = True
         finally:
@@ -1009,8 +1002,7 @@ class TestFullValidation:
             logger.info("Phase 8: switchover + explicit resume OK on %s", current_secondary)
 
             # show_state.py after real switchover
-            result = run_python_tool("show_state.py", ["--state-file", state], timeout=60)
-            logger.info("Phase 8 show_state exit=%d", result.returncode)
+            show_state(state)
 
             passed = True
         finally:
@@ -1057,17 +1049,14 @@ class TestFullValidation:
                 ["--new-hub-context", self._primary],
                 timeout=120,
             )
-            if not result.ok:
-                logger.warning(
-                    "Phase 9 postflight had failures (non-fatal):\n%s",
-                    result.stdout[-1000:],
-                )
+            if only_pending_multiclusterhub(result):
+                logger.warning("Phase 9 postflight: MultiClusterHub is still Pending")
             else:
+                result.assert_success("Phase 9 postflight failed")
                 logger.info("Phase 9 postflight passed")
 
             # show_state.py after real switchover
-            result = run_python_tool("show_state.py", ["--state-file", state], timeout=60)
-            logger.info("Phase 9 show_state exit=%d", result.returncode)
+            show_state(state)
 
             logger.info(
                 "Phase 9: original topology restored, %s is primary",
@@ -1134,21 +1123,40 @@ class TestFullValidation:
                 duration = time.time() - start
                 success = result.ok
 
-                # Log result
                 entry = {
                     "cycle": cycle,
                     "primary": current_primary,
                     "secondary": current_secondary,
                     "argocd_mode": mode_label,
-                    "success": success,
+                    "success": False,
                     "duration_seconds": round(duration, 1),
                     "returncode": result.returncode,
                 }
                 try:
-                    with open(results_log, "a") as f:
-                        f.write(json.dumps(entry) + "\n")
-                except OSError as exc:
-                    logger.warning("Failed to write soak results: %s", exc)
+                    if success and mode_label == "argocd-pause":
+                        resume = run_switchover(
+                            current_primary,
+                            current_secondary,
+                            extra_args=["--argocd-resume-only", "--state-file", state],
+                            timeout=120,
+                        )
+                        entry["resume_returncode"] = resume.returncode
+                        resume.assert_success(f"Soak cycle {cycle}: argocd-resume-only failed")
+                    if success and cycle % 5 == 0:
+                        postflight = run_shell_script(
+                            "postflight-check.sh",
+                            ["--new-hub-context", current_secondary],
+                            timeout=120,
+                        )
+                        entry["postflight_returncode"] = postflight.returncode
+                        postflight.assert_success(f"Soak cycle {cycle}: postflight failed")
+                    entry["success"] = success
+                finally:
+                    try:
+                        with open(results_log, "a") as f:
+                            f.write(json.dumps(entry) + "\n")
+                    except OSError as exc:
+                        logger.warning("Failed to write soak results: %s", exc)
 
                 if success:
                     consecutive_failures = 0
@@ -1160,6 +1168,7 @@ class TestFullValidation:
                         current_primary,
                         current_secondary,
                     )
+                    current_primary, current_secondary = current_secondary, current_primary
                 else:
                     failures += 1
                     consecutive_failures += 1
@@ -1171,36 +1180,6 @@ class TestFullValidation:
                         current_primary,
                         current_secondary,
                         result.output[-500:],
-                    )
-
-                # If argocd-pause was used, do a standalone resume
-                if success and mode_label == "argocd-pause":
-                    resume_result = run_switchover(
-                        current_primary,
-                        current_secondary,
-                        extra_args=[
-                            "--argocd-resume-only",
-                            "--state-file",
-                            state,
-                        ],
-                        timeout=120,
-                    )
-                    if not resume_result.ok:
-                        logger.warning("Soak cycle %d: argocd-resume-only failed", cycle)
-
-                # Periodic cross-validation every 5th cycle
-                if cycle % 5 == 0 and success:
-                    run_shell_script(
-                        "postflight-check.sh",
-                        ["--new-hub-context", current_secondary],
-                        timeout=120,
-                    )
-
-                # Swap directions for next cycle (only if switchover succeeded)
-                if success:
-                    current_primary, current_secondary = (
-                        current_secondary,
-                        current_primary,
                     )
 
                 # Cooldown
@@ -1266,6 +1245,7 @@ class TestFullValidation:
                 ["--new-hub-context", current_primary],
                 timeout=120,
             )
+            result.assert_success("Final postflight failed")
             logger.info(
                 "Final postflight exit=%d\n%s",
                 result.returncode,
@@ -1275,6 +1255,7 @@ class TestFullValidation:
             # check_rbac on both
             for ctx in [self._primary, self._secondary]:
                 result = run_python_tool("check_rbac.py", ["--context", ctx])
+                result.assert_success(f"Final check_rbac failed on {ctx}")
                 logger.info("Final check_rbac %s exit=%d", ctx, result.returncode)
 
             # Managed cluster count sanity
@@ -1282,7 +1263,7 @@ class TestFullValidation:
                 count = get_managed_cluster_count(ctx)
                 logger.info("Final MC count on %s: %d", ctx, count)
 
-            logger.info("=== Full Validation Suite PASSED ===")
+            logger.info("Phase 11 final validation passed")
             passed = True
         finally:
             PhaseTracker.mark("phase11", passed)

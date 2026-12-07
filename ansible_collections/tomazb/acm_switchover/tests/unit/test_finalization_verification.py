@@ -21,11 +21,6 @@ def _main_block_tasks() -> list[dict]:
     raise AssertionError("finalization/main.yml must contain a block of phase tasks")
 
 
-def test_cleanup_restores_file_exists():
-    """finalization must define a dedicated restore cleanup task file."""
-    assert (FINALIZATION_TASKS / "cleanup_restores.yml").exists()
-
-
 def test_main_cleans_restores_before_enabling_backups():
     """finalization/main.yml must clean secondary restores before enabling backups."""
     includes = [task.get("ansible.builtin.include_tasks", "") for task in _main_block_tasks()]

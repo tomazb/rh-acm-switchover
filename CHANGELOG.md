@@ -363,6 +363,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The full-validation E2E suite now fails the phase or soak cycle when a required command
+  fails or times out. It passes both hub contexts and the passive method to shell preflight,
+  checks Argo CD through Python validation, and displays the checkpoint for each switchover.
+  See the [full-validation command checks](tests/e2e/README.md#full-validation-command-checks).
 - The collection release sanity gate now runs with the installed `kubernetes.core` dependency in a private
   directory and leaves its test output outside the checkout. See [#426](https://github.com/tomazb/rh-acm-switchover/issues/426).
 
@@ -524,6 +528,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `auth_settings().get("BearerToken")` with fallback to `api_key` (`"BearerToken"`, then
   `"authorization"`) and `api_key_prefix`, verified against both legacy and current `kubernetes`
   client releases.
+
+- Live pytest switchover tests honor the selected method and old-hub action. Decommission requires one matching, fresh matrix case. E2E dry-run skips live cleanup even when hub contexts are configured. Fresh tests preserve evidence under the requested artifact root and refuse checkpoint resume before connecting to a hub (#532, #538).
 
 - Fixed E2E Phase 0 baseline cleanup in `tests/e2e/test_e2e_full_validation.py` and
   `tests/e2e/full_validation_helpers.py` to distinguish API failures from missing `BackupSchedule`

@@ -452,10 +452,96 @@ def _run_pytest(*args: str, addopts: str = "") -> subprocess.CompletedProcess:
     )
 
 
-# Cheap real runs, no clusters and no release profile. They execute pytest_runtest_setup, which
-# --collect-only never calls, so a guard that also refused serial runs would fail them.
-_E2E_REAL_RUN = ("tests/e2e/test_e2e_monitoring.py", "-m", "e2e")
+# Execute pytest_runtest_setup, which --collect-only never calls. With the E2E environment
+# cleared, the connectivity test reaches its missing-context skip before creating any client.
+_E2E_REAL_RUN = ("tests/e2e/test_e2e_switchover.py::TestE2EValidation::test_cluster_connectivity", "-m", "e2e", "-rs")
 _RELEASE_REAL_RUN = ("tests/release/test_options.py", "tests/release/test_release_certification.py")
+
+
+_SWITCHOVER_MODULE = "tests/e2e/test_e2e_switchover.py"
+_SWITCHOVER_CASE = f"{_SWITCHOVER_MODULE}::TestE2ESwitchover::test_switchover_method_and_action_combinations"
+
+
+def test_default_live_matrix_selects_only_the_requested_method_and_action():
+    result = _run_pytest(_SWITCHOVER_MODULE, "--collect-only", "-o", "addopts=", "--e2e-method", "full")
+    assert result.returncode == 0, result.stderr
+    cases = [line for line in result.stdout.splitlines() if line.startswith(_SWITCHOVER_CASE)]
+    assert cases == [f"{_SWITCHOVER_CASE}[full-secondary]"]
+
+
+@pytest.mark.parametrize(
+    "target,extra,allowed",
+    [
+        (_SWITCHOVER_MODULE, [], False),
+        (_SWITCHOVER_CASE, [], False),
+        (f"{_SWITCHOVER_CASE}[full-decommission]", [], False),
+        (f"{_SWITCHOVER_CASE}[passive-decommission]", ["--e2e-resume"], False),
+        (f"{_SWITCHOVER_CASE}[full-decommission]", ["--e2e-method", "full"], True),
+    ],
+)
+def test_decommission_requires_one_matching_fresh_cycle(target, extra, allowed):
+    result = _run_pytest(target, "--collect-only", "-o", "addopts=", "--e2e-old-hub-action", "decommission", *extra)
+    if allowed:
+        assert result.returncode == 0, result.stderr
+        assert [line for line in result.stdout.splitlines() if line.startswith(_SWITCHOVER_MODULE)] == [target]
+    else:
+        assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
+        assert "freshly prepared" in result.stderr
+
+
+def test_live_soak_refuses_resume_before_fixtures(tmp_path):
+    target = f"{_SWITCHOVER_MODULE}::TestE2ESwitchover::test_multi_cycle_switchover"
+    result = _run_pytest(target, "--collect-only", "--e2e-resume", "--e2e-output-dir", str(tmp_path))
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
+    assert "cannot resume" in result.stderr
+
+
+def test_fresh_cycle_artifacts_honor_requested_directory_and_preserve_checkpoint(tmp_path):
+    root = tmp_path / "results"
+    root.mkdir()
+    checkpoint = root / ".resume_state.json"
+    checkpoint.write_text('{"last_completed_cycle": 4}')
+    probe = tmp_path / "test_fresh_outputs.py"
+    probe.write_text(
+        "from dataclasses import replace\n"
+        "import pytest\n"
+        "from tests.e2e.orchestrator import E2EOrchestrator\n"
+        "@pytest.mark.parametrize('trial', [1, 2])\n"
+        "def test_save_artifacts(trial, cycle_output_dir, e2e_config):\n"
+        "    config = replace(e2e_config, cycles=0, output_dir=cycle_output_dir)\n"
+        "    E2EOrchestrator(config).run_all_cycles()\n"
+    )
+    result = _run_pytest("-p", "tests.e2e.conftest", str(probe), "--e2e-dry-run", "--e2e-output-dir", str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    manifests = list(root.glob("*/run_*/manifests/manifest.json"))
+    assert len({path.parents[2] for path in manifests}) == 2
+    assert checkpoint.read_text() == '{"last_completed_cycle": 4}'
+
+
+def test_dry_run_skips_live_cleanup_with_configured_contexts(tmp_path, monkeypatch):
+    # Replace the collected live body before setup. A broken guard can only call this sentinel.
+    (tmp_path / "live_sentinel.py").write_text(
+        "def forbid_live_body(**kwargs):\n"
+        "    raise AssertionError('dry-run entered live baseline cleanup')\n"
+        "def pytest_collection_modifyitems(items):\n"
+        "    for item in items:\n"
+        "        item.obj = forbid_live_body\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    target = "tests/e2e/test_e2e_full_validation.py::TestFullValidation::test_phase0_baseline_cleanup"
+    result = _run_pytest(
+        "-p",
+        "live_sentinel",
+        target,
+        "--e2e-dry-run",
+        "--primary-context",
+        "stub-a",
+        "--secondary-context",
+        "stub-b",
+        "-rs",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 skipped" in result.stdout
 
 
 def _summary(result: subprocess.CompletedProcess) -> str:
@@ -505,7 +591,10 @@ def test_serial_lane_guards_leave_serial_and_unguarded_runs_alone(args, needs_xd
         pytest.importorskip("xdist")
     result = _run_pytest(*args)
     assert result.returncode == 0, result.stdout + result.stderr
-    if "--collect-only" not in args:
+    if _E2E_REAL_RUN[0] in args:
+        assert "1 skipped" in _summary(result), _summary(result)
+        assert "--primary-context not provided" in result.stdout, result.stdout
+    elif "--collect-only" not in args:
         assert "passed" in _summary(result), _summary(result)
 
 
