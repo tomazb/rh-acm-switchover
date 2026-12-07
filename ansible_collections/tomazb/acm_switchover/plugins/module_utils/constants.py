@@ -10,6 +10,17 @@ BACKUP_NAMESPACE = "open-cluster-management-backup"
 ACM_BACKUP_SCHEDULE_TYPE_LABEL = "cluster.open-cluster-management.io/backup-schedule-type"
 ACM_BACKUP_SCHEDULE_TYPES = frozenset({"managedClusters", "credentials", "resources"})
 ACM_BACKUP_NAME_RE = re.compile(r"^acm-(managed-clusters|credentials|resources)-")
+# Velero Backup phases that are not finished but can still reach Completed. Upstream
+# backup_types.go was reviewed at v1.18.4 (OADP 1.6); the repository's tests/fixtures/velero_backup_phases.json
+# records it, and tests/test_velero_backup_phase_parity.py holds every form factor's copy to it.
+VELERO_BACKUP_IN_FLIGHT_PHASES = (
+    "New",
+    "Queued",
+    "ReadyToStart",
+    "InProgress",
+    "WaitingForPluginOperations",
+    "Finalizing",
+)
 OBSERVABILITY_NAMESPACE = "open-cluster-management-observability"
 MCE_NAMESPACE = "multicluster-engine"
 MANAGED_CLUSTER_AGENT_NAMESPACE = "open-cluster-management-agent"

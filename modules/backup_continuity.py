@@ -10,8 +10,13 @@ from lib.constants import (
     ACM_BACKUP_SCHEDULE_TYPE_LABEL,
     ACM_BACKUP_SCHEDULE_TYPES,
     BACKUP_NAMESPACE,
+    VELERO_BACKUP_IN_FLIGHT_PHASES,
 )
 from lib.strict_read import StrictReadStatus
+
+# Velero's success path: in-flight phases can still reach Completed. Every other phase,
+# including *PartiallyFailed intermediates, FailedValidation and an empty phase, never does.
+_ACCEPTED_PHASES = (*VELERO_BACKUP_IN_FLIGHT_PHASES, "Completed")
 
 
 class BackupContinuityError(RuntimeError):
@@ -111,8 +116,7 @@ def validate_backup(backup, *, enabled_at, observed_at, expected_name=None, expe
     if not isinstance(status, dict):
         raise BackupContinuityError("invalid_backup_status")
     phase = status.get("phase")
-    # Velero's success-path phases; *PartiallyFailed intermediates never reach Completed.
-    if phase not in ("New", "InProgress", "WaitingForPluginOperations", "Finalizing", "Completed"):
+    if phase not in _ACCEPTED_PHASES:
         raise BackupContinuityError("backup_not_completed")
     errors = status.get("errors")
     if errors is not None:
@@ -153,7 +157,7 @@ def verify_backup_continuity(client, *, enabled_at, recorded_name, timeout, poll
                 raise BackupContinuityError("invalid_backup_status")
             # Keep Python's earliest detectable candidate rule. Unselected siblings
             # do not own the chosen object's terminal health decision.
-            if status.get("phase") not in ("New", "InProgress", "Completed"):
+            if status.get("phase") not in _ACCEPTED_PHASES:
                 continue
             try:
                 proof = _candidate_identity_creation(

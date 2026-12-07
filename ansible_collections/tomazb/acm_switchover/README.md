@@ -76,8 +76,8 @@ intended old hub; the operator contract is in the repository
 ## Preflight backup validation
 
 Preflight checks the latest Velero Backup on the primary hub during switchover
-and on the target hub during restore-only. If any Backup is `InProgress`,
-preflight waits and uses a new inventory read for its checks. Otherwise, it
+and on the target hub during restore-only. If any Backup is still in flight
+(`New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`), preflight waits and uses a new inventory read for its checks. Otherwise, it
 uses the inventory it already discovered.
 
 ## Preflight ACM minor contract

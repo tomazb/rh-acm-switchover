@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -685,18 +686,32 @@ BACKUPSCHEDULE_JSON
         echo "backup-20241124   Finished"
         exit 0
         ;;
-    *"InProgress"*)
-        echo ""
+    *"get "*"backup"*"range .items"*)
+        # In-flight Backup LIST (name<TAB>phase per line): none, unless MOCK_BACKUP_LISTINGS names a
+        # directory whose files 1, 2, ... answer successive calls (the last one repeats). A file
+        # <n>.fail makes call n fail instead.
+        if [[ -n "${MOCK_BACKUP_LISTINGS:-}" ]]; then
+            call=$(( $(cat "$MOCK_BACKUP_LISTINGS/calls" 2>/dev/null || echo 0) + 1 ))
+            echo "$call" > "$MOCK_BACKUP_LISTINGS/calls"
+            if [[ -f "$MOCK_BACKUP_LISTINGS/$call.fail" ]]; then
+                echo "Error from server (ServiceUnavailable): the server is currently unable to handle the request" >&2
+                exit 1
+            fi
+            if [[ ! -f "$MOCK_BACKUP_LISTINGS/$call" ]]; then
+                call=$(ls "$MOCK_BACKUP_LISTINGS" | grep -E '^[0-9]+$' | sort -n | tail -1)
+            fi
+            cat "$MOCK_BACKUP_LISTINGS/$call"
+        fi
         exit 0
         ;;
     *"--sort-by=.metadata.creationTimestamp"*"items[-1:].metadata.name"*)
         # Latest backup name query
-        echo "backup-20241124"
+        echo "${MOCK_PRIMARY_LATEST_BACKUP:-backup-20241124}"
         exit 0
         ;;
-    *"get "*"backup"*"backup-20241124"*"-n open-cluster-management-backup"*"status.phase"*)
+    *"get "*"backup"*"${MOCK_PRIMARY_LATEST_BACKUP:-backup-20241124}"*"-n open-cluster-management-backup"*"status.phase"*)
         # Latest backup phase query
-        echo "Finished"
+        echo "${MOCK_PRIMARY_LATEST_BACKUP_PHASE:-Finished}"
         exit 0
         ;;
     
@@ -909,7 +924,7 @@ NEWHUB_BS_JSON
         ;;
     *"--context=new-hub"*"get "*"backup"*"-n open-cluster-management-backup"*"--sort-by"*)
         NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-        echo "backup-3 Completed $NOW"
+        echo "backup-3 ${MOCK_LATEST_BACKUP_PHASE:-Completed} ${MOCK_LATEST_BACKUP_TIME:-$NOW}"
         exit 0
         ;;
     *"--context=new-hub"*"logs"*"-n open-cluster-management-backup"*"deployment/velero"*)
@@ -1023,7 +1038,7 @@ case "$*" in
     *"get dpa"*"metadata.name"*) exit 0 ;;
     # Backup checks - return empty output with exit 0 to avoid pipefail
     *"get "*"backup"*"--no-headers"*) exit 0 ;;
-    *"InProgress"*) exit 0 ;;
+    *"get "*"backup"*"range .items"*) exit 0 ;;
     # Passive restore checks
     *"get restore"*"-o json"*) echo '{"items":[]}'; exit 0 ;;
     *"get restore restore-acm-passive-sync"*) exit 1 ;;
@@ -1055,116 +1070,10 @@ esac
 
 
 @pytest.fixture
-def mock_oc_backup_in_progress(tmp_path):
-    """Create mocked oc that simulates backup in progress."""
-    mock_bin = tmp_path / "bin"
-    mock_bin.mkdir()
-
-    oc_script = mock_bin / "oc"
-    # Reuse most of success mock but change backup status
-    oc_script.write_text(
-        """#!/bin/bash
-case "$*" in
-    "config get-contexts"*) exit 0 ;;
-    *"get namespace"*) exit 0 ;;
-    # Match both short (mch) and full API group names for MCH version
-    *"get "*"multiclusterhub"*"currentVersion"*)
-        echo "2.11.0"
-        exit 0
-        ;;
-    *"get pods"*"velero"*) echo "velero-xyz   1/1   Running"; exit 0 ;;
-    *"get "*"dataprotectionapplication"*"--no-headers"*) echo "dpa-config"; exit 0 ;;
-    *"get "*"dataprotectionapplication"*"metadata.name"*) echo "dpa-config"; exit 0 ;;
-    *"get "*"dataprotectionapplication"*"Reconciled"*) echo "True"; exit 0 ;;
-    *"get dpa"*"--no-headers"*) echo "dpa-config"; exit 0 ;;
-    *"get dpa"*"metadata.name"*) echo "dpa-config"; exit 0 ;;
-    *"get dpa"*"Reconciled"*) echo "True"; exit 0 ;;
-    *"get "*"backup"*"--no-headers"*)
-        echo "backup-ongoing   InProgress"
-        exit 0
-        ;;
-    *"get "*"backup"*"jsonpath"*"InProgress"*)
-        # Return backup name for in-progress check
-        echo "backup-ongoing"
-        exit 0
-        ;;
-    *"get "*"backup"*"sort-by"*)
-        # Latest backup query
-        echo "backup-ongoing"
-        exit 0
-        ;;
-    *"get "*"backup"*"backup-ongoing"*"jsonpath"*"phase"*)
-        # Latest backup phase check
-        echo "InProgress"
-        exit 0
-        ;;
-    # ClusterDeployment
-    *"get "*"clusterdeployment"*"--all-namespaces -o json"*) echo '{"items":[]}'; exit 0 ;;
-    *"get "*"clusterdeployment"*"--all-namespaces --no-headers"*) exit 0 ;;
-    # Passive restore checks (for method=passive tests)
-    *"get restore"*"-o json"*) echo '{"items":[{"metadata":{"name":"restore-acm-passive-sync"},"spec":{"syncRestoreWithNewBackups":true},"status":{"phase":"Enabled"}}]}'; exit 0 ;;
-    *"get restore restore-acm-passive-sync"*"phase"*) echo "Enabled"; exit 0 ;;
-    # Mocks needed for Check 11 (Auto-Import Strategy)
-    *"get configmap import-controller-config"*)
-        echo 'Error from server (NotFound): configmaps "import-controller-config" not found' >&2
-        exit 1
-        ;;
-    *"get "*"managedcluster"*"--no-headers"*)
-        echo "local-cluster   True"
-        exit 0
-        ;;
-    *"get "*"managedcluster"*"-o json"*)
-        echo '{"items":[{"metadata":{"name":"local-cluster"}}]}'
-        exit 0
-        ;;
-    # BackupSchedule checks
-    *"get "*"backupschedule"*"metadata.name"*)
-        echo "schedule-acm"
-        exit 0
-        ;;
-    *"get "*"backupschedule"*"paused"*)
-        echo "false"
-        exit 0
-        ;;
-    *"get "*"backupschedule"*"phase"*)
-        echo "Enabled"
-        exit 0
-        ;;
-    # BackupStorageLocation checks
-    *"get "*"backupstoragelocation"*)
-        echo "default   Available"
-        exit 0
-        ;;
-    # Cluster health checks
-    *"get nodes"*"-o json"*)
-        echo '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}'
-        exit 0
-        ;;
-    *"get nodes"*)
-        echo "node1   Ready"
-        exit 0
-        ;;
-    *"get clusteroperator"*)
-        echo "NAME   VERSION   AVAILABLE"
-        exit 0
-        ;;
-    *) exit 0 ;;
-esac
-""",
-        encoding="utf-8",
-    )
-    oc_script.chmod(oc_script.stat().st_mode | stat.S_IEXEC)
-
-    # Create shared mock jq for consistency with other fixtures
-    write_shared_jq_mock(mock_bin)
-
-    env = os.environ.copy()
-    env["REAL_JQ"] = shutil.which("jq") or ""
-    env["PATH"] = f"{mock_bin}:{env.get('PATH', '')}"
-    # Set short wait times so test doesn't timeout waiting for backup completion
-    env["BACKUP_IN_PROGRESS_WAIT_SECONDS"] = "2"
-    env["BACKUP_IN_PROGRESS_POLL_SECONDS"] = "1"
-    return env
+def mock_oc_backup_in_progress(mock_oc_success, tmp_path, request):
+    """mock_oc_success, whose preflight passes, with one Backup that stays in an in-flight phase."""
+    phase = getattr(request, "param", "InProgress")
+    return _preflight_wait_env(mock_oc_success, tmp_path, f"backup-ongoing\t{phase}\n")
 
 
 @pytest.fixture
@@ -1306,6 +1215,73 @@ def test_postflight_success(mock_oc_success):
 
 
 @pytest.mark.integration
+def test_postflight_warns_for_queued_latest_backup(mock_oc_success):
+    """A queued latest Backup is a warning that names its phase, not a failure (#429)."""
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_LATEST_BACKUP_PHASE": "Queued"},
+    )
+
+    assert code == 0, out
+    assert "⚠ Latest backup: 'backup-3' is Queued" in out, out
+    assert "Failed:          0" in out, out
+
+
+@pytest.mark.integration
+def test_postflight_warns_for_a_long_queued_latest_backup(mock_oc_success):
+    """An in-flight latest Backup older than the age threshold warns; it is not "too old" (#429)."""
+    created = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_LATEST_BACKUP_PHASE": "Queued", "MOCK_LATEST_BACKUP_TIME": created},
+    )
+
+    assert code == 0, out
+    assert "Backup 'backup-3' running longer than expected" in out, out
+    assert "too old" not in out and "older than" not in out, out
+    assert "Failed:          0" in out, out
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("phase", ["Paused", "FailedValidation"])
+def test_postflight_fails_for_unknown_latest_phase(mock_oc_success, phase):
+    """A phase outside the in-flight set still fails postflight (#429)."""
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_LATEST_BACKUP_PHASE": phase},
+    )
+
+    assert code != 0, out
+    assert f"✗ Latest backup: 'backup-3' failed or in unexpected state: {phase}" in out, out
+    assert "Failed:          1" in out, out
+
+
+@pytest.mark.integration
+def test_postflight_fails_for_an_old_failed_validation_latest_backup(mock_oc_success):
+    """An old FailedValidation latest Backup is too old; it is not "running longer than expected" (#429)."""
+    created = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_LATEST_BACKUP_PHASE": "FailedValidation", "MOCK_LATEST_BACKUP_TIME": created},
+    )
+
+    assert code != 0, out
+    assert "✗ Latest backup: 'backup-3' failed or in unexpected state: FailedValidation" in out, out
+    # The mocked BackupSchedule gives no interval, so the default ten-minute threshold applies.
+    assert "✗ Latest backup is older than 10 minutes" in out, out
+    assert "running longer than expected" not in out, out
+    assert "Failed:          2" in out, out
+
+
+@pytest.mark.integration
 def test_postflight_prefers_newest_passive_restore(mock_oc_postflight_newest_restore):
     """Postflight should report the newest passive restore when several candidates exist."""
     code, out = run_script(
@@ -1346,9 +1322,52 @@ def test_preflight_version_mismatch_fails(mock_oc_version_mismatch, method):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("mock_oc_backup_in_progress", ["InProgress", "Queued", "ReadyToStart"], indirect=True)
 def test_preflight_backup_in_progress_fails(mock_oc_backup_in_progress):
-    """Test that backup in progress causes validation failure."""
-    code, out = run_script(
+    """A Backup in any in-flight phase is waited for, then fails after the bound (#429)."""
+    code, out = _run_preflight_with(mock_oc_backup_in_progress)
+
+    assert code == 1, f"Expected exit 1 (failure), got {code}. Output:\n{out}"
+    assert "VALIDATION FAILED" in out
+    assert "⚠ Primary hub: Backup(s) in progress; waiting up to 2s for completion..." in out, out
+    assert "✗ Primary hub: Backup(s) in progress after waiting 2s: backup-ongoing" in out, out
+    # The baseline passes, so the wait's verdict is the only failure. The first LIST and two polls.
+    assert "Failed:          1" in out, out
+    assert _listing_calls(mock_oc_backup_in_progress) == 3
+
+
+def _backup_listings(tmp_path, *listings):
+    """Successive answers, one name<TAB>phase per line, for the mocked in-flight Backup LIST.
+
+    A listing of None makes that call fail.
+    """
+    directory = tmp_path / "backup-listings"
+    directory.mkdir()
+    for call, listing in enumerate(listings, start=1):
+        if listing is None:
+            (directory / f"{call}.fail").touch()
+        else:
+            (directory / str(call)).write_text(listing, encoding="utf-8")
+    return str(directory)
+
+
+def _preflight_wait_env(env, tmp_path, *listings, **overrides):
+    """mock_oc_success answers for a preflight wait: scripted LISTs, a 2s bound and 1s polls."""
+    return {
+        **env,
+        "BACKUP_IN_PROGRESS_WAIT_SECONDS": "2",
+        "BACKUP_IN_PROGRESS_POLL_SECONDS": "1",
+        "MOCK_BACKUP_LISTINGS": _backup_listings(tmp_path, *listings),
+        **overrides,
+    }
+
+
+def _listing_calls(env):
+    return int((Path(env["MOCK_BACKUP_LISTINGS"]) / "calls").read_text(encoding="utf-8"))
+
+
+def _run_preflight_with(env):
+    return run_script(
         "preflight-check.sh",
         "--primary-context",
         "primary-ok",
@@ -1356,12 +1375,84 @@ def test_preflight_backup_in_progress_fails(mock_oc_backup_in_progress):
         "secondary-ok",
         "--method",
         "passive",
-        env=mock_oc_backup_in_progress,
+        env=env,
     )
 
-    assert code == 1, f"Expected exit 1 (failure), got {code}"
-    assert "VALIDATION FAILED" in out
-    assert "in progress" in out.lower() or "InProgress" in out
+
+@pytest.mark.integration
+def test_preflight_backup_named_error_is_not_read_as_a_query_failure(mock_oc_success, tmp_path):
+    """A Backup named "error" that stays queued fails the wait; it is not taken for a failed query (#429)."""
+    env = _preflight_wait_env(mock_oc_success, tmp_path, "error\tQueued\nbackup-ongoing\tCompleted\n")
+
+    code, out = _run_preflight_with(env)
+
+    assert code == 1, out
+    assert "✗ Primary hub: Backup(s) in progress after waiting 2s: error" in out, out
+    assert "Failed to query backup progress" not in out, out
+    assert "Failed:          1" in out, out
+    assert _listing_calls(env) == 3
+
+
+@pytest.mark.integration
+def test_preflight_wait_does_not_claim_completion_for_a_failed_backup(mock_oc_success, tmp_path):
+    """A queued Backup that ends in FailedValidation is not reported as completed (#429)."""
+    env = _preflight_wait_env(
+        mock_oc_success,
+        tmp_path,
+        "backup-ongoing\tQueued\n",
+        "backup-ongoing\tFailedValidation\n",
+        MOCK_PRIMARY_LATEST_BACKUP="backup-ongoing",
+        MOCK_PRIMARY_LATEST_BACKUP_PHASE="FailedValidation",
+    )
+
+    code, out = _run_preflight_with(env)
+
+    assert code == 1, out
+    assert "✓ Primary hub: No Backup remains in progress after 1s" in out, out
+    assert "Backups completed within" not in out, out
+    assert "✗ Primary hub: Latest backup 'backup-ongoing' in unexpected state: FailedValidation" in out, out
+    assert "Failed:          1" in out, out
+    assert _listing_calls(env) == 2
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "listings,message,calls",
+    [
+        ((None,), "✗ Primary hub: Failed to query backups for in-progress status", 1),
+        (("backup-ongoing\tQueued\n", None), "✗ Primary hub: Failed to query backup progress during wait", 2),
+    ],
+    ids=["first-list", "during-wait"],
+)
+def test_preflight_fails_when_the_backup_progress_query_fails(mock_oc_success, tmp_path, listings, message, calls):
+    """A failed in-flight Backup LIST fails preflight and is never read as an empty list (#429)."""
+    env = _preflight_wait_env(mock_oc_success, tmp_path, *listings)
+
+    code, out = _run_preflight_with(env)
+
+    assert code == 1, out
+    assert message in out, out
+    assert "Error from server (ServiceUnavailable)" in out, out
+    assert "No backups in progress" not in out, out
+    assert "No Backup remains in progress" not in out, out
+    assert "Backup(s) in progress after waiting" not in out, out
+    assert "Failed:          1" in out, out
+    assert _listing_calls(env) == calls
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("phase", ["Completed", "FailedValidation", "PartiallyFailed"])
+def test_preflight_does_not_wait_for_a_backup_outside_the_in_flight_phases(mock_oc_success, tmp_path, phase):
+    """Only the in-flight phases start the wait; any other phase is not in progress (#429)."""
+    env = _preflight_wait_env(mock_oc_success, tmp_path, f"backup-other\t{phase}\n")
+
+    code, out = _run_preflight_with(env)
+
+    assert code == 0, out
+    assert "✓ Primary hub: No backups in progress" in out, out
+    assert "waiting up to" not in out, out
+    assert "Failed:          0" in out, out
+    assert _listing_calls(env) == 1
 
 
 @pytest.mark.integration

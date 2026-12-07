@@ -306,8 +306,11 @@ if [[ $BACKUPS -gt 0 ]]; then
     # Check for in-progress backups
     IN_PROGRESS=""
     IN_PROGRESS_ERROR=""
+    # A failed query is carried here, never in IN_PROGRESS: a Backup may be named "error".
+    IN_PROGRESS_QUERY_FAILED=0
     IN_PROGRESS_ERR_FILE=$(mktemp)
-    if IN_PROGRESS=$(oc --context="$PRIMARY_CONTEXT" get $RES_BACKUP -n "$BACKUP_NAMESPACE" -o jsonpath='{.items[?(@.status.phase=="InProgress")].metadata.name}' 2>"$IN_PROGRESS_ERR_FILE"); then
+    # In flight: any phase in VELERO_BACKUP_IN_FLIGHT_PHASES, including Velero 1.18's Queued and ReadyToStart
+    if IN_PROGRESS=$(list_in_flight_velero_backups "$PRIMARY_CONTEXT" 2>"$IN_PROGRESS_ERR_FILE"); then
         if [[ -z "$IN_PROGRESS" ]]; then
             check_pass "Primary hub: No backups in progress"
         else
@@ -319,21 +322,23 @@ if [[ $BACKUPS -gt 0 ]]; then
             while [[ -n "$IN_PROGRESS" && $ELAPSED -lt $WAIT_SECONDS ]]; do
                 sleep "$POLL_SECONDS"
                 ELAPSED=$((ELAPSED + POLL_SECONDS))
-                if ! IN_PROGRESS=$(oc --context="$PRIMARY_CONTEXT" get $RES_BACKUP -n "$BACKUP_NAMESPACE" -o jsonpath='{.items[?(@.status.phase=="InProgress")].metadata.name}' 2>"$IN_PROGRESS_ERR_FILE"); then
+                if ! IN_PROGRESS=$(list_in_flight_velero_backups "$PRIMARY_CONTEXT" 2>"$IN_PROGRESS_ERR_FILE"); then
                     IN_PROGRESS_ERROR=$(<"$IN_PROGRESS_ERR_FILE")
                     check_fail "Primary hub: Failed to query backup progress during wait"
                     if [[ -n "$IN_PROGRESS_ERROR" ]]; then
                         echo -e "${RED}       Error: $IN_PROGRESS_ERROR${NC}"
                     fi
-                    IN_PROGRESS="error"
+                    IN_PROGRESS_QUERY_FAILED=1
                     break
                 fi
             done
 
-            if [[ -z "$IN_PROGRESS" ]]; then
-                check_pass "Primary hub: Backups completed within ${ELAPSED}s"
-            elif [[ "$IN_PROGRESS" == "error" ]]; then
+            if [[ $IN_PROGRESS_QUERY_FAILED -eq 1 ]]; then
                 : # error already reported
+            elif [[ -z "$IN_PROGRESS" ]]; then
+                # Not necessarily Completed: a queued Backup can end in FailedValidation. The latest-backup
+                # check below judges the outcome.
+                check_pass "Primary hub: No Backup remains in progress after ${ELAPSED}s"
             else
                 check_fail "Primary hub: Backup(s) in progress after waiting ${WAIT_SECONDS}s: $IN_PROGRESS"
             fi

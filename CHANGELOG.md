@@ -427,6 +427,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A documentation guardrail now runs every CLI example in `README.md`,
   `docs/getting-started/` and `docs/operations/` through the parser (#543).
   It reads the Markdown with `markdown-it-py`, now a development requirement.
+- Velero 1.18 (OADP 1.6) Backup phases `Queued` and `ReadyToStart` no longer stop a healthy
+  switchover. Finalization in both form factors follows a Backup through them to `Completed`.
+  Python, Collection and Bash preflight wait for them, as for `InProgress`, up to the existing
+  bound, so a Backup stuck in one of them fails preflight after the wait rather than at once.
+  The e2e soak stability wait treats them as running, and Bash postflight warns instead of
+  failing. One in-flight set (`New`, `Queued`, `ReadyToStart`, `InProgress`,
+  `WaitingForPluginOperations`, `Finalizing`) is mirrored in `lib/constants.py`, the
+  Collection's `plugins/module_utils/constants.py` and `scripts/constants.sh`, and held to
+  `tests/fixtures/velero_backup_phases.json`, which records the reviewed upstream
+  `backup_types.go` (Velero v1.18.4). A clean `Completed` remains the only accepted outcome:
+  finalization still refuses a selected or recorded Backup in a phase that is neither in this
+  set nor `Completed` with `backup_not_completed`, and one with no status with
+  `invalid_backup_status`. Python selection skips a Backup in any other phase, including a
+  status without a phase, so finalization can instead end at the verification timeout; it
+  refuses an ACM-owned Backup with no status at once with `invalid_backup_status`. Collection
+  preflight now keeps waiting past a Backup that has no status yet, and Bash preflight no
+  longer takes a Backup named `error` for a failed query. The Collection wait messages now
+  read "still in progress after waiting"; result IDs are unchanged
+  ([#429](https://github.com/tomazb/rh-acm-switchover/issues/429)).
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`

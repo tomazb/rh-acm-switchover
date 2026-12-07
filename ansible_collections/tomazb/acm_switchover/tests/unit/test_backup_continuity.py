@@ -315,6 +315,33 @@ def test_partially_failed_intermediate_phase_refuses_without_waiting(strict_tran
     assert api.get_calls == 4
 
 
+def test_queued_backup_is_followed_to_clean_completion_with_same_uid(strict_transport):
+    phases = ["New", "Queued", "ReadyToStart", "InProgress", "Completed"]
+    observed = [current_backup(status={"phase": phase}) for phase in phases]
+    api = strict_transport([complete_page([observed[0]]), *observed])
+    proof = prove_sequence(api)
+    assert proof["uid"] == "uid-current" and proof["phase"] == "Completed"
+    assert [p["name"] for p in api.get_params[1:]] == ["acm-managed-clusters-current"] * 5
+
+
+def test_failed_validation_after_queue_refuses_without_waiting(strict_transport):
+    # Velero 1.18 validates at ReadyToStart, so a queued Backup can still fail validation.
+    phases = ["New", "Queued", "ReadyToStart", "FailedValidation"]
+    observed = [current_backup(status={"phase": phase}) for phase in phases]
+    api = strict_transport([complete_page([observed[0]]), *observed])
+    with pytest.raises(owner.BackupContinuityError, match="backup_not_completed"):
+        prove_sequence(api)
+    assert api.get_calls == 5
+
+
+def test_backup_stuck_in_queued_ends_in_timeout_refusal(strict_transport):
+    queued = current_backup(status={"phase": "Queued"})
+    api = strict_transport([complete_page([queued])] + [queued] * 40)
+    with pytest.raises(owner.BackupContinuityError, match="verification timeout"):
+        prove(api)
+    assert api.get_calls > 2
+
+
 def test_retry_exhaustion_cannot_promote_prior_selection(strict_transport):
     api = strict_transport([complete_page([])] + [TimeoutError("unreadable")] * 12)
     with pytest.raises(owner.BackupContinuityError, match="verification timeout"):
