@@ -2068,8 +2068,9 @@ def test_documented_archive_install_carries_force(path):
     """Without --force, `ansible-galaxy collection install <archive> -p <directory>` installs nothing and exits 0
     when another directory on the collections path holds the same version, as ~/.ansible/collections can.
 
-    The option must follow `install` directly, so that a `--force` in a comment or on another command of the line
-    does not count; the option in another place of the command fails this test as well."""
+    A line that installs the built archive must begin with the command and the option, so that a commented-out
+    install, or a `--force` in a comment or on another command of the line, does not count. The option in another
+    place of the command, or the install after another command on its line, fails this test as well."""
     installs = [
         line.strip()
         for line in _read(path).splitlines()
@@ -2078,8 +2079,8 @@ def test_documented_archive_install_carries_force(path):
 
     assert installs, f"{path} no longer documents the install of the built archive"
     assert all(
-        re.search(r"ansible-galaxy collection install --force\s", line) for line in installs
-    ), f"{path} installs the built archive without `install --force`: {installs}"
+        line.startswith("ansible-galaxy collection install --force ") for line in installs
+    ), f"{path} has a line that does not begin with the archive install and --force: {installs}"
 
 
 def test_architecture_names_workflow_and_runner_extraction():
