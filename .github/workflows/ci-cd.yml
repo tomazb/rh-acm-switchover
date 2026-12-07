@@ -60,7 +60,7 @@ jobs:
         echo "${HELM_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
         mkdir -p "${RUNNER_TEMP}/helm"
         tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/helm" --strip-components=1 linux-amd64/helm
-        echo "${RUNNER_TEMP}/helm" >> "${GITHUB_PATH}"
+        echo "${RUNNER_TEMP}/helm" | tee -a "${GITHUB_PATH}" >/dev/null
         "${RUNNER_TEMP}/helm/helm" version
 
     - name: Run root tests with coverage
@@ -168,7 +168,7 @@ jobs:
         echo "${HELM_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
         mkdir -p "${RUNNER_TEMP}/helm"
         tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/helm" --strip-components=1 linux-amd64/helm
-        echo "${RUNNER_TEMP}/helm" >> "${GITHUB_PATH}"
+        echo "${RUNNER_TEMP}/helm" | tee -a "${GITHUB_PATH}" >/dev/null
         "${RUNNER_TEMP}/helm/helm" version
 
     - name: Run the root suite on the floor client
