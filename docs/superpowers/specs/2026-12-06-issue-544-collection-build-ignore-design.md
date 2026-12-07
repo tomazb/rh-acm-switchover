@@ -312,10 +312,11 @@ Ten files, two of them new, about 300 lines, a third of it tests.
 Local, through uv:
 
 ```bash
-# The steps are one `&&` chain: the first that fails ends the block, and its status is the block's.
+# Everything after the definition of `ac` is one `&&` chain: the first command that fails ends
+# the block, and its status is the block's.
 # Repeat the block with --python 3.11 and 'ansible-core==2.16.*' in `ac` and in the last command.
 ac() { uv run --no-project --python 3.12 --with 'ansible-core==2.21.*' "$@"; }
-dist="$(mktemp -d)"; installed="$(mktemp -d)"
+dist="$(mktemp -d)" && installed="$(mktemp -d)" &&
 
 # Root lane: checker tests and guardrails (the guardrails need requirements-dev.txt)
 uv run --no-project --with-requirements requirements.txt \
@@ -328,9 +329,9 @@ ac ansible-galaxy collection install -r ansible_collections/tomazb/acm_switchove
 (cd ansible_collections/tomazb/acm_switchover && ac ansible-galaxy collection build --output-path "$dist") &&
 python3 scripts/release/check_collection_archive.py "$dist"/tomazb-acm_switchover-*.tar.gz &&
 (export ANSIBLE_COLLECTIONS_PATH="$installed:$HOME/.ansible/collections"
- ac ansible-galaxy collection install "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed" || exit 1
+ ac ansible-galaxy collection install "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed" || exit
  cd "$installed" && for p in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
-   ac ansible-playbook "$p" --syntax-check || exit 1; done) &&
+   ac ansible-playbook "$p" --syntax-check || exit; done) &&
 
 # Collection tests that read galaxy.yml, the workflow and compatibility.md
 ANSIBLE_COLLECTIONS_PATH="$PWD:$HOME/.ansible/collections" PYTHONPATH=. \
