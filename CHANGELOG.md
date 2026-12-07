@@ -1257,9 +1257,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed the deprecated `modules/preflight_validators.py` compatibility shim (past its announced 2026-06-30 removal date) and its backward-compatibility test. Downstream code importing `modules.preflight_validators` now raises `ModuleNotFoundError`; import validators directly from `modules.preflight` instead.
 - Removed the deprecated bash E2E scripts `tests/e2e/quick_start_e2e.sh`,
   `tests/e2e/e2e_test_orchestrator.sh` and `tests/e2e/phase_monitor.sh`, as announced for 2.0.
-  Run E2E tests with pytest (`pytest -m e2e tests/e2e/`); monitoring runs inside the pytest
-  orchestrator. `tests/e2e/MIGRATION.md` maps each old invocation to its pytest equivalent, and
-  `tests/e2e/e2e_analyzer.py` remains for the report workflow (#268 item 8).
+  Run E2E tests with pytest (`pytest -m e2e tests/e2e/`). The real-time resource poller
+  (`phase_monitor.sh`, also started by the Bash orchestrator) is gone with no pytest replacement in
+  2.0: the pytest workflow records cycle and phase metrics only and raises no alerts; wiring the
+  monitor in is tracked in #610. `tests/e2e/MIGRATION.md` maps each old invocation to its pytest
+  equivalent, and `tests/e2e/e2e_analyzer.py` remains for the report workflow (#268 item 8).
 
 ## [1.7.10] - 2026-05-12
 

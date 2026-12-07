@@ -5,8 +5,14 @@ This directory contains the end-to-end (E2E) testing tools for the ACM Hub Switc
 ## Bash Scripts Removed in 2.0
 
 The legacy bash scripts `quick_start_e2e.sh`, `e2e_test_orchestrator.sh` and `phase_monitor.sh`
-were removed in 2.0. Run E2E tests with pytest (`pytest -m e2e tests/e2e/`); monitoring through
-`ResourceMonitor` runs automatically inside the pytest orchestrator.
+were removed in 2.0. Run E2E tests with pytest (`pytest -m e2e tests/e2e/`).
+
+**No real-time resource monitor in 2.0.** The pytest E2E workflow records cycle, phase and
+failure-injection metrics in `metrics/metrics.jsonl`, but it does not start `ResourceMonitor` or
+`MonitoringContext`: nothing polls managed clusters, backups, restores or Observability, and no
+alerts are raised while a switchover runs. The removed `phase_monitor.sh` poller has no
+replacement in 2.0. Wiring the monitor into the pytest workflow is tracked in
+[#610](https://github.com/tomazb/rh-acm-switchover/issues/610).
 
 **Migration Guide**: [`MIGRATION.md`](./MIGRATION.md) maps each old script invocation to its pytest equivalent.
 
@@ -15,7 +21,7 @@ were removed in 2.0. Run E2E tests with pytest (`pytest -m e2e tests/e2e/`); mon
 The E2E testing framework provides:
 - **Pytest-based orchestration** — Primary testing interface (Python-native)
 - **Soak testing controls** — Time limits and failure limits
-- **Real-time monitoring** — JSONL metrics, alert detection via `ResourceMonitor` (Phase 2)
+- **JSONL metrics** — Cycle, phase and failure-injection events in `metrics/metrics.jsonl` (no resource polling or alerts in 2.0, see #610)
 - **Failure injection testing** — Resilience testing with chaos scenarios (Phase 3)
 - **Metrics and artifacts** — Per-cycle manifests, states, timing, JSONL metrics
 
@@ -25,7 +31,7 @@ The E2E testing framework provides:
 
 - **`pytest` suite** — Primary entrypoint (`tests/e2e/test_e2e_switchover.py`, `test_e2e_dry_run.py`, `test_e2e_resilience.py`)
 - **`orchestrator.py`** — Python E2E orchestrator with soak controls and failure injection
-- **`monitoring.py`** — Python monitoring module (ResourceMonitor, MetricsLogger, Alert)
+- **`monitoring.py`** — `MetricsLogger` (used by the orchestrator) plus `ResourceMonitor`, `MonitoringContext` and `Alert`, which the pytest workflow does not start in 2.0 (#610)
 - **`failure_injection.py`** — FailureInjector class for chaos testing scenarios (Phase 3)
 - **`e2e_analyzer.py`** — Analyze result folders and generate HTML reports
 - **`conftest.py`** — Pytest fixtures and CLI options
@@ -107,14 +113,14 @@ Output structure for a run:
 │   └── metrics.jsonl       # JSONL time-series metrics
 ├── manifests/
 │   └── manifest.json       # Run configuration and environment
-├── alerts/                  # Alert files (if any triggered)
+├── alerts/                  # Only written by ResourceMonitor, which pytest does not start in 2.0 (#610)
 ├── summary.json
 └── cycle_results.csv
 ```
 
 ### JSONL Metrics Format (Phase 2)
 
-The `metrics/metrics.jsonl` file contains one JSON object per line with real-time metrics:
+The `metrics/metrics.jsonl` file contains one JSON object per line, appended as each event happens:
 
 ```jsonl
 {"timestamp": "2026-01-03T10:00:00+00:00", "metric_type": "cycle_start", "cycle_id": "cycle_001", "cycle_num": 1, ...}
@@ -122,21 +128,27 @@ The `metrics/metrics.jsonl` file contains one JSON object per line with real-tim
 {"timestamp": "2026-01-03T10:05:00+00:00", "metric_type": "cycle_end", "cycle_id": "cycle_001", "success": true, ...}
 ```
 
-Metric types include:
+Metric types the pytest workflow writes:
 - `cycle_start` / `cycle_end` — Cycle lifecycle events
 - `phase_result` — Individual phase completion with timing
-- `resource_snapshot` — Periodic resource state (managed clusters, backups, restores)
-- `alert` — Alert events (cluster unavailable, backup failure, etc.)
+- `failure_injection` / `failure_injection_cleanup` — Injected failures and their cleanup (Phase 3)
 
-### Resource Monitoring (Phase 2)
+`resource_snapshot` and `alert` records are written only by `ResourceMonitor`, which the pytest
+workflow does not start in 2.0 (#610). `e2e_analyzer.py` still reads them when present.
 
-The Python monitoring module (`monitoring.py`) provides:
+### Resource Monitoring (Phase 2, not wired in 2.0)
+
+The pytest workflow does not start these classes in 2.0; see the note under
+[Bash Scripts Removed in 2.0](#bash-scripts-removed-in-20) and #610.
+
+The Python monitoring module (`monitoring.py`) provides these classes for that follow-up:
 
 - **ResourceMonitor** — Background thread polling clusters for resource status
 - **MetricsLogger** — Thread-safe JSONL writer for metrics time-series
 - **MonitoringContext** — Context manager for start/stop monitoring during cycles
 
-Use `MonitoringContext` for integrated monitoring:
+`MonitoringContext` takes two configured `KubeClient` objects and an output directory; it is not
+a supported operator workflow in 2.0:
 
 ```python
 from tests.e2e.monitoring import MonitoringContext
@@ -161,8 +173,8 @@ python3 tests/e2e/e2e_analyzer.py \
 **Analysis Features:**
 - Performance metrics across all cycles
 - Phase-by-phase success rates and timing
-- Alert pattern analysis
-- Resource trend analysis
+- Alert pattern analysis (when `alerts/` or `alert` records exist; pytest runs in 2.0 write none)
+- Resource trend analysis (when `resource_snapshot` records exist; pytest runs in 2.0 write none)
 - Automated recommendations
 - Interactive HTML reports
 
@@ -235,6 +247,9 @@ pytest -m "e2e and slow" tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::te
 ```
 
 ## Monitoring and Alerting
+
+This section describes what `ResourceMonitor` tracks and alerts on when it is started. The pytest
+workflow does not start it in 2.0 (#610), so none of this is collected during a pytest run.
 
 ### Key Metrics Tracked
 
@@ -374,7 +389,7 @@ stage('E2E Testing') {
 
 1. **Always run dry-run first** before executing real switchovers
 2. **Monitor resource usage** during testing to identify bottlenecks
-3. **Review alert patterns** to identify recurring issues
+3. **Review failed phases** across cycles to identify recurring issues
 4. **Document findings** and update procedures based on test results
 5. **Use consistent naming** for test environments and contexts
 6. **Validate RBAC permissions** before starting tests
@@ -419,9 +434,9 @@ The Python E2E orchestrator provides these advantages over the removed bash scri
 | Time-limited soak tests | ❌ No | ✅ `--e2e-run-hours` |
 | Max failures limit | ❌ No | ✅ `--e2e-max-failures` |
 | Failure injection/resilience | ❌ No | ✅ Phase 3: `--e2e-inject-failure` |
-| Real-time monitoring | ⚠️ Separate script | ✅ Integrated |
+| Real-time resource monitoring | ✅ Background poller (`phase_monitor.sh`) | ❌ Not run in 2.0 (#610) |
 | Metrics format | CSV | JSONL (streaming) |
-| Alert detection | Manual | Automatic |
+| Alert detection | Poller alerts | ❌ None in 2.0 (#610) |
 | CI/CD integration | Custom | pytest native |
 | Error handling | Basic | Transient error detection |
 | Test debugging | set -x | pytest -v, pdb |
@@ -438,13 +453,13 @@ The Python E2E orchestrator provides these advantages over the removed bash scri
 pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 5
 ```
 
-**Run with monitoring:**
+**Run with monitoring (no 2.0 equivalent for the poller, see #610):**
 ```bash
 # Before (bash, removed in 2.0)
 ./tests/e2e/phase_monitor.sh --primary mgmt1 --secondary mgmt2 &
 ./tests/e2e/e2e_test_orchestrator.sh --cycles 5
 
-# After (pytest - monitoring automatic)
+# After (pytest - cycle and phase metrics only; no resource poller)
 pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 5 --primary-context mgmt1 --secondary-context mgmt2
 ```
 

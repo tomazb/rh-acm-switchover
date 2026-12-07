@@ -3,12 +3,19 @@
 The bash scripts `quick_start_e2e.sh`, `e2e_test_orchestrator.sh` and `phase_monitor.sh` were removed in 2.0.
 This guide maps each old invocation to the Python-based E2E testing framework that replaces it.
 
+**No real-time resource monitor in 2.0.** The pytest E2E workflow records cycle, phase and
+failure-injection metrics in `metrics/metrics.jsonl`, but it does not start `ResourceMonitor` or
+`MonitoringContext`: nothing polls managed clusters, backups, restores or Observability, and no
+alerts are raised while a switchover runs. The removed `phase_monitor.sh` poller has no
+replacement in 2.0. Wiring the monitor into the pytest workflow is tracked in
+[#610](https://github.com/tomazb/rh-acm-switchover/issues/610).
+
 ## Why Migrate?
 
 The Python E2E orchestrator provides:
 
 - **Soak testing controls**: Time limits (`--e2e-run-hours`), max failures (`--e2e-max-failures`)
-- **Real-time monitoring**: Native Python monitoring with JSONL metrics emission
+- **JSONL metrics**: Cycle, phase and failure-injection events (no resource polling in 2.0, see #610)
 - **Better error handling**: Transient error detection, structured logging
 - **Native integration**: Direct access to Kubernetes/ACM APIs without shell wrappers
 - **CI/CD friendly**: pytest integration with standard exit codes and reports
@@ -19,7 +26,7 @@ The Python E2E orchestrator provides:
 |--------------|-------------------|-------|
 | `./quick_start_e2e.sh --cycles 5` | `pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 5` | Single switchover cycles |
 | `./e2e_test_orchestrator.sh --cycles 10` | `pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 10` | Multiple cycles |
-| `./phase_monitor.sh --primary mgmt1 --secondary mgmt2` | Built into pytest (automatic) | Monitoring runs automatically |
+| `./phase_monitor.sh --primary mgmt1 --secondary mgmt2` | None in 2.0 | No resource poller runs; tracked in #610 |
 | Manual cycle with bash | `pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_single_switchover_cycle` | More control |
 
 ## Quick Examples
@@ -81,20 +88,9 @@ Live pytest switchover tests require a fresh run. They reject `--e2e-resume` bef
 ./phase_monitor.sh --primary mgmt1 --secondary mgmt2 --phase monitoring
 ```
 
-**After (Python):**
-```python
-from tests.e2e.monitoring import ResourceMonitor, MetricsLogger
-
-monitor = ResourceMonitor(
-    primary_context="mgmt1",
-    secondary_context="mgmt2",
-    poll_interval=30
-)
-
-with monitor:
-    # Your test code here
-    pass
-```
+**After:** no equivalent in 2.0. The pytest workflow does not poll cluster resources, and there is
+no supported standalone monitor command. See
+[#610](https://github.com/tomazb/rh-acm-switchover/issues/610).
 
 ## Environment Variables
 
@@ -123,7 +119,7 @@ run_cycles 5
 
 **After (Python):**
 ```python
-from tests.e2e.orchestrator import E2EOrchestrator, RunConfig, PhaseConfig
+from tests.e2e.orchestrator import E2EOrchestrator, RunConfig
 
 config = RunConfig(
     primary_context="mgmt1",
@@ -134,9 +130,9 @@ config = RunConfig(
 )
 
 orchestrator = E2EOrchestrator(config)
-results = orchestrator.run_all_cycles()
+result = orchestrator.run_all_cycles()  # contacts both hubs
 
-print(f"Success rate: {orchestrator.calculate_success_rate():.1f}%")
+print(f"Success rate: {result.success_rate:.1f}%")
 ```
 
 ## CI/CD Integration
@@ -226,36 +222,19 @@ jq 'select(.success==false)' metrics.jsonl
 
 ## Monitoring Differences
 
-### Bash Monitoring
+### Bash Monitoring (removed in 2.0)
 
-- Polling in background process
+- `phase_monitor.sh` polled both hubs in a background process during each switchover
 - CSV metrics output
-- Manual alert detection
-- No integration with test orchestrator
+- Alerts from the poller
 
-### Python Monitoring
+### Python E2E Workflow in 2.0
 
-- Thread-based background polling
-- JSONL metrics with structured events
-- Automatic alert detection and logging
-- Integrated with orchestrator lifecycle
-- ResourceMonitor class for programmatic use
-
-Example:
-```python
-from tests.e2e.monitoring import ResourceMonitor, Alert
-
-monitor = ResourceMonitor(
-    primary_context="mgmt1",
-    secondary_context="mgmt2",
-    alert_callback=lambda alert: print(f"ALERT: {alert.message}")
-)
-
-with monitor:
-    # Monitoring runs in background
-    # Alerts automatically detected
-    pass
-```
+- JSONL metrics for cycle, phase and failure-injection events
+- No background resource polling and no alerts during a run
+- `ResourceMonitor` and `MonitoringContext` exist in `tests/e2e/monitoring.py` but are not
+  started by the pytest workflow; wiring them in is tracked in
+  [#610](https://github.com/tomazb/rh-acm-switchover/issues/610)
 
 ## Troubleshooting
 
@@ -269,7 +248,8 @@ JSONL metrics are only created by the Python orchestrator. The removed bash scri
 
 ### "Monitoring not running"
 
-Python orchestrator includes monitoring automatically. No separate script needed.
+Expected in 2.0: the pytest workflow runs no resource monitor (see #610). Use the cycle and
+phase records in `metrics/metrics.jsonl` and the per-cycle state files.
 
 ## Timeline
 
@@ -290,4 +270,4 @@ Python orchestrator includes monitoring automatically. No separate script needed
 ✅ **DO**: Use `pytest -m e2e tests/e2e/` for all E2E testing  
 ✅ **DO**: Use Python API for programmatic access  
 ❌ **DON'T**: Look for the bash scripts - they were removed in 2.0  
-❌ **DON'T**: Look for a separate monitor - monitoring is automatic  
+❌ **DON'T**: Expect resource polling or alerts during a run - none in 2.0 (#610)  

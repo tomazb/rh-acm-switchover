@@ -479,7 +479,7 @@ pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cy
 ### Test Coverage
 
 - Unit tests for core utilities and validation modules
-- E2E tests with Python orchestrator and monitoring
+- E2E tests with Python orchestrator and JSONL cycle metrics (no resource monitor in 2.0, see #610)
 - Code quality checks (flake8, pylint, black, isort)
 - Security scanning (bandit, safety)
 - Type checking (mypy)
