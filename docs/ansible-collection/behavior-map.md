@@ -125,7 +125,6 @@ recorded completion re-runs the proof and never rewrites it.
 
 ## ACM Version Gates to Preserve
 
-- ACM 2.11 BackupSchedule delete semantics
 - ACM 2.12+ BackupSchedule pause semantics
 - ACM 2.14+ `autoImportStrategy`
 - Pinned controller contract: one hub's decision from a unique MultiClusterHub LIST

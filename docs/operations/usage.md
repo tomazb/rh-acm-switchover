@@ -1172,30 +1172,6 @@ python acm_switchover.py \
   handling.
 - If the MCO is managed by GitOps (ArgoCD/Flux), coordinate deletion to avoid drift.
 
-### Scenario 4: Different ACM Versions (2.11 vs 2.12+)
-
-Preflight refuses an ACM minor that has no pinned controller contract, including 2.11, with
-`unknown_acm_minor` at preflight, and primary preparation refuses it again at its entry before
-pausing anything (see
-[accepted ACM minors](../reference/validation-rules.md#8-acm-minor-controller-contract)). The 2.11
-BackupSchedule path below therefore cannot complete a switchover any more; it remains in the code.
-
-The script auto-detects ACM version and adjusts BackupSchedule handling:
-
-**ACM 2.12+:**
-```
-Using spec.paused for ACM 2.12.0
-BackupSchedule schedule-rhacm paused successfully
-```
-
-**ACM 2.11:**
-```
-ACM 2.11.3 requires deleting BackupSchedule
-BackupSchedule schedule-rhacm deleted (saved to state)
-```
-
-No manual intervention needed - version-aware handling is automatic.
-
 ## Returning to Original Hub (Reverse Switchover)
 
 To return to the original hub after a switchover, perform a **reverse switchover** by swapping the primary and secondary contexts. This is the recommended approach as it uses the same proven switchover workflow.
