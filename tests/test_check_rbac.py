@@ -127,6 +127,37 @@ class TestMain:
             # KubeClient should never be instantiated for this case
             mock_kube_cls.assert_not_called()
 
+    @pytest.mark.parametrize("extra_args", [[], ["--context", "spoke"]], ids=["no-context", "with-context"])
+    @patch("check_rbac.KubeClient")
+    @patch("check_rbac.RBACValidator")
+    @patch("check_rbac.setup_logging")
+    def test_managed_cluster_with_both_hub_contexts_rejected(
+        self, mock_logging, mock_rbac_cls, mock_kube_cls, capsys, extra_args
+    ):
+        """--managed-cluster with both hub flags took the dual-hub branch and exited 0 unchecked (#433).
+
+        --context does not change that: the dual-hub branch runs whenever both hub flags are set.
+        """
+        mock_validator = MagicMock()
+        mock_validator.validate_all_permissions.return_value = (True, {})
+        mock_validator.generate_permission_report.return_value = ""
+        mock_rbac_cls.return_value = mock_validator
+
+        with patch(
+            "sys.argv",
+            ["check_rbac.py", "--managed-cluster", "--primary-context", "hub1", "--secondary-context", "hub2"]
+            + extra_args,
+        ):
+            from check_rbac import main
+
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+
+        assert exc_info.value.code == 1
+        assert "--managed-cluster cannot be combined with both" in capsys.readouterr().err
+        mock_kube_cls.assert_not_called()
+        mock_validator.validate_managed_cluster_permissions.assert_not_called()
+
     @patch("check_rbac.KubeClient")
     @patch("check_rbac.RBACValidator")
     @patch("check_rbac.setup_logging")
@@ -166,6 +197,39 @@ class TestMain:
             captured = capsys.readouterr()
             assert "PERMISSION VALIDATION FAILED" in captured.out
             assert "missing get on pods" in captured.out
+
+    @patch("check_rbac.KubeClient")
+    @patch("check_rbac.setup_logging")
+    def test_managed_cluster_forbidden_namespace_read_reports_reapply(
+        self, mock_logging, mock_kube_cls, capsys, caplog
+    ):
+        """An identity whose Role predates the Namespace read gets a report, not a runtime error (#433)."""
+        from kubernetes.client.rest import ApiException
+
+        mock_kube_cls.return_value.namespace_exists.side_effect = ApiException(status=403, reason="Forbidden")
+
+        with patch("sys.argv", ["check_rbac.py", "--managed-cluster"]):
+            from check_rbac import main
+
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+
+        assert exc_info.value.code == 1
+        out = capsys.readouterr().out
+        assert "PERMISSION VALIDATION FAILED" in out
+        assert "get core/namespaces (agent_namespace_forbidden)" in out
+        # The policy runs on the governing hub; re-applying the shipped file is safe only where
+        # the policy there is that file, unchanged (#433 review rounds 1 and 2).
+        assert "on the hub that governs this managed cluster" in out
+        assert "kubectl --context <governing-hub> apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml" in out
+        assert "re-apply it only where the policy there is this file, unchanged" in out
+        assert out.index("only where the policy there is this file, unchanged") < out.index("kubectl --context")
+        assert "without resourceNames" in out
+        assert "re-apply after upgrading" not in out
+        assert "already runs in enforce mode" not in out
+        assert "docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac" in out
+        assert "rbac-deployment.md#managed-cluster-rbac" not in out
+        assert not [record for record in caplog.records if "Error during RBAC validation" in record.getMessage()]
 
     @patch("check_rbac.KubeClient", side_effect=Exception("connection refused"))
     @patch("check_rbac.setup_logging")

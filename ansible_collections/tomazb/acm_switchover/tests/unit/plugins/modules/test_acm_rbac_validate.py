@@ -653,6 +653,21 @@ def test_managed_cluster_validation_scope_includes_agent_namespace_permissions()
     ) not in permissions
 
 
+@pytest.mark.parametrize("role", ["operator", "validator"])
+def test_managed_cluster_scope_includes_agent_namespace_read(role):
+    """Preflight reads the agent Namespace before the reviews; both roles need that read (#433)."""
+    permissions = expand_rbac_requirements(
+        role=role,
+        include_decommission=False,
+        skip_observability=False,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+        scope="managed_cluster",
+    )
+
+    assert ("", "namespaces", "get", "open-cluster-management-agent") in permissions
+
+
 def test_validator_managed_cluster_scope_is_read_only():
     permissions = expand_rbac_requirements(
         role="validator",

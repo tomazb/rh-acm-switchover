@@ -484,6 +484,78 @@ def test_rbac_requirements_document_current_namespace_permissions():
     assert "- `configmaps` (get, list, create, patch, delete)" in namespace_section
 
 
+def test_rbac_requirements_document_managed_cluster_namespace_read():
+    """The spoke RBAC section must list the agent Namespace read and the policy re-apply (#433)."""
+    content = _read("docs/deployment/rbac-requirements.md")
+    spoke_section = content.split("### Managed-Cluster (Spoke) RBAC", 1)[1].split("\n## ", 1)[0]
+
+    assert "`namespaces` (`get`)" in spoke_section
+    assert "policy-managed-cluster-rbac.yaml" in spoke_section
+    # The check that shows what re-applying the shipped file would change (#433 review round 2).
+    assert "kubectl --context <governing-hub> diff -f deploy/acm-policies/policy-managed-cluster-rbac.yaml" in (
+        spoke_section
+    )
+    # Each fixed reason has its own entry; the upgrade note also names agent_namespace_forbidden,
+    # so a bare substring check would survive deleting that entry.
+    for reason in ("agent_namespace_forbidden", "agent_namespace_missing", "agent_namespace_api_unavailable"):
+        assert f"\n- `{reason}`: " in spoke_section, reason
+
+
+def test_policies_readme_direct_apply_role_grants_the_operator_matrix():
+    """The README's kubectl fallback Role must match the managed-cluster operator matrix (#433)."""
+    from lib.constants import MANAGED_CLUSTER_AGENT_NAMESPACE
+    from lib.rbac_validator import RBACValidator
+
+    content = _read("deploy/acm-policies/README.md")
+    heredoc = content.split("kubectl --context <managed-cluster-context> apply -f - <<EOF\n", 1)[1].split("\nEOF", 1)[0]
+    docs = [doc for doc in yaml.safe_load_all(heredoc) if doc]
+    role = next(doc for doc in docs if doc["kind"] == "Role")
+    binding = next(doc for doc in docs if doc["kind"] == "RoleBinding")
+    service_account = next(doc for doc in docs if doc["kind"] == "ServiceAccount")
+    granted = {
+        (group, resource, verb)
+        for rule in role["rules"]
+        for group in rule["apiGroups"]
+        for resource in rule["resources"]
+        for verb in rule["verbs"]
+    }
+    table = RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS[MANAGED_CLUSTER_AGENT_NAMESPACE]
+
+    assert role["metadata"]["namespace"] == MANAGED_CLUSTER_AGENT_NAMESPACE
+    assert [rule for rule in role["rules"] if "resourceNames" in rule] == []
+    assert granted == {(group, resource, verb) for group, resource, verbs in table for verb in verbs}
+    # The example binding must grant that Role to the example service account.
+    assert binding["metadata"]["namespace"] == MANAGED_CLUSTER_AGENT_NAMESPACE
+    assert (binding["roleRef"]["kind"], binding["roleRef"]["name"]) == ("Role", role["metadata"]["name"])
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": service_account["metadata"]["name"],
+            "namespace": service_account["metadata"]["namespace"],
+        }
+    ]
+
+
+def test_policies_readme_commands_name_objects_the_policy_files_define():
+    """A Policy or PlacementRule that a README command names must be one the shipped files define (#433)."""
+    content = _read("deploy/acm-policies/README.md")
+    managed_cluster_file = "deploy/acm-policies/policy-managed-cluster-rbac.yaml"
+    shipped = {
+        path: {(doc["kind"].lower(), doc["metadata"]["name"]) for doc in yaml.safe_load_all(_read(path)) if doc}
+        for path in ("deploy/acm-policies/policy-rbac.yaml", managed_cluster_file)
+    }
+    named = set(
+        re.findall(
+            r"kubectl(?: --context \S+)? (?:get|describe|edit) (policy|placementrule) ([a-z0-9][a-z0-9.-]*)", content
+        )
+    )
+    defined = set().union(*shipped.values())
+
+    assert sorted(named - defined) == []
+    # The README still shows how to read the managed-cluster policy and its placement by name.
+    assert {pair for pair in shipped[managed_cluster_file] if pair[0] != "placementbinding"} <= named
+
+
 def test_rbac_deployment_recommends_collection_bootstrap_before_deprecated_script():
     """Operator bootstrap docs should prefer the collection playbook over the deprecated script."""
     content = _read("docs/deployment/rbac-deployment.md")

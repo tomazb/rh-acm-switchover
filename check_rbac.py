@@ -108,6 +108,16 @@ def main():
         )
         sys.exit(1)
 
+    # --managed-cluster checks one spoke. With both hub flags the dual-hub branch ran instead,
+    # skipped the spoke check and could exit 0 (#433).
+    if args.managed_cluster and args.primary_context and args.secondary_context:
+        print(
+            "Error: --managed-cluster cannot be combined with both --primary-context and "
+            "--secondary-context. Use --context <managed-cluster-context>.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     # Set up logging
     setup_logging(verbose=args.verbose, log_format="text")
     logger = logging.getLogger("acm_switchover")
@@ -201,11 +211,25 @@ def main():
                     report.append("")
                     report.append("REMEDIATION:")
                     report.append("")
-                    report.append("Deploy managed cluster RBAC using one of:")
-                    report.append(
-                        "  1. ACM Policy: kubectl apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml"
+                    # The policy runs on the governing hub. Re-applying the shipped file resets the
+                    # policy's mode, enablement and placement, so the condition comes first (#433).
+                    report.extend(
+                        [
+                            "Deploy or update managed cluster RBAC using one of:",
+                            "  1. ACM Policy, on the hub that governs this managed cluster (not on the managed",
+                            "     cluster). Apply it to deploy the policy, or",
+                            "     re-apply it only where the policy there is this file, unchanged",
+                            "     (re-applying resets a changed mode, a disabled policy or a changed placement):",
+                            "     kubectl --context <governing-hub> apply -f "
+                            "deploy/acm-policies/policy-managed-cluster-rbac.yaml",
+                            "  2. Where the policy there was changed, or these Roles are maintained another way",
+                            "     (your own policy, or by hand): do not apply the file. Add the missing rules,",
+                            "     without resourceNames, to the Roles in open-cluster-management-agent, through the",
+                            "     configuration you maintain or by hand on this managed cluster.",
+                            "  docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac gives the check that",
+                            "  shows what re-applying would change, and the rules.",
+                        ]
                     )
-                    report.append("  2. Direct apply: See docs/deployment/rbac-deployment.md#managed-cluster-rbac")
 
                 report.append("=" * 80)
                 print("\n".join(report))

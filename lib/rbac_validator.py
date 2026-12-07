@@ -18,6 +18,7 @@ from kubernetes.client.rest import ApiException
 from lib import KubeClient
 from lib.constants import (
     ACM_NAMESPACE,
+    AGENT_NAMESPACE_FORBIDDEN,
     BACKUP_NAMESPACE,
     CSV_API_GROUP,
     CSV_PLURAL,
@@ -220,6 +221,7 @@ class RBACValidator:
     # These are only needed when connecting to managed clusters for klusterlet operations
     OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS = {
         MANAGED_CLUSTER_AGENT_NAMESPACE: [
+            ("", "namespaces", ["get"]),  # Preflight confirms the agent namespace exists
             ("", "secrets", ["get", "create", "patch"]),  # For klusterlet reconnection
             ("apps", "deployments", ["get", "patch"]),  # For klusterlet restart
         ],
@@ -228,6 +230,7 @@ class RBACValidator:
     # Required namespace-scoped permissions for VALIDATOR role on MANAGED clusters (read-only)
     VALIDATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS = {
         MANAGED_CLUSTER_AGENT_NAMESPACE: [
+            ("", "namespaces", ["get"]),  # Preflight confirms the agent namespace exists
             ("", "secrets", ["get"]),  # Read-only for validation
             ("apps", "deployments", ["get"]),  # Read-only for validation
         ],
@@ -728,7 +731,19 @@ class RBACValidator:
 
         for namespace, permissions in namespace_permissions.items():
             # Check if namespace exists first
-            if not self._namespace_exists_cached(namespace):
+            try:
+                namespace_exists = self._namespace_exists_cached(namespace)
+            except ApiException as e:
+                if e.status != 403:
+                    raise
+                # An RBAC answer, not an error: the identity's Role predates the matrix's
+                # get on the agent Namespace (#433). The reviews are skipped, as for a 404.
+                error_msg = f"Missing permission in {namespace}: get core/namespaces ({AGENT_NAMESPACE_FORBIDDEN})"
+                logger.error(error_msg)
+                errors.append(error_msg)
+                all_valid = False
+                continue
+            if not namespace_exists:
                 warning = f"Namespace {namespace} does not exist - this may not be a managed cluster"
                 logger.warning(warning)
                 errors.append(warning)
