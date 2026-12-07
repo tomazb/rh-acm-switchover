@@ -366,6 +366,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The collection release sanity gate now runs with the installed `kubernetes.core` dependency in a private
   directory and leaves its test output outside the checkout. See [#426](https://github.com/tomazb/rh-acm-switchover/issues/426).
 
+- **A recorded migration journal is proven before each phase's first write (Python + Collection).**
+  Activation, post-activation and finalization now load the recorded journal strictly and require
+  the destination's live ACM minor to equal the minor it was frozen on (and, at activation only,
+  the requested activation method to equal the journaled one) before any cluster write and any
+  journal write of the phase. The run's own state file or checkpoint records the phase entry
+  first, and a pending Argo CD re-pause runs first. Activation checks right after the #418 entry
+  gate, before the `import-controller-config` ConfigMap and the Restore mutation; post-activation
+  right after its journal load, before any ManagedCluster read or evidence write; finalization
+  before its Restore-cleanup step decision, after the invalid-journal refusal and, on a retry with
+  Backup enable history, after the read-only Backup continuity proof. Previews: activation checks
+  in a CLI dry run and in the collection's `dry_run` and check mode; post-activation in a CLI dry
+  run and in the collection's check mode, while its `dry_run` reads nothing; a direct call of
+  either collection role checks in `validate` too, but the shipped playbooks end `validate` after
+  preflight. Finalization previews make no lane check: the Restore-cleanup preview reads no
+  MultiClusterHub for it, while other preview steps still read the hub. A preview that the check
+  refuses writes neither the state file nor the checkpoint. Before, a resumed activation with
+  auto-import strategy management wrote the `import-controller-config` ConfigMap and only then
+  refused an incompatible journal, a post-activation retry did not check the lane, and
+  finalization checked it only for the `revalidate` and `delete` cleanup steps, so an operator
+  `repair` and an already-terminal cleanup went on; a `recovery_required` journal without a repair
+  request now refuses with `controller_lane_changed` before `cleanup_recovery_required`. Under a
+  recorded journal the collection's restore-only playbook no longer runs its ordinary Argo CD
+  pause or writes that pause's checkpoint record; the re-pause marker of a failure rescue still
+  re-pauses, and without a journal the pause runs as before. With no re-pause marker pending, a
+  retry that turns `argocd.manage` on after the journal exists, or that follows a manual resume of
+  the Applications, therefore pauses none of them; the CLI's retry does not pause them either. The
+  collection's invalid-journal refusals now carry the validator's code and message, as the CLI's
+  do. The later checks stay; refusal codes are unchanged, and a run without a journal is
+  unaffected. See `docs/operations/usage.md` (Migration Evidence). Refs
+  [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
+
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`

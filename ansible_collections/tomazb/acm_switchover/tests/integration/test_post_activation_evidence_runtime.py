@@ -20,6 +20,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
 
 _MC_LIST = "/apis/cluster.open-cluster-management.io/v1/managedclusters"
+_MCH_LIST = "/apis/operator.open-cluster-management.io/v1/namespaces/open-cluster-management/multiclusterhubs"
 _REQUEST = {"scope": "post_activation", "actor": "operator@example.com", "reason": "stale list", "request_id": None}
 
 
@@ -275,6 +276,36 @@ def test_an_executing_run_without_a_journal_refuses_before_any_inventory_read(ru
     assert run.journal is None
 
 
+@pytest.mark.parametrize("mode", ["execute", "validate", "check"])
+def test_a_changed_controller_lane_refuses_before_any_evidence(run_post_activation, hub, mode):
+    """#422 (amendment 2026-12-01 section 4.2 rule 2): a journal frozen on ACM 2.14 refuses on a
+    destination now on 2.15 before any ManagedCluster read or evidence write, as the Python CLI does,
+    in validate and native check mode too (operator decision 3). dry_run ends this phase before its
+    evidence inputs and reads nothing."""
+    hub.version = "2.15.1"
+    run = run_post_activation(hub, mode="execute" if mode == "check" else mode, check=mode == "check")
+    assert run.completed.returncode != 0
+    assert "(controller_lane_changed)" in run.output
+    assert hub.writes == []
+    assert run.mc_reads == 0
+    assert run.journal == COMPLETED
+    if mode != "execute":
+        assert run.after == run.before
+
+
+def test_an_unreadable_destination_refuses_as_a_read_failure_before_any_evidence(run_post_activation, hub):
+    """#422 review: with a recorded journal, a failed destination MultiClusterHub read refuses as the
+    read failure, never as a lane change and never by going on, before any ManagedCluster read."""
+    hub.failures[("GET", _MCH_LIST)] = 503
+    run = run_post_activation(hub)
+    assert run.completed.returncode != 0
+    assert "MultiClusterHub read failed" in run.output
+    assert "controller_lane_changed" not in run.output
+    assert hub.writes == []
+    assert run.mc_reads == 0
+    assert run.journal == COMPLETED
+
+
 def test_resume_revalidates_and_keeps_the_recorded_evidence(run_post_activation, hub):
     run = run_post_activation(hub, journal=RECORDED)
     assert run.completed.returncode == 0, run.output
@@ -349,16 +380,25 @@ def test_w1_the_readiness_wait_stops_at_the_first_ready_poll(run_post_activation
     assert run.mc_reads == 4
 
 
+def _invalid_journal(invalid, base):
+    """The malformed journal, or `base` with the controller_contract another minor's (2.14 -> active_2_17)."""
+    if invalid == "malformed_journal":
+        return {"schema_version": 9}
+    journal = copy.deepcopy(base)
+    journal["restore"]["controller_contract"] = "active_2_17"
+    return journal
+
+
+@pytest.mark.parametrize("invalid", ["malformed_journal", "controller_contract_mismatch"])
 @pytest.mark.parametrize("mode", ["dry_run", "check", "execute"])
-def test_an_invalid_recorded_journal_is_refused_in_every_mode(run_post_activation, hub, mode):
+def test_an_invalid_recorded_journal_is_refused_in_every_mode(run_post_activation, hub, mode, invalid):
     """As the Python CLI's dry run, a preview never reports an invalid journal as skipped."""
-    run = run_post_activation(
-        hub, journal={"schema_version": 9}, mode="execute" if mode == "check" else mode, check=mode == "check"
-    )
+    journal = _invalid_journal(invalid, COMPLETED)
+    run = run_post_activation(hub, journal=journal, mode="execute" if mode == "check" else mode, check=mode == "check")
     assert run.completed.returncode != 0
-    assert "The recorded migration journal is invalid and blocks post-activation" in run.output
+    assert f"The recorded migration journal is invalid and blocks post-activation: {invalid}:" in run.output
     assert hub.writes == []
-    assert run.journal == {"schema_version": 9}
+    assert run.journal == journal
     if mode != "execute":
         assert run.after == run.before
         assert run.unwritten  # the preview fail transition writes nothing
@@ -371,18 +411,19 @@ def test_a_dry_run_with_a_valid_journal_still_previews(run_post_activation, hub)
     assert run.after == run.before
 
 
+@pytest.mark.parametrize("invalid", ["malformed_journal", "controller_contract_mismatch"])
 @pytest.mark.parametrize("preview", ["dry_run", "check"])
-def test_a_completed_phase_preview_refuses_an_invalid_recorded_journal(run_post_activation, hub, preview):
+def test_a_completed_phase_preview_refuses_an_invalid_recorded_journal(run_post_activation, hub, preview, invalid):
     """The skipped completed phase still refuses an invalid journal, as the Python CLI's resume does."""
     run = run_post_activation(
         hub,
-        journal={"schema_version": 9},
+        journal=_invalid_journal(invalid, RECORDED),
         post_activation_done=True,
         mode="dry_run" if preview == "dry_run" else "execute",
         check=preview == "check",
     )
     assert run.completed.returncode != 0
-    assert "The recorded migration journal is invalid and blocks post-activation" in run.output
+    assert f"The recorded migration journal is invalid and blocks post-activation: {invalid}:" in run.output
     assert hub.writes == []
     assert run.after == run.before
     assert run.unwritten

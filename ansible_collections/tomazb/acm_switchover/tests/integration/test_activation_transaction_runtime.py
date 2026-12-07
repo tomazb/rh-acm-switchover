@@ -308,10 +308,19 @@ def test_a_resumed_accepted_patch_is_only_reconciled(run_activation, hub):
     assert second.journal == first.journal
 
 
-def test_an_invalid_recorded_journal_blocks_before_any_read_of_restores(run_activation, hub):
-    run = run_activation("passive_patch", hub, journal={"schema_version": 9})
+def _contract_mismatch_journal():
+    """A journal on a minor the table holds (2.14) whose controller_contract is not that minor's."""
+    journal = _vector_journal("journal-passive-patch-pre-patch-null-generation-legacy")
+    journal["restore"]["controller_contract"] = "active_2_17"
+    return journal
+
+
+@pytest.mark.parametrize("invalid", ["malformed_journal", "controller_contract_mismatch"])
+def test_an_invalid_recorded_journal_blocks_before_any_read_of_restores(run_activation, hub, invalid):
+    journal = {"schema_version": 9} if invalid == "malformed_journal" else _contract_mismatch_journal()
+    run = run_activation("passive_patch", hub, journal=journal)
     assert run.completed.returncode != 0
-    assert "The recorded migration journal is invalid and blocks activation" in run.output
+    assert f"The recorded migration journal is invalid and blocks activation: {invalid}:" in run.output
     assert hub.writes == []
 
 
@@ -630,14 +639,22 @@ def _run_whole_role(
     mode="execute",
     version="2.13.4",
     features=None,
+    check=False,
+    snapshot=None,
+    failures=None,
 ):
-    """The activation role entered directly, with only the checkpoint as recorded state."""
+    """The activation role entered directly, with only the checkpoint as recorded state.
+
+    check runs the play in native check mode (--check). A snapshot dict receives the checkpoint
+    file's bytes before and after the run. failures maps (method, path) to a status the fake returns.
+    """
     fake = FakeMigrationHub(
         version=version,
         restores=[passive_restore()],
         controller=complete_on_mutation,
         managed_clusters=managed_clusters,
     )
+    fake.failures.update(failures or {})
     try:
         operation = dict(KIND_OPERATION[kind])
         identity = _identity(operation)
@@ -712,8 +729,11 @@ def _run_whole_role(
         )
         vars_file = tmp_path / "vars.yml"
         vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+        if snapshot is not None:
+            snapshot["before"] = checkpoint_path.read_bytes()
         completed = subprocess.run(
-            ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],
+            ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"]
+            + (["--check"] if check else []),
             cwd=_repo_root(),
             capture_output=True,
             text=True,
@@ -723,6 +743,8 @@ def _run_whole_role(
         )
     finally:
         fake.close()
+    if snapshot is not None:
+        snapshot["after"] = checkpoint_path.read_bytes()
     return completed, json.loads(checkpoint_path.read_text(encoding="utf-8")), fake
 
 
@@ -791,6 +813,137 @@ def test_a_direct_validate_entry_mutates_nothing(tmp_path):
     assert fake.writes == [], output
     assert fake.mutations == []
     assert "migration_backups" not in stored["operational_data"]
+
+
+# --- #422: the recorded journal is proven before activation's first write ------------------------
+
+_VECTORS = Path(__file__).resolve().parents[5] / "tests" / "fixtures" / "r4_04_migration_evidence_vectors.json"
+
+
+def _vector_journal(case_id):
+    cases = json.loads(_VECTORS.read_text(encoding="utf-8"))["cases"]
+    return next(case for case in cases if case["id"] == case_id)["input"]["candidate"]
+
+
+# The early check (discover_resources.yml) and the later one it must precede (activate_restore.yml).
+_EARLY_CHECK = (
+    "TASK [tomazb.acm_switchover.activation : Require a recorded migration journal to belong to this run "
+    "before any activation write]"
+)
+_LATE_CHECK = "TASK [tomazb.acm_switchover.activation : Require the migration journal to belong to this run]"
+
+
+@pytest.mark.parametrize(
+    "kind, journal_id, version, refusal",
+    [
+        (
+            "passive_patch",
+            "journal-passive-patch-pre-patch-null-generation-legacy",
+            "2.15.1",
+            "(controller_lane_changed)",
+        ),
+        (
+            "full_restore",
+            "journal-passive-patch-pre-patch-null-generation-legacy",
+            "2.14.3",
+            "resume with the original activation method",
+        ),
+    ],
+    ids=["lane-changed", "kind-changed"],
+)
+@pytest.mark.parametrize("mode", ["execute", "validate", "dry_run", "check"])
+def test_an_incompatible_journal_refuses_before_the_auto_import_write(
+    tmp_path, kind, journal_id, version, refusal, mode
+):
+    """#422 (amendment 2026-12-01 section 4.2 rule 2): a journal recorded by another lane or another
+    activation method refuses before the import-controller-config write, as the Python CLI does,
+    in every mode. The refusal is the early check's own: the later check in activate_restore.yml
+    would mask an early check skipped in a preview."""
+    journal = _vector_journal(journal_id)
+    snapshot: dict[str, bytes] = {}
+    completed, checkpoint, fake = _run_whole_role(
+        tmp_path,
+        kind,
+        operational_data={
+            "expected_managed_cluster_names": ["cluster-a"],
+            "expected_managed_cluster_count": 1,
+            "migration_backups": journal,
+        },
+        managed_clusters=["cluster-a"],
+        version=version,
+        mode="execute" if mode == "check" else mode,
+        check=mode == "check",
+        features={"manage_auto_import_strategy": True},
+        snapshot=snapshot,
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert refusal in output
+    assert _EARLY_CHECK in output and _LATE_CHECK not in output, output
+    assert fake.writes == [], output
+    assert checkpoint["operational_data"]["migration_backups"] == journal
+    if mode != "execute":
+        # #422 review: a preview leaves the checkpoint byte-identical, the phase entry included.
+        assert snapshot["after"] == snapshot["before"]
+
+
+def test_an_unreadable_destination_refuses_as_a_read_failure_before_any_activation_write(tmp_path):
+    """#422 review: with a recorded journal, a failed destination MultiClusterHub read refuses as the
+    read failure before the import-controller-config write: never as a lane change, and never by
+    passing a journal check it could not make."""
+    journal = _vector_journal("journal-passive-patch-pre-patch-null-generation-legacy")
+    completed, checkpoint, fake = _run_whole_role(
+        tmp_path,
+        "passive_patch",
+        operational_data={
+            "expected_managed_cluster_names": ["cluster-a"],
+            "expected_managed_cluster_count": 1,
+            "migration_backups": journal,
+        },
+        managed_clusters=["cluster-a"],
+        version="2.14.3",
+        features={"manage_auto_import_strategy": True},
+        failures={
+            (
+                "GET",
+                "/apis/operator.open-cluster-management.io/v1/namespaces/open-cluster-management/multiclusterhubs",
+            ): 503
+        },
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "MultiClusterHub read failed" in output
+    assert "controller_lane_changed" not in output
+    assert [request for request in fake.requests if "/managedclusters" in request["path"]] == []
+    assert fake.writes == [], output
+    assert checkpoint["operational_data"]["migration_backups"] == journal
+
+
+def test_a_journal_outside_the_contract_table_refuses_before_the_auto_import_write(tmp_path):
+    """#422: a journal frozen on a minor outside ACM_MINOR_CONTRACTS is invalid and refuses before the
+    import-controller-config write; Slice B's 2.12 journals take this path."""
+    journal = _vector_journal("journal-passive-patch-pre-patch-null-generation-legacy")
+    journal["restore"]["acm_minor"] = "2.11"
+    completed, checkpoint, fake = _run_whole_role(
+        tmp_path,
+        "passive_patch",
+        operational_data={
+            "expected_managed_cluster_names": ["cluster-a"],
+            "expected_managed_cluster_count": 1,
+            "migration_backups": journal,
+        },
+        managed_clusters=["cluster-a"],
+        version="2.14.3",
+        features={"manage_auto_import_strategy": True},
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert (
+        "The recorded migration journal is invalid and blocks activation: malformed_restore: "
+        "restore.acm_minor is invalid"
+    ) in output
+    assert fake.writes == [], output
+    assert checkpoint["operational_data"]["migration_backups"] == journal
 
 
 # --- Task 8 round 3, item 6: an accepted poll decision ends the loop's work ----------------------

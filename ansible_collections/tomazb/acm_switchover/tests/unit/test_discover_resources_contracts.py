@@ -84,8 +84,22 @@ class TestActivationDiscoverResources:
 
     def test_an_invalid_journal_refuses_before_any_restore_read(self):
         names = [t.get("name") for t in self.tasks]
-        assert names[-1] == "Refuse an invalid recorded migration journal"
-        assert "migration_journal_outcome" in _when_text(self.tasks[-1])
+        assert names[-2] == "Refuse an invalid recorded migration journal"
+        assert "migration_journal_outcome" in _when_text(self.tasks[-2])
+
+    def test_a_recorded_journal_must_match_this_run_before_any_activation_write(self):
+        """#422 (amendment 2026-12-01 section 4.2 rule 2): discovery ends by proving a recorded journal
+        against the requested method and the live minor, before manage_auto_import.yml runs."""
+        check = self.tasks[-1]
+        assert check["name"] == "Require a recorded migration journal to belong to this run before any activation write"
+        evidence = check["tomazb.acm_switchover.acm_migration_evidence"]
+        assert evidence["operation"] == "journal_matches"
+        assert evidence["inputs"] == {
+            "journal": "{{ _acm_journal }}",
+            "kind": "{{ _acm_mutation_kind }}",
+            "acm_minor": "{{ _acm_activation_minor.acm_minor }}",
+        }
+        assert _when_text(check) == "_acm_has_journal | bool"
 
 
 class TestFinalizationDiscoverResources:

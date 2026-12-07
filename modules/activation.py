@@ -228,7 +228,11 @@ class SecondaryActivation:
             # run, a resume or a failure recovery alike: preflight and primary preparation do
             # not rerun from SECONDARY_VERIFY or ACTIVATION, and the destination can be upgraded
             # after them. The journal keeps its own minor read (_live_acm_minor).
-            self._require_pinned_controller_contract()
+            minor = self._require_pinned_controller_contract()
+            # #422 (amendment 2026-12-01 section 4.2 rule 2): a recorded journal is proven
+            # against this run on the gate's MultiClusterHub read before the auto-import
+            # ConfigMap, the Restore mutation or any journal write. The later checks stay.
+            self._require_compatible_journal(minor)
 
             if self.method == "passive":
                 # Method 1: Continuous Passive Restore
@@ -281,8 +285,11 @@ class SecondaryActivation:
             logger.error("Programming error during activation: %s: %s", type(e).__name__, e)
             raise
 
-    def _require_pinned_controller_contract(self) -> None:
-        """Refuse a destination without exactly one MultiClusterHub on a pinned-contract minor (#418)."""
+    def _require_pinned_controller_contract(self) -> str:
+        """Refuse a destination without exactly one MultiClusterHub on a pinned-contract minor (#418).
+
+        Returns the destination's live ACM minor.
+        """
         decision = acm_minor_contract(read_multiclusterhubs(self.secondary))
         if not decision["supported"]:
             raise FatalError(
@@ -291,6 +298,13 @@ class SecondaryActivation:
                 "see the rollback procedure if any were."
             )
         logger.info("Secondary hub: %s", decision["message"])
+        return decision["acm_minor"]
+
+    def _require_compatible_journal(self, minor: str) -> None:
+        """Refuse a recorded journal that is invalid, records another mutation kind or another minor."""
+        journal = self._load_journal()
+        if journal is not None:
+            self._require_journal_matches_run(journal, self._mutation_kind(), minor)
 
     def _verify_passive_sync(self):
         """Verify passive sync restore is up-to-date."""

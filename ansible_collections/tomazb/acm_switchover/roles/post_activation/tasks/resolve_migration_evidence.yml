@@ -25,6 +25,13 @@
       journal: "{{ _acm_journal if (_acm_has_journal | bool) else omit }}"
   when: not (_acm_preview | bool)
 
+# #422 (amendment 2026-12-01 section 4.2 rule 2): before any ManagedCluster read or evidence
+# write, as PostActivationVerification.verify does. It runs in execute, validate and check
+# mode; dry_run does not include this file (main.yml) and reads nothing.
+- name: Require the journaled controller lane
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/require_journaled_controller_lane.yml"
+  when: _acm_has_journal | bool
+
 - name: Resolve the post-activation managed-cluster expectation
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/resolve_managed_cluster_expectation.yml"
   vars:
