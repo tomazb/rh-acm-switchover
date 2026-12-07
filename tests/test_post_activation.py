@@ -3132,6 +3132,22 @@ class TestPostActivationMigrationEvidence:
         assert "invalid" in state.state["errors"][-1]["error"]
 
     @pytest.mark.parametrize("dry_run", [False, True], ids=["execute", "dry-run"])
+    def test_an_unreadable_destination_refuses_as_a_read_failure_before_any_evidence(self, tmp_path, dry_run):
+        """#422 review: with a recorded journal, a failed destination MultiClusterHub read refuses as
+        the read failure, never as a lane change and never by going on, before any ManagedCluster
+        read or evidence write."""
+        secondary = _strict_secondary(*EVIDENCE_NAMES)
+        secondary.list_custom_resources_strict.return_value = StrictReadOutcome.error("Forbidden")
+        state = _evidence_state(tmp_path)
+
+        assert _evidence_verifier(state, secondary, dry_run=dry_run).verify() is False
+
+        error = state.state["errors"][-1]["error"]
+        assert "MultiClusterHub read failed" in error and "controller_lane_changed" not in error
+        secondary.list_managed_clusters_strict.assert_not_called()
+        assert _stored_journal(tmp_path) == COMPLETED_JOURNAL
+
+    @pytest.mark.parametrize("dry_run", [False, True], ids=["execute", "dry-run"])
     def test_a_changed_controller_lane_refuses_before_any_evidence(self, tmp_path, dry_run):
         """#422 (amendment 2026-12-01 section 4.2 rule 2): a journal frozen on ACM 2.14 refuses on a
         destination now on 2.15 before any ManagedCluster read or evidence write, in a dry run too."""

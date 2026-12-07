@@ -3317,6 +3317,28 @@ def test_a_changed_controller_lane_refuses_every_cleanup_step(tmp_path, cleanup_
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "journal, repair",
+    [(CLEANUP_RECOVERY, REPAIR_REQUEST), (CLEANUP_DONE, None)],
+    ids=["repair", "terminal"],
+)
+def test_an_unreadable_destination_refuses_every_cleanup_step_as_a_read_failure(
+    tmp_path, cleanup_secondary, journal, repair
+):
+    """#422 review: a failed destination MultiClusterHub read refuses as the read failure before the
+    step decision, on a repair and on a terminal journal too: never as a lane change, never by going on."""
+    cleanup_secondary.list_custom_resources_strict.return_value = StrictReadOutcome.error("Forbidden")
+    cleanup_secondary.get_custom_resource_strict.return_value = ABSENT  # a repair would otherwise proceed
+    fin = _cleanup_fin(_cleanup_state(tmp_path, journal), cleanup_secondary, migration_cleanup_repair=repair)
+    with pytest.raises(FatalError, match=r"MultiClusterHub read failed") as refused:
+        fin._run_restore_cleanup_transaction()
+    assert "controller_lane_changed" not in str(refused.value)
+    cleanup_secondary.get_custom_resource_strict.assert_not_called()  # the repair's locator read
+    cleanup_secondary.delete_restore_guarded.assert_not_called()
+    assert _stored(tmp_path) == journal
+
+
+@pytest.mark.unit
 def test_collision_recreation_requires_a_fresh_absent_locator(tmp_path, cleanup_secondary):
     """Finding 1: with the enablement marker complete, collision repair alone may still recreate the schedule."""
     cleanup_secondary.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(

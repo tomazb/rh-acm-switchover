@@ -670,9 +670,11 @@ def test_a_resumed_activation_refuses_an_incompatible_journal_before_any_write(
     record.record_hub_facts(HubFacts(primary_version=live, secondary_version=live))
     record.record_managed_cluster_expectation(["cluster-a"], 1, MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT)
     state.mark_step_completed("verify_passive_sync")
-    state.state["config"]["migration_backups"] = journal
+    recorded = copy.deepcopy(journal)  # the comparison must not share the object the run holds
+    state.state["config"]["migration_backups"] = copy.deepcopy(journal)
     state.set_phase(Phase.ACTIVATION)
     state.flush_state()
+    before = (tmp_path / "state.json").read_bytes()
     primary, secondary = _prep_hub(live), _destination(live)
     primary.dry_run = secondary.dry_run = dry_run
 
@@ -686,5 +688,45 @@ def test_a_resumed_activation_refuses_an_incompatible_journal_before_any_write(
     assert refusal in caplog.text
     if not dry_run:  # a dry run rehearses the state (StateManager.rehearse) and keeps no error record
         assert refusal in state.get_errors()[-1]["error"]
+    else:  # #422 review: a preview leaves the state file byte-identical, the phase entry included
+        assert (tmp_path / "state.json").read_bytes() == before
+    stored = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert stored["config"]["migration_backups"] == recorded
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["execute", "dry-run"])
+def test_a_resumed_activation_refuses_an_unreadable_destination_as_a_read_failure(tmp_path, caplog, dry_run):
+    """#422 review: with a recorded journal, an unreadable destination MultiClusterHub refuses as
+    multiclusterhub_unreadable before any write: never as a lane change, and never by passing a
+    journal check it could not make."""
+    from lib.constants import MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT
+    from lib.run_record import HubFacts, RunRecord
+
+    journal = _vector_journal(_PATCH_ON_214)
+    args = _activation_resume_args(tmp_path, "passive")
+    args.dry_run = dry_run
+    state = StateManager(args.state_file)
+    record = RunRecord(state)
+    record.record_hub_facts(HubFacts(primary_version="2.14.2", secondary_version="2.14.2"))
+    record.record_managed_cluster_expectation(["cluster-a"], 1, MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT)
+    state.mark_step_completed("verify_passive_sync")
+    state.state["config"]["migration_backups"] = copy.deepcopy(journal)
+    state.set_phase(Phase.ACTIVATION)
+    state.flush_state()
+    primary, secondary = _prep_hub("2.14.2"), _destination("2.14.2")
+    secondary.list_custom_resources_strict.return_value = StrictReadOutcome.error("read_failed")
+    primary.dry_run = secondary.dry_run = dry_run
+
+    with patch("acm_switchover._run_phase_post_activation") as post_activation:
+        result = run_switchover(args, state, primary, secondary, logging.getLogger("acm_switchover"))
+
+    assert result is False
+    post_activation.assert_not_called()
+    assert [name for name in _ACTIVATION_WRITES if getattr(secondary, name).called] == []
+    assert _writes(primary) == []
+    assert "multiclusterhub_unreadable" in caplog.text
+    assert "controller_lane_changed" not in caplog.text
+    if not dry_run:
+        assert "multiclusterhub_unreadable" in state.get_errors()[-1]["error"]
     stored = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
     assert stored["config"]["migration_backups"] == journal

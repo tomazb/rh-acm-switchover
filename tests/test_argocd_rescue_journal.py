@@ -210,13 +210,14 @@ def _retry(
     real_phases=(),
     secondary_version=None,
     retry_resume=None,
+    resume_on_failure=True,
 ):
     """Rescue a failed `phase`, then retry the same flow with every phase handler mocked.
 
     With rescued=True the state file from an earlier call is retried again without a new rescue.
     Handlers named in real_phases run for real; secondary_version is the destination
     MultiClusterHub's currentVersion they read. retry_resume stubs the retry's own
-    resume-on-failure, which runs when a real phase fails.
+    resume-on-failure, which runs when a real phase fails and resume_on_failure is on.
     """
     primary, secondary = _clients()
     if secondary_version is not None:
@@ -256,7 +257,7 @@ def _retry(
         return pause if pause is not None else PauseSummary(newly_paused=len(hubs), run_id="run-2")
 
     args = SimpleNamespace(
-        argocd_resume_on_failure=True,
+        argocd_resume_on_failure=resume_on_failure,
         argocd_manage=True,
         restore_only=restore_only,
         force=False,
@@ -440,18 +441,25 @@ CLEANUP_COMPLETED = next(
 
 
 class TestFinalizationRetryOnAChangedLane:
-    def test_the_retry_repauses_then_refuses_the_changed_lane(self, tmp_path):
+    @pytest.mark.parametrize("resume_on_failure", [True, False], ids=["resume-on-failure", "no-resume-on-failure"])
+    def test_the_retry_repauses_then_refuses_the_changed_lane(self, tmp_path, resume_on_failure):
         """#422 (amendment 2026-12-01 section 4.2 rule 2): a finalization retry over a journal frozen
         on ACM 2.14, on a destination since upgraded to 2.15, re-pauses Argo CD first and then refuses
-        before any other cluster call or write, although the journaled cleanup is already terminal."""
-        path, _, result, order, (primary, secondary) = _retry(
-            tmp_path,
-            phase=Phase.FINALIZATION,
-            journal=CLEANUP_COMPLETED,
-            real_phases=("finalization",),
-            secondary_version="2.15.1",
-            retry_resume=RESUMED,
-        )
+        before any other cluster call or write, although the journaled cleanup is already terminal.
+
+        The refused retry is a phase failure. With resume-on-failure on, the rescue resumes Argo CD
+        and records a new re-pause marker (PR C section 2.2); with it off, Argo CD stays paused and the
+        marker stays cleared. Which of the two the plan's Review Focus 3 wants is an open owner ruling;
+        these cases pin today's behaviour."""
+        with patch.object(ArgocdPauseRegister, "resume", return_value=RESUMED) as resume:
+            path, _, result, order, (primary, secondary) = _retry(
+                tmp_path,
+                phase=Phase.FINALIZATION,
+                journal=CLEANUP_COMPLETED,
+                real_phases=("finalization",),
+                secondary_version="2.15.1",
+                resume_on_failure=resume_on_failure,
+            )
         stored = _on_disk(path)
 
         assert result is False
@@ -465,8 +473,12 @@ class TestFinalizationRetryOnAChangedLane:
             "list_custom_resources_strict"
         ]
         assert stored["config"]["migration_backups"] == CLEANUP_COMPLETED
-        # Resume-on-failure handled the refused retry like any failed phase: a new re-pause marker.
-        assert stored["config"]["argocd_repause_required"]["failed_phase"] == Phase.FINALIZATION.value
+        if resume_on_failure:
+            resume.assert_called_once()
+            assert stored["config"]["argocd_repause_required"]["failed_phase"] == Phase.FINALIZATION.value
+        else:
+            resume.assert_not_called()
+            assert stored["config"].get("argocd_repause_required") is None  # cleared by the re-pause
 
 
 def test_the_marker_positions_the_retry_when_the_last_error_lost_the_phase(tmp_path):
