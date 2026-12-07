@@ -411,8 +411,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `scripts/postflight-check.sh` no longer passes a BackupSchedule that is not producing backups.
-  For a schedule that is not paused, only phase `Enabled` passes. `FailedValidation`, `Failed`,
+- `scripts/postflight-check.sh` no longer passes a BackupSchedule whose phase is unhealthy or
+  cannot be read. For a schedule that is not paused, only phase `Enabled` passes. `FailedValidation`, `Failed`,
   `Unknown`, `Paused`, any phase the script does not know, and a failed read of the phase now fail
   the check and make the script exit non-zero; failures name the phase and the controller's last
   message. `New` and an empty phase, which occur briefly after creation, are reported as a warning
