@@ -452,9 +452,9 @@ def _run_pytest(*args: str, addopts: str = "") -> subprocess.CompletedProcess:
     )
 
 
-# Cheap real runs, no clusters and no release profile. They execute pytest_runtest_setup, which
-# --collect-only never calls, so a guard that also refused serial runs would fail them.
-_E2E_REAL_RUN = ("tests/e2e/test_e2e_monitoring.py", "-m", "e2e")
+# Execute pytest_runtest_setup, which --collect-only never calls. With the E2E environment
+# cleared, the connectivity test reaches its missing-context skip before creating any client.
+_E2E_REAL_RUN = ("tests/e2e/test_e2e_switchover.py::TestE2EValidation::test_cluster_connectivity", "-m", "e2e", "-rs")
 _RELEASE_REAL_RUN = ("tests/release/test_options.py", "tests/release/test_release_certification.py")
 
 
@@ -505,7 +505,10 @@ def test_serial_lane_guards_leave_serial_and_unguarded_runs_alone(args, needs_xd
         pytest.importorskip("xdist")
     result = _run_pytest(*args)
     assert result.returncode == 0, result.stdout + result.stderr
-    if "--collect-only" not in args:
+    if _E2E_REAL_RUN[0] in args:
+        assert "1 skipped" in _summary(result), _summary(result)
+        assert "--primary-context not provided" in result.stdout, result.stdout
+    elif "--collect-only" not in args:
         assert "passed" in _summary(result), _summary(result)
 
 
