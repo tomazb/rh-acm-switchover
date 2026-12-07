@@ -14,7 +14,7 @@ def _load_pause_backups_tasks() -> list[dict]:
 
 
 def test_pause_backups_captures_saved_backup_schedule_body():
-    """primary_prep must persist a reusable BackupSchedule body before pause/delete."""
+    """primary_prep must persist a reusable BackupSchedule body before pause."""
     text = (PRIMARY_PREP_TASKS / "pause_backups.yml").read_text()
     assert (
         "acm_switchover_saved_backup_schedule" in text
@@ -39,24 +39,20 @@ def test_primary_prep_persists_saved_backup_schedule_in_checkpoint_operational_d
     ), "primary_prep/main.yml must write saved_backup_schedule into checkpoint operational_data"
 
 
-def test_pause_backups_captures_backup_schedule_before_acm_211_delete():
-    """ACM 2.11 delete pause must snapshot the BackupSchedule before destructive mutation."""
-    text = (PRIMARY_PREP_TASKS / "pause_backups.yml").read_text()
-    assert text.index("Persist reusable BackupSchedule body before pause/delete") < text.index(
-        "Delete BackupSchedule for ACM 2.11 pause"
-    )
-
-
-def test_pause_backups_delete_branch_restores_saved_schedule_on_failure():
-    """Failed ACM 2.11 delete flow must have an explicit restore path using the saved body."""
+def test_pause_backups_has_no_delete_path():
+    """#422: pause is spec.paused only; no task deletes a BackupSchedule and nothing rescues a delete."""
     tasks = _load_pause_backups_tasks()
-    delete_block = next(task for task in tasks if task.get("name") == "Delete BackupSchedule for ACM 2.11 pause")
-    rescue_text = str(delete_block.get("rescue", []))
 
-    assert "Restore BackupSchedule after failed ACM 2.11 pause delete" in rescue_text
-    assert "acm_switchover_saved_backup_schedule" in rescue_text
-    assert "Fail after BackupSchedule pause delete failure" in rescue_text
-    assert "ignore_errors" not in rescue_text
+    def walk(task_list):
+        for task in task_list:
+            yield task
+            for key in ("block", "rescue", "always"):
+                yield from walk(task.get(key) or [])
+
+    every_task = list(walk(tasks))
+    assert not [task.get("name") for task in every_task if (task.get("kubernetes.core.k8s") or {}).get("state") == "absent"]
+    assert not [task.get("name") for task in every_task if "rescue" in task]
+    assert "_backup_delete_results" not in (PRIMARY_PREP_TASKS / "pause_backups.yml").read_text()
 
 
 def test_pause_backups_patch_targets_primary_backup_schedule_resource():
@@ -73,26 +69,6 @@ def test_pause_backups_patch_targets_primary_backup_schedule_resource():
     assert k8s_args["name"] == "{{ item.metadata.name }}"
     assert k8s_args["namespace"] == "{{ item.metadata.namespace | default('open-cluster-management-backup') }}"
     assert k8s_args["definition"] == "{{ acm_backup_schedule_operation.operation.patch }}"
-
-
-def test_pause_backups_delete_targets_primary_backup_schedule_resource():
-    """ACM 2.11 pause must delete the primary hub BackupSchedule with exact API targeting."""
-    tasks = _load_pause_backups_tasks()
-    delete_block = next(task for task in tasks if task.get("name") == "Delete BackupSchedule for ACM 2.11 pause")
-    delete_task = next(
-        task
-        for task in delete_block["block"]
-        if task.get("name") == "Delete BackupSchedule resource for ACM 2.11 pause"
-    )
-    k8s_args = delete_task["kubernetes.core.k8s"]
-
-    assert k8s_args["kubeconfig"] == "{{ acm_switchover_hubs.primary.kubeconfig }}"
-    assert k8s_args["context"] == "{{ acm_switchover_hubs.primary.context }}"
-    assert k8s_args["state"] == "absent"
-    assert k8s_args["api_version"] == "cluster.open-cluster-management.io/v1beta1"
-    assert k8s_args["kind"] == "BackupSchedule"
-    assert k8s_args["name"] == "{{ item.metadata.name }}"
-    assert k8s_args["namespace"] == "{{ item.metadata.namespace | default('open-cluster-management-backup') }}"
 
 
 def test_pause_backups_published_changed_covers_native_check_mode():

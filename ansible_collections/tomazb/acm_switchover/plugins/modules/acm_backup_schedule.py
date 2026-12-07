@@ -14,8 +14,9 @@ author:
 options:
   acm_version:
     description:
-      - ACM version string (e.g. C(2.14.3)). Determines the pause mechanism.
+      - ACM version string (e.g. C(2.14.3)).
       - Required for C(pause) and C(enable); not used by C(repair_collision).
+      - A version below 2.12 has no C(spec.paused) and fails the module with no operation planned.
     type: str
     default: ""
   intent:
@@ -34,8 +35,8 @@ options:
     default: []
   saved_schedule:
     description:
-      - Previously persisted BackupSchedule body used to recreate the resource
-        when ACM 2.11 pause deleted it on the old primary.
+      - The BackupSchedule body saved at primary preparation, recreated on a hub
+        without a BackupSchedule.
     type: dict
     default: {}
 """
@@ -68,13 +69,13 @@ operation:
   contains:
     action:
       description: >
-        Action to perform. C(patch) to update spec, C(delete) to remove the resource
-        (ACM <= 2.11 pause), C(create) to restore a saved body, C(none) when no change is required.
+        Action to perform. C(patch) to update spec, C(create) to restore a saved body,
+        C(none) when no change is required.
         For C(repair_collision): C(recreate), C(none) or C(missing).
       type: str
       sample: patch
     mode:
-      description: Pause mechanism determined by ACM version. Either C(pause) or C(delete).
+      description: Pause mechanism. Always C(pause) (C(spec.paused)).
       type: str
       sample: pause
     patch:
@@ -108,8 +109,14 @@ def _parse_acm_version(acm_version: str) -> tuple[int, int, int]:
 
 
 def backup_schedule_pause_mode(acm_version: str) -> str:
+    """Return "pause"; a version without spec.paused is refused (#422: no delete-to-pause path)."""
     major, minor, _patch = _parse_acm_version(acm_version)
-    return "delete" if (major, minor) <= (2, 11) else "pause"
+    if (major, minor) < (2, 12):
+        raise ValueError(
+            f"ACM {acm_version} has no BackupSchedule spec.paused support and is not a supported version; "
+            "no BackupSchedule operation is planned."
+        )
+    return "pause"
 
 
 def _build_saved_schedule_body(saved_schedule: dict) -> dict:
@@ -159,8 +166,6 @@ def build_backup_schedule_operation(
             }
         return {"action": "none", "mode": mode}
     if intent == "pause":
-        if mode == "delete":
-            return {"action": "delete", "mode": mode}
         already_paused = all(s.get("spec", {}).get("paused", False) for s in schedules)
         if already_paused:
             return {"action": "none", "mode": mode}
