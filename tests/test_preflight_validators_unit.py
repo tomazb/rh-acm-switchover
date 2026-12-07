@@ -3,10 +3,13 @@
 Tests cover core validator logic with success and failure cases for each validator.
 """
 
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 import pytest
+from kubernetes.client.rest import ApiException
+from urllib3.exceptions import MaxRetryError
 
 from lib.constants import ACM_BACKUP_SCHEDULE_TYPE_LABEL
 from lib.strict_read import StrictReadOutcome
@@ -1249,6 +1252,51 @@ class TestObservabilityPrereqValidator:
         # Should not add any results when namespace doesn't exist
         results = reporter.results
         assert len(results) == 0
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                ApiException(
+                    http_resp=Mock(status=403, reason="Forbidden", data=b"secret-read-sentinel", getheaders=dict)
+                ),
+                id="forbidden",
+            ),
+            pytest.param(MaxRetryError(pool=None, url="/api/v1", reason="secret-read-sentinel"), id="transport"),
+        ],
+    )
+    def test_unreadable_secret_is_a_critical_failure(self, reporter, mock_kube_client, error, caplog):
+        """A Secret read that proves neither presence nor absence fails critically (#432)."""
+        validator = ObservabilityPrereqValidator(reporter)
+        mock_kube_client.namespace_exists.return_value = True
+        mock_kube_client.secret_exists.side_effect = error
+
+        with caplog.at_level(logging.DEBUG, logger="acm_switchover"):
+            validator.run(mock_kube_client)
+
+        assert "Unable to read the Observability object storage secret" in caplog.text
+        assert "secret-read-sentinel" not in caplog.text
+
+        assert reporter.results == [
+            {
+                "check": "Observability object storage secret",
+                "passed": False,
+                "message": "thanos-object-storage could not be read on secondary hub",
+                "critical": True,
+            }
+        ]
+        assert "secret-read-sentinel" not in repr(reporter.results)
+
+    def test_unreadable_namespace_is_not_reported_as_the_secret_check(self, reporter, mock_kube_client):
+        """Decision 2A wraps only the Secret read: a failed Namespace read still propagates (#432)."""
+        validator = ObservabilityPrereqValidator(reporter)
+        mock_kube_client.namespace_exists.side_effect = ApiException(status=403, reason="Forbidden")
+
+        with pytest.raises(ApiException):
+            validator.run(mock_kube_client)
+
+        assert reporter.results == []
+        mock_kube_client.secret_exists.assert_not_called()
 
 
 class TestToolingValidator:

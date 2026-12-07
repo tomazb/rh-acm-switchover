@@ -261,6 +261,9 @@ def _seed_fixture_defaults(vars_payload: dict) -> None:
     if execution_mode in {"validate", "dry_run"}:
         reads = test_overrides.setdefault("migration_reads", {})
         reads.setdefault("primary_managedclusters", _ok([]))
+        # The thanos-object-storage Secret read preflight makes when the secondary hub has the
+        # observability namespace (#432); the seam withholds the object, so a preview has none.
+        reads.setdefault("secondary_observability_object_storage_secret", _ok([]))
         # The strict MultiClusterHub reads primary_prep and the restore-only pause decide the
         # controller contract from (#418); the secondary key is shared with activation.
         for key, facts in (
