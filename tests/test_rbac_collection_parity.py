@@ -4,10 +4,13 @@ import importlib
 import subprocess
 import sys
 import types
+from collections import Counter
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from lib.constants import OBSERVABILITY_API_GROUP
 from lib.rbac_validator import RBACValidator
 
 
@@ -123,69 +126,26 @@ def _expand(entries, namespace=None):
     return flattened
 
 
-def _python_hub_permissions(
-    role,
-    *,
-    include_decommission,
-    include_old_hub_finalization,
-    skip_observability,
-    argocd_mode,
-    argocd_install_type,
-):
-    cluster = (
-        RBACValidator.OPERATOR_CLUSTER_PERMISSIONS
-        if role == "operator"
-        else RBACValidator.VALIDATOR_CLUSTER_PERMISSIONS
-    )
-    hub_namespaces = (
-        RBACValidator.OPERATOR_HUB_NAMESPACE_PERMISSIONS
-        if role == "operator"
-        else RBACValidator.VALIDATOR_HUB_NAMESPACE_PERMISSIONS
-    )
+@pytest.fixture
+def hub_reviews(monkeypatch):
+    """Record the real Python validator's SelfSubjectAccessReviews at the Kubernetes API boundary."""
+    reviews = []
 
-    permissions = []
-    for api_group, resource, verbs in cluster:
-        if skip_observability and api_group == "observability.open-cluster-management.io":
-            continue
-        permissions.extend(_expand([(api_group, resource, verbs)]))
+    def allow_review(_api, body):
+        attrs = body.spec.resource_attributes
+        resource = f"{attrs.resource}/{attrs.subresource}" if attrs.subresource else attrs.resource
+        reviews.append((attrs.group or "", resource, attrs.verb, attrs.namespace))
+        return types.SimpleNamespace(status=types.SimpleNamespace(allowed=True))
 
-    for namespace, entries in hub_namespaces.items():
-        if skip_observability and namespace == "open-cluster-management-observability":
-            continue
-        permissions.extend(_expand(entries, namespace=namespace))
+    monkeypatch.setattr("kubernetes.client.AuthorizationV1Api.create_self_subject_access_review", allow_review)
+    return reviews
 
-    validator = RBACValidator.__new__(RBACValidator)
-    validator.role = role
-    permissions.extend(
-        _expand(
-            RBACValidator._get_argocd_cluster_permissions(  # type: ignore[misc]
-                validator,
-                argocd_mode=argocd_mode,
-                argocd_install_type=argocd_install_type,
-            )
-        )
-    )
 
-    if include_decommission:
-        if role != "operator":
-            raise ValueError("include_decommission=True is not valid for the validator role.")
-        for api_group, resource, verbs in RBACValidator.DECOMMISSION_PERMISSIONS:
-            if skip_observability and api_group == "observability.open-cluster-management.io":
-                continue
-            permissions.extend(_expand([(api_group, resource, verbs)]))
-        # The integrated path validates the decommission namespace reads alongside the
-        # ordinary namespace checks, using the same table the standalone path consumes.
-        for namespace, entries in RBACValidator.DECOMMISSION_NAMESPACE_PERMISSIONS.items():
-            if skip_observability and namespace == "open-cluster-management-observability":
-                continue
-            permissions.extend(_expand(entries, namespace=namespace))
-
-    if include_old_hub_finalization and not skip_observability:
-        if role != "operator":
-            raise ValueError("include_old_hub_finalization=True is not valid for the validator role.")
-        permissions.extend(_expand(RBACValidator.OLD_HUB_FINALIZATION_PERMISSIONS))
-
-    return sorted(set(permissions))
+def _validate_hub_permissions(role, **options):
+    client = Mock()
+    client.namespace_exists.return_value = True
+    valid, errors = RBACValidator(client, role=role).validate_all_permissions(**options)
+    assert valid, errors
 
 
 def _python_decommission_permissions(*, skip_observability):
@@ -238,6 +198,7 @@ def _python_managed_cluster_permissions(role):
     ],
 )
 def test_collection_hub_rbac_expansion_matches_python(
+    hub_reviews,
     role,
     include_decommission,
     include_old_hub_finalization,
@@ -245,18 +206,7 @@ def test_collection_hub_rbac_expansion_matches_python(
     argocd_mode,
     argocd_install_type,
 ):
-    collection_permissions = sorted(
-        expand_rbac_requirements(
-            role=role,
-            include_decommission=include_decommission,
-            include_old_hub_finalization=include_old_hub_finalization,
-            skip_observability=skip_observability,
-            argocd_mode=argocd_mode,
-            argocd_install_type=argocd_install_type,
-        )
-    )
-    python_permissions = _python_hub_permissions(
-        role,
+    options = dict(
         include_decommission=include_decommission,
         include_old_hub_finalization=include_old_hub_finalization,
         skip_observability=skip_observability,
@@ -264,30 +214,35 @@ def test_collection_hub_rbac_expansion_matches_python(
         argocd_install_type=argocd_install_type,
     )
 
-    assert collection_permissions == python_permissions
+    _validate_hub_permissions(role, **options)
+    assert Counter(expand_rbac_requirements(role=role, **options)) == Counter(hub_reviews)
 
 
-def test_collection_rejects_validator_decommission_like_python():
-    with pytest.raises(ValueError, match="include_decommission"):
-        expand_rbac_requirements(
-            role="validator",
-            include_decommission=True,
-            skip_observability=False,
-            argocd_mode="none",
-            argocd_install_type="unknown",
-        )
+@pytest.mark.parametrize("forbidden_option", ["include_decommission", "include_old_hub_finalization"])
+@pytest.mark.parametrize("skip_observability", [False, True])
+def test_validator_refuses_operator_option_after_only_ordinary_cluster_reviews(
+    hub_reviews, forbidden_option, skip_observability
+):
+    options = dict(
+        include_decommission=False,
+        skip_observability=skip_observability,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+    )
+    options[forbidden_option] = True
 
+    with pytest.raises(ValueError, match=forbidden_option):
+        _validate_hub_permissions("validator", **options)
+    expected = [
+        review
+        for review in _expand(RBACValidator.VALIDATOR_CLUSTER_PERMISSIONS)
+        if not (skip_observability and review[0] == OBSERVABILITY_API_GROUP)
+    ]
+    assert Counter(hub_reviews) == Counter(expected)
+    assert all(verb in {"get", "list"} for _, _, verb, _ in hub_reviews)
 
-def test_collection_rejects_validator_old_hub_finalization_like_python():
-    with pytest.raises(ValueError, match="include_old_hub_finalization"):
-        expand_rbac_requirements(
-            role="validator",
-            include_decommission=False,
-            include_old_hub_finalization=True,
-            skip_observability=False,
-            argocd_mode="none",
-            argocd_install_type="unknown",
-        )
+    with pytest.raises(ValueError, match=forbidden_option):
+        expand_rbac_requirements(role="validator", **options)
 
 
 @pytest.mark.parametrize("argocd_install_type", ["none", "vanilla", "operator", "unknown"])
@@ -331,7 +286,9 @@ _ARGOCDS_DISCOVERY_PERMISSIONS = {
         ("unknown", True),
     ],
 )
-def test_collection_argocd_check_install_type_permissions_match_python(role, argocd_install_type, expect_argocds):
+def test_collection_argocd_check_install_type_permissions_match_python(
+    hub_reviews, role, argocd_install_type, expect_argocds
+):
     """Argo CD check mode derives identical argocds discovery permissions on both sides.
 
     Across every install type in issue #176's invariant surface (none, vanilla, operator,
@@ -342,16 +299,8 @@ def test_collection_argocd_check_install_type_permissions_match_python(role, arg
     ``!= "vanilla"`` could be mutated to ``== "operator"`` and silently drop the argocds
     discovery permission for ``unknown`` installs while ``operator`` stayed intact.
     """
-    python_permissions = set(
-        _python_hub_permissions(
-            role,
-            include_decommission=False,
-            include_old_hub_finalization=False,
-            skip_observability=False,
-            argocd_mode="check",
-            argocd_install_type=argocd_install_type,
-        )
-    )
+    _validate_hub_permissions(role, argocd_mode="check", argocd_install_type=argocd_install_type)
+    python_permissions = set(hub_reviews)
     collection_permissions = set(
         expand_rbac_requirements(
             role=role,

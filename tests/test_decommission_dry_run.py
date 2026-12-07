@@ -58,16 +58,6 @@ def _snapshot(state_manager):
     return json.dumps(state_manager.capture_state_snapshot(), sort_keys=True, default=str)
 
 
-def _assert_no_durable_preview(decommission, state_manager, before):
-    assert decommission.run_record.all_teardown_records() == {}
-    assert decommission.run_record.teardown_record(decommission_tests.MCO_KEY) is None
-    snapshot = _snapshot(state_manager)
-    assert snapshot == before
-    for field in ("observed_at", "resource_versions", "absence_proofs", "operator_deployment"):
-        assert field not in snapshot
-    assert _PREVIEW_REVISION not in snapshot
-
-
 @pytest.fixture
 def preview(decommission_dry_run, primary_with_all_resources, state_manager):
     _stamp_observability_revision(primary_with_all_resources)
@@ -76,7 +66,7 @@ def preview(decommission_dry_run, primary_with_all_resources, state_manager):
     return {
         "result": result,
         "before": before,
-        "decommission": decommission_dry_run,
+        "run_record": decommission_dry_run.run_record,
         "client": primary_with_all_resources,
         "state_manager": state_manager,
     }
@@ -106,16 +96,19 @@ def test_dry_run_reads_every_family_and_calls_no_guarded_delete(preview):
 
 
 def test_dry_run_persists_no_teardown_record(preview):
-    _assert_no_durable_preview(preview["decommission"], preview["state_manager"], preview["before"])
+    assert preview["run_record"].all_teardown_records() == {}
+    assert preview["run_record"].teardown_record(decommission_tests.MCO_KEY) is None
 
 
 def test_dry_run_persists_no_operator_identity(preview):
     assert preview["client"].get_deployment_strict.called
-    _assert_no_durable_preview(preview["decommission"], preview["state_manager"], preview["before"])
+    assert "operator_deployment" not in _snapshot(preview["state_manager"])
 
 
 def test_dry_run_persists_no_completion_evidence(preview):
-    _assert_no_durable_preview(preview["decommission"], preview["state_manager"], preview["before"])
+    snapshot = _snapshot(preview["state_manager"])
+    for field in ("observed_at", "resource_versions", "absence_proofs"):
+        assert field not in snapshot
 
 
 def test_a_revision_observed_during_a_preview_is_never_persisted(preview):
@@ -134,6 +127,7 @@ def test_dry_run_reports_changed_false_and_would_change_only(preview):
     assert result.changed is False
     assert result.would_change is True
     assert result.succeeded is True
+    assert _snapshot(preview["state_manager"]) == preview["before"]
 
 
 def test_a_live_run_after_a_dry_run_starts_from_no_record(
