@@ -253,14 +253,14 @@ inline workflow shell because the comparison needs tests.
 ```yaml
       - name: Check collection archive contents
         run: |
-          python scripts/release/check_collection_archive.py /tmp/dist/tomazb-acm_switchover-*.tar.gz
+          python scripts/release/check_collection_archive.py "${RUNNER_TEMP}"/dist/tomazb-acm_switchover-*.tar.gz
       - name: Syntax check playbooks from the installed archive
         run: |
           installed="$(mktemp -d)"
           # The checkout is not on this path. kubernetes.core comes from the
           # lane's dependency install; argocd_resume.yml does not parse without it.
           export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"
-          ansible-galaxy collection install /tmp/dist/tomazb-acm_switchover-*.tar.gz -p "${installed}"
+          ansible-galaxy collection install "${RUNNER_TEMP}"/dist/tomazb-acm_switchover-*.tar.gz -p "${installed}"
           cd "${installed}"
           status=0
           for playbook in "${installed}"/ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
@@ -324,11 +324,11 @@ ac() { uv run --no-project --python 3.12 --with 'ansible-core==2.21.*' "$@"; }
 dist="$(mktemp -d)"; installed="$(mktemp -d)"
 ac ansible-galaxy collection install -r ansible_collections/tomazb/acm_switchover/requirements.yml
 (cd ansible_collections/tomazb/acm_switchover && ac ansible-galaxy collection build --output-path "$dist")
-python3 scripts/release/check_collection_archive.py "$dist"/tomazb-acm_switchover-*.tar.gz
+python3 scripts/release/check_collection_archive.py "$dist"/tomazb-acm_switchover-*.tar.gz &&
 (export ANSIBLE_COLLECTIONS_PATH="$installed:$HOME/.ansible/collections"
- ac ansible-galaxy collection install "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed"
+ ac ansible-galaxy collection install "$dist"/tomazb-acm_switchover-*.tar.gz -p "$installed" || exit 1
  cd "$installed" && for p in ansible_collections/tomazb/acm_switchover/playbooks/*.yml; do
-   ac ansible-playbook "$p" --syntax-check || echo "FAILED $p"; done)
+   ac ansible-playbook "$p" --syntax-check || exit 1; done)
 
 # Collection tests that read galaxy.yml, the workflow and compatibility.md
 ANSIBLE_COLLECTIONS_PATH="$PWD:$HOME/.ansible/collections" PYTHONPATH=. \

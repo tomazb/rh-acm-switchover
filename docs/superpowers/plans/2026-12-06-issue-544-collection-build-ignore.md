@@ -110,7 +110,9 @@ Steps
     `find_problems([("roles/x/tests/a.yml", False)], {"roles/x/tests/a.yml"})`
     is empty.
   - `test_symlink_member_counts_as_a_file`: a symlink `plugins/link` is
-    `unexpected`.
+    `unexpected`. Superseded after review: a link is never a file. The test
+    is now `test_symbolic_link_at_an_unexpected_path_is_reported`, which
+    expects `not a regular file: plugins/link (symbolic link)`.
   - `test_dot_slash_member_names_do_not_match`: every name prefixed `./`
     yields problems.
   - `test_expected_files_hold_runtime_assets_and_nothing_under_tests`:
