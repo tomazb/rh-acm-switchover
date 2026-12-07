@@ -845,9 +845,10 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
      - the listed UID, still `syncRestoreWithNewBackups: true` and in an activation-ready phase
        (see the passive Restore requirements under
        [Method 1](#method-1-continuous-passive-restore-recommended)): it sends a DELETE bound to
-       that UID and the resourceVersion of this read, refuses if the DELETE is not accepted, and
-       waits until the name is absent before the create (another UID appearing there during the
-       wait refuses);
+       that UID and the resourceVersion of this read. A 404 (the Restore is already gone) counts
+       as deleted; a precondition conflict or any other failed DELETE refuses. It then waits
+       until the name is absent before the create (another UID appearing there during the wait
+       refuses);
      - nothing at the name: it sends no DELETE and continues to the one-shot create;
      - another UID at the name, a sync flag that is no longer `true`, or a phase that is not
        activation-ready: it refuses and sends no DELETE, so that object stays in place;

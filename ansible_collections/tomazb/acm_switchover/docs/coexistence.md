@@ -202,7 +202,9 @@ Shared behavior:
   separate list under any name, reserved names included, read it again, and send a DELETE under
   its UID and the fresh resourceVersion only when that read shows the listed UID, still
   sync-enabled and activation-ready; an absent Restore gets no DELETE and activation continues to
-  the create; another UID, a changed sync flag or phase, or a failed read refuses. They do not
+  the create; another UID, a sync flag that is no longer `true`, a phase outside the
+  activation-ready set, or a failed read refuses (a move between ready phases, such as `Enabled`
+  to `Running`, does not). They do not
   recreate the deleted Restore when the create fails. `old_hub_action: secondary` sends a DELETE,
   waits for absence and writes the standard passive spec, all by name on the old hub's
   `restore-acm-passive-sync` (#611). On a create conflict Python accepts only an object whose
