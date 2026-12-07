@@ -2009,6 +2009,7 @@ COLLECTION_VERIFICATION_TOKENS = (
     "ansible_collections/tomazb/acm_switchover/tests/scenario/",
     "--syntax-check",
     "ansible-galaxy collection build",
+    "scripts/release/check_collection_archive.py",
     "tests/e2e",
     "tests/release",
     "certification",
@@ -2131,6 +2132,29 @@ def test_testing_guide_links_compatibility_authority():
     assert not re.search(
         r"ansible-core\s*==", content
     ), "testing.md must not pin ansible-core versions; link the compatibility authority instead"
+
+
+ARCHIVE_INSTALL_DOCS = (TESTING_DOC, "ansible_collections/tomazb/acm_switchover/docs/compatibility.md")
+
+
+@pytest.mark.parametrize("path", ARCHIVE_INSTALL_DOCS)
+def test_documented_archive_install_carries_force(path):
+    """Without --force, `ansible-galaxy collection install <archive> -p <directory>` installs nothing and exits 0
+    when another directory on the collections path holds the same version, as ~/.ansible/collections can.
+
+    A line that installs the built archive must begin with the command and the option, so that a commented-out
+    install, or a `--force` in a comment or on another command of the line, does not count. The option in another
+    place of the command, or the install after another command on its line, fails this test as well."""
+    installs = [
+        line.strip()
+        for line in _read(path).splitlines()
+        if "ansible-galaxy collection install" in line and "tomazb-acm_switchover-" in line
+    ]
+
+    assert installs, f"{path} no longer documents the install of the built archive"
+    assert all(
+        line.startswith("ansible-galaxy collection install --force ") for line in installs
+    ), f"{path} has a line that does not begin with the archive install and --force: {installs}"
 
 
 def test_architecture_names_workflow_and_runner_extraction():
