@@ -16,11 +16,10 @@ This directory contains the end-to-end (E2E) testing tools for the ACM Hub Switc
 
 The E2E testing framework provides:
 - **Pytest-based orchestration** — Primary testing interface (Python-native)
-- **Soak testing controls** — Time limits, max failures, resume capability (Phase 2)
+- **Soak testing controls** — Time limits and failure limits
 - **Real-time monitoring** — JSONL metrics, alert detection via `ResourceMonitor` (Phase 2)
 - **Failure injection testing** — Resilience testing with chaos scenarios (Phase 3)
 - **Metrics and artifacts** — Per-cycle manifests, states, timing, JSONL metrics
-- **Resume capability** — Continue from last successful cycle after failures
 - **Bash helpers** — Legacy scripts (deprecated, will be removed in v2.0)
 
 ## Files
@@ -58,7 +57,7 @@ pytest tests/e2e -m e2e --e2e-dry-run
 3) Run a single real switchover (passive + secondary):
 
 ```bash
-pytest tests/e2e -m e2e \
+pytest tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_single_switchover_cycle -m e2e \
    --primary-context mgmt1 \
    --secondary-context mgmt2 \
    --e2e-method passive \
@@ -70,7 +69,7 @@ pytest tests/e2e -m e2e \
 4) Run a multi-cycle soak:
 
 ```bash
-pytest tests/e2e -m "e2e and slow" \
+pytest tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover -m "e2e and slow" \
    --primary-context mgmt1 \
    --secondary-context mgmt2 \
    --e2e-method passive \
@@ -79,7 +78,7 @@ pytest tests/e2e -m "e2e and slow" \
    --e2e-output-dir ./e2e-artifacts-soak
 ```
 
-Artifacts are written under the provided `--e2e-output-dir` (manifest, metrics, states, CSV summary).
+Each fresh test writes its manifest, metrics, states and CSV summary under `<output-dir>/pytest-cycle-*/run_*/`. Use `--log-cli-level INFO` to see the run directory.
 
 ## Detailed Usage
 
@@ -91,14 +90,16 @@ The pytest suite drives the Python orchestrator. Key options (CLI or env vars):
 - `--e2e-cycles` (default 1 via CLI, default 5 inside orchestrator)
 - `--e2e-output-dir` (default: pytest temp dir)
 - `--e2e-method` (passive|full) and `--e2e-old-hub-action` (secondary|decommission|none)
-- `--e2e-stop-on-failure` to halt after the first failed cycle
+- `--e2e-max-failures 1` to halt the multi-cycle soak after the first failed cycle
 - `--e2e-cooldown` (default 30) seconds between cycles
+
+The method/action matrix runs the row matching `--e2e-method` and `--e2e-old-hub-action`. Its `passive-secondary` and `full-secondary` rows verify that the old hub is ready for switchback. Select one of those rows in place of `test_switchover_with_secondary_action`. For a decommission run, follow the [single-case selection instructions](../../docs/development/testing.md#full-real-e2e-on-demand).
 
 **Soak Testing Options (Phase 2):**
 
 - `--e2e-run-hours` — Time limit in hours; orchestrator stops when exceeded
 - `--e2e-max-failures` — Stop after N cycle failures
-- `--e2e-resume` — Resume from last completed cycle (reads `.resume_state.json`)
+Live pytest switchover tests require a fresh run. They reject `--e2e-resume` before connecting to either hub. [Issue #538](https://github.com/tomazb/rh-acm-switchover/issues/538) tracks checkpoint reuse.
 
 **Failure Injection Options (Phase 3):**
 
@@ -108,7 +109,7 @@ The pytest suite drives the Python orchestrator. Key options (CLI or env vars):
 Output structure for a run:
 
 ```
-<output-dir>/<run-id>/
+<output-dir>/pytest-cycle-<id>/<run-id>/
 ├── logs/
 ├── states/
 ├── metrics/
@@ -181,12 +182,11 @@ python3 tests/e2e/e2e_analyzer.py \
 ## Testing Scenarios (Pytest)
 
 - **Smoke (dry-run):** `pytest tests/e2e -m e2e --e2e-dry-run`
-- **Single cycle:** `pytest tests/e2e -m e2e --primary-context mgmt1 --secondary-context mgmt2 --e2e-cycles 1`
-- **Multi-cycle soak:** add `--e2e-cycles N` and `-m "e2e and slow"`
-- **Stop on first failure:** add `--e2e-stop-on-failure`
+- **Single cycle:** `pytest tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_single_switchover_cycle -m e2e --primary-context mgmt1 --secondary-context mgmt2 --e2e-cycles 1`
+- **Multi-cycle soak:** select `TestE2ESwitchover::test_multi_cycle_switchover` and set `--e2e-cycles N`
+- **Stop the soak on its first failure:** add `--e2e-max-failures 1`
 - **Time-limited soak:** add `--e2e-run-hours 4` to stop after 4 hours
 - **Max failures limit:** add `--e2e-max-failures 3` to stop after 3 failures
-- **Resume interrupted run:** add `--e2e-resume` to continue from last completed cycle
 
 ### Full-validation command checks
 
@@ -214,27 +214,13 @@ separate operator go-ahead under [issue #424](https://github.com/tomazb/rh-acm-s
 **Overnight soak test (8 hours, max 5 failures):**
 
 ```bash
-pytest tests/e2e -m "e2e and slow" \
+pytest tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover -m "e2e and slow" \
    --primary-context mgmt1 \
    --secondary-context mgmt2 \
    --e2e-cycles 100 \
    --e2e-run-hours 8 \
    --e2e-max-failures 5 \
    --e2e-output-dir ./e2e-overnight-soak
-```
-
-**Resume after interruption:**
-
-```bash
-# If the above run is interrupted (Ctrl+C, pod restart, etc.):
-pytest tests/e2e -m "e2e and slow" \
-   --primary-context mgmt1 \
-   --secondary-context mgmt2 \
-   --e2e-cycles 100 \
-   --e2e-run-hours 8 \
-   --e2e-max-failures 5 \
-   --e2e-output-dir ./e2e-overnight-soak \
-   --e2e-resume
 ```
 
 ### Resilience Testing with Failure Injection (Phase 3)
@@ -379,7 +365,7 @@ Enable verbose logging with pytest’s `-v` and review per-cycle logs/metrics un
 stage('E2E Testing') {
     steps {
         sh '''
-            pytest -m e2e tests/e2e/ \
+            pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover \
               --e2e-cycles 3 \
               --junitxml=results.xml
         '''
@@ -465,7 +451,6 @@ The Python E2E orchestrator provides significant advantages over bash scripts:
 | Feature | Bash Scripts | Python Orchestrator |
 |---------|--------------|---------------------|
 | Time-limited soak tests | ❌ No | ✅ `--e2e-run-hours` |
-| Resume failed tests | ❌ No | ✅ `--e2e-resume` |
 | Max failures limit | ❌ No | ✅ `--e2e-max-failures` |
 | Failure injection/resilience | ❌ No | ✅ Phase 3: `--e2e-inject-failure` |
 | Real-time monitoring | ⚠️ Separate script | ✅ Integrated |
@@ -484,7 +469,7 @@ The Python E2E orchestrator provides significant advantages over bash scripts:
 ./tests/e2e/quick_start_e2e.sh --cycles 5
 
 # After (pytest - recommended)
-pytest -m e2e tests/e2e/ --e2e-cycles 5
+pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 5
 ```
 
 **Run with monitoring:**
@@ -494,7 +479,7 @@ pytest -m e2e tests/e2e/ --e2e-cycles 5
 ./tests/e2e/e2e_test_orchestrator.sh --cycles 5
 
 # After (pytest - monitoring automatic)
-pytest -m e2e tests/e2e/ --e2e-cycles 5 --primary-context mgmt1 --secondary-context mgmt2
+pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 5 --primary-context mgmt1 --secondary-context mgmt2
 ```
 
 **Soak test with time limit:**
@@ -503,16 +488,7 @@ pytest -m e2e tests/e2e/ --e2e-cycles 5 --primary-context mgmt1 --secondary-cont
 # Had to manually kill after 4 hours
 
 # After (pytest - built-in)
-pytest -m e2e tests/e2e/ --e2e-cycles 100 --e2e-run-hours 4 --e2e-max-failures 5
-```
-
-**Resume failed test:**
-```bash
-# Before (bash - not possible)
-# Had to start over from cycle 1
-
-# After (pytest - built-in)
-pytest -m e2e tests/e2e/ --e2e-resume --e2e-output-dir ./previous-test
+pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover --e2e-cycles 100 --e2e-run-hours 4 --e2e-max-failures 5
 ```
 
 ### Full Migration Guide

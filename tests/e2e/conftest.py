@@ -6,6 +6,7 @@ including CLI option handling, KubeClient creation, and E2EOrchestrator setup.
 """
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -195,6 +196,46 @@ def pytest_configure(config):
         "e2e_full_validation: Full validation E2E suite against real clusters",
     )
     config.addinivalue_line("markers", "e2e_soak: Soak testing subset (long-running)")
+    config.addinivalue_line("markers", "switchover_case: live case parametrized by method and old-hub action")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """Honor the requested live matrix row after pytest applies node, -k and -m selection."""
+    method = config.getoption("--e2e-method")
+    action = config.getoption("--e2e-old-hub-action")
+    cases = [item for item in items if item.get_closest_marker("switchover_case")]
+    mismatched = [
+        item
+        for item in cases
+        if (item.callspec.params["method"], item.callspec.params["old_hub_action"]) != (method, action)
+    ]
+
+    if action == "decommission" and any(
+        item.get_closest_marker("e2e") and "e2e_config" in item.fixturenames for item in items
+    ):
+        # Check the operator's selection before dropping mismatched rows. Otherwise a
+        # whole matrix selected on a shared pair could look like a single explicit case.
+        if len(items) != 1 or not cases or mismatched or config.getoption("--e2e-resume"):
+            raise pytest.UsageError(
+                f"Decommission requires one freshly prepared disposable hub pair. Select only "
+                f"'test_switchover_method_and_action_combinations[{method}-decommission]' "
+                f"with --e2e-method {method} --e2e-old-hub-action decommission and without --e2e-resume."
+            )
+
+    if (
+        config.getoption("--e2e-resume")
+        and not config.getoption("--e2e-dry-run")
+        and any(item.get_closest_marker("e2e") and "cycle_output_dir" in item.fixturenames for item in items)
+    ):
+        raise pytest.UsageError(
+            "These live switchover tests cannot resume from a checkpoint. "
+            "They use a fresh pytest output directory for each test (issue #538)."
+        )
+
+    if mismatched:
+        config.hook.pytest_deselected(items=mismatched)
+        items[:] = [item for item in items if item not in mismatched]
 
 
 @pytest.fixture(scope="session")
@@ -242,15 +283,9 @@ def e2e_config(request, tmp_path_factory) -> RunConfig:
 
 @pytest.fixture(scope="session")
 def require_cluster_contexts(e2e_config: RunConfig):
-    """
-    Ensure cluster contexts are provided for real cluster tests.
-
-    This fixture should be used by tests that require actual cluster access.
-    It will skip the test if contexts are not provided and dry-run is not enabled.
-    """
+    """Run live test bodies only when real execution and both contexts are selected."""
     if e2e_config.dry_run:
-        # Dry-run mode doesn't need real contexts
-        return
+        pytest.skip("Live cluster tests are disabled in E2E dry-run mode")
 
     if not e2e_config.primary_context:
         pytest.skip("--primary-context not provided (required for real cluster tests)")
@@ -270,9 +305,6 @@ def primary_client(e2e_config: RunConfig, require_cluster_contexts):
     Returns:
         KubeClient: Client connected to the primary hub
     """
-    if e2e_config.dry_run:
-        pytest.skip("Skipping real client creation in dry-run mode")
-
     from lib.kube_client import KubeClient
 
     return KubeClient(context=e2e_config.primary_context)
@@ -289,9 +321,6 @@ def secondary_client(e2e_config: RunConfig, require_cluster_contexts):
     Returns:
         KubeClient: Client connected to the secondary hub
     """
-    if e2e_config.dry_run:
-        pytest.skip("Skipping real client creation in dry-run mode")
-
     from lib.kube_client import KubeClient
 
     return KubeClient(context=e2e_config.secondary_context)
@@ -355,13 +384,13 @@ def e2e_orchestrator_factory(e2e_config: RunConfig):
 
 
 @pytest.fixture
-def cycle_output_dir(tmp_path) -> Path:
-    """
-    Create a temporary output directory for a single test's cycle results.
-
-    Returns:
-        Path: Temporary directory for test artifacts
-    """
+def cycle_output_dir(request, tmp_path) -> Path:
+    """Keep each fresh test's checkpoint private, including under an operator's artifact root."""
+    requested = request.config.getoption("--e2e-output-dir")
+    if requested:
+        root = Path(requested)
+        root.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix="pytest-cycle-", dir=root))
     output_dir = tmp_path / "e2e_output"
     output_dir.mkdir(parents=True, exist_ok=True)
     return output_dir
