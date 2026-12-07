@@ -3235,13 +3235,19 @@ def test_cli_example_failures_name_each_failing_example(
     )
 
     checked, failures = _cli_example_failures("doc.md", markdown, monkeypatch, capsys)
+    # argparse prints the choices bare on some Python releases (3.12.16 does) and quoted on others, so the
+    # quotes inside the list of choices are dropped before the comparison.
+    failures = [
+        re.sub(r"\(choose from [^)]*\)", lambda choices: choices.group(0).replace("'", ""), failure)
+        for failure in failures
+    ]
 
     assert checked == 5
     assert failures == [
         f"doc.md:4: {valid}\n    acm_switchover.py: error: the following arguments are required: --old-hub-action",
         f"doc.md:5: nice python acm_switchover.py --help\n    {_UNSUPPORTED}",
         f"doc.md:8: {_METHOD_CALL} --old-hub-action secondary\n"
-        "    acm_switchover.py: error: argument --method: invalid choice: 'invalid' (choose from 'passive', 'full')",
+        "    acm_switchover.py: error: argument --method: invalid choice: 'invalid' (choose from passive, full)",
         "doc.md:9: python acm_switchover.py --validate-only --method passive\n"
         "    acm_switchover.py: error: the following arguments are required: --primary-context, --old-hub-action",
     ]
