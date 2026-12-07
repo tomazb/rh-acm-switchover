@@ -115,6 +115,13 @@ def hermetic_kubeconfig(tmp_path, monkeypatch):
     return path
 
 
+def _mch_on_the_journaled_minor():
+    """The destination MultiClusterHub on the journal's minor: post-activation proves the lane first (#422)."""
+    return StrictReadOutcome.from_items(
+        [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.3"}}]
+    )
+
+
 @pytest.fixture
 def mock_secondary_client():
     """Create a mock KubeClient for secondary hub.
@@ -128,6 +135,7 @@ def mock_secondary_client():
     client.list_managed_clusters_strict.side_effect = lambda: StrictReadOutcome.from_items(
         client.list_custom_resources(group="cluster.open-cluster-management.io", version="v1", plural="managedclusters")
     )
+    client.list_custom_resources_strict.return_value = _mch_on_the_journaled_minor()
     return client
 
 
@@ -3060,6 +3068,7 @@ def _strict_secondary(*names, outcome=None):
     secondary = Mock(name="secondary")
     items = [_ready_mc(LOCAL_CLUSTER_NAME)] + [_ready_mc(name) for name in names]
     secondary.list_managed_clusters_strict.return_value = outcome or StrictReadOutcome.from_items(items)
+    secondary.list_custom_resources_strict.return_value = _mch_on_the_journaled_minor()
     return secondary
 
 
@@ -3121,6 +3130,22 @@ class TestPostActivationMigrationEvidence:
 
         secondary.list_managed_clusters_strict.assert_not_called()
         assert "invalid" in state.state["errors"][-1]["error"]
+
+    @pytest.mark.parametrize("dry_run", [False, True], ids=["execute", "dry-run"])
+    def test_a_changed_controller_lane_refuses_before_any_evidence(self, tmp_path, dry_run):
+        """#422 (amendment 2026-12-01 section 4.2 rule 2): a journal frozen on ACM 2.14 refuses on a
+        destination now on 2.15 before any ManagedCluster read or evidence write, in a dry run too."""
+        secondary = _strict_secondary(*EVIDENCE_NAMES)
+        secondary.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
+            [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.15.1"}}]
+        )
+        state = _evidence_state(tmp_path)
+
+        assert _evidence_verifier(state, secondary, dry_run=dry_run).verify() is False
+
+        assert "(controller_lane_changed)" in state.state["errors"][-1]["error"]
+        secondary.list_managed_clusters_strict.assert_not_called()
+        assert _stored_journal(tmp_path) == COMPLETED_JOURNAL
 
     def test_a_dry_run_without_a_journal_predicts_and_writes_nothing(self, tmp_path):
         state = _evidence_state(tmp_path, None)
@@ -3523,6 +3548,7 @@ class TestPostActivationEvidenceReviewFindings:
             StrictReadOutcome.from_items(not_ready),
             StrictReadOutcome.from_items(ready),
         ]
+        secondary.list_custom_resources_strict.return_value = _mch_on_the_journaled_minor()
 
         with patch("modules.post_activation.wait_for_condition", side_effect=_poll_until_done):
             assert _evidence_verifier(state, secondary).verify() is True

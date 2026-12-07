@@ -20,6 +20,7 @@ from lib import argocd as argocd_lib
 from lib.argocd_register import ArgocdPauseRegister, PauseSummary
 from lib.constants import STEP_PAUSE_ARGOCD_APPS
 from lib.run_record import RunRecord
+from lib.strict_read import StrictReadOutcome
 from lib.utils import Phase, StateManager
 from lib.workflow import FailedStateConfig, handle_failed_state
 
@@ -206,12 +207,22 @@ def _retry(
     journal=JOURNAL,
     rescued=False,
     on_pause=None,
+    real_phases=(),
+    secondary_version=None,
+    retry_resume=None,
 ):
     """Rescue a failed `phase`, then retry the same flow with every phase handler mocked.
 
     With rescued=True the state file from an earlier call is retried again without a new rescue.
+    Handlers named in real_phases run for real; secondary_version is the destination
+    MultiClusterHub's currentVersion they read. retry_resume stubs the retry's own
+    resume-on-failure, which runs when a real phase fails.
     """
     primary, secondary = _clients()
+    if secondary_version is not None:
+        secondary.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
+            [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": secondary_version}}]
+        )
     path = tmp_path / "state.json"
     if not rescued:
         path, state = _failed_state(tmp_path, phase=phase, journal=journal, restore_only=restore_only)
@@ -255,15 +266,18 @@ def _retry(
         method="passive",
         old_hub_action="secondary",
     )
-    patches = [
-        patch.object(ArgocdPauseRegister, "pause_hubs", autospec=True, side_effect=pause_hubs),
-        patch("acm_switchover._run_phase_preflight", handlers["preflight"]),
-        patch("acm_switchover._run_phase_primary_prep", handlers["primary_prep"]),
-        patch("acm_switchover._run_phase_activation", handlers["activation"]),
-        patch("acm_switchover._run_phase_post_activation", handlers["post_activation"]),
-        patch("acm_switchover._run_phase_finalization", handlers["finalization"]),
-        patch("acm_switchover._run_restore_only_argocd_pause", handlers["restore_only_argocd"]),
-    ]
+    targets = {
+        "preflight": "acm_switchover._run_phase_preflight",
+        "primary_prep": "acm_switchover._run_phase_primary_prep",
+        "activation": "acm_switchover._run_phase_activation",
+        "post_activation": "acm_switchover._run_phase_post_activation",
+        "finalization": "acm_switchover._run_phase_finalization",
+        "restore_only_argocd": "acm_switchover._run_restore_only_argocd_pause",
+    }
+    patches = [patch.object(ArgocdPauseRegister, "pause_hubs", autospec=True, side_effect=pause_hubs)]
+    patches += [patch(target, handlers[name]) for name, target in targets.items() if name not in real_phases]
+    if retry_resume is not None:
+        patches.append(patch.object(ArgocdPauseRegister, "resume", return_value=retry_resume))
     if clear_error is not None:
         patches.append(patch.object(RunRecord, "clear_argocd_repause_required", side_effect=clear_error))
     for item in patches:
@@ -415,6 +429,44 @@ class TestFinalizationRetryWithAnIncompleteJournal:
         assert stored["config"]["argocd_repause_required"]["failed_phase"] == Phase.FINALIZATION.value
         assert "re-pause" in stored["errors"][-1]["error"]
         assert stored["config"]["migration_backups"] == NO_POST_ACTIVATION
+
+
+# Restore cleanup already terminal: before #422 such a pass read no MultiClusterHub at all.
+CLEANUP_COMPLETED = next(
+    case["input"]["candidate"]
+    for case in json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]
+    if case["id"] == "journal-cleanup-completed"
+)
+
+
+class TestFinalizationRetryOnAChangedLane:
+    def test_the_retry_repauses_then_refuses_the_changed_lane(self, tmp_path):
+        """#422 (amendment 2026-12-01 section 4.2 rule 2): a finalization retry over a journal frozen
+        on ACM 2.14, on a destination since upgraded to 2.15, re-pauses Argo CD first and then refuses
+        before any other cluster call or write, although the journaled cleanup is already terminal."""
+        path, _, result, order, (primary, secondary) = _retry(
+            tmp_path,
+            phase=Phase.FINALIZATION,
+            journal=CLEANUP_COMPLETED,
+            real_phases=("finalization",),
+            secondary_version="2.15.1",
+            retry_resume=RESUMED,
+        )
+        stored = _on_disk(path)
+
+        assert result is False
+        # The re-pause ran first; no other phase ran.
+        assert order == [("pause", ["primary", "secondary"])]
+        refusals = [error for error in stored["errors"] if "(controller_lane_changed)" in error["error"]]
+        assert refusals and refusals[-1]["phase"] == Phase.FINALIZATION.value
+        # The destination MultiClusterHub read is the only cluster call after the re-pause.
+        assert [name for name, *_ in primary.mock_calls if name != "get_cluster_identity"] == []
+        assert [name for name, *_ in secondary.mock_calls if name != "get_cluster_identity"] == [
+            "list_custom_resources_strict"
+        ]
+        assert stored["config"]["migration_backups"] == CLEANUP_COMPLETED
+        # Resume-on-failure handled the refused retry like any failed phase: a new re-pause marker.
+        assert stored["config"]["argocd_repause_required"]["failed_phase"] == Phase.FINALIZATION.value
 
 
 def test_the_marker_positions_the_retry_when_the_last_error_lost_the_phase(tmp_path):

@@ -66,8 +66,20 @@ class LaterWorkFailed(Exception):
 
 
 class Scenario:
-    def __init__(self, tmp_path, journal, outcome, expected=NAMES, minimum=2, requested=None, failing=None, polls=1):
+    def __init__(
+        self,
+        tmp_path,
+        journal,
+        outcome,
+        expected=NAMES,
+        minimum=2,
+        requested=None,
+        failing=None,
+        polls=1,
+        live_version="2.14.3",
+    ):
         self.tmp_path = tmp_path
+        self.live_version = live_version  # the destination MultiClusterHub; the journals are frozen on 2.14
         self.journal = journal
         # One outcome, or the successive outcomes of the strict reads (the last one repeats).
         self.outcomes = list(outcome) if isinstance(outcome, list) else [outcome]
@@ -89,6 +101,9 @@ class Scenario:
         outcomes = list(self.outcomes)
         secondary.list_managed_clusters_strict.side_effect = lambda: (
             outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+        )
+        secondary.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
+            _mch_items(self.live_version)
         )
         verifier = post_activation_module.PostActivationVerification(
             secondary_client=secondary,
@@ -153,6 +168,9 @@ class Scenario:
 
         try:
             journal = col.require_completed_restore(col_checkpoint.migration_backups(store))
+            # roles/common/tasks/require_journaled_controller_lane.yml (#422)
+            minor = col_activation.acm_minor({"read_status": "ok", "resources": _mch_items(self.live_version)})
+            col_activation.require_journal_matches_run(journal, journal["restore"]["mutation_kind"], minor["acm_minor"])
             waiver = col.post_activation_waiver(
                 journal=journal,
                 requested=self.requested,
@@ -182,11 +200,17 @@ class Scenario:
             persist(col.post_activation_completion(journal=journal, now=NOW))
         except ColMigrationEvidenceError as exc:
             return exc.code, col_checkpoint.migration_backups(store), writes
-        except col_activation.ActivationRefused:
-            return "inventory_read_failed", col_checkpoint.migration_backups(store), writes
+        except col_activation.ActivationRefused as exc:
+            match = _CODE.search(str(exc))
+            code = match.group(1) if match else "inventory_read_failed"
+            return code, col_checkpoint.migration_backups(store), writes
         except LaterWorkFailed as exc:
             return str(exc), col_checkpoint.migration_backups(store), writes
         return None, col_checkpoint.migration_backups(store), writes
+
+
+def _mch_items(version):
+    return [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": version}}]
 
 
 def _comparable(journal):
@@ -206,6 +230,14 @@ def _decide(tmp_path, journal=COMPLETED, outcome=None, **kwargs):
     assert _comparable(python_journal) == _comparable(collection_journal)
     assert python_writes == collection_writes
     return python_code, python_journal, python_writes
+
+
+def test_a_changed_lane_refuses_before_any_evidence_identically(tmp_path):
+    """#422: a journal frozen on ACM 2.14 on a destination now on 2.15 refuses before any evidence."""
+    code, journal, writes = _decide(tmp_path, live_version="2.15.1")
+    assert code == "controller_lane_changed"
+    assert journal == COMPLETED
+    assert writes == []
 
 
 def test_names_evidence_then_completion_identically(tmp_path):
