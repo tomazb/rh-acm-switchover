@@ -153,7 +153,8 @@ python acm_switchover.py \
 # View current state
 cat .state/switchover-<primary>__<secondary>.json | python -m json.tool
 
-# Use custom state file
+# Run a switchover with a custom state file
+# (this executes the switchover; add --validate-only or --dry-run to preview)
 python acm_switchover.py \
   --state-file .state/custom-state.json \
   --primary-context <primary> \
