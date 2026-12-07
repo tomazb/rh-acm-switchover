@@ -314,7 +314,7 @@ class Forms:
 
 
 KINDS = ["passive_patch", "passive_restore", "full_restore"]
-LANES = [pytest.param("2.14.3", id="legacy"), pytest.param("2.17.1", id="2.17")]
+LANES = [pytest.param("2.14.3", id="legacy"), pytest.param("2.17.1", id="2.17"), pytest.param("5.0.1", id="5.0")]
 
 
 @pytest.mark.parametrize("version", LANES)
@@ -433,8 +433,19 @@ def test_the_status_subresource_is_required_identically(tmp_path, kind, served):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_an_unknown_acm_minor_blocks_identically(tmp_path, kind):
-    forms = Forms(tmp_path, version="2.18.0")
+def test_a_5_0_destination_freezes_the_active_2_17_contract_identically(tmp_path, kind):
+    """#422: 5.0 is its own minor on the active_2_17 contract; both form factors journal it so."""
+    forms = Forms(tmp_path, version="5.0.1")
+    forms.assert_same(forms.run(kind))
+    restore = RunRecord(forms.state).migration_backups()["restore"]
+    assert (restore["acm_minor"], restore["controller_contract"]) == ("5.0", "active_2_17")
+    assert col_checkpoint.migration_backups(forms.store)["restore"]["acm_minor"] == "5.0"
+
+
+@pytest.mark.parametrize("version", ["2.18.0", "5.1.0", "2.13.7", "2.12.9"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_unknown_acm_minor_blocks_identically(tmp_path, kind, version):
+    forms = Forms(tmp_path, version=version)
     forms.assert_same(forms.run(kind))
 
 

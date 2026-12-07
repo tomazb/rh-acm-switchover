@@ -117,8 +117,8 @@ def _backup_schedule_writes(hub: FakeMigrationHub):
 
 @pytest.mark.parametrize(
     ("primary_version", "secondary_version"),
-    [("2.14.3", "5.0.1"), ("5.0.1", "2.14.3"), ("2.11.3", "2.11.3")],
-    ids=["secondary-5.0", "primary-5.0", "both-2.11"],
+    [("2.14.3", "5.1.0"), ("5.1.0", "2.14.3"), ("2.13.7", "2.13.7"), ("2.12.9", "2.12.9"), ("2.11.3", "2.11.3")],
+    ids=["secondary-5.1", "primary-5.1", "both-2.13", "both-2.12", "both-2.11"],
 )
 def test_a_direct_primary_prep_entry_refuses_an_unpinned_minor_before_any_write(
     tmp_path, hubs, primary_version, secondary_version
@@ -135,7 +135,7 @@ def test_a_direct_primary_prep_entry_refuses_an_unpinned_minor_before_any_write(
 
 def test_a_second_multiclusterhub_refuses_before_any_write(tmp_path, hubs):
     primary, secondary = hubs("2.14.3", "2.14.3")
-    secondary.extra_multiclusterhub_versions = ["5.0.1"]
+    secondary.extra_multiclusterhub_versions = ["5.1.0"]
 
     completed, output = _run_primary_prep(tmp_path, primary, secondary)
 
@@ -203,10 +203,10 @@ def _writes(requests):
 
 
 def test_a_resumed_switchover_refuses_a_hub_upgraded_after_preflight(run_distinct_hub_playbook):
-    """Preflight passed on 2.14 and is skipped by its checkpoint; both hubs now report 5.0.1."""
+    """Preflight passed on 2.14 and is skipped by its checkpoint; both hubs now report 5.1.0."""
     run = run_distinct_hub_playbook(
         checkpoint_record=_preflight_completed_checkpoint(),
-        variables={"acm_primary_mch_info": _mch("5.0.1"), "acm_secondary_mch_info": _mch("5.0.1")},
+        variables={"acm_primary_mch_info": _mch("5.1.0"), "acm_secondary_mch_info": _mch("5.1.0")},
     )
     output = run.completed.stdout + run.completed.stderr
 
@@ -230,7 +230,7 @@ def test_a_resumed_restore_only_refuses_before_the_secondary_argocd_pause(run_di
         variables={
             "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": False}},
             "acm_switchover_argocd": {"mode": "pause", "namespace": "argocd", "run_id": "gate-run"},
-            "acm_secondary_mch_info": _mch("5.0.1"),
+            "acm_secondary_mch_info": _mch("5.1.0"),
         },
     )
     output = run.completed.stdout + run.completed.stderr
@@ -249,7 +249,7 @@ def test_a_refused_resume_keeps_the_recorded_argocd_discovery_namespaces(run_dis
     checkpoint["operational_data"]["argocd_run_id"] = "recorded-run"
     run = run_distinct_hub_playbook(
         checkpoint_record=checkpoint,
-        variables={"acm_primary_mch_info": _mch("5.0.1"), "acm_secondary_mch_info": _mch("5.0.1")},
+        variables={"acm_primary_mch_info": _mch("5.1.0"), "acm_secondary_mch_info": _mch("5.1.0")},
     )
     output = run.completed.stdout + run.completed.stderr
 
@@ -263,7 +263,7 @@ def test_a_refused_resume_keeps_the_recorded_argocd_discovery_namespaces(run_dis
 
 def test_a_refused_journal_free_retry_still_resumes_its_paused_applications(run_distinct_hub_playbook):
     """CodeRabbit round 2: the first attempt paused Argo CD and recorded its run_id and per-hub scope;
-    the retry's gate refuses on 5.0.1. The rescue must still resume those Applications (it needs the
+    the retry's gate refuses on 5.1.0. The rescue must still resume those Applications (it needs the
     rehydrated run_id) and must leave the recorded scope in place."""
     from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import application
 
@@ -279,8 +279,8 @@ def test_a_refused_journal_free_retry_still_resumes_its_paused_applications(run_
         checkpoint_record=checkpoint,
         variables={
             "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": True}},
-            "acm_primary_mch_info": _mch("5.0.1"),
-            "acm_secondary_mch_info": _mch("5.0.1"),
+            "acm_primary_mch_info": _mch("5.1.0"),
+            "acm_secondary_mch_info": _mch("5.1.0"),
         },
     )
     output = run.completed.stdout + run.completed.stderr

@@ -677,7 +677,11 @@ def _contract_results(report: dict) -> dict[str, dict]:
 
 # "2" has no minor, so it does not parse. A version with non-numeric parts is not used here:
 # validate_auto_import.yml's version test aborts on it before the report is written.
-@pytest.mark.parametrize("version", ["5.0.1", "2.11.3", "2"], ids=["acm-5.0", "acm-2.11", "unparseable"])
+@pytest.mark.parametrize(
+    "version",
+    ["5.1.0", "2.13.7", "2.12.9", "2.11.3", "2"],
+    ids=["acm-5.1", "acm-2.13", "acm-2.12", "acm-2.11", "unparseable"],
+)
 def test_preflight_refuses_an_acm_minor_without_a_pinned_controller_contract(
     run_preflight_fixture,
     fixture_kubernetes_api_server,
@@ -719,11 +723,11 @@ def test_preflight_refuses_a_second_multiclusterhub_instead_of_reading_the_first
     run_preflight_fixture,
     fixture_kubernetes_api_server,
 ):
-    """#418 review round 1: the first MultiClusterHub is accepted, the second is on 5.0.1."""
+    """#418 review round 1: the first MultiClusterHub is accepted, the second is on 5.1.0."""
     secondary = {
         "resources": [
             {"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.2"}},
-            {"metadata": {"name": "other-hub"}, "status": {"currentVersion": "5.0.1"}},
+            {"metadata": {"name": "other-hub"}, "status": {"currentVersion": "5.1.0"}},
         ]
     }
     completed, report = run_preflight_fixture(

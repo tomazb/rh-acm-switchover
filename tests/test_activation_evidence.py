@@ -1015,7 +1015,7 @@ def complete(hub, name, *, version, kind, phase=None, child_phase="Completed", o
     """Play the controller: publish the lane's children and status for the journaled Restore."""
     restore = hub.acm[name]
     owner_uid = restore["metadata"]["uid"]
-    legacy = not version.startswith("2.17")
+    legacy = not version.startswith(("2.17", "5.0"))  # the active_2_17 lanes
     children = {}
     status = {}
     if kind == "passive_patch":
@@ -1055,7 +1055,7 @@ RESTORE_NAMES = {
     "passive_restore": MANAGED_CLUSTER_RESTORE_NAME,
     "full_restore": RESTORE_FULL_NAME,
 }
-LANES = [pytest.param("2.14.3", id="legacy"), pytest.param("2.17.1", id="2.17")]
+LANES = [pytest.param("2.14.3", id="legacy"), pytest.param("2.17.1", id="2.17"), pytest.param("5.0.1", id="5.0")]
 KINDS = ["passive_patch", "passive_restore", "full_restore"]
 
 
