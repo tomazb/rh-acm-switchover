@@ -154,7 +154,22 @@ class ObservabilityPrereqValidator(BaseValidator):
         if not secondary.namespace_exists(OBSERVABILITY_NAMESPACE):
             return
 
-        if secondary.secret_exists(OBSERVABILITY_NAMESPACE, THANOS_OBJECT_STORAGE_SECRET):
+        try:
+            secret_present = secondary.secret_exists(OBSERVABILITY_NAMESPACE, THANOS_OBJECT_STORAGE_SECRET)
+        except Exception as exc:  # any failure other than a 404 proves neither presence nor absence
+            logger.warning(
+                "Unable to read the Observability object storage secret on the secondary hub (%s).",
+                type(exc).__name__,
+            )
+            self.add_result(
+                "Observability object storage secret",
+                False,
+                f"{THANOS_OBJECT_STORAGE_SECRET} could not be read on secondary hub",
+                critical=True,
+            )
+            return
+
+        if secret_present:
             self.add_result(
                 "Observability object storage secret",
                 True,

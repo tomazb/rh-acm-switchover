@@ -162,7 +162,9 @@ pip install -r requirements.txt
 # Validate everything first
 python acm_switchover.py --validate-only \
   --primary-context primary-hub \
-  --secondary-context secondary-hub
+  --secondary-context secondary-hub \
+  --method passive \
+  --old-hub-action secondary
 
 # Dry-run to see what would happen
 python acm_switchover.py --dry-run \
@@ -280,12 +282,12 @@ python acm_switchover.py --restore-only \
 |--------|-------------|
 | `--primary-context` | Kubernetes context for primary hub (required) |
 | `--secondary-context` | Kubernetes context for secondary hub (required for switchover) |
-| `--method` | Switchover method: `passive` or `full` (required) |
+| `--method` | Switchover method: `passive` or `full` (required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
 | `--activation-method` | Activation option for passive method: `patch` (default) or `restore` |
 | `--min-managed-clusters` | Minimum restored non-local `ManagedCluster` count to enforce after activation; omitted derives the expected names/count from primary preflight, and restore-only omitted defaults to `1`. An explicit value is an additional floor: the derived names stay enforced, so explicit `0` allows an empty hub only when no name is expected |
 | `--skip-managed-cluster-expectations` | Request an audited waiver of the expected `ManagedCluster` name check only (never the count floor); requires `--managed-cluster-expectation-waiver-scope {activation,post_activation,both}`, `-actor` and `-reason`, with an optional `-request-id` |
 | `--repair-migration-cleanup` | Acknowledge a journaled Restore cleanup in `recovery_required` after inspection; requires `--cleanup-repair-actor`, `--cleanup-repair-reason`, one or more `--cleanup-repair-evidence`, and the `--cleanup-repair-run-id` and `--cleanup-repair-operation-id` the error names |
-| `--old-hub-action` | Action for old hub: `secondary` (**recommended** - enables reverse switchover), `decommission`, or `none` (required) |
+| `--old-hub-action` | Action for old hub: `secondary` (**recommended** - enables reverse switchover), `decommission`, or `none` (required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) |
 | `--validate-only` | Run validation checks only, no changes |
 | `--dry-run` | Show planned actions without executing |
 | `--state-file` | Path to state file (default: `.state/switchover-<primary>__<secondary>.json`) |

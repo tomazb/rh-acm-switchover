@@ -17,3 +17,12 @@ tags:
 dependencies:
   kubernetes.core: ">=6.0.0,<7.0.0"
 repository: https://github.com/tomazb/rh-acm-switchover
+build_ignore:
+  # Tests run from a repository checkout only. They are not part of the
+  # published collection.
+  - tests
+  # Default output directories of the collection's own playbooks when they
+  # are run from this directory.
+  - .state
+  - artifacts
+  - kubeconfigs

@@ -191,7 +191,7 @@ spec:
   serviceAccountName: acm-switchover-operator
   containers:
   - name: switchover
-    image: quay.io/tomazborstnar/acm-switchover:latest
+    image: quay.io/tomazborstnar/acm-switchover:2
     args:
       - --primary-context=primary-hub
       - --secondary-context=secondary-hub

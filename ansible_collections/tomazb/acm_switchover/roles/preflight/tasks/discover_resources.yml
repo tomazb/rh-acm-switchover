@@ -2,6 +2,7 @@
 - name: Initialize preflight discovery for this invocation
   ansible.builtin.set_fact:
     _acm_preflight_discovery: {}
+    _acm_preflight_observability_secret_read: {}
     _acm_preflight_preview: "{{ (acm_switchover_execution.mode | default('execute')) in ['dry_run', 'validate'] }}"
 
 - name: Read primary hub namespaces

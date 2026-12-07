@@ -336,6 +336,7 @@ These resources use Role and RoleBinding for specific namespaces:
 
 Managed-cluster klusterlet remediation uses a separate RBAC surface in the `open-cluster-management-agent` namespace on spoke clusters:
 
+- `namespaces` (`get`), the `open-cluster-management-agent` Namespace only, for operator and validator: preflight confirms the namespace exists before it checks the permissions below
 - `secrets` (`get`, `create`, `patch`) for operator remediation
 - `deployments` (`get`, `patch`) for operator remediation
 - `secrets` (`get`) and `deployments` (`get`) for validator/read-only inspection
@@ -345,6 +346,61 @@ preflight validates this surface for entries supplied in
 `acm_switchover_managed_clusters` that include a `kubeconfig`; clusters without
 managed-cluster kubeconfigs cannot be checked until an operator supplies direct
 managed-cluster access.
+
+The `namespaces` read is a rule in the Role in `open-cluster-management-agent`, with no
+`resourceNames`. A Role there authorizes GET of that one Namespace object, not a list of
+namespaces, so no ClusterRole is needed. Keep the rule without `resourceNames`: the access
+review for the read names no object, and a rule limited to names denies it.
+
+When the read does not return the Namespace, collection preflight records one denial,
+`get namespaces`, with one of three fixed reasons, and skips the access reviews for that
+cluster. Any other failure of the read, such as a 401 or a 500, fails the task and is reported
+as `preflight-runtime-error` instead.
+
+- `agent_namespace_forbidden`: the read was forbidden (403). A Role that predates the rule is
+  the likely cause, not the only one: an identity without the rule gets the same answer when
+  the namespace does not exist, because the request is authorized before the Namespace is
+  looked up.
+- `agent_namespace_missing`: the read returned an empty result. A missing namespace gives
+  this, and so does a 400, for which `kubernetes.core` returns an empty result.
+- `agent_namespace_api_unavailable`: the Namespace kind was not found in the cluster's API
+  discovery, so no read was made. `kubernetes.core` also gives this when the `/api/v1`
+  discovery call answers 503, because it reads that answer as an empty resource list.
+
+For the missing and the unavailable outcomes, check that the managed cluster's kubeconfig
+points at its API server and that the server's `/api/v1` discovery lists `namespaces` before
+you conclude that the namespace is absent.
+
+**Upgrading:** a Role applied before the `namespaces` read was added lacks it. Collection
+preflight and `check_rbac.py --managed-cluster` then report `agent_namespace_forbidden`.
+
+Re-apply `deploy/acm-policies/policy-managed-cluster-rbac.yaml` only where the policy on the
+hub was deployed as shipped and not changed since: the policy and its templates in `enforce`,
+enabled, with the shipped placement. The file sets all of these, so re-applying it resets a
+policy changed in any of them, for example templates set to `inform` or `InformOnly`, a
+disabled policy or a narrowed placement. To see what re-applying would change, run this on the
+hub that governs the managed clusters. It changes nothing, and it exits 1 when it finds a
+difference:
+
+```bash
+kubectl --context <governing-hub> diff -f deploy/acm-policies/policy-managed-cluster-rbac.yaml
+```
+
+- If the only differences are the `namespaces` rule added to the two Role templates and the
+  policy's description annotation, apart from bookkeeping fields such as
+  `metadata.generation`, re-apply the file on that hub with
+  `kubectl --context <governing-hub> apply -f` and the same path. The policy then adds the rule
+  to the existing Roles on every placed cluster.
+- Otherwise (the policy was changed, runs in inform mode, or the Roles were created by hand),
+  do not re-apply the shipped file. Add the rule, without `resourceNames`, through the
+  configuration you already maintain, such as your own copy of the policy, or by hand on each
+  managed cluster to the Roles `acm-switchover-operator` and `acm-switchover-validator` in
+  `open-cluster-management-agent`: `apiGroups: [""]`, `resources: ["namespaces"]`,
+  `verbs: ["get"]`.
+
+A rule added only by hand is not in the policy's own template. A `musthave` template keeps
+rules it does not list, so the policy leaves the added rule in place and its compliance does
+not change, but it does not check that rule or restore it if it is removed.
 
 ## Security Considerations
 
@@ -388,6 +444,7 @@ managed-cluster access.
    - **Risk**: Operations affecting entire cluster
    - **Mitigation**: 
      - Cluster-scoped permissions limited to specific resource types
+     - On managed clusters, the `namespaces` read is a Role rule in `open-cluster-management-agent`: it reads that one Namespace and lists none. On OpenShift, project visibility follows `get` on `namespaces`, so both service accounts also see the `open-cluster-management-agent` project in their project list
      - No write access to critical cluster resources; nodes are read-only for health validation and CSRs are not granted
      - Validation-only mode for risk assessment
      - Comprehensive logging and audit trails

@@ -950,6 +950,7 @@ _BUNDLED_RBAC_DIR = (
 )
 _HELM_CHART_DIR = _REPO_ROOT / "deploy" / "helm" / "acm-switchover-rbac"
 _POLICY_PATH = _REPO_ROOT / "deploy" / "acm-policies" / "policy-rbac.yaml"
+_MANAGED_CLUSTER_POLICY_PATH = _REPO_ROOT / "deploy" / "acm-policies" / "policy-managed-cluster-rbac.yaml"
 
 _DECOMMISSION_EXTENSION_SUBDIR = Path("extensions") / "decommission"
 
@@ -1115,10 +1116,8 @@ def _load_manifest_dir(directory: Path, include_extension: bool) -> dict:
     return _index_objects(docs)
 
 
-def _load_policy_objects() -> dict:
-    policy = next(
-        doc for doc in yaml.safe_load_all(_POLICY_PATH.read_text(encoding="utf-8")) if doc.get("kind") == "Policy"
-    )
+def _load_policy_objects(path: Path = _POLICY_PATH) -> dict:
+    policy = next(doc for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")) if doc.get("kind") == "Policy")
     return _index_objects(
         object_template["objectDefinition"]
         for template in policy["spec"]["policy-templates"]
@@ -1265,3 +1264,82 @@ class TestHelmRenderMatchesRawManifests:
                 continue
             granted = _permission_tuples(obj["rules"])
             assert ("operator.open-cluster-management.io", "multiclusterhubs", "delete") not in granted
+
+
+class TestManagedClusterPolicyMatchesMatrix:
+    """The ACM policy's two agent Roles grant exactly the managed-cluster matrix (#433).
+
+    The policy is the only shipped manifest for spoke RBAC; nothing else ties it to the
+    tables both validators check.
+    """
+
+    @pytest.mark.parametrize(
+        "role, table",
+        [
+            ("operator", RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS),
+            ("validator", RBACValidator.VALIDATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS),
+        ],
+    )
+    def test_agent_roles_equal_the_permission_matrix(self, role, table):
+        objects = _load_policy_objects(_MANAGED_CLUSTER_POLICY_PATH)
+        agent_role = objects[("Role", MANAGED_CLUSTER_AGENT_NAMESPACE, f"acm-switchover-{role}")]
+        expected = frozenset(
+            (group, resource, verb)
+            for group, resource, verbs in table[MANAGED_CLUSTER_AGENT_NAMESPACE]
+            for verb in verbs
+        )
+
+        # A name-restricted rule would deny the nameless access reviews both validators send.
+        assert [rule for rule in agent_role["rules"] if "resourceNames" in rule] == []
+        assert set(table) == {MANAGED_CLUSTER_AGENT_NAMESPACE}
+        assert _permission_tuples(agent_role["rules"]) == expected
+
+    def test_policy_and_every_template_enforce_musthave(self):
+        """The operator texts rest on the shipped file being enforce and musthave throughout (#433).
+
+        A mustnothave template would make an enforcing controller delete the object, and an
+        inform template would stop the re-apply from adding the rule.
+        """
+        policy = next(
+            doc
+            for doc in yaml.safe_load_all(_MANAGED_CLUSTER_POLICY_PATH.read_text(encoding="utf-8"))
+            if doc and doc["kind"] == "Policy"
+        )
+        templates = [template["objectDefinition"] for template in policy["spec"]["policy-templates"]]
+
+        assert policy["spec"]["remediationAction"] == "enforce"
+        assert policy["spec"]["disabled"] is False
+        assert templates
+        for template in templates:
+            assert template["spec"]["remediationAction"] == "enforce", template["metadata"]["name"]
+            object_templates = template["spec"]["object-templates"]
+            assert object_templates, template["metadata"]["name"]
+            for object_template in object_templates:
+                assert object_template["complianceType"] == "musthave", template["metadata"]["name"]
+
+    def test_policy_grants_only_through_the_two_agent_role_bindings(self):
+        """No ClusterRole and no cross-wired binding: each SA is bound to its own Role only (#433)."""
+        top_level_kinds = sorted(
+            doc["kind"] for doc in yaml.safe_load_all(_MANAGED_CLUSTER_POLICY_PATH.read_text(encoding="utf-8")) if doc
+        )
+        objects = _load_policy_objects(_MANAGED_CLUSTER_POLICY_PATH)
+        rbac_keys = {key for key in objects if key[0] in ("Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding")}
+
+        assert top_level_kinds == ["PlacementBinding", "PlacementRule", "Policy"]
+        assert rbac_keys == {
+            (kind, MANAGED_CLUSTER_AGENT_NAMESPACE, f"acm-switchover-{role}")
+            for kind in ("Role", "RoleBinding")
+            for role in ("operator", "validator")
+        }
+        assert _binding_tuples(objects) == {
+            (
+                "RoleBinding",
+                MANAGED_CLUSTER_AGENT_NAMESPACE,
+                f"acm-switchover-{role}",
+                "Role",
+                "rbac.authorization.k8s.io",
+                f"acm-switchover-{role}",
+                subjects,
+            )
+            for role, subjects in (("operator", _OPERATOR_SUBJECTS), ("validator", _VALIDATOR_SUBJECTS))
+        }

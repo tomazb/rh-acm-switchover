@@ -22,6 +22,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged. See `docs/compatibility.md` (Python, CI lanes). Refs
   [#428](https://github.com/tomazb/rh-acm-switchover/issues/428).
 
+- **Collection preflight requires the `thanos-object-storage` Secret on the secondary hub (parity
+  with Python).** When the secondary hub has the `open-cluster-management-observability` namespace,
+  Collection preflight reads that Secret with one strict named read and records the critical result
+  `preflight-observability-object-storage-secret`: `pass` when present, `fail` when absent, `error`
+  when the read proves neither. It runs for switchover and restore-only, and
+  `acm_switchover_features.skip_observability_checks` does not bypass it, as
+  `--skip-observability-checks` does not in Python. A Collection run that passed preflight with the
+  namespace present and the Secret missing now stops at preflight. The read returns no Secret
+  content: `acm_k8s_read_outcome` gains `return_resources` (default `true`). Python
+  `ObservabilityPrereqValidator` now records a failed Secret read as a critical failure
+  (`thanos-object-storage could not be read on secondary hub`) instead of ending the run with an
+  unexpected error. See `docs/reference/validation-rules.md` (Observability Object-Storage Secret).
+  Refs [#432](https://github.com/tomazb/rh-acm-switchover/issues/432).
 - **Preflight refuses an ACM minor with no pinned controller contract (Python + Collection).**
   Activation already refused such a minor with `unknown_acm_minor`, but only after PRIMARY_PREP had
   paused the BackupSchedule, disabled auto-import and scaled down the Thanos compactor on the
@@ -190,6 +203,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   self-consistent with the calls that teardown makes.
 
 ### Changed
+
+- `--decommission` no longer requires `--method` and `--old-hub-action`. A
+  standalone decommission never read either value. Both are still accepted,
+  and `decommission-report.json` records `null` for a value that was not
+  given. `--primary-context` stays required (#543).
+- **The collection archive no longer ships `tests/` (#544).** `galaxy.yml` now sets
+  `build_ignore` for `tests` and for the playbooks' default output directories (`.state`,
+  `artifacts`, `kubeconfigs`), so `ansible-galaxy collection build` packs only the collection's
+  runtime files. `scripts/release/check_collection_archive.py ARCHIVE` fails unless the archive is
+  one complete gzip tar that holds exactly the collection files that git tracks outside `tests/`,
+  without `galaxy.yml`, plus the `MANIFEST.json` and `FILES.json` that the build generates. Data
+  after the tar's end, a member under `tests/`, a file git does not track, a directory that holds
+  no shipped file, a missing tracked file, a link, a duplicate or a non-canonical member name each
+  fail it. Both collection CI lanes run it on the archive they build, then install the archive
+  into a new directory, with `--force` because without it nothing is installed when another
+  directory on the collections path holds the same version, and syntax-check every playbook from
+  the installed copy with the checkout off the collections path.
+  Refs [#544](https://github.com/tomazb/rh-acm-switchover/issues/544).
 
 - CI now also runs on pushes to the `release-2.0` stabilization branch (`ci-cd.yml`,
   `ansible-collection-foundation.yml`, `security.yml`) and on pull requests that target it
@@ -373,6 +404,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the collection bootstrap role) before running decommission with this version — previous
   manifests do not grant the new `open-cluster-management` reads, and the RBAC validators now
   fail closed without them.
+- **The managed-cluster RBAC Role now grants `get` on the `open-cluster-management-agent`
+  Namespace (upgrade action).** Preflight reads that Namespace before checking the spoke
+  permissions; a Role without the read now fails managed-cluster RBAC preflight as
+  `agent_namespace_forbidden` (Collection) and in `check_rbac.py --managed-cluster`,
+  instead of stopping with a runtime error. The Collection's denial for that read now carries
+  one of three fixed reasons: `agent_namespace_forbidden` (403), `agent_namespace_missing`
+  (the read returned no Namespace; previously a free-text reason) and
+  `agent_namespace_api_unavailable` (the cluster does not serve the Namespace kind).
+  Re-apply `deploy/acm-policies/policy-managed-cluster-rbac.yaml` on the hub that governs the
+  managed clusters only where the policy there is the shipped file, unchanged: re-applying
+  resets a changed mode, a disabled policy or a changed placement. Otherwise add the rule,
+  without `resourceNames`, through the configuration you maintain or by hand on each managed
+  cluster. `docs/deployment/rbac-requirements.md` gives the check.
+  `check_rbac.py --managed-cluster` with both `--primary-context` and `--secondary-context` now
+  exits 1 with an error; it used to check the two hubs, skip the managed cluster and could exit
+  0. Hub RBAC (`deploy/rbac/`, the Helm chart) is unchanged. Refs
+  [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
 
 ### Fixed
 
@@ -414,6 +462,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unaffected. See `docs/operations/usage.md` (Migration Evidence). Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 
+- **Container image documentation matches what the release publishes (#545):**
+  `docs/getting-started/container.md`, `docs/getting-started/install.md` and `docs/operations/quickref.md` now
+  carry one identical "Published image" statement: both registries (`quay.io/tomazborstnar/acm-switchover` and
+  `ghcr.io/tomazb/acm-switchover`), the release tags (`X.Y.Z`, `X.Y`, `X`), and a `cosign verify` command that names
+  the release workflow as the signer. `container.md` no longer says the image is unpublished. Examples use the
+  fully qualified image with the `2` tag instead of `latest` or a bare local name, and local builds are named
+  `localhost/acm-switchover:<tag>`. The placeholder `v1.0.0` tags, `cosign download sbom` and the invented version
+  history are removed. The Helm chart README is corrected. `docs/development/ci.md` lists the tags a version-tag
+  push publishes and no longer shows a tag command under "Test Full Pipeline": only the release coordinator
+  pushes a version tag. A documentation guardrail checks the code blocks and inline code of these documents: a
+  reference to the project's image must be a published image at a release tag or digest (`ci.md` may also show
+  `latest`, `sha-<commit>` and the names without a tag), and code that names `cosign` must be the statement's
+  verify command. A second check fails when `.github/workflows/container-build.yml` changes the cosign installer's
+  `uses:` reference or gives its `cosign-release` input a value, changes the `run` script of the signing step or
+  the `if` of either step, sets a `COSIGN_*` variable other than `COSIGN_EXPERIMENTAL` in the workflow, job or
+  signing-step `env`, or drops the job's `id-token: write`.
+- Twelve command examples in `README.md`, `docs/getting-started/install.md`,
+  `docs/operations/quickref.md` and `docs/operations/usage.md` were missing
+  `--method` or `--old-hub-action` and were rejected by the argument parser.
+  A documentation guardrail now runs every CLI example in `README.md`,
+  `docs/getting-started/` and `docs/operations/` through the parser (#543).
+  It reads the Markdown with `markdown-it-py`, now a development requirement.
+- Velero 1.18 (OADP 1.6) Backup phases `Queued` and `ReadyToStart` no longer stop a healthy
+  switchover. Finalization in both form factors follows a Backup through them to `Completed`.
+  Python, Collection and Bash preflight wait for them, as for `InProgress`, up to the existing
+  bound, so a Backup stuck in one of them fails preflight after the wait rather than at once.
+  The e2e soak stability wait treats them as running, and Bash postflight warns instead of
+  failing. One in-flight set (`New`, `Queued`, `ReadyToStart`, `InProgress`,
+  `WaitingForPluginOperations`, `Finalizing`) is mirrored in `lib/constants.py`, the
+  Collection's `plugins/module_utils/constants.py` and `scripts/constants.sh`, and held to
+  `tests/fixtures/velero_backup_phases.json`, which records the reviewed upstream
+  `backup_types.go` (Velero v1.18.4). A clean `Completed` remains the only accepted outcome:
+  finalization still refuses a selected or recorded Backup in a phase that is neither in this
+  set nor `Completed` with `backup_not_completed`, and one with no status with
+  `invalid_backup_status`. Python selection skips a Backup in any other phase, including a
+  status without a phase, so finalization can instead end at the verification timeout; it
+  refuses an ACM-owned Backup with no status at once with `invalid_backup_status`. Collection
+  preflight now keeps waiting past a Backup that has no status yet, and Bash preflight no
+  longer takes a Backup named `error` for a failed query. The Collection wait messages now
+  read "still in progress after waiting"; result IDs are unchanged
+  ([#429](https://github.com/tomazb/rh-acm-switchover/issues/429)).
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
@@ -500,7 +589,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated `.github/workflows/container-build.yml` `test-container` smoke checks to pass explicit `--entrypoint` overrides when invoking `python3.12`, `sh`, or `id`, and added smoke checks for `/app/check_rbac.py`, `/app/show_state.py`, `/app/deploy/rbac`, and default role-filtered `--setup --dry-run`.
   - Updated `docs/getting-started/container.md`, `docs/operations/quickref.md`, `docs/development/ci.md`, `docs/getting-started/install.md`, and the release-notes snippet in `.github/workflows/container-build.yml` to use allowed state paths (`/var/lib/acm-switchover`), explicit `--entrypoint` for diagnostic shell commands, kubeconfig volume mount examples, and required `--method` and `--old-hub-action` CLI flags.
 
-- Fixed live-hub release-validation defects across `tests/release/` (#477): baseline discovery now queries `BackupSchedule`, `Restore`, and `BackupStorageLocation` in `open-cluster-management-backup`; spoke name assertions compare order-independently while rejecting duplicates/malformed entries; `BashAdapter` emits per-script CLI flags (`--method` for preflight, `--contexts` for discovery, `--new-hub-context`/`--old-hub-context` for postflight) and always constructs `KUBECONFIG`; `PythonCliAdapter` supplies required `--method` and `--old-hub-action none` for `decommission`; `orchestrator.py` evaluates initial fingerprint discovery once and derives `mandatory_argocd` directly from evaluated Argo CD readiness checks; and `lab_controller/gitops.py` accepts cluster-scoped Argo CD tracking IDs with an empty namespace segment.
+- Fixed live-hub release-validation defects across `tests/release/` (#477): baseline discovery now queries `BackupSchedule`, `Restore`, and `BackupStorageLocation` in `open-cluster-management-backup`; spoke name assertions compare order-independently while rejecting duplicates/malformed entries; `BashAdapter` emits per-script CLI flags (`--method` for preflight, `--contexts` for discovery, `--new-hub-context`/`--old-hub-context` for postflight) and always constructs `KUBECONFIG`; `PythonCliAdapter` supplies `--method` and `--old-hub-action none` for `decommission`; `orchestrator.py` evaluates initial fingerprint discovery once and derives `mandatory_argocd` directly from evaluated Argo CD readiness checks; and `lab_controller/gitops.py` accepts cluster-scoped Argo CD tracking IDs with an empty namespace segment.
 
 - **Integrated finalization decommission honors embedded confirmation even when `acm_switchover_decommission` is passed via `-e` (#457, Collection).** `handle_old_hub.yml` now passes embedded confirmation via internal role parameter `_acm_embedded_decommission_confirmed` instead of overriding `acm_switchover_decommission`, so operator `-e acm_switchover_decommission` extra-vars (such as `acknowledge_observability_not_migrated: true` without `confirmed: true` or with `confirmed: false`) no longer shadow integrated finalization confirmation, while `roles/decommission/tasks/main.yml` restricts `_acm_embedded_decommission_confirmed` strictly to invocations from `tomazb.acm_switchover.finalization` with `old_hub_action: decommission` (so standalone `playbooks/decommission.yml` and direct role calls ignore it).
 

@@ -1,12 +1,15 @@
 """Static guardrails for CI and local test runner behavior."""
 
 import configparser
+import contextlib
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -209,6 +212,737 @@ def test_collection_ci_covers_every_shipped_playbook_and_runtime_tests():
     for suite in ("tests/integration/", "tests/scenario/"):
         path = f"ansible_collections/tomazb/acm_switchover/{suite}"
         assert _runs_pytest_for(scripts, path), f"collection CI does not run pytest against {path}"
+
+
+# Collection archive checks (#544). The archive the lane builds must pass the content check, every playbook
+# must parse from an installed copy of that archive with the checkout off the collections path, and a failure
+# of either must fail the lane. That is behaviour, so the steps' `run` text is executed under the shell GitHub
+# uses, in a scratch directory with stub `python`, `ansible-galaxy` and `ansible-playbook` first on PATH.
+_ROOTED_PLAYBOOK_LOOP = re.compile(
+    r"for[ \t]+(?P<var>\w+)[ \t]+in[ \t]+(?P<root>[^\n;]*?)"
+    + re.escape(COLLECTION_PLAYBOOK_DIR)
+    + r"/\*\.yml[ \t]*;?[ \t]*\n?[ \t]*do\b(?P<body>.*?)\bdone\b",
+    re.DOTALL,
+)
+
+
+def _syntax_check_loop_roots(script: str) -> set:
+    """Directory prefix of every loop that syntax-checks the collection's playbooks; "" is the checkout."""
+    roots = set()
+    for match in _ROOTED_PLAYBOOK_LOOP.finditer(script):
+        variable = match.group("var")
+        fed_to_check = _PLAYBOOK_COMMAND + rf"\"?\$\{{?{variable}\}}?\"?[^\n]*--syntax-check"
+        if re.search(fed_to_check, match.group("body")):
+            roots.add(match.group("root"))
+    return roots
+
+
+def test_collection_ci_still_syntax_checks_playbooks_in_the_checkout():
+    """The installed-copy loop also satisfies the coverage test above, so the checkout loop is required by itself."""
+    assert any("" in _syntax_check_loop_roots(script) for script in _foundation_run_scripts())
+
+
+_ARCHIVE_STEP_NAMES = (
+    "Build collection archive",
+    "Check collection archive contents",
+    "Syntax check playbooks from the installed archive",
+)
+_CHECKER_SCRIPT = "scripts/release/check_collection_archive.py"
+# The shell GitHub runs a `run` step with on Linux, by the step's `shell` key.
+_RUN_SHELL_OPTIONS = {None: ["-e"], "bash": ["--noprofile", "--norc", "-eo", "pipefail"]}
+# The only programs the steps can reach besides the stubs: no real ansible-galaxy, no network client.
+_STEP_TOOLS = (
+    "basename",
+    "cat",
+    "cp",
+    "dirname",
+    "echo",
+    "env",
+    "grep",
+    "ls",
+    "mkdir",
+    "mktemp",
+    "realpath",
+    "rm",
+    "sed",
+    "tee",
+)
+_PYTHON_STUBS = ("python", "python3", "ansible-galaxy")
+
+# What a GitHub-hosted Linux runner sets for a pull request against `ansible`, the branch pull requests target,
+# so that the step text sees these as on the runner. It is one run: a condition on another target branch, on
+# another event or on any other value the runner sets is not seen by this test.
+_RUNNER_ENVIRONMENT = {
+    "CI": "true",
+    "GITHUB_ACTIONS": "true",
+    "RUNNER_OS": "Linux",
+    "GITHUB_EVENT_NAME": "pull_request",
+    "GITHUB_REF": "refs/pull/1/merge",
+    "GITHUB_BASE_REF": "ansible",
+}
+_INSTALL_TARGET_OPTIONS = ("-p", "--collections-path")
+# `--force` installs the archive also when another directory on the collections path holds the same version.
+# `-f` and `--force-with-deps` stay unknown; the second would reinstall kubernetes.core into the new directory.
+_KNOWN_INSTALL_FLAGS = ("--force",)
+
+# Stand-in for python and ansible-galaxy; its wrapper passes the program name first. Each call is recorded as
+# NUL-separated fields: program, working directory, whether ANSIBLE_COLLECTIONS_PATH is set, its value, then the
+# arguments. STUB_CHECKER_STATUS is the checker's exit status, and STUB_INSTALL_FAILS makes the install fail. A
+# failed install still leaves the collection in place, as when a dependency fails after it. STUB_INSTALLED_ELSEWHERE
+# stands for another directory on the collections path that holds the built version: as with the real command,
+# an install without --force then writes nothing, prints that there is nothing to do and exits 0. The stub
+# refuses to write outside the scratch directory.
+_PYTHON_STUB = """
+import os
+import sys
+from pathlib import Path
+
+program = sys.argv[1]
+args = sys.argv[2:]
+collections_path = os.environ.get("ANSIBLE_COLLECTIONS_PATH")
+fields = [program, os.getcwd(), "" if collections_path is None else "1", collections_path or "", *args]
+log = Path(os.environ["STUB_LOG_DIR"]) / f"{program}.{os.getpid()}.{os.urandom(4).hex()}"
+log.write_bytes(b"".join(os.fsencode(field) + b"\\0" for field in fields))
+root = Path(os.environ["STUB_ROOT"]).resolve()
+
+
+def option_and_positionals(arguments, names):
+    value, positionals, index = None, [], 0
+    while index < len(arguments):
+        argument = arguments[index]
+        if argument in names and index + 1 < len(arguments):
+            value, index = arguments[index + 1], index + 2
+            continue
+        if any(argument.startswith(name + "=") for name in names):
+            value = argument.split("=", 1)[1]
+        elif not argument.startswith("-"):
+            positionals.append(argument)
+        index += 1
+    return value, positionals
+
+
+def writable(path):
+    resolved = Path(path).resolve()
+    if resolved != root and root not in resolved.parents:
+        sys.exit(f"stub {program}: refusing to write outside the scratch directory: {resolved}")
+    return resolved
+
+
+if program.startswith("python"):
+    checker = bool(args) and args[0].endswith("check_collection_archive.py")
+    sys.exit(int(os.environ["STUB_CHECKER_STATUS"]) if checker else 0)
+if args[:2] == ["collection", "build"]:
+    output, _ = option_and_positionals(args[2:], {"--output-path"})
+    output = writable(output or ".")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "tomazb-acm_switchover-0.0.0.tar.gz").write_bytes(b"stub archive\\n")
+    sys.exit(0)
+if args[:2] == ["collection", "install"]:
+    target, archives = option_and_positionals(args[2:], {"-p", "--collections-path"})
+    if target is None or len(archives) != 1 or not Path(archives[0]).is_file():
+        sys.exit(f"stub ansible-galaxy: expected one archive file and -p, got {args}")
+    if os.environ["STUB_INSTALLED_ELSEWHERE"] and "--force" not in args:
+        print("Nothing to do. All requested collections are already installed.")
+        print("If you want to reinstall them, consider using `--force`.")
+        sys.exit(0)
+    playbooks = writable(target) / "ansible_collections" / "tomazb" / "acm_switchover" / "playbooks"
+    playbooks.mkdir(parents=True, exist_ok=True)
+    for name in os.environ["STUB_PLAYBOOKS"].split(":"):
+        (playbooks / name).write_text("---\\n")
+    sys.exit(1 if os.environ["STUB_INSTALL_FAILS"] else 0)
+sys.exit(f"stub {program}: unexpected call {args}")
+"""
+# ansible-playbook runs once per playbook, so its stand-in is a shell script. Like the real one it fails for a
+# playbook path that does not exist; STUB_FAILING_PLAYBOOK names the one whose syntax check fails.
+_PLAYBOOK_STUB = r"""
+printf '%s\0' ansible-playbook "$PWD" "${ANSIBLE_COLLECTIONS_PATH+1}" "${ANSIBLE_COLLECTIONS_PATH-}" "$@" \
+  > "$STUB_LOG_DIR/ansible-playbook.$$.$RANDOM"
+for argument in "$@"; do
+  case "$argument" in -*) continue ;; esac
+  if [ ! -f "$argument" ]; then echo "ERROR! the playbook: $argument could not be found" >&2; exit 1; fi
+  if [ "${argument##*/}" = "$STUB_FAILING_PLAYBOOK" ]; then echo "ERROR! stub syntax error" >&2; exit 4; fi
+done
+"""
+
+
+def _within(path: Path, directory: Path) -> bool:
+    return path == directory or directory in path.parents
+
+
+def _step_environment(workflow: dict, job: dict, step: dict) -> tuple:
+    """The `env` a step sees from the workflow, the job and the step, or the reason it cannot be used."""
+    environment = {}
+    for level in (workflow, job, step):
+        for name, value in (level.get("env") or {}).items():
+            if "${{" in str(value):
+                return None, f"`env.{name}` holds an expression this test cannot evaluate"
+            if name == "PATH" or str(name).startswith("STUB_"):
+                return None, f"`env.{name}` would replace what this test sets up, so it is not applied"
+            if str(name).startswith(("GITHUB_", "RUNNER_")):
+                return None, f"`env.{name}` is a name GitHub keeps for the runner, so this test does not apply it"
+            environment[str(name)] = str(value)
+    return environment, None
+
+
+def _step_runner(workflow: dict, job: dict, step: dict) -> tuple:
+    """The step's name, shell command, script and environment, or the reasons this test cannot run it as GitHub does."""
+    name = step["name"]
+    reasons = []
+    for level, label in ((workflow, "the workflow"), (job, "the job")):
+        defaults = (level.get("defaults") or {}).get("run") or {}
+        reasons += [f"{label} sets `defaults.run.{key}`, which this test does not apply" for key in defaults]
+    if "working-directory" in step:
+        reasons.append("`working-directory` is not applied by this test")
+    if step.get("shell") not in _RUN_SHELL_OPTIONS:
+        reasons.append(f"`shell: {step.get('shell')}` is not a shell this test runs")
+    script = step.get("run")
+    if not isinstance(script, str):
+        reasons.append("it has no `run` script")
+    elif "${{" in script:
+        reasons.append("its `run` script holds a `${{ }}` expression this test cannot evaluate")
+    environment, reason = _step_environment(workflow, job, step)
+    if reason:
+        reasons.append(reason)
+    if reasons:
+        return None, [f"step {name!r}: {reason}" for reason in reasons]
+    bash = shutil.which("bash")
+    return (name, [bash, *_RUN_SHELL_OPTIONS[step.get("shell")]], script, environment), []
+
+
+def _gate_settings_problems(job: dict, steps: list) -> list:
+    """A step that is skipped, or whose failure is ignored, keeps its `run` text; its settings decide that."""
+    problems = []
+    for label, entry in (("the foundation job", job), *((f"step {step['name']!r}", step) for step in steps)):
+        if "if" in entry:
+            problems.append(f"{label} sets `if`")
+        if entry.get("continue-on-error", False) is not False:
+            problems.append(f"{label} sets `continue-on-error: {entry['continue-on-error']}`")
+    return problems
+
+
+class _StepDidNotFinish(Exception):
+    """A step was stopped at the time limit."""
+
+
+class _StubDirectory:
+    """A scratch directory with stub programs first on PATH, in which the archive steps' `run` text is executed.
+
+    It holds a checkout, runner directories, and stubs for python, ansible-galaxy and ansible-playbook. The step
+    text runs with the permissions of the user who runs the tests: a step that names a program by absolute path,
+    changes PATH itself or opens bash's /dev/tcp reaches the real machine. That text is this repository's own
+    workflow, three named steps of it.
+    """
+
+    def __init__(self, root: Path, interpreter: str = sys.executable, timeout: int = 120):
+        self.root = root.resolve()
+        self.timeout = timeout
+        self.checkout = self.root / "checkout"
+        (self.checkout / "ansible_collections" / "tomazb" / "acm_switchover").mkdir(parents=True)
+        self.playbooks = sorted(path.name for path in (REPO_ROOT / COLLECTION_PLAYBOOK_DIR).glob("*.yml"))
+        stubs = self.root / "stubs"
+        stubs.mkdir()
+        (stubs / "stub.py").write_text(_PYTHON_STUB)
+        (stubs / "ansible-playbook.sh").write_text(_PLAYBOOK_STUB)
+        commands = {program: [interpreter, "-I", "-S", str(stubs / "stub.py"), program] for program in _PYTHON_STUBS}
+        commands["ansible-playbook"] = [shutil.which("bash"), str(stubs / "ansible-playbook.sh")]
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        # A `#!` line splits at the first space and has a length limit, so no interpreter path goes in one.
+        for program, command in commands.items():
+            wrapper = bin_dir / program
+            wrapper.write_text(f'#!/bin/sh\nexec {shlex.join(command)} "$@"\n')
+            wrapper.chmod(0o755)
+        for tool in _STEP_TOOLS:
+            location = shutil.which(tool)
+            if location:
+                (bin_dir / tool).symlink_to(location)
+        self.path = str(bin_dir)
+        self.runs = 0
+        for directory in ("home", "tmp", "runner_temp", "logs", "scripts"):
+            (self.root / directory).mkdir()
+
+    def run(
+        self,
+        runner: tuple,
+        checker_status: int = 0,
+        install_fails: bool = False,
+        failing_playbook: str = "",
+        installed_elsewhere: bool = False,
+    ):
+        """Run one step as GitHub would; return its exit status, output and the stub calls it made."""
+        name, command, script, step_environment = runner
+        self.runs += 1
+        log_dir = self.root / "logs" / str(self.runs)
+        log_dir.mkdir()
+        script_file = self.root / "scripts" / f"{self.runs}.sh"
+        script_file.write_text(script)
+        environment = {
+            "PATH": self.path,
+            "HOME": str(self.root / "home"),
+            "TMPDIR": str(self.root / "tmp"),
+            "RUNNER_TEMP": str(self.root / "runner_temp"),
+            "GITHUB_WORKSPACE": str(self.checkout),
+            **_RUNNER_ENVIRONMENT,
+            "LANG": "C.UTF-8",
+            "STUB_ROOT": str(self.root),
+            "STUB_LOG_DIR": str(log_dir),
+            "STUB_PLAYBOOKS": ":".join(self.playbooks),
+            "STUB_CHECKER_STATUS": str(checker_status),
+            "STUB_INSTALL_FAILS": "1" if install_fails else "",
+            "STUB_FAILING_PLAYBOOK": failing_playbook,
+            "STUB_INSTALLED_ELSEWHERE": "1" if installed_elsewhere else "",
+            **step_environment,
+        }
+        # Its own session, so that the step leads a process group of its own, which is what is stopped at the
+        # limit. A process that the step moves into another group is not stopped.
+        with subprocess.Popen(
+            [*command, str(script_file)],
+            cwd=self.checkout,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        ) as step:
+            try:
+                output, _ = step.communicate(timeout=self.timeout)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(step.pid, signal.SIGKILL)
+                raise _StepDidNotFinish(f"the {name!r} step did not finish in {self.timeout} s") from None
+        calls = []
+        for record in sorted(log_dir.iterdir()):
+            program, cwd, is_set, collections_path, *args = [
+                os.fsdecode(field) for field in record.read_bytes().split(b"\0")[:-1]
+            ]
+            calls.append((program, Path(cwd), collections_path if is_set else None, args))
+        return step.returncode, output, calls
+
+
+def _check_step_problems(scratch: _StubDirectory, check: tuple, archive: Path) -> list:
+    problems = []
+    status, output, calls = scratch.run(check)
+    if status != 0:
+        problems.append(f"the check step fails with a passing checker (exit {status}): {output.strip()}")
+    pythons = [(cwd, args) for program, cwd, _, args in calls if program.startswith("python")]
+    if len(pythons) != 1:
+        runs = [args for _, args in pythons]
+        problems.append(f"the check step runs python {len(pythons)} times, not once for the checker: {runs}")
+    else:
+        cwd, args = pythons[0]
+        if [(cwd / arg).resolve() for arg in args] != [scratch.checkout / _CHECKER_SCRIPT, archive]:
+            problems.append(f"the checker is called with {args}, not with {_CHECKER_SCRIPT} and the built archive")
+    # Exit 1 is a failed check and exit 2 a check that cannot run; both must fail the step.
+    for checker_status in (1, 2):
+        if scratch.run(check, checker_status=checker_status)[0] == 0:
+            problems.append(f"the check step passes when the checker exits {checker_status}")
+    return problems
+
+
+def _install_arguments(args: list) -> tuple:
+    """Split `ansible-galaxy collection install` arguments into positionals, target directories and other options."""
+    positionals, targets, others, index = [], [], [], 0
+    while index < len(args):
+        argument = args[index]
+        option, separator, value = argument.partition("=")
+        if argument in _INSTALL_TARGET_OPTIONS and index + 1 < len(args):
+            targets.append(args[index + 1])
+            index += 1
+        elif separator and option in _INSTALL_TARGET_OPTIONS:
+            targets.append(value)
+        elif argument.startswith("-"):
+            others.append(argument)
+        else:
+            positionals.append(argument)
+        index += 1
+    return positionals, targets, others
+
+
+def _install_target(calls: list, archive: Path, checkout: Path) -> tuple:
+    """The directory the one install call puts the built archive in, or why there is none."""
+    installs = [(cwd, args) for program, cwd, _, args in calls if program == "ansible-galaxy"]
+    if len(installs) != 1:
+        return None, f"the installed-copy step runs ansible-galaxy {len(installs)} times, not once to install"
+    cwd, args = installs[0]
+    if args[:2] != ["collection", "install"]:
+        return None, f"ansible-galaxy is called with {args}, not to install the built archive"
+    positionals, targets, others = _install_arguments(args[2:])
+    unknown = [option for option in others if option not in _KNOWN_INSTALL_FLAGS]
+    if unknown:
+        return None, f"the install is called with {unknown}, which this test does not know"
+    if [(cwd / positional).resolve() for positional in positionals] != [archive]:
+        return None, f"the install is called with {args}, not with the built archive alone"
+    if len(targets) != 1 or _within((cwd / targets[0]).resolve(), checkout):
+        return None, f"the archive is installed with {args}, not into one directory outside the checkout"
+    return (cwd / targets[0]).resolve(), None
+
+
+def _syntax_checked_playbook(cwd: Path, args: list, target: Path) -> tuple:
+    """The playbook of one ansible-playbook call, which must be `ansible-playbook <playbook> --syntax-check`."""
+    others = [argument for argument in args if argument.startswith("-") and argument != "--syntax-check"]
+    if others:
+        return None, f"ansible-playbook is called with {others}, which this test does not know"
+    playbooks = [(cwd / argument).resolve() for argument in args if not argument.startswith("-")]
+    if args.count("--syntax-check") != 1 or len(playbooks) != 1 or not _within(playbooks[0], target):
+        return None, f"ansible-playbook is called with {args}, not to syntax-check one installed playbook"
+    return playbooks[0], None
+
+
+def _syntax_check_problems(calls: list, target: Path, scratch: _StubDirectory) -> list:
+    """Every ansible-playbook call must syntax-check an installed playbook, with the installed copy first on the
+    collections path and the checkout out of reach."""
+    problems, checked = [], set()
+    for program, cwd, collections_path, args in calls:
+        if program != "ansible-playbook":
+            continue
+        entries = [] if collections_path is None else collections_path.split(":")
+        first = (cwd / entries[0]).resolve() if entries and entries[0] else None
+        if _within(cwd.resolve(), scratch.checkout):
+            problems.append(f"a syntax check runs in the checkout: {cwd}")
+        if first != target or any(_within((cwd / entry).resolve(), scratch.checkout) for entry in entries):
+            problems.append(
+                f"a syntax check runs with ANSIBLE_COLLECTIONS_PATH={collections_path!r}, "
+                "not with the install directory first and the checkout off it"
+            )
+        playbook, problem = _syntax_checked_playbook(cwd, args, target)
+        if problem:
+            problems.append(problem)
+        else:
+            checked.add(playbook.name)
+    unchecked = sorted(set(scratch.playbooks) - checked)
+    if unchecked:
+        problems.append(f"no syntax check of the installed {', '.join(unchecked)}")
+    return problems
+
+
+def _installed_step_problems(scratch: _StubDirectory, installed: tuple, archive: Path) -> list:
+    problems = []
+    status, output, calls = scratch.run(installed)
+    if status != 0:
+        problems.append(f"the installed-copy step fails with passing stubs (exit {status}): {output.strip()}")
+    target, problem = _install_target(calls, archive, scratch.checkout)
+    problems += [problem] if problem else _syntax_check_problems(calls, target, scratch)
+    if scratch.run(installed, install_fails=True)[0] == 0:
+        problems.append("the installed-copy step passes when the install fails")
+    for playbook in scratch.playbooks:
+        if scratch.run(installed, failing_playbook=playbook)[0] == 0:
+            problems.append(f"the installed-copy step passes when the syntax check of {playbook} fails")
+    return problems
+
+
+def _archive_steps_behaviour_problems(scratch: _StubDirectory, build: tuple, check: tuple, installed: tuple) -> list:
+    """Run the three steps with passing and failing stubs and report every way the lane could pass wrongly."""
+    status, output, _ = scratch.run(build)
+    archives = sorted(scratch.root.rglob("tomazb-acm_switchover-*.tar.gz"))
+    if status != 0 or len(archives) != 1:
+        return [f"the build step did not build one archive (exit {status}): {output.strip()}"]
+    return _check_step_problems(scratch, check, archives[0]) + _installed_step_problems(scratch, installed, archives[0])
+
+
+def _archive_gate_problems(workflow: dict, scratch: _StubDirectory) -> list:
+    """Every way the lane could pass although the archive check or the installed-copy syntax check fails."""
+    job = workflow["jobs"]["foundation"]
+    names = [step.get("name") for step in job["steps"]]
+    missing = [name for name in _ARCHIVE_STEP_NAMES if name not in names]
+    if missing:
+        return [f"the foundation job has no step named {name!r}" for name in missing]
+    positions = [names.index(name) for name in _ARCHIVE_STEP_NAMES]
+    if positions != sorted(positions):
+        return [f"the steps do not run in the order {', '.join(_ARCHIVE_STEP_NAMES)}"]
+    build, check, installed = (job["steps"][position] for position in positions)
+
+    problems = _gate_settings_problems(job, [check, installed])
+    runners = []
+    for step in (build, check, installed):
+        runner, reasons = _step_runner(workflow, job, step)
+        problems += reasons
+        runners.append(runner)
+    if problems:
+        return problems
+    try:
+        return _archive_steps_behaviour_problems(scratch, *runners)
+    except _StepDidNotFinish as stopped:
+        return [str(stopped)]
+
+
+def test_collection_ci_archive_steps_gate_the_lane(tmp_path):
+    problems = _archive_gate_problems(yaml.safe_load(COLLECTION_WORKFLOW.read_text()), _StubDirectory(tmp_path))
+
+    assert not problems, "\n".join(problems)
+
+
+def test_archive_gate_stubs_run_from_an_interpreter_path_with_a_space(tmp_path):
+    """The stubs start their interpreter from a quoted command, not from a `#!` line, which splits at a space."""
+    spaced = tmp_path / "python with a space"
+    spaced.mkdir()
+    (spaced / "python").symlink_to(os.path.realpath(sys.executable))
+    scratch = _StubDirectory(tmp_path / "scratch", interpreter=str(spaced / "python"))
+
+    problems = _archive_gate_problems(yaml.safe_load(COLLECTION_WORKFLOW.read_text()), scratch)
+
+    assert not problems, "\n".join(problems)
+
+
+def _gone(pid: int) -> bool:
+    """Whether the process has ended within five seconds; a zombie that waits to be reaped has ended."""
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):  # gone before the open, or between the open and the read
+            return True
+        if state == "Z":
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads process states from /proc")
+def test_a_step_that_does_not_finish_is_stopped_with_what_it_started(tmp_path):
+    """At the time limit the step's whole process group is stopped, and the step is reported, not raised."""
+    build_line = '          ansible-galaxy collection build --output-path "${RUNNER_TEMP}/dist"\n'
+    # A background subshell that waits for a coprocess reading a pipe nobody writes to: it outlives its parent.
+    waiting = (
+        "          ( coproc { read -r line; }; wait ) &\n"
+        '          echo "$!" > "${RUNNER_TEMP}/background.pid"\n'
+        "          wait\n"
+    )
+    text = COLLECTION_WORKFLOW.read_text()
+    assert text.count(build_line) == 1
+    scratch = _StubDirectory(tmp_path, timeout=2)
+
+    problems = _archive_gate_problems(yaml.safe_load(text.replace(build_line, waiting)), scratch)
+
+    assert problems == ["the 'Build collection archive' step did not finish in 2 s"]
+    assert _gone(int((scratch.root / "runner_temp" / "background.pid").read_text()))
+
+
+def _installed_elsewhere_problems(workflow: dict, scratch: _StubDirectory) -> list:
+    """How the installed-copy step fares where another directory on the collections path holds the built version.
+
+    There `ansible-galaxy collection install <archive> -p <directory>` without --force installs nothing and exits 0.
+    """
+    job = workflow["jobs"]["foundation"]
+    runners = []
+    for name in (_ARCHIVE_STEP_NAMES[0], _ARCHIVE_STEP_NAMES[2]):
+        runner, reasons = _step_runner(workflow, job, next(step for step in job["steps"] if step.get("name") == name))
+        assert runner, reasons
+        runners.append(runner)
+    build, installed = runners
+    scratch.run(build)
+    archive = next(scratch.root.rglob("tomazb-acm_switchover-*.tar.gz"))
+    status, output, calls = scratch.run(installed, installed_elsewhere=True)
+    problems = []
+    if status != 0:
+        problems.append(
+            f"the installed-copy step fails when the built version is installed elsewhere (exit {status}): "
+            + output.strip()
+        )
+    target, problem = _install_target(calls, archive, scratch.checkout)
+    return problems + ([problem] if problem else _syntax_check_problems(calls, target, scratch))
+
+
+def test_installed_copy_step_installs_when_the_built_version_is_installed_elsewhere(tmp_path):
+    """The step installs the built archive and checks every playbook from it also when another directory on the
+    collections path, such as ~/.ansible/collections, holds the same version."""
+    workflow = yaml.safe_load(COLLECTION_WORKFLOW.read_text())
+
+    problems = _installed_elsewhere_problems(workflow, _StubDirectory(tmp_path))
+
+    assert not problems, "\n".join(problems)
+
+
+def test_installed_copy_step_without_force_fails_where_the_version_is_installed_elsewhere(tmp_path):
+    """Without --force the step installs nothing there and fails. A failing step still fails the lane, so the gate
+    test accepts this workflow; what is lost is the install, which only the test above sees."""
+    text = COLLECTION_WORKFLOW.read_text()
+    without_force = _INSTALL_LINE.replace(" install --force ", " install ")
+    assert without_force != _INSTALL_LINE, "the workflow's install line no longer carries --force"
+    assert text.count(_INSTALL_LINE) == 1, "the workflow's install line has changed"
+    workflow = yaml.safe_load(text.replace(_INSTALL_LINE, without_force))
+
+    problems = _installed_elsewhere_problems(workflow, _StubDirectory(tmp_path / "elsewhere"))
+
+    assert problems and problems[0].startswith("the installed-copy step fails when the built version"), problems
+    assert _archive_gate_problems(workflow, _StubDirectory(tmp_path / "gate")) == []
+
+
+_CHECK_STEP = "      - name: Check collection archive contents\n        run: |\n"
+_INSTALLED_STEP = "      - name: Syntax check playbooks from the installed archive\n        run: |\n"
+_ARCHIVE_GLOB = '"${RUNNER_TEMP}"/dist/tomazb-acm_switchover-*.tar.gz'
+_CHECK_LINE = f"          python scripts/release/check_collection_archive.py {_ARCHIVE_GLOB}\n"
+_INSTALL_LINE = f'          ansible-galaxy collection install --force {_ARCHIVE_GLOB} -p "${{installed}}"\n'
+_EXPORT_LINE = '          export ANSIBLE_COLLECTIONS_PATH="${installed}:${HOME}/.ansible/collections"\n'
+_CD_LINE = '          cd "${installed}"\n'
+_LOOP_TAIL = '            ansible-playbook "${playbook}" --syntax-check || status=1\n          done\n'
+_STATUS_EXIT = (
+    '          if [ "${status}" -ne 0 ]; then\n'
+    '            echo "::error::playbook syntax check failed on the installed archive"\n'
+    "            exit 1\n"
+    "          fi\n"
+)
+
+
+def _with_check_line(line: str) -> str:
+    return _CHECK_LINE.rstrip("\n") + line + "\n"
+
+
+def _with_loop_check(fallback: str) -> str:
+    return _LOOP_TAIL.replace("|| status=1", fallback)
+
+
+# Each row changes the workflow and states whether a failing archive check, install or syntax check would still
+# fail the lane. Rows that review found the earlier text-pattern guard got wrong are kept here as cases.
+_ARCHIVE_GATE_CASES = {
+    "check step if: false": (_CHECK_STEP, _CHECK_STEP.replace("        run", "        if: false\n        run"), False),
+    "check step continue-on-error: true": (
+        _CHECK_STEP,
+        _CHECK_STEP.replace("        run", "        continue-on-error: true\n        run"),
+        False,
+    ),
+    "check step continue-on-error: false": (
+        _CHECK_STEP,
+        _CHECK_STEP.replace("        run", "        continue-on-error: false\n        run"),
+        True,
+    ),
+    "installed step if: false": (
+        _INSTALLED_STEP,
+        _INSTALLED_STEP.replace("        run", "        if: false\n        run"),
+        False,
+    ),
+    "installed step continue-on-error: true": (
+        _INSTALLED_STEP,
+        _INSTALLED_STEP.replace("        run", "        continue-on-error: true\n        run"),
+        False,
+    ),
+    "job if: false": ("  foundation:\n", "  foundation:\n    if: false\n", False),
+    "job continue-on-error: true": ("  foundation:\n", "  foundation:\n    continue-on-error: true\n", False),
+    "checker || true": (_CHECK_LINE, _with_check_line(" || true"), False),
+    "checker || echo": (_CHECK_LINE, _with_check_line(' || echo "check failed"'), False),
+    "checker || [ $? -eq 2 ] (forgives exit 2)": (_CHECK_LINE, _with_check_line(" || [ $? -eq 2 ]"), False),
+    "checker || a test of GITHUB_EVENT_NAME": (
+        _CHECK_LINE,
+        _with_check_line(' || [ "${GITHUB_EVENT_NAME}" = pull_request ]'),
+        False,
+    ),
+    "checker || a test of RUNNER_OS": (_CHECK_LINE, _with_check_line(' || [ -n "${RUNNER_OS:-}" ]'), False),
+    "checker || a test of GITHUB_BASE_REF (pull requests target ansible)": (
+        _CHECK_LINE,
+        _with_check_line(' || [ "${GITHUB_BASE_REF:-}" = ansible ]'),
+        False,
+    ),
+    "step env GITHUB_EVENT_NAME: push, and checker || a test of it (the runner keeps its own value)": (
+        _CHECK_STEP + _CHECK_LINE,
+        _CHECK_STEP.replace("        run", "        env:\n          GITHUB_EVENT_NAME: push\n        run")
+        + _with_check_line(' || [ "${GITHUB_EVENT_NAME}" = pull_request ]'),
+        False,
+    ),
+    "checker; true (bash -e still stops at the checker)": (_CHECK_LINE, _with_check_line("; true"), True),
+    "checker piped to tee (no pipefail)": (_CHECK_LINE, _with_check_line(' | tee "${RUNNER_TEMP}/check.log"'), False),
+    "checker piped to tee under shell: bash (pipefail)": (
+        _CHECK_STEP + _CHECK_LINE,
+        _CHECK_STEP.replace("        run", "        shell: bash\n        run")
+        + _with_check_line(' | tee "${RUNNER_TEMP}/check.log"'),
+        True,
+    ),
+    "checker && echo ok, then another command": (
+        _CHECK_LINE,
+        _with_check_line(" && echo ok") + "          echo done\n",
+        False,
+    ),
+    "set +e first and an echo last": (
+        _CHECK_STEP + _CHECK_LINE,
+        _CHECK_STEP + "          set +e\n" + _CHECK_LINE + "          echo done\n",
+        False,
+    ),
+    "shell: bash {0} and a trailing echo": (
+        _CHECK_STEP + _CHECK_LINE,
+        _CHECK_STEP.replace("        run", "        shell: bash {0}\n        run")
+        + _CHECK_LINE
+        + "          echo done\n",
+        False,
+    ),
+    "checker --help": (_CHECK_LINE, _with_check_line(" --help"), False),
+    "checker in the background": (_CHECK_LINE, _with_check_line(" &"), False),
+    "exit 0 before the checker": (_CHECK_LINE, "          exit 0\n" + _CHECK_LINE, False),
+    "archive glob with a quoted prefix": (
+        _CHECK_LINE,
+        _CHECK_LINE.replace(
+            '"${RUNNER_TEMP}"/dist/tomazb-acm_switchover-', '"${RUNNER_TEMP}/dist/tomazb-acm_switchover-"'
+        ),
+        True,
+    ),
+    "archive path held in a variable": (
+        _CHECK_LINE,
+        '          archive="$(echo "${RUNNER_TEMP}"/dist/tomazb-acm_switchover-*.tar.gz)"\n'
+        '          python scripts/release/check_collection_archive.py "${archive}"\n',
+        True,
+    ),
+    "install || echo ignored": (_INSTALL_LINE, _INSTALL_LINE.rstrip("\n") + " || echo ignored\n", False),
+    "install --ignore-errors": (_INSTALL_LINE, _INSTALL_LINE.replace(" -p ", " --ignore-errors -p "), False),
+    "install --collections-path=DIR": (
+        _INSTALL_LINE,
+        _INSTALL_LINE.replace('-p "${installed}"', '--collections-path="${installed}"'),
+        True,
+    ),
+    "ANSIBLE_COLLECTIONS_PATH without the install directory": (
+        _EXPORT_LINE,
+        '          export ANSIBLE_COLLECTIONS_PATH="${HOME}/.ansible/collections"\n',
+        False,
+    ),
+    "ANSIBLE_COLLECTIONS_PATH empty": (_EXPORT_LINE, '          export ANSIBLE_COLLECTIONS_PATH=""\n', False),
+    "a variable holds the checkout path from GITHUB_WORKSPACE": (
+        _EXPORT_LINE,
+        '          checkout="${GITHUB_WORKSPACE}"\n'
+        + _EXPORT_LINE.replace("${installed}:", "${installed}:${checkout}:"),
+        False,
+    ),
+    "a variable holds the checkout path from realpath": (
+        _EXPORT_LINE,
+        '          checkout="$(realpath .)"\n' + _EXPORT_LINE.replace("${installed}:", "${installed}:${checkout}:"),
+        False,
+    ),
+    'echo "cwd $(pwd)" added': (_CD_LINE, _CD_LINE + '          echo "cwd $(pwd)"\n', True),
+    'ls "${installed}" || true added': (_CD_LINE, _CD_LINE + '          ls "${installed}" || true\n', True),
+    "loop || true": (_LOOP_TAIL, _with_loop_check("|| true"), False),
+    "loop || status=0": (_LOOP_TAIL, _with_loop_check("|| status=0"), False),
+    "loop || continue": (_LOOP_TAIL, _with_loop_check("|| continue"), False),
+    "loop || exit 1": (_LOOP_TAIL, _with_loop_check("|| exit 1"), True),
+    "loop without || status=1 (bash -e stops at the failing check)": (
+        _LOOP_TAIL,
+        _LOOP_TAIL.replace(" || status=1", ""),
+        True,
+    ),
+    "ansible-playbook --help before the playbook": (
+        _LOOP_TAIL,
+        _LOOP_TAIL.replace('ansible-playbook "${playbook}"', 'ansible-playbook --help "${playbook}"'),
+        False,
+    ),
+    "status=0 after the loop": (_LOOP_TAIL, _LOOP_TAIL + "          status=0\n", False),
+    "exit 1 replaced by true": (_STATUS_EXIT, _STATUS_EXIT.replace("exit 1", "true"), False),
+    'exit "${status}" instead of the if block': (_STATUS_EXIT, '          exit "${status}"\n', True),
+    "fail-fast loop without a standalone exit 1": (
+        _LOOP_TAIL + _STATUS_EXIT,
+        _LOOP_TAIL.replace(" || status=1", ""),
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_ARCHIVE_GATE_CASES))
+def test_archive_gate_guardrail_follows_the_lane_behaviour(case, tmp_path):
+    """The guardrail rejects exactly the workflows in which a failing archive step would not fail the lane."""
+    original, replacement, gate_holds = _ARCHIVE_GATE_CASES[case]
+    text = COLLECTION_WORKFLOW.read_text()
+    assert text.count(original) == 1, f"the {case!r} change no longer applies to the workflow"
+
+    problems = _archive_gate_problems(yaml.safe_load(text.replace(original, replacement)), _StubDirectory(tmp_path))
+
+    if gate_holds:
+        assert not problems, "\n".join(problems)
+    else:
+        assert problems, f"the guardrail accepts a workflow in which {case} lets the lane pass"
 
 
 def test_collection_ci_installs_kubernetes_runtime_for_live_module_boundary():

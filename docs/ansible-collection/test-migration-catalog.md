@@ -30,6 +30,7 @@ Purpose: Triage the existing Python-oriented test suite into collection-era test
 | `tests/test_backup_continuity.py`, `tests/test_finalization_backup_strict.py` | Python unit/transport | Strict initial inventory and polls, saved-name creation proof, terminal UID/health |
 | `tests/test_backup_continuity_lifecycle.py` | Python lifecycle/transport | Real bootstrap, both operation runners and outcomes; serialized legacy markers; active retry and completed no-write refusal |
 | `tests/test_backup_continuity_parity.py` | parity | Independent owners consume shared creation/health vectors without importing the other runtime |
+| `tests/test_velero_backup_phase_parity.py` | parity | Python, Collection and Bash Velero Backup in-flight phase lists match the reviewed upstream fixture; both proof owners and the Bash helpers classify every phase |
 | `ansible_collections/tomazb/acm_switchover/tests/unit/test_backup_continuity.py` | Collection unit/transport | Raw checkpoint facts, strict producer faults, latest-fresh selection and terminal selected-object proof |
 | `ansible_collections/tomazb/acm_switchover/tests/integration/test_backup_continuity_runtime.py` | Collection integration | Real module HTTP and both shipped playbooks/direct role; active boundary refusal, identity/reset guard and current completed no-op |
 | `ansible_collections/tomazb/acm_switchover/tests/scenario/test_backup_continuity_compatibility.py` | Collection scenario | Actual action-loader traces, zero completed checkpoint save attempts, interruption and byte/mtime preservation |
@@ -51,6 +52,7 @@ Purpose: Triage the existing Python-oriented test suite into collection-era test
 | `tests/test_migration_evidence_parity.py` | parity | R4-04 pure model in both form factors over `tests/fixtures/r4_04_migration_evidence_vectors.json` |
 | `tests/ansible_engine/test_restore_guarded_mutation_parity.py` | parity | Guarded Restore patch, delete and create: request, classification, dry-run/check-mode prediction |
 | `tests/ansible_engine/test_managed_cluster_expectation_parity.py` | parity | Additive ManagedCluster count/name expectation (Python resolver against the collection resolver task file) |
+| `tests/ansible_engine/test_preflight_observability_secret_parity.py` | parity | Observability object-storage Secret preflight check (Python validator against the collection task file) |
 | `tests/test_activation_evidence.py` | Python unit | Python activation transaction: freeze, guarded mutations, completion evidence, resume, dry-run |
 | `tests/test_activation_transaction_parity.py` | parity | Activation transaction outcomes, mutations and journals agree over identical fake hubs |
 | `tests/test_post_activation_transaction_parity.py` | parity | Post-activation evidence (readiness, name check or waiver, completion) agrees |

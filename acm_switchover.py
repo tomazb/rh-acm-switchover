@@ -90,8 +90,12 @@ def _missing_parse_required_args(args: argparse.Namespace) -> list[str]:
     setup_requested = getattr(args, "setup", False)
     argocd_resume_only_requested = getattr(args, "argocd_resume_only", False)
     restore_only_requested = getattr(args, "restore_only", False)
+    # Standalone decommission reads neither --method nor --old-hub-action (#543).
+    decommission_requested = getattr(args, "decommission", False)
 
-    standalone_mode_requested = setup_requested or argocd_resume_only_requested or restore_only_requested
+    standalone_mode_requested = (
+        setup_requested or argocd_resume_only_requested or restore_only_requested or decommission_requested
+    )
     missing: list[str] = []
 
     if not (restore_only_requested or argocd_resume_only_requested) and not getattr(args, "primary_context", None):
@@ -129,7 +133,7 @@ Examples:
   %(prog)s --primary-context secondary-hub --secondary-context primary-hub --method passive --old-hub-action secondary
 
   # Decommission old hub
-  %(prog)s --decommission --primary-context old-hub --method passive --old-hub-action none
+  %(prog)s --decommission --primary-context old-hub
 
   # Restore-only (single hub, restore from S3 backups — no primary hub needed)
   %(prog)s --restore-only --secondary-context new-hub
@@ -196,7 +200,7 @@ Examples:
         choices=["passive", "full"],
         help=(
             "Switchover method: passive (continuous sync) or full (one-time restore) "
-            "(required unless --setup/--restore-only/--argocd-resume-only)"
+            "(required unless --decommission/--setup/--restore-only/--argocd-resume-only)"
         ),
     )
 
@@ -332,7 +336,7 @@ Examples:
         choices=["secondary", "decommission", "none"],
         help=(
             "Action for old primary hub after switchover "
-            "(required unless --setup/--restore-only/--argocd-resume-only): "
+            "(required unless --decommission/--setup/--restore-only/--argocd-resume-only): "
             "'secondary' sets up passive sync for failback capability, "
             "'decommission' removes ACM components, "
             "'none' leaves it unchanged for manual handling"

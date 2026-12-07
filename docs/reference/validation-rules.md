@@ -14,6 +14,7 @@ This document describes the comprehensive input validation implemented in the AC
 - [Filesystem Path Validation](#filesystem-path-validation)
 - [String Validation](#string-validation)
 - [ACM Minor Controller Contract](#8-acm-minor-controller-contract)
+- [Observability Object-Storage Secret](#9-observability-object-storage-secret)
 - [Error Handling](#error-handling)
 - [Security Considerations](#security-considerations)
 - [Testing Strategy](#testing-strategy)
@@ -177,6 +178,7 @@ validates the path before writing `preflight-report.json`, `switchover-report.js
 
 - `--activation-method=restore` is only valid with `--method passive`
 - `--secondary-context` is required for switchover operations (unless `--decommission` or `--setup`)
+- `--method` and `--old-hub-action` are required unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only` is set
 - `--non-interactive` is only valid with `--decommission`
 - `--disable-observability-on-secondary` is deprecated/redundant, but if supplied it still requires `--old-hub-action secondary` and is not valid with `--decommission`
 - `--acknowledge-observability-not-migrated` requires `--old-hub-action decommission` (the destination-observability gate runs only where an integrated switchover tears the old hub down)
@@ -202,6 +204,7 @@ validates the path before writing `preflight-report.json`, `switchover-report.js
 - `--restore-only` cannot be used with `--old-hub-action` (no old hub to manage)
 - `--restore-only` cannot be used with `--decommission`
 - In `check_rbac.py`, `--include-decommission` is only valid with `--role operator`; combining it with `--role validator` is rejected with an explicit error (decommission permissions are operator-only)
+- In `check_rbac.py`, `--managed-cluster` cannot be combined with both `--primary-context` and `--secondary-context`; the combination is rejected with an explicit error, because it would check the two hubs and skip the managed cluster. Use `--context <managed-cluster-context>`
 - With `--validate-only`, `--argocd-manage` has no effect (management is not performed during validation); a warning is emitted if both are set
 - Preflight automatically checks whether the Argo CD Application API is served. `--skip-gitops-check` disables GitOps detection, including Argo CD discovery.
 - `--report-dir`, when set, must be a safe filesystem path for schema-versioned JSON report artifacts
@@ -292,6 +295,31 @@ accepted only when it is a key of that table. At this release the keys are `2.12
   first MultiClusterHub's `status.currentVersion`: unlike preflight, it does not refuse an
   inventory with none or several MultiClusterHubs. It reads the accepted minors from
   `ACM_CONTRACT_MINORS` in `scripts/constants.sh`, which a parity test holds equal to the table.
+
+### 9. Observability Object-Storage Secret
+
+This is a live preflight check, not an input check.
+
+**Rules**:
+- It runs when the secondary hub has the `open-cluster-management-observability` namespace, for a
+  switchover and for restore-only. Without that namespace nothing is read and no result is recorded.
+- It is one named read of the Secret `thanos-object-storage` in that namespace on the secondary
+  hub. Only existence is used; the collection read returns no Secret content.
+- It is **critical**. Present passes (`thanos-object-storage present on secondary hub`). Absent
+  fails (`thanos-object-storage missing on secondary hub`). A read that proves neither fails
+  (`thanos-object-storage could not be read on secondary hub`); it is never taken as present or
+  as absent.
+- `--skip-observability-checks` and `acm_switchover_features.skip_observability_checks` do not
+  bypass it.
+- It runs whenever preflight runs. A run that resumes past a completed preflight does not repeat
+  it, in either form factor, as for every other preflight check.
+- Python reports it as `Observability object storage secret`; the collection as
+  `preflight-observability-object-storage-secret` with `details.read_status`.
+- The run identity needs `get` on Secrets in that namespace on the secondary hub. The operator and
+  validator roles grant it.
+- `scripts/preflight-check.sh` differs today: it checks the Secret only when the primary hub also
+  has the observability namespace
+  ([#571](https://github.com/tomazb/rh-acm-switchover/issues/571)).
 
 ## Error Handling
 

@@ -11,7 +11,8 @@ python acm_switchover.py \
   --validate-only \
   --primary-context primary-acm-hub \
   --secondary-context secondary-acm-hub \
-  --method passive
+  --method passive \
+  --old-hub-action secondary
 ```
 
 Preflight automatically checks whether the Argo CD Application API is served on each hub. Use `--skip-gitops-check` to disable all GitOps detection including Argo CD deep dive.
@@ -99,7 +100,7 @@ python acm_switchover.py \
   --verbose
 ```
 
-**The `--old-hub-action` parameter is required** and controls what happens to the old primary hub:
+**The `--old-hub-action` parameter is required** (unless `--decommission`, `--setup`, `--restore-only` or `--argocd-resume-only`) and controls what happens to the old primary hub:
 - `secondary`: Set up passive sync restore for failback capability (recommended)
 - `decommission`: Remove ACM components from old hub automatically
 - `none`: Leave unchanged for manual handling
@@ -912,8 +913,19 @@ the retained enable boundary and no later than the current observation. Start an
 completion timestamps cannot establish creation after enablement. Each attempt binds
 the selected name and UID and rechecks the terminal object for clean `Completed`
 status. Pending objects may complete within the existing wait; failure, errors,
-disappearance, replacement or unprovable creation refuses. This does not claim that an
-old checkpoint recorded the current object's UID.
+disappearance, replacement or unprovable creation refuses. Pending means one of the Velero
+Backup phases `New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations`
+or `Finalizing`: Velero 1.18 (OADP 1.6) queues every Backup in `Queued` and `ReadyToStart`
+before it runs. The list follows upstream `backup_types.go` reviewed at Velero v1.18.4 and
+recorded in `tests/fixtures/velero_backup_phases.json`. A clean `Completed` is the only
+accepted outcome. A selected or recorded Backup in a phase that is neither pending nor
+`Completed`, including `FailedValidation` and a status without a phase, is refused with
+`backup_not_completed`; one with no status is refused with `invalid_backup_status`. Python
+selection skips a Backup in any other phase, including a status without a phase, so
+finalization can instead end at the verification timeout; it refuses an ACM-owned Backup with
+no status at once with `invalid_backup_status`. Preflight waits only for the pending phases;
+Bash postflight warns about them and also accepts the legacy `Finished` as complete. This does
+not claim that an old checkpoint recorded the current object's UID.
 
 Python reads `config.backup_schedule_enabled_at` without converting falsey values to
 absence. Only an absent key may use exactly one valid historical
@@ -1549,7 +1561,9 @@ When Argo CD manages ACM resources (BackupSchedule, Restore, ManagedCluster, etc
 python acm_switchover.py \
   --validate-only \
   --primary-context primary-acm-hub \
-  --secondary-context secondary-acm-hub
+  --secondary-context secondary-acm-hub \
+  --method passive \
+  --old-hub-action secondary
 ```
 
 **Pause auto-sync during switchover (recommended if GitOps manages ACM):**
@@ -1678,6 +1692,8 @@ Track multiple switchovers separately:
 python acm_switchover.py \
   --primary-context hub-a \
   --secondary-context hub-b \
+  --method passive \
+  --old-hub-action secondary \
   --state-file .state/hub-a-to-hub-b.json
 ```
 
@@ -1761,11 +1777,13 @@ set -e  # Exit on error
 
 PRIMARY="prod-acm-primary"
 SECONDARY="prod-acm-secondary"
+METHOD="passive"  # Options: passive, full
 OLD_HUB_ACTION="secondary"  # Options: secondary, decommission, none
 STATE_FILE=".state/prod-switchover-$(date +%Y%m%d-%H%M%S).json"
 
 echo "=== ACM Production Switchover ==="
 echo "Started at: $(date)"
+echo "Method: $METHOD"
 echo "Old hub action: $OLD_HUB_ACTION"
 echo ""
 
@@ -1775,6 +1793,8 @@ python acm_switchover.py \
   --validate-only \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
+  --method "$METHOD" \
+  --old-hub-action "$OLD_HUB_ACTION" \
   --verbose
 
 read -p "Validation passed. Continue with dry-run? (y/N): " confirm
@@ -1786,6 +1806,7 @@ python acm_switchover.py \
   --dry-run \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
+  --method "$METHOD" \
   --old-hub-action "$OLD_HUB_ACTION" \
   --state-file "$STATE_FILE" \
   --verbose
@@ -1798,6 +1819,7 @@ echo "Step 3: Executing switchover..."
 python acm_switchover.py \
   --primary-context "$PRIMARY" \
   --secondary-context "$SECONDARY" \
+  --method "$METHOD" \
   --old-hub-action "$OLD_HUB_ACTION" \
   --state-file "$STATE_FILE" \
   --verbose
@@ -1806,6 +1828,7 @@ echo ""
 echo "=== Switchover Completed ==="
 echo "Completed at: $(date)"
 echo "State file: $STATE_FILE"
+echo "Method: $METHOD"
 echo "Old hub action: $OLD_HUB_ACTION"
 echo ""
 echo "Next steps:"
