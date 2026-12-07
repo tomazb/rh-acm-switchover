@@ -828,14 +828,21 @@ Run before each slice's pull request, from the repository root, and paste the ta
 into the pull request body (`AGENTS.md` Verification Matrix; all three slices are dual-supported
 parity work).
 
-- [ ] Root: `$ROOT tests/ --ignore=tests/release --ignore=tests/ansible_engine --ignore=tests/e2e -m "not e2e" -n 4 --dist worksteal`.
+- [ ] Root: `$ROOT tests/ --ignore=tests/release --ignore=tests/ansible_engine -m "not e2e" -n 4 --dist worksteal`,
+  as `.github/workflows/ci-cd.yml` runs it (no `--ignore=tests/e2e`; corrected 2026-12-07).
   Known environment failures on this host at `5d47f42f`, unrelated to this work, to be confirmed
   again at base before blaming the change: `tests/test_ci_guardrails.py::test_serial_lane_guards_leave_serial_and_unguarded_runs_alone` (2)
   and `tests/test_runner_tempdirs.py::test_passing_e2e_manifest_survives_ordinary_runner`.
-- [ ] Engine parity: `$COL tests/ansible_engine -rs`. Release helpers: `$ROOT tests/release`.
+- [ ] Engine parity: `$COL tests/ansible_engine -rs`, on both CI lanes (ansible-core 2.16 and
+  2.21). Release helpers: `$ROOT tests/release`.
 - [ ] Collection: `PYTHONPATH=. $COL ansible_collections/tomazb/acm_switchover/tests/unit -n 4`,
-  then `tests/integration -n 4`, then `tests/scenario`.
-- [ ] Playbook syntax loop and `ansible-galaxy collection build`, as in `docs/development/testing.md`.
+  then `tests/integration -n 4`, then `tests/scenario`, on both CI lanes (ansible-core 2.16 and
+  2.21), as `.github/workflows/ansible-collection-foundation.yml` runs them.
+- [ ] Playbook syntax loop and `ansible-galaxy collection build`, on both lanes, as in
+  `docs/development/testing.md`.
+- [ ] Code quality exactly as `ci-cd.yml` runs it: both `flake8` invocations, `black --check` and
+  `isort --check-only` on CI's path list, `mypy --explicit-package-bases … --ignore-missing-imports
+  --no-strict-optional`, and `bandit --ini .bandit -f txt`.
 - [ ] Formatting gates (`black`, `isort`, `flake8`, `shellcheck scripts/constants.sh`), then
   `graphify update .`.
 - [ ] Slice B only: the vector byte-equality test, and the `grep` of Task 6 step 5 and Task 8 step 3.
