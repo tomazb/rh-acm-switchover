@@ -376,18 +376,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   right after its journal load, before any ManagedCluster read or evidence write; finalization
   before its Restore-cleanup step decision, after the invalid-journal refusal and, on a retry with
   Backup enable history, after the read-only Backup continuity proof. Previews: activation checks
-  in a CLI dry run and in every collection mode (`validate`, `dry_run`, check mode);
-  post-activation in a CLI dry run and in the collection's `validate` and check mode, while its
-  `dry_run` reads nothing; finalization previews read nothing and do not check. A preview writes
-  neither the state file nor the checkpoint. Before, a resumed activation with auto-import
-  strategy management wrote the `import-controller-config` ConfigMap and only then refused an
-  incompatible journal, a post-activation retry did not check the lane, and finalization checked
-  it only for the `revalidate` and `delete` cleanup steps, so an operator `repair` and an
-  already-terminal cleanup went on; a `recovery_required` journal without a repair request now
-  refuses with `controller_lane_changed` before `cleanup_recovery_required`. The collection's
-  restore-only playbook now runs its ordinary Argo CD pause only while the run is at preflight, as
-  the CLI does, so a run resumed past preflight pauses nothing and writes no checkpoint before
-  activation proves the journal. The collection's invalid-journal refusals now carry the
+  in a CLI dry run and in the collection's `dry_run` and check mode; post-activation in a CLI dry
+  run and in the collection's check mode, while its `dry_run` reads nothing; a direct call of
+  either collection role checks in `validate` too, but the shipped playbooks end `validate` after
+  preflight. Finalization previews make no lane check: the Restore-cleanup preview reads no
+  MultiClusterHub for it, while other preview steps still read the hub. A preview writes neither
+  the state file nor the checkpoint. Before, a resumed activation with auto-import strategy
+  management wrote the `import-controller-config` ConfigMap and only then refused an incompatible
+  journal, a post-activation retry did not check the lane, and finalization checked it only for
+  the `revalidate` and `delete` cleanup steps, so an operator `repair` and an already-terminal
+  cleanup went on; a `recovery_required` journal without a repair request now refuses with
+  `controller_lane_changed` before `cleanup_recovery_required`. Under a recorded journal the
+  collection's restore-only playbook no longer runs its ordinary Argo CD pause or writes that
+  pause's checkpoint record; the re-pause marker of a failure rescue still re-pauses, and without
+  a journal the pause runs as before. A retry that turns `argocd.manage` on after the journal
+  exists, or that follows a manual resume of the Applications, therefore pauses none of them; the
+  CLI's retry does not pause them either. The collection's invalid-journal refusals now carry the
   validator's code and message, as the CLI's do. The later checks stay; refusal codes are
   unchanged, and a run without a journal is unaffected. See `docs/operations/usage.md` (Migration
   Evidence). Refs [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).

@@ -666,11 +666,23 @@ Which runs make the check:
 
 | Phase | Python CLI | Ansible collection |
 | --- | --- | --- |
-| Activation | executing runs and dry runs | every mode: `execute`, `validate`, `dry_run` and check mode |
-| Post-activation | executing runs and dry runs | `execute`, `validate` and check mode; `dry_run` ends the phase before it reads the hub |
-| Finalization | executing runs; a dry run reports the predicted cleanup step without reading the hub | executing runs; a preview (`dry_run`, `validate`, check mode) reports the predicted cleanup step without reading the hub |
+| Activation | executing runs and dry runs | `execute`, `dry_run` and check mode; `validate` too when the role is called directly |
+| Post-activation | executing runs and dry runs | `execute` and check mode; `validate` too when the role is called directly; `dry_run` ends the phase before it reads the hub |
+| Finalization | executing runs | executing runs |
 
-A preview that refuses writes neither the state file nor the checkpoint.
+A validate-only run (`--validate-only`, or the shipped playbooks in `validate` mode) ends after
+preflight and makes no journal check. A finalization preview makes no lane check: its
+Restore-cleanup preview reports the predicted step without reading the MultiClusterHub for it.
+Other finalization preview steps still read the hub: the CLI lists Restores, and the collection
+role reads BackupSchedules and the MultiClusterHub. A preview that refuses writes neither the state
+file nor the checkpoint.
+
+In the collection's restore-only playbook, the ordinary Argo CD pause runs only when no journal is
+recorded; without one it runs as before. Under a recorded journal it does not run and writes no
+pause record; only the re-pause marker of a failure rescue re-pauses the Applications. A retry that turns `argocd.manage`
+on after the journal exists, or that follows a manual resume of the Applications, therefore pauses
+none of them, and activation goes on with auto-sync as it is. The CLI's retry does not pause there
+either: its restore-only pause runs only at preflight, and a journaled retry does not return there.
 
 To recover, by refusal:
 
