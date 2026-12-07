@@ -3,6 +3,7 @@
 Tests cover core validator logic with success and failure cases for each validator.
 """
 
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
@@ -1106,13 +1107,17 @@ class TestObservabilityPrereqValidator:
             pytest.param(MaxRetryError(pool=None, url="/api/v1", reason="secret-read-sentinel"), id="transport"),
         ],
     )
-    def test_unreadable_secret_is_a_critical_failure(self, reporter, mock_kube_client, error):
+    def test_unreadable_secret_is_a_critical_failure(self, reporter, mock_kube_client, error, caplog):
         """A Secret read that proves neither presence nor absence fails critically (#432)."""
         validator = ObservabilityPrereqValidator(reporter)
         mock_kube_client.namespace_exists.return_value = True
         mock_kube_client.secret_exists.side_effect = error
 
-        validator.run(mock_kube_client)
+        with caplog.at_level(logging.DEBUG, logger="acm_switchover"):
+            validator.run(mock_kube_client)
+
+        assert "Unable to read the Observability object storage secret" in caplog.text
+        assert "secret-read-sentinel" not in caplog.text
 
         assert reporter.results == [
             {
