@@ -50,7 +50,9 @@ def test_pause_backups_has_no_delete_path():
                 yield from walk(task.get(key) or [])
 
     every_task = list(walk(tasks))
-    assert not [task.get("name") for task in every_task if (task.get("kubernetes.core.k8s") or {}).get("state") == "absent"]
+    assert not [
+        task.get("name") for task in every_task if (task.get("kubernetes.core.k8s") or {}).get("state") == "absent"
+    ]
     assert not [task.get("name") for task in every_task if "rescue" in task]
     assert "_backup_delete_results" not in (PRIMARY_PREP_TASKS / "pause_backups.yml").read_text()
 
