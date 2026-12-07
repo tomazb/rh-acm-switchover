@@ -1704,3 +1704,57 @@ def test_discover_mode_answers_from_one_discovery_document_without_an_object_req
 def test_unverifiable_discover_mode_is_error(monkeypatch, dynamic):
     result = _run_module(monkeypatch, params=_RESTORES_DISCOVERY_PARAMS, client=_FakeClient(dynamic=dynamic))
     assert result["read_status"] == "error"
+
+
+# #432: a caller that needs only the read status (the preflight thanos-object-storage Secret
+# check) passes return_resources=false, so the object never leaves the module process.
+_SECRETS_ROUTE = _ResolvedResource("secrets", namespaced=True)
+_SECRETS_SERVED = {
+    "kind": "APIResourceList",
+    "groupVersion": "v1",
+    "resources": [{"name": "secrets", "kind": "Secret", "namespaced": True}],
+}
+_NAMED_SECRET_PARAMS = {
+    "read_mode": "get",
+    "api_version": "v1",
+    "kind": "Secret",
+    "namespace": "open-cluster-management-observability",
+    "name": "thanos-object-storage",
+    "resource_name": "secrets",
+}
+
+
+def test_return_resources_false_withholds_an_ok_get(monkeypatch):
+    secret = {
+        "kind": "Secret",
+        "metadata": {"name": "thanos-object-storage", "resourceVersion": "42"},
+        "data": {"thanos.yaml": SENTINEL},
+    }
+    client = _FakeClient(resource=_SECRETS_ROUTE, get_result=_DictResult(secret))
+    result = _run_module(monkeypatch, params={**_NAMED_SECRET_PARAMS, "return_resources": False}, client=client)
+    assert result == {"changed": False, "read_status": "ok", "resources": [], "resource_version": "42"}
+    assert SENTINEL not in repr(result)
+
+
+@pytest.mark.parametrize(
+    ("get_error", "expected_status"),
+    [(_api_error(NotFoundError, 404), "not_found"), (_api_error(ForbiddenError, 403), "error")],
+    ids=["not_found", "forbidden"],
+)
+def test_return_resources_false_keeps_not_found_and_error(monkeypatch, get_error, expected_status):
+    outcomes = []
+    for extra in ({}, {"return_resources": False}):
+        client = _FakeClient(
+            resource=_SECRETS_ROUTE, get_error=get_error, dynamic=_FakeDynamicClient(discovery=_SECRETS_SERVED)
+        )
+        outcomes.append(_run_module(monkeypatch, params={**_NAMED_SECRET_PARAMS, **extra}, client=client))
+    assert outcomes[0] == outcomes[1]
+    assert outcomes[1] == {"changed": False, "read_status": expected_status, "resources": [], "resource_version": None}
+
+
+def test_return_resources_defaults_to_true(monkeypatch):
+    assert acm_k8s_read_outcome._argument_spec()["return_resources"] == {"type": "bool", "default": True}
+    secret = {"kind": "Secret", "metadata": {"name": "thanos-object-storage", "resourceVersion": "42"}}
+    client = _FakeClient(resource=_SECRETS_ROUTE, get_result=_DictResult(secret))
+    result = _run_module(monkeypatch, params={**_NAMED_SECRET_PARAMS, "return_resources": True}, client=client)
+    assert result["resources"] == [secret]

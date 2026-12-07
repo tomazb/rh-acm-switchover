@@ -96,6 +96,10 @@ export MANAGED_CLUSTER_SA="klusterlet"
 export RESTORE_AGE_WARNING_SECONDS="${RESTORE_AGE_WARNING_SECONDS:-3600}" # 1 hour
 export BACKUP_IN_PROGRESS_WAIT_SECONDS="${BACKUP_IN_PROGRESS_WAIT_SECONDS:-600}" # 10 minutes
 export BACKUP_IN_PROGRESS_POLL_SECONDS="${BACKUP_IN_PROGRESS_POLL_SECONDS:-30}"
+# Velero Backup phases that are not finished but can still reach Completed (upstream v1.18.4,
+# OADP 1.6). Mirrors VELERO_BACKUP_IN_FLIGHT_PHASES in lib/constants.py; held equal by
+# tests/test_velero_backup_phase_parity.py. Not an operator setting.
+export VELERO_BACKUP_IN_FLIGHT_PHASES="New Queued ReadyToStart InProgress WaitingForPluginOperations Finalizing"
 export BACKUP_AGE_MAX_SECONDS="${BACKUP_AGE_MAX_SECONDS:-600}" # 10 minutes
 
 # Exit Codes

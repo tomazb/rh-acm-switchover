@@ -216,6 +216,9 @@ after the actual enable write.
 
 Shared creation/health decisions are covered by
 `tests/fixtures/backup_continuity_compatibility.json` in both independent proof owners.
+The Velero Backup phase classes are recorded in `tests/fixtures/velero_backup_phases.json`;
+`tests/test_velero_backup_phase_parity.py` holds the Python, Collection and Bash in-flight
+lists to it and runs both proof owners over every phase.
 Serialized old-source history is retained under `tests/fixtures/backup_continuity_history`.
 These tests are non-live evidence. The separately reviewed
 [#367 correction](https://github.com/tomazb/rh-acm-switchover/issues/367) is integrated.

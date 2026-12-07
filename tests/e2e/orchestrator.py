@@ -25,6 +25,7 @@ from lib.constants import (
     BACKUP_NAMESPACE,
     BACKUP_POLL_INTERVAL,
     BACKUP_VERIFY_TIMEOUT,
+    VELERO_BACKUP_IN_FLIGHT_PHASES,
 )
 
 from .failure_injection import FailureInjector, FailureScenario, InjectionPhase, InjectionResult
@@ -579,7 +580,7 @@ class E2EOrchestrator:
                     continue
 
                 phase = backup.get("status", {}).get("phase", "unknown")
-                if phase in ("New", "InProgress", "Finalizing"):
+                if phase in VELERO_BACKUP_IN_FLIGHT_PHASES:
                     in_progress.append(f"{backup.get('metadata', {}).get('name', 'unknown')}:{phase}")
                     continue
                 if phase != "Completed":

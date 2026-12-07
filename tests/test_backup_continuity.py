@@ -200,6 +200,82 @@ def test_partially_failed_intermediate_phase_refuses_without_waiting(make_finali
     assert sum(r[0] == "GET" for r in transport.requests) == 3
 
 
+def _named_gets(transport, name):
+    return [r[1] for r in transport.requests if r[0] == "GET" and r[1] == name]
+
+
+def test_queued_backup_is_followed_to_clean_completion_with_same_uid(make_finalization):
+    new = make_finalization.new
+    observed = _phase_sequence(new, ["New", "Queued", "ReadyToStart", "InProgress", "Completed"])
+    fin, transport = make_finalization([page([observed[0]])], observed)
+    fin._verify_new_backups(timeout=20)
+    assert fin.run_record.new_backup() == new["metadata"]["name"]
+    assert [r[1] for r in transport.requests if r[0] == "GET"] == [new["metadata"]["name"]] * 5
+
+
+@pytest.mark.parametrize(
+    "phase", ["New", "Queued", "ReadyToStart", "InProgress", "WaitingForPluginOperations", "Finalizing"]
+)
+def test_earliest_candidate_first_seen_in_flight_is_selected(make_finalization, phase):
+    new = make_finalization.new
+    observed = _phase_sequence(new, [phase, "Completed"])
+    fin, transport = make_finalization([page([observed[0]])], observed)
+    fin._verify_new_backups(timeout=20)
+    assert fin.run_record.new_backup() == new["metadata"]["name"]
+    assert _named_gets(transport, new["metadata"]["name"]) == [new["metadata"]["name"]] * 2
+
+
+def test_earlier_failed_validation_backup_is_skipped_for_a_later_completed_one(make_finalization):
+    failed = copy.deepcopy(make_finalization.new)
+    failed["status"]["phase"] = "FailedValidation"
+    later = copy.deepcopy(make_finalization.new)
+    later["metadata"].update(
+        name="acm-resources-later", uid="later-uid", creationTimestamp=datetime.now(timezone.utc).isoformat()
+    )
+    fin, transport = make_finalization([page([failed, later])], [later])
+    fin._verify_new_backups(timeout=2)
+    assert fin.run_record.new_backup() == later["metadata"]["name"]
+    assert [r[1] for r in transport.requests if r[0] == "GET"] == [later["metadata"]["name"]]
+
+
+def test_recorded_name_queued_on_entry_is_followed(make_finalization):
+    new = make_finalization.new
+    observed = _phase_sequence(new, ["Queued", "Completed"])
+    fin, transport = make_finalization([page([observed[0]])], observed)
+    fin.run_record.record_new_backup(new["metadata"]["name"])
+    fin._verify_new_backups(timeout=20)
+    assert fin.run_record.new_backup() == new["metadata"]["name"]
+    assert _named_gets(transport, new["metadata"]["name"]) == [new["metadata"]["name"]] * 2
+
+
+def test_failed_validation_after_queue_refuses_without_waiting(make_finalization):
+    # Velero 1.18 validates at ReadyToStart, so a queued Backup can still fail validation.
+    observed = _phase_sequence(make_finalization.new, ["New", "Queued", "ReadyToStart", "FailedValidation"])
+    fin, transport = make_finalization([page([observed[0]])], observed)
+    with pytest.raises(Exception, match="backup_not_completed"):
+        fin._verify_new_backups(timeout=20)
+    assert fin.run_record.new_backup() is None
+    assert sum(r[0] == "GET" for r in transport.requests) == 4
+
+
+def test_unknown_phase_after_queued_refuses_without_waiting(make_finalization):
+    observed = _phase_sequence(make_finalization.new, ["Queued", "Paused"])
+    fin, transport = make_finalization([page([observed[0]])], observed)
+    with pytest.raises(Exception, match="backup_not_completed"):
+        fin._verify_new_backups(timeout=20)
+    assert fin.run_record.new_backup() is None
+    assert sum(r[0] == "GET" for r in transport.requests) == 2
+
+
+def test_backup_stuck_in_queued_ends_in_timeout_refusal(make_finalization):
+    queued = _phase_sequence(make_finalization.new, ["Queued"])
+    fin, transport = make_finalization([page(queued)], queued)
+    with pytest.raises(Exception, match="verification timeout"):
+        fin._verify_new_backups(timeout=5)
+    assert fin.run_record.new_backup() is None
+    assert sum(r[0] == "GET" for r in transport.requests) > 1
+
+
 def test_terminal_disappearance_never_falls_back_to_cached_pending_object(make_finalization):
     from kubernetes.client.rest import ApiException
 

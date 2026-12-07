@@ -103,11 +103,46 @@ class TestArgParsing:
             with pytest.raises(SystemExit):
                 parse_args()
 
-    def test_required_args_still_apply_to_decommission(self):
-        """Decommission is not a standalone mode; method and old-hub-action remain required."""
+    def test_decommission_does_not_require_method_or_old_hub_action(self):
+        """Standalone decommission never reads --method or --old-hub-action, so it must not demand them (#543)."""
         with patch("sys.argv", ["script.py", "--decommission", "--primary-context", "old-hub"]):
-            with pytest.raises(SystemExit):
+            args = parse_args()
+
+        assert args.decommission is True
+        assert args.primary_context == "old-hub"
+        assert args.method is None
+        assert args.old_hub_action is None
+
+    def test_decommission_still_requires_primary_context(self, capsys):
+        """The hub to tear down is never implied: --decommission without --primary-context is a usage error."""
+        with patch("sys.argv", ["script.py", "--decommission"]):
+            with pytest.raises(SystemExit) as exc_info:
                 parse_args()
+
+        assert exc_info.value.code == 2
+        last_error_line = capsys.readouterr().err.strip().splitlines()[-1]
+        assert last_error_line.endswith("error: the following arguments are required: --primary-context")
+
+    def test_decommission_still_accepts_method_and_old_hub_action(self):
+        """Command lines that already pass the two flags keep parsing (#543 only widens what parses)."""
+        with patch(
+            "sys.argv",
+            [
+                "script.py",
+                "--decommission",
+                "--primary-context",
+                "old-hub",
+                "--method",
+                "passive",
+                "--old-hub-action",
+                "none",
+            ],
+        ):
+            args = parse_args()
+
+        assert args.decommission is True
+        assert args.method == "passive"
+        assert args.old_hub_action == "none"
 
     def test_restore_only_abbreviation_does_not_require_primary_or_method(self):
         """Argparse abbreviation handling must run before standalone required-argument checks."""
@@ -135,21 +170,27 @@ class TestArgParsing:
         assert args.method is None
         assert args.old_hub_action is None
 
-    def test_help_marks_conditionally_required_args(self, capsys):
+    def test_help_marks_conditionally_required_args(self, capsys, monkeypatch):
         """Help text should describe mode-specific required arguments after parser-level required= removal."""
+        # argparse wraps to the terminal width and may split an option name anywhere in it; a wide
+        # terminal keeps each asserted sentence on one line whatever the caller's width.
+        monkeypatch.setenv("COLUMNS", "200")
         with patch("sys.argv", ["script.py", "--help"]):
             with pytest.raises(SystemExit) as exc_info:
                 parse_args()
 
         assert exc_info.value.code == 0
-        help_text = " ".join(capsys.readouterr().out.split()).replace("--restore- only", "--restore-only")
+        help_text = " ".join(capsys.readouterr().out.split())
         assert "Kubernetes context for primary hub (required unless --restore-only/--argocd-resume-only)" in help_text
         assert "Kubernetes context for secondary hub (required except --decommission/--setup)" in help_text
         assert (
             "Switchover method: passive (continuous sync) or full (one-time restore) "
-            "(required unless --setup/--restore-only/--argocd-resume-only)"
+            "(required unless --decommission/--setup/--restore-only/--argocd-resume-only)"
         ) in help_text
-        assert "Action for old primary hub after switchover (required unless" in help_text
+        assert (
+            "Action for old primary hub after switchover "
+            "(required unless --decommission/--setup/--restore-only/--argocd-resume-only):"
+        ) in help_text
 
     def test_mutually_exclusive_modes(self):
         """Test that mutually exclusive flags raise error."""
@@ -2899,6 +2940,49 @@ class TestDecommissionAndSetupHelpers:
 
 @pytest.mark.unit
 class TestPreflightPhase:
+    def test_skip_observability_flag_does_not_bypass_object_storage_secret_check(self, tmp_path):
+        """--skip-observability-checks never reaches the thanos-object-storage check (#432, decision 1A)."""
+        from unittest.mock import MagicMock
+
+        from lib.utils import StateManager
+        from modules.preflight_coordinator import PreflightValidator
+
+        created = []
+
+        class RecordingValidator(PreflightValidator):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.kubeconfig_validator = Mock()  # keep the run off the local kubeconfig
+                created.append(self)
+
+        args = SimpleNamespace(
+            method="passive",
+            old_hub_action="none",
+            skip_rbac_validation=True,
+            argocd_manage=False,
+            skip_gitops_check=True,
+            skip_observability_checks=True,
+            validate_only=False,
+            restore_only=True,
+            min_managed_clusters=None,
+        )
+        state = StateManager(str(tmp_path / "state.json"))
+        secondary = MagicMock()
+        secondary.namespace_exists.return_value = True
+        secondary.secret_exists.return_value = False
+
+        with patch("acm_switchover.PreflightValidator", RecordingValidator):
+            result = _run_phase_preflight(args, state, None, secondary, logging.getLogger("test"))
+
+        assert result is False
+        (check,) = [r for r in created[0].reporter.results if r["check"] == "Observability object storage secret"]
+        assert check == {
+            "check": "Observability object storage secret",
+            "passed": False,
+            "message": "thanos-object-storage missing on secondary hub",
+            "critical": True,
+        }
+
     def test_preflight_records_critical_result_when_expected_cluster_inventory_fails(
         self,
     ):
