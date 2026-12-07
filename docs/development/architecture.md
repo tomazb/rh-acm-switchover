@@ -538,7 +538,9 @@ owns the strict reads, the guarded DELETE and the journal writes. The order is:
 ```mermaid
 flowchart TD
     A[FINALIZATION] --> B[Load and validate the journal]
-    B --> C{cleanup step}
+    B --> LC{Live destination minor<br/>equals restore.acm_minor?}
+    LC -->|no, or the MultiClusterHub read failed| Z[Refuse before any cleanup:<br/>controller_lane_changed, or the read failure]
+    LC -->|yes| C{cleanup step}
     C -->|not_started| D[Live teardown revalidation<br/>restore.teardown_revalidated_at]
     D --> E[Durable cleanup intent<br/>new operation ID]
     E --> F
@@ -561,9 +563,14 @@ flowchart TD
     L -->|none| N[Leave old hub unchanged]
 ```
 
+The journaled controller lane is proven before the step decision, so for every step, a terminal
+journal and an operator repair included (#422). A refused lane check comes before
+`cleanup_recovery_required`.
+
 The old-hub evidence gate requires `post_activation.completed_at`, a `completed` or `repaired`
 cleanup, the activation name check or a waiver covering it, and a fresh strict read proving the
-journaled locator empty. A dry-run previews each step and is not gated.
+journaled locator empty. A dry-run previews each step and is not gated: it reads no
+MultiClusterHub and makes no lane check.
 
 The old-hub dispositions are not equivalent in blast radius. `secondary` sets up passive sync
 for failback. `none` leaves the hub untouched. `decommission` is **destructive**: finalization

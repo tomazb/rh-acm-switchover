@@ -647,28 +647,61 @@ refusals are the same on both sides and are held equal by the root parity tests.
 
 ### A recorded journal must belong to this run
 
-A recorded journal that is invalid, records another activation method, or was frozen on another
-ACM minor than the destination hub now runs is refused at the start of activation,
-post-activation and finalization, before any change other than a pending Argo CD re-pause. The
-refusal carries the journal validator's existing code (for example `malformed_restore`,
-`controller_contract_mismatch` or `controller_lane_changed`), and a run without a journal is
+Activation, post-activation and finalization prove a recorded journal before any cluster write and
+any journal write of the phase. The run's own state file or checkpoint records the phase entry
+first, and a pending Argo CD re-pause runs first. The check refuses a journal that:
+
+- is invalid, which includes a journal frozen on a minor this build no longer accepts
+  (`malformed_restore`, "restore.acm_minor is invalid") and one whose `controller_contract` is not
+  the contract this build's table holds for its minor (`controller_contract_mismatch`);
+- was frozen on another ACM minor than the destination hub now runs (`controller_lane_changed`);
+- at activation only, records another activation method than this run requests. Post-activation
+  and finalization do not compare the activation method.
+
+An invalid journal and a changed minor refuse with the journal validator's code; a method
+mismatch names both methods and asks to resume with the original one. A run without a journal is
 unaffected.
 
-To recover:
+Which runs make the check:
 
-1. Preferred, and only while the destination hub still runs the minor the journal records:
-   complete or recover the in-flight migration with the build that froze the journal, then upgrade
-   both hubs to a minor this build accepts. Once the hub has been upgraded, that build refuses the
-   lane change too, so this option is gone.
-2. Otherwise, including after a hub upgrade: review the destination hub's ACM Restore, its Velero
-   Restores and the BackupSchedules on both hubs by hand, following the
-   [runbook](../ACM_SWITCHOVER_RUNBOOK.md#rollback-procedure-if-needed), and discard the
-   transaction with the explicit full reset: Python `--reset-state`, or collection
+| Phase | Python CLI | Ansible collection |
+| --- | --- | --- |
+| Activation | executing runs and dry runs | every mode: `execute`, `validate`, `dry_run` and check mode |
+| Post-activation | executing runs and dry runs | `execute`, `validate` and check mode; `dry_run` ends the phase before it reads the hub |
+| Finalization | executing runs; a dry run reports the predicted cleanup step without reading the hub | executing runs; a preview (`dry_run`, `validate`, check mode) reports the predicted cleanup step without reading the hub |
+
+A preview that refuses writes neither the state file nor the checkpoint.
+
+To recover, by refusal:
+
+- **Another activation method** (activation only): rerun with the activation method the journal
+  records in `restore.mutation_kind`: `passive_patch` is `--method passive`, `passive_restore` is
+  `--method passive --activation-method restore`, and `full_restore` is `--method full` or
+  `--restore-only` (collection: `acm_switchover_operation.method` and `.activation_method`). No
+  reset is needed.
+- **A journal frozen on a minor this build no longer accepts:**
+  1. Preferred, and only while the destination hub still runs the minor the journal records:
+     complete or recover the in-flight migration with the build that froze the journal, then
+     upgrade both hubs to a minor this build accepts. Once the hub has been upgraded, that build
+     refuses the lane change too, so this option is gone.
+  2. Otherwise, including after a hub upgrade: inspect and discard the transaction, below.
+- **A destination hub upgraded since the journal was frozen** (`controller_lane_changed`): no build
+  resumes the transaction, since the build that froze the journal refuses the lane change too.
+  Inspect and discard it, below.
+
+Inspect and discard a transaction:
+
+1. Inspect, by hand, the destination hub's ACM Restore, its Velero Restores, and the
+   BackupSchedules on both hubs.
+2. Decide where the managed clusters belong. To return them to the original primary hub, follow
+   the runbook's [Rollback Procedure](../ACM_SWITCHOVER_RUNBOOK.md#rollback-procedure-if-needed).
+3. Discard the transaction with the explicit full reset: Python `--reset-state`, or collection
    `acm_switchover_execution.checkpoint.reset: true`. A collection `reset_from` rewind does not
    help: it refuses an invalid journal and otherwise keeps the journal; only the full reset drops
    it.
-3. Never edit `acm_minor` or `controller_contract` in a journal by hand: that binds frozen
-   evidence to a controller it was not frozen for.
+
+Never edit `acm_minor` or `controller_contract` in a journal by hand: that binds frozen evidence to
+a controller it was not frozen for.
 
 ### What activation freezes
 

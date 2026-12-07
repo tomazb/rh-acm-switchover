@@ -368,15 +368,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A recorded migration journal is proven before each phase's first write (Python + Collection).**
   Activation, post-activation and finalization now load the recorded journal strictly and require
-  the destination's live ACM minor to equal the minor it was frozen on (and, at activation, the
-  requested activation method to equal the journaled one) before anything else in the phase except
-  a pending Argo CD re-pause. Before, a resumed activation with auto-import strategy management
-  wrote the `import-controller-config` ConfigMap and only then refused an incompatible journal, a
-  post-activation retry did not check the lane, and finalization checked it only for the
-  `revalidate` and `delete` cleanup steps, so an operator `repair` and an already-terminal cleanup
-  went on. The later checks stay; refusal messages and codes are unchanged, and a run without a
-  journal is unaffected. See `docs/operations/usage.md` (Migration Evidence). Refs
-  [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
+  the destination's live ACM minor to equal the minor it was frozen on (and, at activation only,
+  the requested activation method to equal the journaled one) before any cluster write and any
+  journal write of the phase. The run's own state file or checkpoint records the phase entry
+  first, and a pending Argo CD re-pause runs first. Activation checks right after the #418 entry
+  gate, before the `import-controller-config` ConfigMap and the Restore mutation; post-activation
+  right after its journal load, before any ManagedCluster read or evidence write; finalization
+  before its Restore-cleanup step decision, after the invalid-journal refusal and, on a retry with
+  Backup enable history, after the read-only Backup continuity proof. Previews: activation checks
+  in a CLI dry run and in every collection mode (`validate`, `dry_run`, check mode);
+  post-activation in a CLI dry run and in the collection's `validate` and check mode, while its
+  `dry_run` reads nothing; finalization previews read nothing and do not check. A preview writes
+  neither the state file nor the checkpoint. Before, a resumed activation with auto-import
+  strategy management wrote the `import-controller-config` ConfigMap and only then refused an
+  incompatible journal, a post-activation retry did not check the lane, and finalization checked
+  it only for the `revalidate` and `delete` cleanup steps, so an operator `repair` and an
+  already-terminal cleanup went on; a `recovery_required` journal without a repair request now
+  refuses with `controller_lane_changed` before `cleanup_recovery_required`. The collection's
+  restore-only playbook now runs its ordinary Argo CD pause only while the run is at preflight, as
+  the CLI does, so a run resumed past preflight pauses nothing and writes no checkpoint before
+  activation proves the journal. The collection's invalid-journal refusals now carry the
+  validator's code and message, as the CLI's do. The later checks stay; refusal codes are
+  unchanged, and a run without a journal is unaffected. See `docs/operations/usage.md` (Migration
+  Evidence). Refs [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
