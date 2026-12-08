@@ -1,0 +1,72 @@
+{
+  "description": "Velero Restore phases as declared upstream, with the class the activation completion wait gives a Velero Restore child. pending: not terminal, the wait keeps polling; completed: the only proof; refused: terminal, never proof. Product code never reads this file; tests/test_velero_restore_phase_parity.py holds the Python and collection copies to it (#423).",
+  "source": {
+    "repository": "https://github.com/vmware-tanzu/velero",
+    "tag": "v1.18.4",
+    "commit": "4ee1e79a7aed367fd9b767b8219ec65bd0c96892",
+    "path": "pkg/apis/velero/v1/restore_types.go",
+    "sha256": "cbb4a98fcc989df1af733bfddac19f3fe9debb7c5d5fd00d019a1289a6473e03",
+    "reviewed": "2026-12-08"
+  },
+  "identical_at": [
+    {
+      "repository": "https://github.com/openshift/velero",
+      "branch": "oadp-1.6",
+      "commit": "6ec33ac9e956d7b0c40d31e8b0f488e3d8f195ed"
+    }
+  ],
+  "same_phases_at": [
+    {
+      "repository": "https://github.com/vmware-tanzu/velero",
+      "tag": "v1.18.0",
+      "commit": "6adcf06b5b0e6fb93998d3e101e2cbdc134fa3c3"
+    },
+    {
+      "repository": "https://github.com/vmware-tanzu/velero",
+      "tag": "v1.17.2",
+      "commit": "7013a4097f17a97a0201c0ad3c9dd3f810d32bf6"
+    }
+  ],
+  "phases": [
+    {
+      "phase": "New",
+      "class": "pending"
+    },
+    {
+      "phase": "FailedValidation",
+      "class": "refused"
+    },
+    {
+      "phase": "InProgress",
+      "class": "pending"
+    },
+    {
+      "phase": "WaitingForPluginOperations",
+      "class": "pending"
+    },
+    {
+      "phase": "WaitingForPluginOperationsPartiallyFailed",
+      "class": "pending"
+    },
+    {
+      "phase": "Finalizing",
+      "class": "pending"
+    },
+    {
+      "phase": "FinalizingPartiallyFailed",
+      "class": "pending"
+    },
+    {
+      "phase": "Completed",
+      "class": "completed"
+    },
+    {
+      "phase": "PartiallyFailed",
+      "class": "refused"
+    },
+    {
+      "phase": "Failed",
+      "class": "refused"
+    }
+  ]
+}

@@ -850,6 +850,8 @@ def _child_entry(
         raise MigrationEvidenceError("velero_restore_phase_missing", f"Velero Restore {name} has no status.phase")
     if not isinstance(phase, str):
         raise MigrationEvidenceError("velero_restore_phase_malformed", f"Velero Restore {name} phase is not a string")
+    # Completed is the only successful terminal Velero Restore phase in restore_types.go at Velero
+    # v1.18.4 and openshift/velero oadp-1.6 (#423; see _VELERO_PENDING_PHASES in modules/activation.py).
     if phase != "Completed":
         raise MigrationEvidenceError("velero_restore_not_completed", f"Velero Restore {name} phase is {phase!r}")
     return {"namespace": namespace, "name": name, "uid": uid, "backup_name": backup_name, "phase": "Completed"}
