@@ -32,7 +32,7 @@ LABEL name="acm-switchover" \
       io.openshift.tags="acm,openshift,kubernetes,backup,disaster-recovery"
 
 # Define versions and verified artifact checksums
-ARG OC_VERSION=4.21
+ARG OC_VERSION=5.0
 ARG JQ_VERSION=1.7.1
 ARG PYTHON_VERSION=3.12
 ARG JQ_LINUX_AMD64_SHA256=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
@@ -88,6 +88,7 @@ RUN set -eu; \
         echo "Unsupported architecture: ${ARCH}" >&2; \
         exit 1; \
     fi; \
+    # The openshift-v4 mirror path serves stable-5.0 and older 4.x streams.
     OC_BASE_URL="https://mirror.openshift.com/pub/openshift-v4/${OC_ARCH}/clients/ocp/stable-${OC_VERSION}"; \
     curl -fsSL "${OC_BASE_URL}/openshift-client-linux.tar.gz" \
         -o /tmp/openshift-client-linux.tar.gz; \
