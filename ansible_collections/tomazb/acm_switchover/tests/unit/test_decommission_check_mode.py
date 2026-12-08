@@ -39,6 +39,8 @@ _SUMMARY_KEYS = frozenset(
         "mode",
         "status",
         "substeps",
+        # #629: {} unless the detached-ManagedCluster rule refused.
+        "refusal",
         "has_observability",
         "changed",
         "would_change",
@@ -109,6 +111,7 @@ def _assert_prediction_is_separate(result, *, mode):
     assert summary["changed"] is False
     assert summary["would_change"] is True
     assert summary["substeps"] == {}
+    assert summary["refusal"] == {}
     assert summary["status"] == "pass"
     assert result["returncode"] == 0
     if mode == "execute":

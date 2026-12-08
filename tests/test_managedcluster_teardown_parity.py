@@ -58,10 +58,12 @@ def _strict(status, items=None, resource=None, resource_version="1"):
 
 
 def _mc(name="spoke-a", uid="uid-1"):
+    # #629: Available=Unknown, so the per-delete detached check lets the delete through.
     return {
         "apiVersion": f"{MANAGED_CLUSTER_API_GROUP}/{MANAGED_CLUSTER_API_VERSION}",
         "kind": "ManagedCluster",
         "metadata": {"name": name, "uid": uid, "resourceVersion": "9"},
+        "status": {"conditions": [{"type": "ManagedClusterConditionAvailable", "status": "Unknown"}]},
     }
 
 

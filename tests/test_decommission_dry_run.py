@@ -18,7 +18,7 @@ from lib.constants import ACM_NAMESPACE, DELETE_REQUEST_TIMEOUT, OBSERVABILITY_N
 from lib.decommission_outcome import DecommissionResult, SubstepOutcome
 
 _PREVIEW_REVISION = "88190"
-_RESULT_FIELDS = frozenset({"substeps", "not_attempted", "cancelled", "changed", "would_change"})
+_RESULT_FIELDS = frozenset({"substeps", "not_attempted", "cancelled", "changed", "would_change", "refusal"})
 
 
 @pytest.fixture
@@ -148,6 +148,8 @@ def test_a_live_run_after_a_dry_run_starts_from_no_record(
         namespace=None,
     )
     assert mock_primary_client.method_calls == [
+        # #629: the detached-ManagedCluster gate reads first, before any substep.
+        call.list_managed_clusters_strict(),
         mco_read,
         call.delete_custom_resource_preconditioned(
             "observability.open-cluster-management.io",

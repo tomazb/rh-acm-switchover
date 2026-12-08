@@ -1278,6 +1278,10 @@ class Finalization:
             dry_run=self.dry_run,
             secondary_client=self.secondary,
             acknowledge_observability_not_migrated=self.acknowledge_observability_not_migrated,
+            # #629: the integrated path asks for the wait explicitly. The old hub marks
+            # its clusters Unknown only after five missed lease periods, which can still
+            # be running when finalization reaches this step.
+            wait_for_detached_managed_clusters=True,
         )
 
         # Run decommission non-interactively since we're in automated mode
@@ -1289,6 +1293,11 @@ class Finalization:
         # is both changed and unsuccessful, and truthiness cannot express that.
         if result.succeeded:
             logger.info("Old hub decommissioned successfully")
+        elif result.refusal is not None:
+            raise SwitchoverError(
+                f"Old hub decommission refused: {result.refusal.message} "
+                f"Substep outcomes: {'; '.join(result.summary_lines())}"
+            )
         else:
             raise SwitchoverError(
                 "Old hub decommission failed or completed incompletely. "

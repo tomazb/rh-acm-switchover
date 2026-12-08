@@ -219,6 +219,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build the image with `--build-arg OC_VERSION=<X.Y>`. Refs
   [#423](https://github.com/tomazb/rh-acm-switchover/issues/423).
 
+- **Decommission refuses while any ManagedCluster is still attached to the old hub (Python +
+  Collection).** Runbook Step 14.3 stops a decommission while a ManagedCluster still reports to the
+  old hub, because deleting it uninstalls the cluster's workloads. Before anything is deleted, both
+  form factors now check every ManagedCluster the teardown would delete (`local-cluster` excluded),
+  using the strict inventory rules. Each must be `ManagedClusterConditionAvailable=Unknown`.
+  `True`, `False`, a missing condition, and an unreadable or malformed inventory refuse. A cluster
+  with a `deletionTimestamp` does not block. There is no override. The check runs before the
+  MultiClusterObservability substep and before the first prompt, and on `--dry-run`, collection
+  `dry_run` and check mode too. Each ManagedCluster delete checks again on its own named read and
+  stops the substep if the cluster has reconnected. Standalone decommission reads once. An
+  integrated switchover with `old_hub_action: decommission` waits up to five times the largest
+  `leaseDurationSeconds` (60 when unset) plus 60 seconds. Banners, prompts and refusals name the hub
+  by context and API server, with counts. A refusal cites Step 14.3, says nothing was deleted, lists
+  each blocking cluster, and is recorded in `DecommissionResult.refusal`, `decommission-report.json`
+  and `acm_switchover_decommission_result.refusal`. New: `lib/managed_cluster_detachment.py` and its
+  collection twin, the `acm_managed_cluster_detachment` module and per-delete filters, and
+  `tests/test_managed_cluster_detachment_parity.py`. See `docs/operations/usage.md` (Decommission
+  Old Hub). Refs [#629](https://github.com/tomazb/rh-acm-switchover/issues/629).
+
 - **Breaking: the ACM support set for 2.0 is 2.14, 2.15, 2.16, 2.17 and 5.0 (Python + Collection +
   Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: preflight refuses them with
   `unknown_acm_minor` before any change, as do the primary-preparation and activation entry gates.

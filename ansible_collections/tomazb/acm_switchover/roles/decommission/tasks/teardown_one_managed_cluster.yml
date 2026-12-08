@@ -6,7 +6,9 @@
 # resource_versions={} and absence_proofs={target_cr} only. No drain reads.
 # Per-target expected operational failures are rescued into _acm_mc_survivors so the
 # family can fail once listing every survivor while preserving changed from any
-# accepted UID-guarded DELETE. Unexpected/programming failures re-raise and abort.
+# accepted UID-guarded DELETE. Unexpected/programming failures re-raise and abort, and
+# so does the #629 per-delete detached check: a cluster that is no longer
+# Available=Unknown stops the family, so no further ManagedCluster is deleted.
 
 - name: Tear down one ManagedCluster
   block:
@@ -17,6 +19,7 @@
         _acm_mc_target_clean_skip: false
         _acm_mc_target_present: false
         _acm_mc_target_prove: false
+        _acm_mc_target_detachment_state: ""
 
     - name: Publish this ManagedCluster durable record
       ansible.builtin.set_fact:
@@ -112,6 +115,44 @@
         - _acm_mc_target_present | bool
         - acm_switchover_mc_record is mapping
         - acm_switchover_mc_record.phase not in ['delete_started']
+
+    # #629 second check, on the same named read the UID was proved on and before any
+    # durable write: the gate judged the inventory before Observability; a cluster that
+    # reconnected since then refuses this delete and stops the family.
+    - name: Classify this ManagedCluster for the per-delete detached check
+      ansible.builtin.set_fact:
+        _acm_mc_target_detachment_state: >-
+          {{ acm_switchover_mc_target_read.resources[0] | tomazb.acm_switchover.acm_mc_detachment_state }}
+      when:
+        - not (_acm_mc_target_clean_skip | bool)
+        - _acm_mc_target_present | bool
+
+    - name: Refuse this ManagedCluster delete when the cluster is no longer detached
+      when:
+        - not (_acm_mc_target_clean_skip | bool)
+        - _acm_mc_target_present | bool
+        - _acm_mc_target_detachment_state not in ['detached', 'deleting']
+      block:
+        - name: Record the per-delete detached refusal
+          ansible.builtin.set_fact:
+            _acm_mc_not_detached_refusal:
+              reason: managed_cluster_no_longer_detached
+              message: >-
+                {{
+                  _acm_mc_target_detachment_state
+                  | tomazb.acm_switchover.acm_mc_delete_refusal(
+                      _acm_mc_target_name,
+                      acm_switchover_hubs.primary.context,
+                      ((acm_switchover_mc_detachment | default({})).hub | default({})).api_server | default('')
+                    )
+                }}
+              clusters:
+                - name: "{{ _acm_mc_target_name }}"
+                  state: "{{ _acm_mc_target_detachment_state }}"
+
+        - name: Fail this ManagedCluster delete because the cluster is no longer detached
+          ansible.builtin.fail:
+            msg: "{{ _acm_mc_not_detached_refusal.message }}"
 
     - name: Record ManagedCluster delete_started
       tomazb.acm_switchover.checkpoint_phase:
@@ -240,6 +281,11 @@
         - acm_switchover_mc_record is not mapping or acm_switchover_mc_record.phase != 'completed'
 
   rescue:
+    - name: Stop the ManagedCluster family when this cluster is no longer detached
+      ansible.builtin.fail:
+        msg: "{{ _acm_mc_not_detached_refusal.message }}"
+      when: (_acm_mc_not_detached_refusal | default({})) | length > 0
+
     - name: Classify whether this ManagedCluster failure is expected operational
       ansible.builtin.set_fact:
         _acm_mc_expected_operational_failure: "{{ _acm_mc_expected_operational_failure_json | from_json }}"

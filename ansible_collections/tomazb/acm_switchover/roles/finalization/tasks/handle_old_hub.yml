@@ -99,6 +99,10 @@
     name: tomazb.acm_switchover.decommission
   vars:
     _acm_embedded_decommission_confirmed: "{{ _acm_switchover_embedded_decommission.confirmed | default(false) | bool }}"
+    # #629: the integrated path asks for the wait explicitly. The old hub marks its
+    # ManagedClusters Unknown only after five missed lease periods, which can still be
+    # running here. It changes whether the detached check waits, never what passes.
+    _acm_decommission_wait_for_detached_managed_clusters: true
   register: _old_hub_decommission_role_result
   when:
     - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
