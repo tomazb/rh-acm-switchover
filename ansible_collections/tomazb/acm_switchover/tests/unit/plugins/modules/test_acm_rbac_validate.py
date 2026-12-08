@@ -438,6 +438,8 @@ def test_main_check_mode_returns_validation_without_change(monkeypatch):
         "argocd_install_type": "unknown",
         "decommission_only": False,
         "scope": "hub",
+        "include_import_secret_read": False,
+        "managed_cluster_namespaces": None,
     }
     assert captured["exit"]["changed"] is False
     assert captured["exit"]["permissions"] == expected_permissions

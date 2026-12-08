@@ -803,6 +803,7 @@ class TestRBACValidator:
             skip_observability=True,
             argocd_mode="check",
             argocd_install_type="operator",
+            include_import_secret_read=True,
         )
 
         validator.validate_all_permissions.assert_called_once_with(
@@ -811,6 +812,7 @@ class TestRBACValidator:
             skip_observability=True,
             argocd_mode="check",
             argocd_install_type="operator",
+            include_import_secret_read=True,
         )
 
     def test_validate_decommission_permissions_reuses_cached_summary(self, validator):

@@ -1558,7 +1558,8 @@ def test_import_secret_read_is_reviewed_on_the_secondary_hub_for_mapped_clusters
     result = _results_by_id(report)[IMPORT_SECRET_READ_ID]
     assert _secret_reviews(secondary, SPOKE_NAME) == [("get", "", "secrets", SPOKE_NAME)]
     assert _secret_reviews(secondary, "without-kubeconfig") == []
-    assert [attrs for attrs in spoke.ssar_requests if attrs.get("resource") == "secrets"] == []
+    # The spoke reviews its own agent-namespace Secrets; the import Secret is never reviewed there.
+    assert _secret_reviews(spoke, SPOKE_NAME) == []
     if granted:
         assert completed.returncode == 0, completed.stdout + completed.stderr
         assert (result["status"], result["severity"]) == ("pass", "info")
