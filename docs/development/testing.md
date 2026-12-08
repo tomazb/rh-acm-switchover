@@ -273,7 +273,7 @@ Root parity files compare the form factors through the real Ansible engine: Ansi
 templar renders a role task file, and a real `AnsibleModule` runs the collection module. They
 live in `tests/ansible_engine/`, which the root lane excludes with
 `--ignore=tests/ansible_engine`. The `ansible-engine-parity` job in `ci-cd.yml` runs exactly that
-directory on the same `min` and `current` lanes as `ansible-collection-foundation.yml`, with the
+directory on the same `min`, `current` and `newest-python` lanes as `ansible-collection-foundation.yml`, with the
 root `requirements.txt` plus that lane's `ansible-core`; `tests/test_ci_guardrails.py` pins the
 matrix, the command and the root jobs' probe. `tests/ansible_engine/conftest.py` raises an error
 when Ansible cannot be imported, so the directory cannot pass with nothing run. It never skips.
@@ -282,6 +282,30 @@ Root test files that load collection modules importing `ansible` without the eng
 in-test stubs. Each such loader must remove its stubs again after the import: a fake `ansible`
 left in `sys.modules` would let a later file's module-scope `import ansible` collect in the
 no-Ansible lane and hide a hard engine dependency.
+
+### Helm in the root lane
+
+The Helm render tests in `tests/test_rbac_integration.py` run `helm template` against
+`deploy/helm/acm-switchover-rbac/`. In hosted CI, both jobs that run the root suite in
+`.github/workflows/ci-cd.yml` install Helm `v4.3.2` in an `install-helm` step before the tests:
+the step downloads that release from `https://get.helm.sh/`, checks its SHA-256 against the value
+written in the workflow, puts it first on `PATH`, and prints `helm version`. The version matches
+the Helm that the `ubuntu-latest` runner image documents, so CI renders the chart with the same
+release whether or not the image changes. A failed download or checksum fails the job.
+
+The root test steps also set `ACM_SWITCHOVER_REQUIRE_HELM=1`; with that variable set a missing
+`helm` binary fails the render tests instead of skipping them. Locally the variable is normally
+unset: without `helm` on `PATH` the render tests skip with the reason `helm binary not available`,
+and the rest of the file still runs. Set the variable yourself to make a local run fail the same
+way CI would. `tests/test_ci_guardrails.py` fails if a root test step loses the variable, if a
+job loses the pinned and checksum-checked install step, if a `run:` script in those jobs sets the
+variable itself, or if the tests stop honouring it.
+
+Missing committed RBAC manifests are a different case: the chart, its templates, and
+`deploy/rbac/` files that the tests read fail the test whether or not Helm is present. The only
+skip allowed in `tests/test_rbac_integration.py` is the local no-`helm` skip in `_helm_binary()`;
+a guardrail in `tests/test_ci_guardrails.py` parses the file and fails on any other `pytest.skip`,
+`skipif`, `importorskip` or `xfail`.
 
 ## Test Structure
 
@@ -715,7 +739,7 @@ So pip-audit is reported in CI and enforced nowhere. Read the job log or the
 #### CI/CD Pipeline (`.github/workflows/ci-cd.yml`)
 
 Runs on every push and pull request:
-- ✅ Unit tests (Python 3.10-3.12)
+- ✅ Unit tests (Python 3.11-3.14)
 - ✅ Code quality checks
 - ✅ Security scanning
 - ✅ Syntax validation

@@ -190,6 +190,39 @@ Shared behavior:
   the current finalization pass it refuses before any request ("Refusing the old-hub action: no
   validated migration journal and Restore-cleanup result from this finalization pass is
   available").
+- **Restores deleted outside the journaled cleanup (#594).** After the journaled cleanup, the
+  generic cleanup refuses any object at the journaled name (`locator_occupied`) before it
+  classifies anything, even one that matches the rule; otherwise it classifies the Restores it
+  listed, whoever created them: if any listed Restore is not named `restore-acm-passive-sync`,
+  `restore-acm-full` or `restore-acm-activate` and lacks `spec.syncRestoreWithNewBackups: true`,
+  the pass stops before the generic cleanup sends any DELETE; otherwise it sends a DELETE for
+  each listed name, and a Restore created at a listed name after the list is deleted without
+  being classified (#611). Activation's one-shot paths refuse a Restore their
+  target read finds at their own target name, then select the newest sync-enabled Restore from a
+  separate list under any name, reserved names included, read it again, and send a DELETE under
+  its UID and the fresh resourceVersion only when that read shows the listed UID, still
+  sync-enabled and activation-ready; an absent Restore gets no DELETE and activation continues to
+  the create; another UID, a sync flag that is no longer `true`, a phase outside the
+  activation-ready set, or a failed read refuses (a move between ready phases, such as `Enabled`
+  to `Running`, does not). They do not
+  recreate the deleted Restore when the create fails. `old_hub_action: secondary` sends a DELETE,
+  waits for absence and writes the standard passive spec, all by name on the old hub's
+  `restore-acm-passive-sync` (#611). On a create conflict Python accepts only an object whose
+  read-back matches the requested body and otherwise fails the step with that object left in
+  place; the collection's `state: present` merges into an object it finds, and on a 409 for an
+  object that appeared after its read `kubernetes.core` 6.5.0 warns and continues.
+  The generic cleanup and the old-hub delete have no UID or resourceVersion
+  precondition; among Restore DELETE requests the guards in the "Guards" entry cover the journaled
+  Restore and the one-shot passive sync delete. Differences: Python records the Restores the
+  generic cleanup selects for deletion in its state file (`archived_restores`), the collection
+  reports only their names and count in its finalization result (`cleanup_restores`); Python step
+  markers keep a resume from repeating the generic cleanup or the old-hub step once recorded
+  complete, while the collection repeats both on every finalization pass until the phase
+  completes; Python reads the old hub's `restore-acm-passive-sync` at the disposition, while the
+  collection decides whether to delete it from a read taken earlier in the pass and, when that
+  read found nothing, applies the standard spec in place to a Restore that appeared since (#608).
+  Operator statement: the repository's `docs/operations/usage.md` ("Restores the tool deletes or
+  replaces").
 - **Backup continuity (#342).** Both independent proof owners require a complete
   strict inventory, trustworthy enable boundary, current creation-time proof and terminal
   name/UID/ownership/health checks. Old markers cannot skip historical-entry or completed
