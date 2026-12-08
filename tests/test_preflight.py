@@ -228,8 +228,11 @@ class TestObservabilityDetector:
 
 
 @pytest.mark.unit
-def test_preflight_fails_closed_when_argocd_crd_discovery_is_unauthorized(caplog):
+def test_preflight_fails_closed_when_argocd_crd_discovery_is_unauthorized(caplog, tmp_path, monkeypatch):
     """Unauthorized Argo CD CRD discovery must fail preflight instead of being skipped."""
+    kubeconfig = tmp_path / "empty.kubeconfig"
+    kubeconfig.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
     primary = Mock()
     secondary = Mock()
     primary.namespace_exists.return_value = True

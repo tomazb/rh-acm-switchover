@@ -343,6 +343,7 @@ PREFLIGHT_PUBLIC_CHECK_CATEGORIES = (
     ("Clusters imported after backup", "Backup cluster coverage"),
     ("DataProtectionApplication", "Data protection application"),
     ("Kubeconfig User Names", "Kubeconfig identity"),
+    ("Kubeconfig load", "Kubeconfig load"),
     ("ManagedCluster inventory", "Managed cluster inventory"),
     ("ManagedClusters in backup", "Managed cluster backup"),
     ("Namespace", "Namespace availability"),
