@@ -8,8 +8,8 @@ module: acm_rbac_bootstrap
 short_description: Plan RBAC manifest selection and kubeconfig output for ACM switchover
 description:
   - Determines which RBAC manifests to apply based on the requested role profile and
-    the optional decommission and import Secret read extensions. Does not apply manifests itself; callers use the
-    returned asset list to drive kubernetes.core.k8s tasks.
+    the optional decommission and import Secret read extensions. Does not apply manifests
+    itself; callers use the returned asset list to drive kubernetes.core.k8s tasks.
   - Returns a structured plan describing which assets to apply and whether kubeconfigs
     should be generated.
 author:

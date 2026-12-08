@@ -57,6 +57,7 @@ IMPORT_SECRET_READ_REMEDIATION = [
     "    - Or use Helm with --set rbac.includeImportSecretReadClusterRole=true",
     "    - Or run the collection's rbac_bootstrap with include_import_secret_read: true",
 ]
+
 # Valid Argo CD RBAC validation modes
 VALID_ARGOCD_MODES = ("none", "check", "manage")
 
