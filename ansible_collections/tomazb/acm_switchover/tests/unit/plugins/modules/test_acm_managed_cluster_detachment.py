@@ -4,9 +4,14 @@
 from __future__ import annotations
 
 import importlib
+import json
 from types import SimpleNamespace
 
 import pytest
+import urllib3
+from kubernetes.client import ApiClient, Configuration
+from kubernetes.dynamic import DynamicClient
+from kubernetes.dynamic.resource import Resource
 
 module = importlib.import_module(
     "ansible_collections.tomazb.acm_switchover.plugins.modules.acm_managed_cluster_detachment"
@@ -651,7 +656,75 @@ def test_the_per_delete_named_read_is_bounded_by_the_request_timeout(monkeypatch
     module.run_module(_Module(name="spoke-a", request_timeout=12))
     module.run_module(_Module(name="spoke-a"))
 
-    assert [call["request_timeout"] for call in read.calls] == [12, 30]
+    assert [call["request_timeout"] for call in read.calls] == [(12, 12), (30, 30)], "a (connect, read) pair"
+
+
+MANAGED_CLUSTERS_PATH = "/apis/cluster.open-cluster-management.io/v1"
+
+
+class _StubDiscoverer:
+    """Resolves only ManagedCluster, so the real DynamicClient needs no discovery requests."""
+
+    def __init__(self, client, _cache_file):
+        self.client = client
+
+    def get(self, **_kwargs):
+        return Resource(
+            prefix="apis",
+            group="cluster.open-cluster-management.io",
+            api_version="v1",
+            kind="ManagedCluster",
+            namespaced=False,
+            name="managedclusters",
+            verbs=["get", "list", "delete"],
+            client=self.client,
+        )
+
+
+def test_a_fractional_request_timeout_bounds_the_named_read_on_the_floor_client(monkeypatch):
+    """A float reaches urllib3 as a bounded timeout, even on kubernetes 28.1.0.
+
+    That client turns only an int or a two-item tuple into a ``urllib3.Timeout``; a float
+    scalar becomes no timeout at all. The module sends a ``(connect, read)`` pair, so the
+    named GET is bounded on every supported client.
+    """
+    api_client = ApiClient(Configuration(host=API_SERVER))
+    bodies = {
+        MANAGED_CLUSTERS_PATH: {
+            "kind": "APIResourceList",
+            "groupVersion": "cluster.open-cluster-management.io/v1",
+            "resources": [{"name": "managedclusters", "kind": "ManagedCluster", "namespaced": False}],
+        },
+        f"{MANAGED_CLUSTERS_PATH}/managedclusters/spoke-a": {
+            "apiVersion": "cluster.open-cluster-management.io/v1",
+            "kind": "ManagedCluster",
+            **_mc("spoke-a"),
+        },
+    }
+    sent = []
+
+    def request(method, url, **kwargs):
+        path = url[len(API_SERVER) :].split("?", 1)[0]
+        sent.append((method, path, kwargs.get("timeout")))
+        return SimpleNamespace(status=200, reason="OK", data=json.dumps(bodies[path]).encode("utf-8"))
+
+    monkeypatch.setattr(api_client.rest_client.pool_manager, "request", request)
+    dynamic = DynamicClient(api_client, discoverer=_StubDiscoverer)
+    _patch_client(monkeypatch, dynamic)
+    fake = _Module(name="spoke-a", request_timeout=0.5)
+
+    module.run_module(fake)
+
+    assert fake.failed is None
+    assert fake.exited["passed"] is True
+    assert fake.exited["state"] == "detached"
+    assert [(method, path) for method, path, _timeout in sent] == [
+        ("GET", MANAGED_CLUSTERS_PATH),
+        ("GET", f"{MANAGED_CLUSTERS_PATH}/managedclusters/spoke-a"),
+    ]
+    timeout = sent[-1][2]
+    assert isinstance(timeout, urllib3.Timeout), "the named GET must not go out unbounded"
+    assert (timeout.connect_timeout, timeout.read_timeout) == (0.5, 0.5)
 
 
 def test_the_whole_inventory_read_keeps_the_strict_read_timeout(monkeypatch):

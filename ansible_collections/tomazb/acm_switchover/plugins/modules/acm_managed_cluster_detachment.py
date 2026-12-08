@@ -319,7 +319,10 @@ def evaluate(
 def evaluate_one(api_client, *, name, context, api_server, request_timeout=None):
     """The per-delete check: judge one ManagedCluster by a named read.
 
-    ``request_timeout`` bounds the named GET; ``None`` keeps the strict-read default.
+    ``request_timeout`` bounds the named GET; ``None`` keeps the strict-read default. It
+    is sent as a ``(connect, read)`` pair: the oldest supported kubernetes client treats
+    only an int or a pair as a timeout, so a fractional scalar would leave the GET
+    unbounded.
     """
     result = _base_result(context, api_server)
     result.update(cluster=name, state="")
@@ -331,7 +334,7 @@ def evaluate_one(api_client, *, name, context, api_server, request_timeout=None)
             kind=MANAGED_CLUSTER_KIND,
             resource_name=MANAGED_CLUSTER_RESOURCE,
             name=name,
-            request_timeout=request_timeout,
+            request_timeout=None if request_timeout is None else (request_timeout, request_timeout),
         )
         if api_client is not None
         else ("error", [], None)
@@ -380,10 +383,15 @@ def run_module(module):
     if name is not None and params["wait"]:
         _invalid_argument(module, "wait is not accepted with name: the per-delete check reads once")
         return
+    # fail_json runs outside each handler below: with no exception pending it never
+    # formats the caught exception into the result, even with error tracebacks enabled.
+    timeout_error = None
     try:
         request_timeout = normalize_timeout(params.get("request_timeout"), "request_timeout", DEFAULT_REQUEST_TIMEOUT)
     except ValueError as exc:
-        _invalid_argument(module, str(exc))
+        timeout_error = str(exc)
+    if timeout_error is not None:
+        _invalid_argument(module, timeout_error)
         return
 
     context = params["context"]
@@ -457,6 +465,7 @@ def _fail_unexpected(module) -> None:
 
 def main() -> None:
     module = AnsibleModule(argument_spec=_argument_spec(), supports_check_mode=True)
+    failed_unexpectedly = False
     try:
         run_module(module)
     except SystemExit:
@@ -464,6 +473,10 @@ def main() -> None:
     except Exception:
         # Programmer and setup surprises stay inside the sanitized contract rather than
         # surfacing a traceback that may carry request or credential material.
+        failed_unexpectedly = True
+    if failed_unexpectedly:
+        # Outside the handler, so fail_json finds no pending exception: even with error
+        # tracebacks enabled it reports only this call stack, never the exception text.
         _fail_unexpected(module)
 
 

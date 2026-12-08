@@ -289,14 +289,22 @@ def run_module(module: AnsibleModule) -> None:
             stage=STAGE_READ,
         )
         return
+    # Every fail_json below runs outside the handler that caught the error: with no
+    # exception pending it never formats the caught exception (or the API error chained
+    # to it) into the result, even with error tracebacks enabled.
+    timeout_error = None
     try:
         request_timeout = normalize_timeout(params.get("request_timeout"), "request_timeout", DEFAULT_REQUEST_TIMEOUT)
         wait_timeout = normalize_timeout(params.get("wait_timeout"), "wait_timeout", DEFAULT_WAIT_TIMEOUT)
         wait_sleep = normalize_timeout(params.get("wait_sleep"), "wait_sleep", DEFAULT_WAIT_SLEEP)
     except ValueError as exc:
-        module.fail_json(msg=str(exc), changed=False, reason=REASON_UNVERIFIABLE, stage=STAGE_READ)
+        timeout_error = str(exc)
+    if timeout_error is not None:
+        module.fail_json(msg=timeout_error, changed=False, reason=REASON_UNVERIFIABLE, stage=STAGE_READ)
         return
 
+    resource = None
+    resolve_failed = False
     try:
         resource = _resolve_resource(
             params["kubeconfig"],
@@ -307,6 +315,8 @@ def run_module(module: AnsibleModule) -> None:
             params["resource_name"],
         )
     except Exception:  # noqa: BLE001
+        resolve_failed = True
+    if resolve_failed:
         # Deliberately does not interpolate the exception: discovery failures echo
         # request content, and the kubeconfig path is itself an infrastructure detail.
         module.fail_json(
@@ -324,6 +334,7 @@ def run_module(module: AnsibleModule) -> None:
     if params.get("require_detached_managed_cluster"):
         admit = detached_managed_cluster_admission(params["name"], params["context"], _api_server_of(resource))
 
+    refusal: GuardedDeleteError | None = None
     try:
         validate_namespace_scope(resource, params.get("namespace"))
         result = run_guarded_delete(
@@ -337,14 +348,18 @@ def run_module(module: AnsibleModule) -> None:
             admit=admit,
         )
     except GuardedDeleteError as exc:
-        module.fail_json(msg=exc.message, changed=exc.changed, reason=exc.reason, stage=exc.stage, **exc.details)
+        refusal = exc
+    else:
+        module.exit_json(**result)
         return
-
-    module.exit_json(**result)
+    module.fail_json(
+        msg=refusal.message, changed=refusal.changed, reason=refusal.reason, stage=refusal.stage, **refusal.details
+    )
 
 
 def main() -> None:
     module = AnsibleModule(argument_spec=_argument_spec(), supports_check_mode=True)
+    failed_unexpectedly = False
     try:
         run_module(module)
     except SystemExit:
@@ -352,6 +367,10 @@ def main() -> None:
     except Exception:
         # Programmer and setup surprises stay inside the sanitized contract rather
         # than surfacing a traceback that may carry request or credential material.
+        failed_unexpectedly = True
+    if failed_unexpectedly:
+        # Outside the handler, so fail_json finds no pending exception: even with error
+        # tracebacks enabled it reports only this call stack, never the exception text.
         module.fail_json(
             msg="The guarded delete failed before it could verify anything. Nothing was deleted.",
             changed=False,
