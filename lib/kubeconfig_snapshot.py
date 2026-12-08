@@ -26,16 +26,20 @@ import base64
 import binascii
 import errno
 import hashlib
+import logging
 import os
 import shutil
 import stat
 import tempfile
 import threading
-from typing import Any, Dict, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from kubernetes import config
 
+from lib.constants import MAX_KUBECONFIG_SIZE
 from lib.endpoint_identity import REASON_CLIENT_ENDPOINT_MISMATCH, normalized_equal
+
+logger = logging.getLogger("acm_switchover")
 
 REASON_TLS_VERIFICATION_UNPROVEN = "tls_verification_unproven"
 REASON_EXEC_CREDENTIAL_UNSUPPORTED = "exec_credential_unsupported"
@@ -245,6 +249,52 @@ def build_snapshot(
         password=password,
         source=source,
     )
+
+
+def _source_dir(sources: Dict[Tuple[str, str], str], section: str, name: Optional[str]) -> Optional[str]:
+    """The entry's own source directory, or None if relative credential paths cannot be resolved."""
+    source = sources.get((section, name or ""))
+    return os.path.dirname(source) if source else None
+
+
+def snapshot_for_context(
+    merged: Dict[str, List[Dict[str, Any]]],
+    sources: Dict[Tuple[str, str], str],
+    context_name: str,
+    *,
+    log_refusal: bool = False,
+) -> SpokeSnapshot:
+    """Capture a selected context from the validated merge, without re-reading kubeconfigs."""
+    context = next(entry for entry in merged.get("contexts", []) if entry["name"] == context_name)
+    body = context.get("context") or {}
+    cluster_name = body.get("cluster")
+    user_name = body.get("user") or None
+    cluster = next(entry for entry in merged.get("clusters", []) if entry["name"] == cluster_name)
+    user = next((entry for entry in merged.get("users", []) if entry["name"] == user_name), None)
+    try:
+        return build_snapshot(
+            context_name,
+            cluster.get("cluster") or {},
+            _source_dir(sources, "clusters", cluster_name),
+            (user.get("user") or {}) if user is not None else None,
+            _source_dir(sources, "users", user_name) if user_name else None,
+            user_name,
+            MAX_KUBECONFIG_SIZE,
+            source=sources.get(("contexts", context_name), ""),
+        )
+    except SnapshotError as refusal:
+        if log_refusal:
+            # Post-activation diagnostics locate the entry without quoting its contents.
+            name, section = (cluster_name, "clusters") if refusal.entry == "cluster" else (user_name, "users")
+            logger.warning(
+                "Kubeconfig %s %r (context %r, from %s) cannot build a spoke client: %s",
+                refusal.entry or "entry",
+                name,
+                context_name,
+                sources.get((section, name or ""), "an unknown file"),
+                refusal.reason,
+            )
+        raise
 
 
 def _check_cluster(cluster) -> None:

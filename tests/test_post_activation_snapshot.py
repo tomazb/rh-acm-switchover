@@ -469,8 +469,6 @@ def test_a_cleanup_failure_never_masks_the_primary_error(tmp_path, spoke_dir, ve
 @pytest.mark.parametrize("field", ["ca.crt", "client.crt", "client.key", "token"])
 def test_a_change_between_selection_and_the_probe_is_never_seen(tmp_path, spoke_dir, verifier, monkeypatch, field):
     """PR 3 #1: the stage between snapshot capture and the first probe client."""
-    import modules.post_activation as post_activation_module
-
     (spoke_dir / "client.crt").write_bytes(CERT)
     (spoke_dir / "client.key").write_bytes(KEY)
     users = [
@@ -485,15 +483,33 @@ def test_a_change_between_selection_and_the_probe_is_never_seen(tmp_path, spoke_
     ]
     pav, _state = verifier(_write_kubeconfig(tmp_path, users=users), [_managed_cluster("a")])
     built = Constructions(monkeypatch)
-    real_build = post_activation_module.build_snapshot
+    real_build = snapshot_module.build_snapshot
 
     def capture_then_tamper(*args, **kwargs):
         snapshot = real_build(*args, **kwargs)
         (spoke_dir / field).write_bytes(b"REPLACED\n")
         return snapshot
 
-    monkeypatch.setattr(post_activation_module, "build_snapshot", capture_then_tamper)
+    monkeypatch.setattr(snapshot_module, "build_snapshot", capture_then_tamper)
     _run(pav, Spoke(NEW_HUB))
 
     assert [record["bearer"] for record in built.records] == ["Bearer captured-token"]
     assert built.records[0]["ca"] == CA
+
+
+def test_snapshot_for_context_matches_post_activation_snapshot(tmp_path, spoke_dir, monkeypatch):
+    from lib.kubeconfig_merge import load_merged_kubeconfig_with_sources
+    from lib.kubeconfig_snapshot import snapshot_for_context
+
+    path = _write_kubeconfig(tmp_path)
+    monkeypatch.setenv("KUBECONFIG", str(path))
+    merged, sources = load_merged_kubeconfig_with_sources(str(path), 8192)
+    verification = PostActivationVerification(Mock(), Mock(), False)
+
+    shared = snapshot_for_context(merged, sources, "spoke-admin")
+    post_activation = verification._spoke_snapshot(verification._load_kubeconfig_data(), "spoke-admin")
+
+    assert shared == post_activation
+    assert shared.ca == CA
+    assert shared.token == "captured-token"
+    assert shared.source == str(path)

@@ -34,8 +34,9 @@ and loopback fake APIs.
   or recorded as unaffected in the PR body.
 - The grant is a Role rule with no `resourceNames`: `apiGroups [""]`,
   `resources ["namespaces"]`, `verbs ["get"]`. No ClusterRole.
-- Fixed reason codes are `agent_namespace_forbidden` and `agent_namespace_missing`. No
-  API or exception text goes in a new message.
+- The Collection's fixed Namespace reasons are `agent_namespace_forbidden`,
+  `agent_namespace_missing` and `agent_namespace_api_unavailable`. Python makes a direct
+  GET and uses its fixed reasons. Keep raw API and exception text out of new messages.
 - Collection tolerance: only a failed `k8s_info` whose `msg` matches `^Exception '403`
   followed by a non-digit. 401, 5xx, TLS and connection errors keep
   `preflight-runtime-error`.
@@ -190,7 +191,8 @@ COL_CUR="env PYTHONPATH=. uv run --quiet --no-project --python 3.12 --with-requi
   - `test_managed_cluster_forbidden_namespace_read_reports_reapply` in
     `tests/test_check_rbac.py`: the real `RBACValidator` with a mocked `KubeClient` whose
     `namespace_exists` raises 403. Exit 1; stdout contains `agent_namespace_forbidden`,
-    `re-apply after upgrading` and `docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac`;
+    the governing-hub and unchanged-policy condition, the hand-maintained Role action, and
+    `docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac`;
     no `Error during RBAC validation` record; no `rbac-deployment.md#managed-cluster-rbac`.
 - [ ] **Step 2: Run them.**
   Run: `$PY tests/test_rbac_validator.py tests/test_check_rbac.py -k "forbidden_namespace or other_namespace_errors"`
@@ -219,7 +221,7 @@ COL_CUR="env PYTHONPATH=. uv run --quiet --no-project --python 3.12 --with-requi
 - Produces:
   - The fact `_rbac_managed_cluster_agent_namespace_forbidden` (bool), set right after
     the probe.
-  - Denied entries `{target, api_group: "", resource: "namespaces", verb: "get", namespace: none, reason: "agent_namespace_forbidden" | "agent_namespace_missing"}`.
+  - Denied entries `{target, api_group: "", resource: "namespaces", verb: "get", namespace: none, reason: "agent_namespace_forbidden" | "agent_namespace_missing" | "agent_namespace_api_unavailable"}`.
 
 - [ ] **Step 1: Update the structural tests.**
   - In `test_preflight_validates_configured_managed_cluster_rbac`, replace
@@ -234,9 +236,12 @@ COL_CUR="env PYTHONPATH=. uv run --quiet --no-project --python 3.12 --with-requi
     - the task `Record forbidden managed cluster agent namespace read` exists;
     - its denied entry has the reason literal `agent_namespace_forbidden`;
     - its `when` uses the forbidden fact.
-  - New: `test_managed_cluster_rbac_summary_names_the_policy_reapply` asserts that the
-    summary's `recommended_action` contains
-    `Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml`.
+  - Assert that an unserved Namespace kind records `agent_namespace_api_unavailable`
+    only when the forbidden fact is false. The enforced-policy and probe-condition guards
+    that caught review mutations stay, as approved in ruling (c).
+  - Assert that the summary names the governing hub, conditions re-apply on the unchanged
+    shipped policy, directs custom or hand-maintained Roles to their own configuration,
+    and refers to the diff-first RBAC requirements.
 - [ ] **Step 2: Flip the runtime 403 test.** Rename it
   `test_spoke_rbac_forbidden_agent_namespace_read_is_a_named_rbac_failure`. It asserts:
   - exit ≠ 0;
@@ -244,7 +249,8 @@ COL_CUR="env PYTHONPATH=. uv run --quiet --no-project --python 3.12 --with-requi
   - `preflight-rbac-managed-clusters` is `fail` and critical, with exactly one denied
     entry, `{"target": "spoke-a", "resource": "namespaces", "verb": "get", "reason": "agent_namespace_forbidden"}`;
   - no SSAR reached the spoke;
-  - `recommended_action` starts with `Re-apply`.
+  - `recommended_action` names the governing hub and permits re-apply only where
+    the governing policy is the shipped file, unchanged.
 
   The 404 test additionally asserts reason `agent_namespace_missing`.
 - [ ] **Step 3: Run.**
@@ -258,8 +264,9 @@ COL_CUR="env PYTHONPATH=. uv run --quiet --no-project --python 3.12 --with-requi
     `not ((_rbac_managed_cluster_agent_namespace.msg | default('') | string) is regex("^Exception '403(?![0-9])"))`.
   - A `set_fact` computes the forbidden fact from the same regex.
   - `Record forbidden ...` runs when the fact is true.
-  - `Record missing ...` runs when the fact is false and there are no resources, with
-    the fixed reason.
+  - `Record unavailable ...` runs when the forbidden fact is false and the Namespace
+    kind is unserved. `Record missing ...` requires the forbidden fact to be false, the
+    kind to be served, and a result with no resources.
   - Change the `recommended_action` to the design's text.
 - [ ] **Step 5: Run.**
   Run: the Step 3 commands.
@@ -411,9 +418,11 @@ COL_CUR="env PYTHONPATH=. uv run --quiet --no-project --python 3.12 --with-requi
   - A cleanup-failure case: `remove_private_dir` raises `SnapshotError` →
     `credential_cleanup_failed`.
   - No `caplog` record contains a fake API's body text.
-- [ ] **Step 2: Implement.** Use a `ThreadPoolExecutor(CLUSTER_VERIFY_MAX_WORKERS)`; wait
-  with `KLUSTERLET_WORKER_TIMEOUT`; shut down with `wait=True` before removing the
-  directory. Every reason except `validated` and `no_context` is critical. Run: pass.
+- [ ] **Step 2: Implement.** Use a `ThreadPoolExecutor(CLUSTER_VERIFY_MAX_WORKERS)`. The
+  `KLUSTERLET_WORKER_TIMEOUT` deadline classifies unfinished workers and does not bound
+  wall-clock completion. Mark them `worker_timeout`, cancel queued work and wait for
+  running workers to finish before removing the credential directory and publishing
+  the result. Every reason except `validated` and `no_context` is critical. Run: pass.
 - [ ] **Step 3: Commit** `feat(preflight): check managed-cluster RBAC in Python preflight (#433)`.
 
 ### Task B4: Wire it into the coordinator

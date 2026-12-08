@@ -301,7 +301,7 @@ python acm_switchover.py --restore-only \
 | `--skip-observability-checks` | Explicitly bypass Observability-related steps even if detected |
 | `--disable-observability-on-secondary` | Deprecated compatibility flag; `--old-hub-action secondary` now deletes MCO automatically |
 | `--acknowledge-observability-not-migrated` | Proceed with deleting old-hub observability even though the destination hub is proven to have none (metrics continuity ends). Only valid with `--old-hub-action decommission`; never overrides an unverifiable destination |
-| `--skip-rbac-validation` | Skip RBAC permission validation during pre-flight checks |
+| `--skip-rbac-validation` | Skip hub and managed-cluster RBAC validation during preflight |
 | `--argocd-manage` | Pause ACM-touching ArgoCD Applications during switchover (left paused by default) |
 | `--argocd-resume-only` | Resume previously paused ArgoCD Applications (standalone; after updating Git for the new hub) |
 | `--verbose` | Enable verbose logging |
@@ -317,6 +317,7 @@ python acm_switchover.py --restore-only \
    - Validate OADP operator and DataProtectionApplication
    - **Verify all ClusterDeployments have `spec.preserveOnDelete=true`**
    - **Verify all ManagedClusters are included in latest backup**
+   - Verify spoke RBAC for managed clusters with a context selected by API URL in the validated kubeconfig
    - Check passive sync status (Method 1 only)
 
 2. **Primary Hub Preparation**

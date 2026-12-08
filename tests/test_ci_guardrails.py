@@ -1907,6 +1907,8 @@ def test_ansible_engine_parity_job_runs_only_the_engine_lane_on_the_foundation_l
 
     suites = _executed_pytest_lines(lines)
     assert len(suites) == 1, suites
+    galaxy_install = "ansible-galaxy collection install -r ansible_collections/tomazb/acm_switchover/requirements.yml"
+    assert lines.index(galaxy_install) < lines.index(suites[0])
     tokens = _pytest_tokens(suites[0])
     paths = [token for token in tokens if not token.startswith("-")]
     assert paths == [ENGINE_LANE], suites[0]

@@ -35,6 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`thanos-object-storage could not be read on secondary hub`) instead of ending the run with an
   unexpected error. See `docs/reference/validation-rules.md` (Observability Object-Storage Secret).
   Refs [#432](https://github.com/tomazb/rh-acm-switchover/issues/432).
+
+- **Python preflight checks managed-cluster (spoke) RBAC.** It checks the operator permission
+  matrix in `open-cluster-management-agent` for non-local ManagedClusters whose API URL selects
+  a context in the validated `KUBECONFIG` merge. The new `RBAC Permissions (managed clusters)`
+  result appears in `--dry-run` and `--validate-only`. Denied permissions, missing or forbidden
+  agent Namespace reads, unusable contexts and failed or timed-out probes are critical. A
+  cluster with no matching context is reported as skipped. `--skip-rbac-validation` bypasses
+  the check, and Python restore-only records `no_inventory`. The fail-closed `Kubeconfig load`
+  for this check now reports invalid input before the switchover can mutate a hub. Refs
+  [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
+
 - **Preflight refuses an ACM minor with no pinned controller contract (Python + Collection).**
   Activation already refused such a minor with `unknown_acm_minor`, but only after PRIMARY_PREP had
   paused the BackupSchedule, disabled auto-import and scaled down the Thanos compactor on the

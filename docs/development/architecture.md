@@ -47,6 +47,7 @@ rh-acm-switchover/
 │   │   ├── backup_validators.py
 │   │   ├── base_validator.py
 │   │   ├── cluster_validators.py
+│   │   ├── managed_cluster_rbac.py  # Spoke RBAC preflight
 │   │   ├── namespace_validators.py
 │   │   ├── reporter.py
 │   │   └── version_validators.py
@@ -373,7 +374,8 @@ Checks include:
 - OADP and DataProtectionApplication health
 - backup readiness and passive restore readiness
 - ClusterDeployment protection
-- RBAC validation
+- Hub RBAC validation, then after the strict primary inventory read, the validated kubeconfig
+  load and the spoke RBAC check for selected managed clusters
 - optional GitOps and Argo CD impact reporting
 
 The deprecated `modules/preflight_validators.py` compatibility shim has been removed; import validators from `modules.preflight` directly.
@@ -761,6 +763,10 @@ sequenceDiagram
     CLI->>State: ensure_hub_identities
     CLI->>Mods: run preflight coordinator
     Mods->>Argo: detect Argo CD CRDs for RBAC scoping
+    Mods->>P: strict ManagedCluster inventory for backup coverage and spoke selection
+    opt inventory succeeded and RBAC checks enabled
+        Mods->>Mods: load validated kubeconfig and check operator permissions on selected spokes
+    end
     opt GitOps checks enabled
         CLI->>Argo: verify Application API, then report ACM impact
     end
