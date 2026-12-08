@@ -7,13 +7,17 @@ fakes only. The gate is pinned:
 * before the first destructive substep (Observability) and before the first prompt, so
   ``--non-interactive`` and a dry run cannot skip it, and a refusal deletes nothing;
 * on exactly the set the ManagedCluster teardown deletes (``local-cluster`` excluded);
-* waiting only when the caller asks (the integrated switchover), bounded by the lease;
-* again at each ManagedCluster delete, where a refusal stops the substep.
+* waiting only when the caller asks (the integrated switchover), bounded by the lease
+  and never past 1800 s, and only while every blocker is a connected agent;
+* once more, one read and no wait, after the prompts and before the first delete;
+* again at each ManagedCluster delete, where a refusal stops the substep, and the DELETE
+  is bound to the resourceVersion that was judged.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import logging
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -23,10 +27,11 @@ import pytest
 import acm_switchover
 from lib.cli_outcomes import CliOperationHooks, run_operation_mode
 from lib.decommission_outcome import DecommissionRefusal, DecommissionResult, SubstepExecution, SubstepOutcome
-from lib.exceptions import DecommissionRefused, SwitchoverError
+from lib.exceptions import DecommissionRefused, PreconditionConflict, SwitchoverError, TargetDisappeared
 from lib.report_artifacts import build_operation_report
 from lib.run_record import RunRecord
 from lib.strict_read import StrictReadOutcome, StrictReadStatus
+from lib.teardown_record import TeardownPhase, TeardownRecord
 from lib.utils import StateManager
 from modules.decommission import Decommission
 from modules.finalization import Finalization
@@ -277,9 +282,28 @@ class TestTheGatePasses:
         decommission = _stub_substeps(_decommission(_GateHub(_items(_mc("local-cluster", "True"))), tmp_path))
         assert decommission.decommission(interactive=False).succeeded is True
 
-    def test_a_proven_absent_crd_leaves_nothing_to_judge(self, tmp_path, no_sleep):
+    def test_a_proven_absent_crd_passes_only_with_a_managed_cluster_teardown_record(self, tmp_path, no_sleep):
+        # M5: an earlier run's record is what makes an unserved kind a pass.
         decommission = _stub_substeps(_decommission(_GateHub(CRD_ABSENT), tmp_path))
+        decommission.run_record.record_teardown_phase(
+            TeardownRecord(key=_mc_key("spoke-a"), expected_uid="uid-spoke-a", phase=TeardownPhase.DELETE_STARTED)
+        )
+
         assert decommission.decommission(interactive=False).refusal is None
+
+    @pytest.mark.parametrize("record_name", [None, "local-cluster"], ids=["no-record", "only-local-cluster"])
+    def test_a_proven_absent_crd_without_records_refuses_before_any_delete(self, tmp_path, no_sleep, record_name):
+        decommission = _stub_substeps(_decommission(_GateHub(CRD_ABSENT), tmp_path))
+        if record_name is not None:
+            decommission.run_record.record_teardown_phase(
+                TeardownRecord(key=_mc_key(record_name), expected_uid="uid-x", phase=TeardownPhase.DELETE_STARTED)
+            )
+
+        result = decommission.decommission(interactive=False)
+
+        assert result.refusal.reason == "managed_cluster_inventory_unverifiable"
+        assert f"Decommission refused on {HUB}. Nothing was deleted." in result.refusal.message
+        assert _substep_calls(decommission) == []
 
     def test_the_gate_judges_exactly_the_names_the_teardown_deletes(self, tmp_path, no_sleep):
         inventory = _items(_mc("local-cluster", "True"), _mc("b"), _mc("a", deleting=True), _mc("c"))
@@ -307,7 +331,7 @@ class TestHubIdentityInBannerAndPrompts:
 
     def test_every_substep_prompt_names_the_hub_and_the_cluster_prompt_the_counts(self, tmp_path, no_sleep):
         decommission = _decommission(_GateHub(_items(_mc("spoke-a"))), tmp_path)
-        decommission._require_detached_managed_clusters()
+        decommission._require_detached_managed_clusters(wait=False)
 
         for substep in Decommission._SUBSTEPS:
             assert HUB in decommission._substep_prompt(substep)
@@ -353,7 +377,7 @@ class TestTheIntegratedWait:
         assert _substep_calls(decommission) == []
 
     def test_a_missing_or_zero_lease_counts_as_sixty_seconds(self, tmp_path, clock):
-        hub = _GateHub(_items(_mc("spoke-a", "True", lease=0), _mc("spoke-b", None)))
+        hub = _GateHub(_items(_mc("spoke-a", "True", lease=0), _mc("spoke-b", "False")))
         result = _stub_substeps(_decommission(hub, tmp_path, wait=True)).decommission(interactive=False)
 
         assert "within 360 s" in result.refusal.message
@@ -369,11 +393,59 @@ class TestTheIntegratedWait:
         assert clock.now == 0
         assert _substep_calls(decommission) == []
 
-    def test_the_wait_never_changes_what_passes(self, tmp_path, clock):
-        # A never-joined cluster is never Unknown: waiting only delays the same refusal.
-        hub = _GateHub(_items(_mc("spoke-a", None)))
+    @pytest.mark.parametrize(
+        "inventory",
+        [_items(_mc("spoke-a", None)), _items(_mc("spoke-a", "True"), _mc("spoke-b", None))],
+        ids=["never-joined-alone", "never-joined-beside-true"],
+    )
+    def test_a_never_joined_cluster_refuses_at_once_without_waiting(self, tmp_path, clock, inventory):
+        # M3: a cluster that never joined never becomes Unknown, so waiting cannot help.
+        decommission = _stub_substeps(_decommission(_GateHub(inventory), tmp_path, wait=True))
+
+        result = decommission.decommission(interactive=False)
+
+        assert result.refusal.reason == "managed_clusters_not_detached"
+        assert ("spoke-a" if len(inventory.items) == 1 else "spoke-b", "never_joined") in result.refusal.clusters
+        assert "within" not in result.refusal.message
+        assert clock.now == 0
+        assert _substep_calls(decommission) == []
+
+    def test_a_blocker_that_cannot_detach_during_the_wait_stops_it_at_once(self, tmp_path, clock):
+        hub = _GateHub(
+            _items(_mc("spoke-a", "True")),
+            _items(_mc("spoke-a", "True"), _mc("spoke-new", None)),
+            _items(_mc("spoke-a")),
+        )
+        decommission = _stub_substeps(_decommission(hub, tmp_path, wait=True))
+
+        result = decommission.decommission(interactive=False)
+
+        assert result.refusal.clusters == (("spoke-a", "connected_true"), ("spoke-new", "never_joined"))
+        assert "within" not in result.refusal.message
+        assert clock.now == 0, "refused at the re-read that found it, with no further sleep"
+        assert hub.list_calls == 2
+
+    def test_the_bound_is_capped_at_1800_seconds(self, tmp_path, clock):
+        hub = _GateHub(_items(_mc("spoke-a", "True", lease=600)))
         result = _stub_substeps(_decommission(hub, tmp_path, wait=True)).decommission(interactive=False)
-        assert result.refusal.clusters == (("spoke-a", "never_joined"),)
+
+        assert "within 1800 s" in result.refusal.message
+        assert clock.now == pytest.approx(1800)
+
+    def test_the_bound_is_fixed_at_the_first_read(self, tmp_path, clock):
+        hub = _GateHub(_items(_mc("spoke-a", "True", lease=30)), _items(_mc("spoke-a", "True", lease=600)))
+        result = _stub_substeps(_decommission(hub, tmp_path, wait=True)).decommission(interactive=False)
+
+        assert "within 210 s" in result.refusal.message
+        assert clock.now == pytest.approx(210)
+
+    def test_a_dry_run_never_waits(self, tmp_path, no_sleep):
+        hub = _GateHub(_items(_mc("spoke-a", "True")), _items(_mc("spoke-a")))
+
+        result = _decommission(hub, tmp_path, dry_run=True, wait=True).decommission(interactive=False)
+
+        assert result.refusal.reason == "managed_clusters_not_detached"
+        assert hub.list_calls == 1
 
     def test_the_standalone_path_never_waits(self, tmp_path, no_sleep):
         hub = _GateHub(_items(_mc("spoke-a", "True")), _items(_mc("spoke-a")))
@@ -391,6 +463,64 @@ class TestTheIntegratedWait:
             secondary_client=Mock(),
         )
         assert decommission.wait_for_detached_managed_clusters is False
+
+
+# ------------------------------------------------------------------------- the recheck
+
+
+@pytest.mark.unit
+class TestTheRecheckBeforeTheFirstDelete:
+    @patch("modules.decommission.confirm_action", return_value=True)
+    def test_a_cluster_that_reconnects_during_the_prompts_is_refused_before_any_delete(
+        self, confirm, tmp_path, no_sleep
+    ):
+        hub = _GateHub(_items(_mc("spoke-a")), _items(_mc("spoke-a", "True")))
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
+
+        result = decommission.decommission(interactive=True)
+
+        assert confirm.call_count == 2, "the overall prompt and the first substep prompt"
+        assert hub.list_calls == 2
+        assert _substep_calls(decommission) == []
+        assert result.substeps == {}
+        assert result.not_attempted == ("observability", "managed_clusters", "multiclusterhub")
+        assert result.changed is False
+        assert result.refusal.reason == "managed_clusters_not_detached"
+        assert result.refusal.message.startswith(f"Decommission refused on {HUB}. Nothing was deleted.")
+
+    def test_non_interactive_rechecks_too(self, tmp_path, no_sleep):
+        hub = _GateHub(_items(_mc("spoke-a")), _items(_mc("spoke-a", "True")))
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
+
+        result = decommission.decommission(interactive=False)
+
+        assert hub.list_calls == 2
+        assert result.refusal.reason == "managed_clusters_not_detached"
+        assert _substep_calls(decommission) == []
+
+    def test_the_recheck_reads_once_and_never_waits(self, tmp_path, clock):
+        hub = _GateHub(
+            _items(_mc("spoke-a", "True")),
+            _items(_mc("spoke-a", "True")),
+            _items(_mc("spoke-a")),
+            _items(_mc("spoke-a", "True")),
+        )
+        decommission = _stub_substeps(_decommission(hub, tmp_path, wait=True))
+
+        result = decommission.decommission(interactive=False)
+
+        assert clock.now == 15, "only the gate's own wait slept"
+        assert hub.list_calls == 4
+        assert result.refusal.reason == "managed_clusters_not_detached"
+        assert "within" not in result.refusal.message
+        assert _substep_calls(decommission) == []
+
+    def test_the_recheck_runs_once_however_many_substeps_run(self, tmp_path, no_sleep):
+        hub = _GateHub(_items(_mc("spoke-a")))
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
+
+        assert decommission.decommission(interactive=False).succeeded is True
+        assert hub.list_calls == 2
 
 
 # ------------------------------------------------------------------- the per-delete check
@@ -488,6 +618,176 @@ class TestThePerDeleteCheck:
         assert execution.outcome is SubstepOutcome.FAILED
         assert execution.refusal is None
         assert hub.deleted == ["a", "c"], "a replaced object is a survivor; the loop continues past it"
+
+
+def _mc_key(name):
+    return f"cluster.open-cluster-management.io/v1/ManagedCluster//{name}"
+
+
+def _rv(item, resource_version, uid=None):
+    item = copy.deepcopy(item)
+    item["metadata"]["resourceVersion"] = resource_version
+    if uid is not None:
+        item["metadata"]["uid"] = uid
+    return item
+
+
+class _ServerHub(_GateHub):
+    """Named reads and DELETEs against one stored object per name.
+
+    The DELETE enforces its UID and resourceVersion preconditions as the API server
+    does. ``race`` runs just before each DELETE lands and may change the stored object,
+    as a concurrent writer would between the judged read and the DELETE.
+    """
+
+    def __init__(self, inventory, objects, race=None):
+        super().__init__(inventory)
+        self.objects = {name: copy.deepcopy(item) for name, item in objects.items()}
+        self.race = race or (lambda hub, name, attempt: None)
+        self.deletes = []
+
+    def list_custom_resources_strict(self, group, version, plural, namespace=None, label_selector=None):
+        assert plural in ("clusterdeployments", "multiclusterhubs")
+        return StrictReadOutcome(status=StrictReadStatus.ITEMS, items=[], resource_version="1")
+
+    def get_custom_resource_strict(self, group, version, plural, name, namespace=None):
+        stored = self.objects.get(name) if plural == "managedclusters" else None
+        if stored is None:
+            return StrictReadOutcome(status=StrictReadStatus.OBJECT_ABSENT)
+        return StrictReadOutcome(
+            status=StrictReadStatus.ITEMS,
+            resource=copy.deepcopy(stored),
+            resource_version=stored["metadata"].get("resourceVersion"),
+        )
+
+    def delete_custom_resource_preconditioned(
+        self, group, version, plural, name, *, uid, resource_version=None, namespace=None, timeout_seconds=None
+    ):
+        attempt = sum(1 for deleted, _uid, _rv in self.deletes if deleted == name) + 1
+        self.deletes.append((name, uid, resource_version))
+        self.race(self, name, attempt)
+        stored = self.objects.get(name)
+        if stored is None:
+            raise TargetDisappeared(f"{name} is gone")
+        if stored["metadata"]["uid"] != uid or (
+            resource_version is not None and stored["metadata"].get("resourceVersion") != resource_version
+        ):
+            raise PreconditionConflict(f"{name} precondition failed")
+        del self.objects[name]
+
+
+def _replace_on(attempts, replacement):
+    def race(hub, name, attempt):
+        if name == "b" and attempt in attempts:
+            hub.objects["b"] = copy.deepcopy(replacement(attempt))
+
+    return race
+
+
+@pytest.mark.unit
+class TestTheDeleteIsBoundToTheJudgedObject:
+    """H2: the DELETE carries the UID and the resourceVersion of the read that was judged."""
+
+    def _run(self, tmp_path, race=None):
+        objects = {"a": _mc("a"), "b": _mc("b"), "c": _mc("c")}
+        hub = _ServerHub(_items(*objects.values()), objects, race=race)
+        decommission = _decommission(hub, tmp_path, has_observability=False)
+        return hub, decommission, decommission.teardown_managed_clusters()
+
+    def test_an_unchanged_unknown_cluster_is_deleted_with_both_preconditions(self, tmp_path, no_sleep):
+        hub, _decommission_, execution = self._run(tmp_path)
+
+        assert execution.outcome is SubstepOutcome.COMPLETED
+        assert hub.deletes == [("a", "uid-a", "3"), ("b", "uid-b", "3"), ("c", "uid-c", "3")]
+
+    def test_a_conflict_whose_re_read_shows_true_refuses_without_a_second_delete(self, tmp_path, no_sleep):
+        hub, decommission, execution = self._run(tmp_path, _replace_on({1}, lambda _n: _rv(_mc("b", "True"), "4")))
+
+        assert [entry for entry in hub.deletes if entry[0] == "b"] == [("b", "uid-b", "3")]
+        assert "c" in hub.objects, "the family stopped: c is never deleted"
+        assert execution.outcome is SubstepOutcome.FAILED
+        assert execution.changed is True, "a's accepted delete is still reported"
+        assert execution.refusal.reason == "managed_cluster_no_longer_detached"
+        assert execution.refusal.clusters == (("b", "connected_true"),)
+
+    def test_a_conflict_whose_re_read_is_still_unknown_retries_with_the_new_version(self, tmp_path, no_sleep):
+        hub, _decommission_, execution = self._run(tmp_path, _replace_on({1}, lambda _n: _rv(_mc("b"), "4")))
+
+        assert [entry for entry in hub.deletes if entry[0] == "b"] == [("b", "uid-b", "3"), ("b", "uid-b", "4")]
+        assert "b" not in hub.objects
+        assert execution.outcome is SubstepOutcome.COMPLETED
+        assert execution.refusal is None
+
+    def test_repeated_conflicts_fail_closed_after_three_attempts(self, tmp_path, no_sleep, caplog):
+        race = _replace_on({1, 2, 3, 4}, lambda attempt: _rv(_mc("b"), str(3 + attempt)))
+
+        with caplog.at_level(logging.ERROR, logger="acm_switchover"):
+            hub, _decommission_, execution = self._run(tmp_path, race)
+
+        assert [entry for entry in hub.deletes if entry[0] == "b"] == [
+            ("b", "uid-b", "3"),
+            ("b", "uid-b", "4"),
+            ("b", "uid-b", "5"),
+        ]
+        assert "b" in hub.objects, "left intact"
+        assert execution.outcome is SubstepOutcome.FAILED
+        assert execution.refusal is None, "an ordinary per-target failure: the family continues"
+        assert "c" not in hub.objects
+        assert "changed between the check and the delete on each of 3 attempts" in caplog.text
+
+    def test_a_conflict_whose_re_read_has_a_new_uid_is_not_the_recorded_object(self, tmp_path, no_sleep, caplog):
+        race = _replace_on({1}, lambda _n: _rv(_mc("b"), "9", uid="uid-replacement"))
+
+        with caplog.at_level(logging.ERROR, logger="acm_switchover"):
+            hub, _decommission_, execution = self._run(tmp_path, race)
+
+        assert [entry for entry in hub.deletes if entry[0] == "b"] == [("b", "uid-b", "3")]
+        assert hub.objects["b"]["metadata"]["uid"] == "uid-replacement"
+        assert execution.outcome is SubstepOutcome.FAILED
+        assert execution.refusal is None
+        assert "ManagedCluster b is not the object recorded for teardown" in caplog.text
+
+    def test_a_read_without_a_resource_version_is_never_deleted(self, tmp_path, no_sleep):
+        objects = {"b": _mc("b")}
+        del objects["b"]["metadata"]["resourceVersion"]
+        hub = _ServerHub(_items(*objects.values()), objects)
+
+        execution = _decommission(hub, tmp_path, has_observability=False).teardown_managed_clusters()
+
+        assert hub.deletes == []
+        assert execution.outcome is SubstepOutcome.FAILED
+
+
+@pytest.mark.unit
+class TestTheResumedAndPreviewedDelete:
+    def test_a_resumed_delete_started_record_with_the_same_uid_is_refused_while_available(self, tmp_path, no_sleep):
+        # L4: a durable delete_started record never stands in for the detached check.
+        hub = _ServerHub(_items(_mc("a"), _mc("b")), {"a": _mc("a"), "b": _mc("b", "True")})
+        decommission = _decommission(hub, tmp_path, has_observability=False)
+        decommission.run_record.record_teardown_phase(
+            TeardownRecord(key=_mc_key("b"), expected_uid="uid-b", phase=TeardownPhase.DELETE_STARTED)
+        )
+
+        execution = decommission.teardown_managed_clusters()
+
+        assert [entry[0] for entry in hub.deletes] == ["a"]
+        assert "b" in hub.objects
+        assert execution.refusal.reason == "managed_cluster_no_longer_detached"
+        assert execution.refusal.clusters == (("b", "connected_true"),)
+
+    def test_the_dry_run_preview_judges_each_cluster_it_would_delete(self, tmp_path, no_sleep):
+        # M1: the gate's LIST sees Unknown; the preview's named read sees True.
+        hub = _ServerHub(_items(_mc("a"), _mc("b")), {"a": _mc("a"), "b": _mc("b", "True")})
+
+        result = _decommission(hub, tmp_path, has_observability=False, dry_run=True).decommission(interactive=False)
+
+        assert hub.deletes == []
+        assert result.succeeded is False
+        assert result.changed is False
+        assert result.would_change is False
+        assert result.substeps == {}
+        assert result.refusal.reason == "managed_cluster_no_longer_detached"
+        assert result.refusal.clusters == (("b", "connected_true"),)
 
 
 # --------------------------------------------------------------------- the two entry points

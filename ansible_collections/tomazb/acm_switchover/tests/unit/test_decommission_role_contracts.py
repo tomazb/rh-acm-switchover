@@ -470,18 +470,49 @@ class TestDetachedManagedClusterGate:
         gate = self.tasks[index_of_task_using(self.tasks, _DETACHMENT_MODULE)]
         for key in ("when", "ignore_errors", "failed_when", "check_mode", "changed_when"):
             assert key not in gate, f"the detached gate must not carry {key!r}"
-        refuse = task_named(self.tasks, "Refuse decommission while a ManagedCluster is not detached")
-        assert _when_text(refuse) == "not (acm_switchover_mc_detachment.passed | bool)"
+        assert gate["register"] == "_acm_mc_detachment"
+
+    def test_the_module_decides_the_refusal_and_no_task_re_decides_it(self):
+        """H1: the refusal is the module's own fail_json, never a `when` over a variable."""
+        names = [task.get("name") for task in self.tasks]
+        assert "Refuse decommission while a ManagedCluster is not detached" not in names
+        for task in self.tasks:
+            if task.get("ansible.builtin.fail") is None and task.get("fail") is None:
+                continue
+            assert "_acm_mc_detachment" not in _when_text(task), task.get("name")
+        fail_before_delete = task_named(self.tasks, "Fail before any decommission delete")
+        assert "when" not in fail_before_delete
+        record = task_named(self.tasks, "Record the detached-ManagedCluster refusal")
+        refusal = str(record["ansible.builtin.set_fact"]["_acm_decommission_refusal"])
+        assert "ansible_failed_result.reason" in refusal
+        assert "ansible_failed_result.clusters" in refusal
+        assert "_acm_mc_detachment" not in refusal
 
     def test_the_gate_names_only_the_primary_hub(self):
         args = self.tasks[index_of_task_using(self.tasks, _DETACHMENT_MODULE)][_DETACHMENT_MODULE]
         assert args["kubeconfig"] == "{{ acm_switchover_hubs.primary.kubeconfig }}"
         assert args["context"] == "{{ acm_switchover_hubs.primary.context }}"
-        assert set(args) == {"wait", "poll_interval", "kubeconfig", "context"}, "no credential option is passed"
+        assert set(args) == {
+            "wait",
+            "poll_interval",
+            "teardown_records_present",
+            "kubeconfig",
+            "context",
+        }, "no credential option is passed"
 
-    def test_the_wait_is_off_unless_the_caller_asks(self):
+    def test_the_wait_is_off_unless_the_caller_asks_and_the_run_can_delete(self):
         args = self.tasks[index_of_task_using(self.tasks, _DETACHMENT_MODULE)][_DETACHMENT_MODULE]
-        assert args["wait"] == "{{ " + _DETACHMENT_WAIT_VAR + " | default(false) | bool }}"
+        wait = " ".join(str(args["wait"]).split())
+        assert f"({_DETACHMENT_WAIT_VAR} | default(false) | bool)" in wait
+        assert "and not ansible_check_mode" in wait
+        assert "and (acm_switchover_execution.mode | default('dry_run')) == 'execute'" in wait
+
+    def test_records_present_comes_from_the_role_own_checkpoint_read(self):
+        names = [task.get("name") for task in self.tasks]
+        load = names.index("Load the durable ManagedCluster teardown records for the detached check")
+        assert load < index_of_task_using(self.tasks, _DETACHMENT_MODULE)
+        args = self.tasks[index_of_task_using(self.tasks, _DETACHMENT_MODULE)][_DETACHMENT_MODULE]
+        assert "_acm_mc_gate_checkpoint.facts.teardown_records" in str(args["teardown_records_present"])
 
     def test_only_finalization_asks_for_the_wait(self):
         collection = ROLES_DIR.parent
@@ -503,20 +534,39 @@ class TestDetachedManagedClusterGate:
         offenders = {str(path.name): pattern.findall(path.read_text()) for path in sources}
         assert {name: found for name, found in offenders.items() if found} == {}
 
-    def test_the_per_delete_check_runs_before_the_first_durable_write_and_the_delete(self):
+    def test_the_per_delete_check_is_a_module_read_before_the_first_durable_write_and_the_delete(self):
         tasks = _load_tasks(TEARDOWN_ONE_MANAGED_CLUSTER)
         names = [task.get("name") for task in tasks]
-        check = names.index("Refuse this ManagedCluster delete when the cluster is no longer detached")
+        check = index_of_task_using(tasks, _DETACHMENT_MODULE)
+        assert check != -1
+        args = tasks[check][_DETACHMENT_MODULE]
+        assert args["name"] == "{{ _acm_mc_target_name }}"
+        assert set(args) == {"name", "kubeconfig", "context"}
         assert names.index("Refuse a replacement ManagedCluster") < check
         assert check < names.index("Record ManagedCluster delete_started")
         assert check < index_of_task_using(tasks, "tomazb.acm_switchover.acm_uid_guarded_delete")
 
-    def test_the_per_delete_refusal_stops_the_family_before_survivor_aggregation(self):
+    def test_the_guarded_delete_judges_its_own_read(self):
+        tasks = _load_tasks(TEARDOWN_ONE_MANAGED_CLUSTER)
+        delete = tasks[index_of_task_using(tasks, "tomazb.acm_switchover.acm_uid_guarded_delete")]
+        assert delete["tomazb.acm_switchover.acm_uid_guarded_delete"]["require_detached_managed_cluster"] is True
+
+    def test_no_per_delete_refusal_is_decided_by_a_variable(self):
+        text = TEARDOWN_ONE_MANAGED_CLUSTER.read_text()
+        for retired in ("_acm_mc_target_detachment_state", "acm_mc_detachment_state", "acm_mc_delete_refusal"):
+            assert retired not in text, retired
+        assert not (ROLES_DIR.parent / "plugins" / "filter" / "managed_cluster_detachment.py").exists()
+
+    def test_the_per_delete_refusal_stops_the_family_and_is_never_a_survivor(self):
         tasks = _load_tasks(TEARDOWN_ONE_MANAGED_CLUSTER)
         names = [task.get("name") for task in tasks]
-        stop = names.index("Stop the ManagedCluster family when this cluster is no longer detached")
+        stop = names.index("Stop the ManagedCluster family because this cluster is no longer detached")
         assert stop < names.index("Record this ManagedCluster as a survivor")
         assert stop < names.index("Classify whether this ManagedCluster failure is expected operational")
+        assert "ansible_failed_result.reason" in _when_text(tasks[stop])
+        classify = tasks[names.index("Classify whether this ManagedCluster failure is expected operational")]
+        expression = " ".join(str(classify["vars"]).split())
+        assert "(_acm_mc_failed_reason != 'managed_cluster_no_longer_detached')" in expression
 
 
 class TestDeleteObservability:
@@ -1520,11 +1570,19 @@ class FakeDecommissionAPI:
         api_resources_by_group: Optional[dict] = None,
         extra_group_versions: Optional[dict] = None,
         named_object_overrides: Optional[dict] = None,
+        delete_race_objects: Optional[dict] = None,
     ):
         #: Per-OBJECT named-GET bodies, keyed ``"<plural>/<name>"``, served while the
         #: object is in the store. A LIST still serves the store, so a named read can
         #: see a newer state of one object than the LIST before it did (#629 race).
         self.named_object_overrides = copy.deepcopy(named_object_overrides or {})
+        #: Per-OBJECT replacements, keyed ``"<plural>/<name>"``, one popped by each
+        #: DELETE of that object just BEFORE its preconditions are evaluated: a writer
+        #: that changes the object between the read that judged it and the DELETE.
+        #: Each becomes that object's named-GET body from then on.
+        self.delete_race_objects = {
+            key: [copy.deepcopy(item) for item in items] for key, items in (delete_race_objects or {}).items()
+        }
         #: Overridable so a hub can serve a group/version that positively does NOT
         #: serve ``multiclusterobservabilities``. That is the only way to produce a
         #: real ``kind_not_served``: the module requires a well-formed APIResourceList
@@ -1756,12 +1814,20 @@ class FakeDecommissionAPI:
                     body = json.loads(raw_body.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     body = None
-                expected_uid = (
-                    body.get("preconditions", {}).get("uid")
+                preconditions = (
+                    body.get("preconditions")
                     if isinstance(body, dict) and isinstance(body.get("preconditions"), dict)
-                    else None
+                    else {}
                 )
-                api._record("DELETE", path, body=body, expected_uid=expected_uid)
+                expected_uid = preconditions.get("uid")
+                expected_resource_version = preconditions.get("resourceVersion")
+                api._record(
+                    "DELETE",
+                    path,
+                    body=body,
+                    expected_uid=expected_uid,
+                    expected_resource_version=expected_resource_version,
+                )
                 parsed = _split_resource_path(path)
                 if parsed is None:
                     self._write_json(_status_body(404, f"unhandled path {path}"), status=404)
@@ -1779,7 +1845,16 @@ class FakeDecommissionAPI:
                     self._write_json(_status_body(404, f"{plural} {name} not found"), status=404)
                     return
                 victim = selected[0]
-                actual_uid = victim.get("metadata", {}).get("uid")
+                key = f"{plural}/{name}"
+                with api._lock:
+                    races = api.delete_race_objects.get(key)
+                    if races:
+                        api.named_object_overrides[key] = races.pop(0)
+                    # The live object is what a named GET serves now: the override when
+                    # one is set, else the stored object.
+                    served = api.named_object_overrides.get(key) or victim
+                actual_uid = served.get("metadata", {}).get("uid")
+                actual_resource_version = served.get("metadata", {}).get("resourceVersion")
                 # The real API server enforces a precondition only when the request
                 # carries one. A DELETE with no ``preconditions.uid`` is name-only --
                 # exactly what the guarded-delete module exists to replace -- and the
@@ -1795,6 +1870,18 @@ class FakeDecommissionAPI:
                         _status_body(
                             409,
                             f"UID precondition {expected_uid!r} did not match {actual_uid!r}",
+                        ),
+                        status=409,
+                    )
+                    return
+                # #629: a resourceVersion precondition is enforced the same way, only
+                # when the request carries one.
+                if expected_resource_version is not None and expected_resource_version != actual_resource_version:
+                    self._write_json(
+                        _status_body(
+                            409,
+                            f"resourceVersion precondition {expected_resource_version!r} did not match "
+                            f"{actual_resource_version!r}",
                         ),
                         status=409,
                     )
@@ -2336,6 +2423,8 @@ def run_decommission_role(
     managed_cluster_list_sequence: Optional[List[List[dict]]] = None,
     managed_cluster_list_statuses: Optional[List[int]] = None,
     managed_cluster_named_overrides: Optional[Dict[str, dict]] = None,
+    managed_cluster_delete_races: Optional[Dict[str, List[dict]]] = None,
+    managed_cluster_kind_served: bool = True,
     observability_namespace: str = "present",
     observability_read_status: int = 200,
     mco_inventory: Optional[List[dict]] = None,
@@ -2568,6 +2657,14 @@ def run_decommission_role(
             _GROUP_API_RESOURCES["operator.open-cluster-management.io"][0],
             [],
         )
+    if not managed_cluster_kind_served:
+        if managed_cluster_objects:
+            raise ValueError("managed_cluster_kind_served=False serves no ManagedCluster kind; it takes no inventory")
+        managedcluster_store = []
+        source_api_resources["cluster.open-cluster-management.io"] = (
+            _GROUP_API_RESOURCES["cluster.open-cluster-management.io"][0],
+            [],
+        )
     api = FakeDecommissionAPI(
         api_resources_by_group=source_api_resources,
         multiclusterobservabilities=(
@@ -2604,6 +2701,10 @@ def run_decommission_role(
         named_object_overrides={
             f"managedclusters/{name}": copy.deepcopy(item)
             for name, item in (managed_cluster_named_overrides or {}).items()
+        },
+        delete_race_objects={
+            f"managedclusters/{name}": copy.deepcopy(items)
+            for name, items in (managed_cluster_delete_races or {}).items()
         },
         list_revision_sequences_by_plural={"pods": list(pod_list_revisions or [])},
         delete_status_by_plural={

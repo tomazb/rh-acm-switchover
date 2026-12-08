@@ -148,7 +148,9 @@ def test_a_live_run_after_a_dry_run_starts_from_no_record(
         namespace=None,
     )
     assert mock_primary_client.method_calls == [
-        # #629: the detached-ManagedCluster gate reads first, before any substep.
+        # #629: the detached-ManagedCluster gate reads first, and once more, with no
+        # wait, immediately before the first destructive substep.
+        call.list_managed_clusters_strict(),
         call.list_managed_clusters_strict(),
         mco_read,
         call.delete_custom_resource_preconditioned(

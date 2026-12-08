@@ -41,6 +41,7 @@ def _mc(name, available="Unknown", *, deleting=None, lease=None, status=None, ex
 
 MALFORMED = "malformed"
 DEFAULT_BOUND = 5 * 60 + 60
+CAP = 1800
 
 #: (id, inventory, expected states | MALFORMED, expected wait bound)
 CASES = [
@@ -107,6 +108,21 @@ CASES = [
     ("lease-bool-is-60", [_mc("a", lease=True)], (("a", "detached"),), DEFAULT_BOUND),
     ("lease-float-is-60", [_mc("a", lease=600.0)], (("a", "detached"),), DEFAULT_BOUND),
     ("lease-of-local-cluster-ignored", [_mc("local-cluster", "True", lease=900), _mc("a")], (("a", "detached"),), 360),
+    ("lease-at-the-cap", [_mc("a", "True", lease=348)], (("a", "connected_true"),), CAP),
+    ("lease-above-the-cap-is-capped", [_mc("a", "True", lease=349)], (("a", "connected_true"),), CAP),
+    ("huge-lease-is-capped", [_mc("a", "False", lease=86400)], (("a", "connected_false"),), CAP),
+    (
+        "deleting-with-fraction-and-offset",
+        [_mc("spoke-a", "True", deleting="2026-12-08T10:00:00.123456+02:00")],
+        (("spoke-a", "deleting"),),
+        DEFAULT_BOUND,
+    ),
+    (
+        "deleting-lowercase-separators",
+        [_mc("spoke-a", "True", deleting="2026-12-08t10:00:00z")],
+        (("spoke-a", "deleting"),),
+        DEFAULT_BOUND,
+    ),
     ("member-not-mapping", ["spoke-a"], MALFORMED, None),
     ("member-without-metadata", [{"kind": "ManagedCluster"}], MALFORMED, None),
     ("metadata-not-mapping", [{"metadata": "spoke-a"}], MALFORMED, None),
@@ -134,6 +150,22 @@ CASES = [
     ),
     ("deletion-timestamp-empty", [_mc("spoke-a", deleting="")], MALFORMED, None),
     ("deletion-timestamp-not-string", [_mc("spoke-a", deleting=17)], MALFORMED, None),
+    ("deletion-timestamp-word", [_mc("spoke-a", "True", deleting="yesterday")], MALFORMED, None),
+    ("deletion-timestamp-date-only", [_mc("spoke-a", "True", deleting="2026-12-08")], MALFORMED, None),
+    ("deletion-timestamp-no-zone", [_mc("spoke-a", "True", deleting="2026-12-08T10:00:00")], MALFORMED, None),
+    ("deletion-timestamp-bad-month", [_mc("spoke-a", "True", deleting="2026-13-08T10:00:00Z")], MALFORMED, None),
+    ("deletion-timestamp-bad-day", [_mc("spoke-a", "True", deleting="2026-02-30T10:00:00Z")], MALFORMED, None),
+    ("deletion-timestamp-bad-hour", [_mc("spoke-a", "True", deleting="2026-12-08T24:00:00Z")], MALFORMED, None),
+    ("deletion-timestamp-bad-offset", [_mc("spoke-a", "True", deleting="2026-12-08T10:00:00+24:00")], MALFORMED, None),
+    ("deletion-timestamp-padded", [_mc("spoke-a", "True", deleting=" 2026-12-08T10:00:00Z")], MALFORMED, None),
+    ("deletion-timestamp-trailing", [_mc("spoke-a", "True", deleting="2026-12-08T10:00:00Zjunk")], MALFORMED, None),
+    (
+        "deletion-timestamp-non-ascii-digits",
+        [_mc("spoke-a", "True", deleting="\uff12\uff10\uff12\uff16-12-08T10:00:00Z")],
+        MALFORMED,
+        None,
+    ),
+    ("deletion-timestamp-mapping", [_mc("spoke-a", "True", deleting={"seconds": 1})], MALFORMED, None),
     (
         "malformed-local-cluster-status-is-not-judged",
         [_mc("local-cluster", status="x"), _mc("a")],
@@ -155,6 +187,7 @@ def _outcome(side, items):
         judgement.blocking,
         judgement.counts(),
         side.format_counts(judgement),
+        judgement.waitable,
     )
 
 
@@ -168,11 +201,32 @@ def test_both_classifiers_judge_every_case_identically(case_id, items, expected_
     if expected_states == MALFORMED:
         assert python_outcome == MALFORMED
         return
-    states, bound, passed, blocking, _counts, _text = python_outcome
+    states, bound, passed, blocking, _counts, _text, waitable = python_outcome
     assert states == expected_states
     assert bound == expected_bound
+    assert bound <= CAP
     assert passed is all(state in ("detached", "deleting") for _name, state in expected_states)
     assert blocking == tuple(pair for pair in expected_states if pair[1] not in ("detached", "deleting"))
+    assert waitable is all(state in ("connected_true", "connected_false") for _name, state in blocking)
+
+
+#: (id, inventory, whether a gate may wait for it)
+WAITABLE_CASES = [
+    ("passing-inventory", [_mc("a")], True),
+    ("only-true", [_mc("a", "True"), _mc("b")], True),
+    ("true-and-false", [_mc("a", "True"), _mc("b", "False")], True),
+    ("never-joined-alone", [_mc("a", None)], False),
+    ("never-joined-beside-true", [_mc("a", "True"), _mc("b", None)], False),
+]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case_id, items, expected", WAITABLE_CASES, ids=[case[0] for case in WAITABLE_CASES])
+def test_both_wait_only_while_every_blocker_is_a_connected_agent(case_id, items, expected):
+    python_judgement = python_side.judge_managed_clusters(items)
+    collection_judgement = collection_side.judge_managed_clusters(items)
+
+    assert python_judgement.waitable is collection_judgement.waitable is expected
 
 
 #: The judgeable cases; a malformed inventory has its own message, compared below.
@@ -198,6 +252,8 @@ def test_both_refusal_messages_are_identical(case_id, items, expected_states, ex
 DELETE_CASES = [
     ("detached", _mc("a"), "detached"),
     ("deleting", _mc("a", "True", deleting="2026-12-08T10:00:00Z"), "deleting"),
+    ("deleting-not-rfc3339", _mc("a", "Unknown", deleting="soon"), "unverifiable"),
+    ("deleting-impossible-date", _mc("a", "Unknown", deleting="2026-02-30T10:00:00Z"), "unverifiable"),
     ("true", _mc("a", "True"), "connected_true"),
     ("false", _mc("a", "False"), "connected_false"),
     ("never-joined", _mc("a", None), "never_joined"),
@@ -221,12 +277,17 @@ HUB_CASES = [
     (
         "old-hub",
         "https://user:secret@api.old.example:6443/",
-        "hub context 'old-hub' (API server https://api.old.example:6443/)",
+        "hub context 'old-hub' (API server https://api.old.example:6443)",
     ),
     (
         "old-hub",
         "https://api.old.example:6443/path?token=secret#frag",
-        "hub context 'old-hub' (API server https://api.old.example:6443/path)",
+        "hub context 'old-hub' (API server https://api.old.example:6443)",
+    ),
+    (
+        "old-hub",
+        "https://api.old.example:6443/secret-token-in-path/",
+        "hub context 'old-hub' (API server https://api.old.example:6443)",
     ),
     ("old-hub", "https://[fd00::1]:6443", "hub context 'old-hub' (API server https://[fd00::1]:6443)"),
     ("old-hub", "api.old.example:6443", "hub context 'old-hub' (API server unknown)"),
@@ -240,7 +301,7 @@ HUB_CASES = [
 
 @pytest.mark.unit
 @pytest.mark.parametrize("context, api_server, expected", HUB_CASES)
-def test_both_name_the_hub_identically_and_never_print_userinfo_or_query(context, api_server, expected):
+def test_both_name_the_hub_identically_and_never_print_userinfo_path_or_query(context, api_server, expected):
     assert python_side.format_hub(context, api_server) == collection_side.format_hub(context, api_server) == expected
     assert "secret" not in expected
     assert python_side.format_inventory_refusal(context, api_server) == collection_side.format_inventory_refusal(
@@ -267,10 +328,32 @@ def test_the_shared_constants_are_identical():
         "LEASE_DURATION_TIMES",
         "WAIT_MARGIN_SECONDS",
         "POLL_INTERVAL_SECONDS",
+        "WAIT_BOUND_CAP_SECONDS",
+        "WAITABLE_STATES",
     ):
         assert getattr(python_side, name) == getattr(collection_side, name), name
     assert python_side.PASSING_STATES == {"detached", "deleting"}
     assert (python_side.LEASE_DURATION_TIMES, python_side.DEFAULT_LEASE_DURATION_SECONDS) == (5, 60)
+    assert python_side.WAIT_BOUND_CAP_SECONDS == 1800
+    assert python_side.WAITABLE_STATES == {"connected_true", "connected_false"}
+
+
+@pytest.mark.unit
+def test_the_twins_are_byte_identical_below_their_headers():
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    python_text = (root / "lib" / "managed_cluster_detachment.py").read_text(encoding="utf-8")
+    collection_text = (
+        root / "ansible_collections/tomazb/acm_switchover/plugins/module_utils/managed_cluster_detachment.py"
+    ).read_text(encoding="utf-8")
+    marker = "from __future__ import annotations"
+    python_body = python_text[python_text.index(marker) :]
+    collection_body = collection_text[collection_text.index(marker) :].replace(
+        "from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import",
+        "from lib.constants import",
+    )
+    assert python_body == collection_body
 
 
 @pytest.mark.unit

@@ -88,6 +88,20 @@ options:
       - Delay in seconds between absence polls. Must be a positive finite number.
     type: float
     required: false
+  require_detached_managed_cluster:
+    description:
+      - Valid only with C(kind=ManagedCluster). After the UID check, and also in check mode,
+        judge this module's own read of the ManagedCluster by its
+        C(ManagedClusterConditionAvailable) condition (runbook Step 14.3). Anything other than
+        C(Unknown), or an accepted delete, fails with reason C(managed_cluster_no_longer_detached)
+        and deletes nothing.
+      - The DELETE then carries the judged C(resourceVersion) as well as the UID, so the API
+        server deletes only the object version that was judged. On a precondition conflict
+        the object is read again by name, its UID re-proved and its state re-judged before the
+        next attempt; after three attempts in total the delete fails closed with reason
+        C(precondition_failed).
+    type: bool
+    default: false
 notes:
   - Invoking tasks must set no_log on the task. Module output carries only a stable
     stage, a status classification and the non-secret resource identity, but the task
@@ -137,18 +151,41 @@ reason:
 resource_version:
   description:
     - The resourceVersion observed at the guarded read, or none when the object was
-      already absent. Failures report stage and reason only.
+      already absent. With C(require_detached_managed_cluster), the resourceVersion the
+      accepted DELETE was bound to. Failures report stage and reason only.
   returned: success
   type: str
+state:
+  description:
+    - With C(require_detached_managed_cluster), the judged state of a refused ManagedCluster
+      (C(connected_true), C(connected_false), C(never_joined) or C(unverifiable)).
+  returned: when the ManagedCluster is refused as no longer detached
+  type: str
+cluster:
+  description: The name of a ManagedCluster refused as no longer detached.
+  returned: when the ManagedCluster is refused as no longer detached
+  type: str
+hub:
+  description: The context and API server (C(scheme://host[:port])) of a refused ManagedCluster's hub.
+  returned: when the ManagedCluster is refused as no longer detached
+  type: dict
 """
 
 from ansible.module_utils.basic import AnsibleModule  # noqa: E402
 
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.managed_cluster_detachment import (  # noqa: E402
+    PASSING_STATES,
+    REASON_NO_LONGER_DETACHED,
+    classify_for_delete,
+    format_delete_refusal,
+    public_api_server,
+)
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.uid_guarded_delete import (  # noqa: E402
     DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_WAIT_SLEEP,
     DEFAULT_WAIT_TIMEOUT,
     REASON_UNVERIFIABLE,
+    STAGE_ADMISSION,
     STAGE_READ,
     GuardedDeleteError,
     build_dynamic_client,
@@ -156,6 +193,8 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.uid_guarded_
     run_guarded_delete,
     validate_namespace_scope,
 )
+
+MANAGED_CLUSTER_KIND = "ManagedCluster"
 
 
 def _argument_spec() -> dict:
@@ -171,6 +210,7 @@ def _argument_spec() -> dict:
         "request_timeout": {"type": "float", "required": False},
         "wait_timeout": {"type": "float", "required": False},
         "wait_sleep": {"type": "float", "required": False},
+        "require_detached_managed_cluster": {"type": "bool", "default": False},
     }
 
 
@@ -192,8 +232,59 @@ def _resolve_resource(
     return client.resources.get(api_version=api_version, kind=kind, name=resource_name)
 
 
+def _api_server_of(resource) -> str:
+    """The resolved client's API server as ``scheme://host[:port]``, or ``unknown``.
+
+    Read from the client this module built from ``kubeconfig`` and ``context``, which is
+    the client every read and the DELETE go through; never from a credential field.
+    """
+    dynamic_client = getattr(resource, "client", None)
+    api_client = getattr(dynamic_client, "client", None)
+    configuration = getattr(api_client, "configuration", None)
+    return public_api_server(getattr(configuration, "host", None))
+
+
+def _as_mapping(obj):
+    """The camelCase mapping of a dynamic-client object, as the classifier reads it."""
+    to_dict = getattr(obj, "to_dict", None)
+    return to_dict() if callable(to_dict) else obj
+
+
+def detached_managed_cluster_admission(name: str, context: str, api_server: str):
+    """The admission check for a ManagedCluster delete: refuse unless it is detached.
+
+    Judges each read the guarded delete makes of the object, so the decision always
+    rests on this module's own read, never on a value the caller passed in.
+    """
+
+    def admit(obj) -> None:
+        state = classify_for_delete(_as_mapping(obj))
+        if state in PASSING_STATES:
+            return
+        raise GuardedDeleteError(
+            REASON_NO_LONGER_DETACHED,
+            format_delete_refusal(context, api_server, name, state),
+            STAGE_ADMISSION,
+            details={
+                "state": state,
+                "cluster": name,
+                "hub": {"context": context or "", "api_server": public_api_server(api_server)},
+            },
+        )
+
+    return admit
+
+
 def run_module(module: AnsibleModule) -> None:
     params = module.params
+    if params.get("require_detached_managed_cluster") and params["kind"] != MANAGED_CLUSTER_KIND:
+        module.fail_json(
+            msg="require_detached_managed_cluster is valid only with kind ManagedCluster.",
+            changed=False,
+            reason=REASON_UNVERIFIABLE,
+            stage=STAGE_READ,
+        )
+        return
     try:
         request_timeout = normalize_timeout(params.get("request_timeout"), "request_timeout", DEFAULT_REQUEST_TIMEOUT)
         wait_timeout = normalize_timeout(params.get("wait_timeout"), "wait_timeout", DEFAULT_WAIT_TIMEOUT)
@@ -225,6 +316,10 @@ def run_module(module: AnsibleModule) -> None:
         )
         return
 
+    admit = None
+    if params.get("require_detached_managed_cluster"):
+        admit = detached_managed_cluster_admission(params["name"], params["context"], _api_server_of(resource))
+
     try:
         validate_namespace_scope(resource, params.get("namespace"))
         result = run_guarded_delete(
@@ -235,9 +330,10 @@ def run_module(module: AnsibleModule) -> None:
             check_mode=module.check_mode,
             wait_timeout=wait_timeout,
             wait_sleep=wait_sleep,
+            admit=admit,
         )
     except GuardedDeleteError as exc:
-        module.fail_json(msg=exc.message, changed=exc.changed, reason=exc.reason, stage=exc.stage)
+        module.fail_json(msg=exc.message, changed=exc.changed, reason=exc.reason, stage=exc.stage, **exc.details)
         return
 
     module.exit_json(**result)

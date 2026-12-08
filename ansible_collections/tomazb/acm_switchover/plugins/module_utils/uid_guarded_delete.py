@@ -29,6 +29,8 @@ from typing import Any, Callable
 #: ``stage`` so an operator can say exactly how far a delete got.
 STAGE_READ = "read"
 STAGE_UID_MISMATCH = "uid_mismatch"
+#: The caller's admission check judged the read object and refused to delete it.
+STAGE_ADMISSION = "admission"
 STAGE_ABSENT = "absent"
 STAGE_WOULD_DELETE = "would_delete"
 STAGE_DELETING = "delete_issued"
@@ -48,6 +50,10 @@ DEFAULT_REQUEST_TIMEOUT = 30
 DEFAULT_WAIT_TIMEOUT = 300
 DEFAULT_WAIT_SLEEP = 5
 
+#: Total DELETE attempts when the delete is bound to the judged resourceVersion. Each
+#: conflict re-reads, re-proves the UID and re-judges before the next attempt.
+JUDGED_DELETE_ATTEMPTS = 3
+
 
 class GuardedDeleteError(Exception):
     """Fatal guarded-delete failure, carrying a closed reason and a safe message.
@@ -55,12 +61,26 @@ class GuardedDeleteError(Exception):
     Nothing from the originating exception is interpolated -- see ``safe_api_reason``.
     """
 
-    def __init__(self, reason: str, message: str, stage: str, *, changed: bool = False) -> None:
+    def __init__(
+        self,
+        reason: str,
+        message: str,
+        stage: str,
+        *,
+        changed: bool = False,
+        details: dict | None = None,
+    ) -> None:
         super().__init__(message)
         self.reason = reason
         self.message = message
         self.stage = stage
         self.changed = changed
+        #: Extra non-secret result fields an admission check wants reported.
+        self.details = dict(details or {})
+
+
+class _JudgedVersionConflict(Exception):
+    """The API server rejected a resourceVersion-bound delete's preconditions (409/412)."""
 
 
 def normalize_timeout(value: Any, field_name: str, default: int | float) -> int | float:
@@ -220,24 +240,39 @@ def read_object(resource, name: str, namespace: str | None, stage: str = STAGE_R
         ) from None
 
 
-def delete_object(resource, name: str, namespace: str | None, expected_uid: str) -> bool:
+def delete_object(
+    resource,
+    name: str,
+    namespace: str | None,
+    expected_uid: str,
+    resource_version: str | None = None,
+) -> bool:
     """The preconditioned DELETE. The API server evaluates the UID atomically.
+
+    With ``resource_version`` the server also requires the object to be unchanged since
+    the read that judged it, and a precondition failure raises ``_JudgedVersionConflict``
+    so the caller can re-read and re-judge.
 
     Returns True when the server accepted the delete for the proved UID, and False when
     the server answered 404. A 404 is *not* a fatal outcome and not a proof of absence
     either: it says only that the name resolved to nothing at that instant, which the
     caller resolves with a final live read.
     """
+    preconditions = {"uid": expected_uid}
+    if resource_version is not None:
+        preconditions["resourceVersion"] = resource_version
     body = {
         "apiVersion": "v1",
         "kind": "DeleteOptions",
-        "preconditions": {"uid": expected_uid},
+        "preconditions": preconditions,
     }
     try:
         resource.delete(name=name, namespace=namespace, body=body)
         return True
     except Exception as exc:  # noqa: BLE001 -- classified immediately, never propagated raw
         reason = safe_api_reason(exc)
+        if reason == REASON_PRECONDITION_FAILED and resource_version is not None:
+            raise _JudgedVersionConflict() from None
         if reason == REASON_PRECONDITION_FAILED:
             raise GuardedDeleteError(
                 REASON_UID_MISMATCH,
@@ -277,6 +312,66 @@ def prove_absence_after_missing_delete(resource, name: str, namespace: str | Non
         REASON_UNVERIFIABLE,
         f"The delete reported {name} absent and the proof read found it present; its state is unverifiable.",
         STAGE_COMPLETED,
+    )
+
+
+def _judged_resource_version(judged, name: str) -> str:
+    """The resourceVersion a judged delete is bound to; fail closed without one."""
+    resource_version = _field(judged, "resourceVersion")
+    if resource_version is None:
+        raise GuardedDeleteError(
+            REASON_UNVERIFIABLE,
+            f"{name} was read without a resourceVersion, so its delete cannot be bound to the "
+            "object that was judged. Nothing was deleted.",
+            STAGE_READ,
+        )
+    return resource_version
+
+
+def delete_judged_object(
+    resource,
+    name: str,
+    namespace: str | None,
+    expected_uid: str,
+    judged,
+    admit: Callable[[Any], None],
+    *,
+    attempts: int = JUDGED_DELETE_ATTEMPTS,
+) -> tuple[bool, str | None]:
+    """Delete only the exact object version ``admit`` judged; re-judge on every conflict.
+
+    Each DELETE carries the UID and the judged resourceVersion. When the server reports
+    a precondition conflict, the object is read again by name: a different UID is not
+    the proved object, ``admit`` judges the fresh read (and raises to refuse it), and
+    the next attempt is bound to the new resourceVersion. After ``attempts`` conflicts
+    the delete fails closed: the object kept changing between the check and the delete.
+
+    Returns whether the server accepted a delete (False on a 404, which the caller
+    proves) and the resourceVersion it was bound to.
+    """
+    for attempt in range(1, attempts + 1):
+        resource_version = _judged_resource_version(judged, name)
+        try:
+            return delete_object(resource, name, namespace, expected_uid, resource_version), resource_version
+        except _JudgedVersionConflict:
+            if attempt == attempts:
+                break
+        judged = read_object(resource, name, namespace, stage=STAGE_DELETING)
+        if judged is None:
+            return False, None
+        if _field(judged, "uid") != expected_uid:
+            raise GuardedDeleteError(
+                REASON_UID_MISMATCH,
+                f"{name} was replaced between the check and the delete; the live object is not "
+                "the one that was proved, and it was left intact.",
+                STAGE_DELETING,
+            )
+        admit(judged)
+    raise GuardedDeleteError(
+        REASON_PRECONDITION_FAILED,
+        f"Refusing to delete {name}: it changed between the check and the delete on each of "
+        f"{attempts} attempts, and it was left intact. Retry once it has settled.",
+        STAGE_DELETING,
     )
 
 
@@ -336,8 +431,14 @@ def run_guarded_delete(
     wait_sleep: int | float,
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    admit: Callable[[Any], None] | None = None,
 ) -> dict:
     """The whole state machine: one stage per step, no stage re-deriving another's work.
+
+    ``admit``, when given, judges the object this invocation read, after the UID check
+    and also in check mode, and raises ``GuardedDeleteError`` to refuse it. The DELETE
+    is then bound to that read's resourceVersion as well as its UID (see
+    ``delete_judged_object``), so the server deletes only the version that was judged.
 
     A successful result reports ``changed`` only after this invocation's DELETE was
     accepted for the intended UID, the bounded absence poll completed, and an
@@ -369,6 +470,9 @@ def run_guarded_delete(
         )
 
     resource_version = _field(existing, "resourceVersion")
+    if admit is not None:
+        admit(existing)
+        resource_version = _judged_resource_version(existing, name)
 
     if check_mode:
         # Stop after the read and the UID validation: state what a real run would do,
@@ -381,7 +485,11 @@ def run_guarded_delete(
             "resource_version": resource_version,
         }
 
-    if not delete_object(resource, name, namespace, expected_uid):
+    if admit is not None:
+        accepted, resource_version = delete_judged_object(resource, name, namespace, expected_uid, existing, admit)
+    else:
+        accepted = delete_object(resource, name, namespace, expected_uid)
+    if not accepted:
         # The object was gone before this invocation's delete landed. Nothing was
         # changed here, and the final proof runs all the same.
         return prove_absence_after_missing_delete(resource, name, namespace, expected_uid)

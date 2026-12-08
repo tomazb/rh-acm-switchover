@@ -19,7 +19,9 @@ strict inventory under the same member rules as
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
@@ -45,6 +47,9 @@ STATES = (
     STATE_NEVER_JOINED,
 )
 PASSING_STATES = frozenset({STATE_DETACHED, STATE_DELETING})
+#: The only blocking states the hub can still turn into ``detached`` by itself: an agent
+#: that stops renewing its lease. A cluster that never joined never gets a condition.
+WAITABLE_STATES = frozenset({STATE_CONNECTED_TRUE, STATE_CONNECTED_FALSE})
 
 REASON_NOT_DETACHED = "managed_clusters_not_detached"
 REASON_INVENTORY_UNVERIFIABLE = "managed_cluster_inventory_unverifiable"
@@ -54,6 +59,14 @@ DEFAULT_LEASE_DURATION_SECONDS = 60
 LEASE_DURATION_TIMES = 5
 WAIT_MARGIN_SECONDS = 60
 POLL_INTERVAL_SECONDS = 15
+#: The longest any gate waits, whatever ``spec.leaseDurationSeconds`` says.
+WAIT_BOUND_CAP_SECONDS = 1800
+
+#: ``metav1.Time`` as the API server serializes it: RFC 3339 with a ``Z`` or numeric offset.
+_RFC3339_TIMESTAMP = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?"
+    r"(?:[Zz]|[+-]([0-9]{2}):([0-9]{2}))"
+)
 
 _AVAILABLE_STATUS_TO_STATE = {
     "Unknown": STATE_DETACHED,
@@ -108,6 +121,11 @@ class DetachmentJudgement:
     def passed(self) -> bool:
         return not self.blocking
 
+    @property
+    def waitable(self) -> bool:
+        """Whether waiting could still pass: every blocker is a connected agent."""
+        return all(state in WAITABLE_STATES for _name, state in self.blocking)
+
     def names_in(self, state: str) -> list[str]:
         return [name for name, judged in self.states if judged == state]
 
@@ -128,10 +146,29 @@ def _member_name(item: Any) -> str:
     return name
 
 
+def _is_rfc3339_timestamp(value: Any) -> bool:
+    """Whether ``value`` is an RFC 3339 timestamp string naming a real instant."""
+    if not isinstance(value, str):
+        return False
+    match = _RFC3339_TIMESTAMP.fullmatch(value)
+    if match is None:
+        return False
+    year, month, day, hour, minute, second = (int(match.group(index)) for index in range(1, 7))
+    try:
+        datetime(year, month, day, hour, minute, second)
+    except ValueError:
+        return False
+    offset_hours, offset_minutes = match.group(7), match.group(8)
+    if offset_hours is not None and (int(offset_hours) > 23 or int(offset_minutes) > 59):
+        return False
+    return True
+
+
 def classify_managed_cluster(item: Any) -> str:
     """One ManagedCluster's state, or raise ``MalformedManagedClusterInventory``.
 
-    A set ``metadata.deletionTimestamp`` wins: the delete was already accepted. Otherwise
+    A ``metadata.deletionTimestamp`` that is an RFC 3339 timestamp wins: the delete was
+    already accepted. Any other set value is malformed. Otherwise
     the single ``ManagedClusterConditionAvailable`` condition decides; no condition at all
     means the cluster never joined this hub. Any shape that cannot be read that way is
     malformed, never a pass.
@@ -139,9 +176,9 @@ def classify_managed_cluster(item: Any) -> str:
     _member_name(item)
     deletion_timestamp = item["metadata"].get("deletionTimestamp")
     if deletion_timestamp is not None:
-        if isinstance(deletion_timestamp, str) and deletion_timestamp.strip():
+        if _is_rfc3339_timestamp(deletion_timestamp):
             return STATE_DELETING
-        raise MalformedManagedClusterInventory("deletionTimestamp is malformed")
+        raise MalformedManagedClusterInventory("deletionTimestamp is not an RFC 3339 timestamp")
 
     status = item.get("status")
     if status is None:
@@ -195,6 +232,7 @@ def judge_managed_clusters(items: Iterable[Any]) -> DetachmentJudgement:
 
     The wait bound is five lease periods of the slowest judged cluster plus a margin:
     the longest the old hub can take to mark an agent that stopped renewing as Unknown.
+    It never exceeds ``WAIT_BOUND_CAP_SECONDS``; a gate that reaches the cap refuses.
     """
     states = []
     lease_durations = []
@@ -207,15 +245,15 @@ def judge_managed_clusters(items: Iterable[Any]) -> DetachmentJudgement:
     slowest = max(lease_durations, default=DEFAULT_LEASE_DURATION_SECONDS)
     return DetachmentJudgement(
         states=tuple(sorted(states)),
-        wait_bound_seconds=LEASE_DURATION_TIMES * slowest + WAIT_MARGIN_SECONDS,
+        wait_bound_seconds=min(LEASE_DURATION_TIMES * slowest + WAIT_MARGIN_SECONDS, WAIT_BOUND_CAP_SECONDS),
     )
 
 
 def public_api_server(url: Any) -> str:
-    """The API server URL for an operator message: scheme, host, port and path only.
+    """The API server URL for an operator message: ``scheme://host[:port]`` only.
 
-    Userinfo, query and fragment are dropped, so a credential embedded in the URL never
-    reaches a log or a report.
+    Userinfo, path, query and fragment are dropped, so a credential embedded anywhere in
+    the URL never reaches a log or a report.
     """
     if not isinstance(url, str) or not url.strip():
         return "unknown"
@@ -226,7 +264,7 @@ def public_api_server(url: Any) -> str:
     host = parts.netloc.rpartition("@")[2]
     if not parts.scheme or not host:
         return "unknown"
-    return f"{parts.scheme}://{host}{parts.path}"
+    return f"{parts.scheme}://{host}"
 
 
 def format_hub(context: Any, api_server: Any) -> str:

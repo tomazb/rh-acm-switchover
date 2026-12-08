@@ -11,28 +11,62 @@ description:
     condition, as runbook Step 14.3 requires before decommission.
   - Passes only when each judged cluster is C(Unknown), or is already being deleted. C(True),
     C(False) and a missing condition do not pass. An unreadable or malformed inventory does
-    not pass. A positively unserved ManagedCluster kind leaves nothing to judge.
-  - With C(wait=true) it re-reads until every judged cluster passes, for at most five times
-    the largest C(spec.leaseDurationSeconds) (60 when missing, zero or not an integer) plus
-    60 seconds. With C(wait=false) it reads once.
+    not pass. A positively unserved ManagedCluster kind passes only when
+    O(teardown_records_present) says an earlier run already recorded ManagedCluster teardown.
+  - Every refusal fails the task with C(failed=true) and the structured fields below; the
+    decision is made here, on this module's own read, never by a later task.
+  - With C(wait=true) it re-reads while every blocking cluster is C(True) or C(False), for at
+    most five times the largest C(spec.leaseDurationSeconds) (60 when missing, zero or not an
+    integer) plus 60 seconds, and never more than 1800 seconds. The bound is fixed at the first
+    read. A cluster with no C(Available) condition never detaches by itself, so it refuses at
+    once. With C(wait=false) it reads once.
+  - With O(name) it judges that one ManagedCluster by a named read instead (the per-delete
+    check), never waits, and refuses with reason C(managed_cluster_no_longer_detached).
   - Read-only; always reports C(changed=false) and runs unchanged in check mode. It reads no
-    Secret. The API server it names comes from the kubeconfig file and context, never from
-    a credential option.
+    Secret. The client is built from O(kubeconfig) and O(context) exactly as
+    C(acm_uid_guarded_delete) builds its own, and the API server it names is that client's
+    host, reduced to C(scheme://host[:port]).
 author:
   - ACM Switchover Contributors (@tomazb)
 options:
+  kubeconfig:
+    description:
+      - Path to the kubeconfig of the hub to judge. Required; there is no ambient or default
+        context fallback.
+    type: str
+    required: true
+  context:
+    description: Kubernetes context name within O(kubeconfig). Required for the same reason.
+    type: str
+    required: true
+  request_timeout:
+    description: Per-request timeout in seconds. Must be a positive finite number.
+    type: float
+    required: false
+  name:
+    description:
+      - Judge only this ManagedCluster, by a named read. A 404 passes with C(state=absent);
+        any other unreadable answer fails with reason C(unverifiable).
+    type: str
+    required: false
   wait:
     description:
       - Re-read until every judged ManagedCluster is detached or already deleting, up to the
-        lease-derived bound. Only the integrated switchover sets it; it never changes what passes.
+        lease-derived bound. Only the integrated switchover sets it; it never changes what
+        passes. Not accepted with O(name).
     type: bool
     default: false
   poll_interval:
-    description: Seconds between re-reads while waiting.
+    description: Seconds between re-reads while waiting. Must be a positive finite number.
     type: float
     default: 15
-extends_documentation_fragment:
-  - kubernetes.core.k8s_auth_options
+  teardown_records_present:
+    description:
+      - Whether the checkpoint already holds ManagedCluster teardown records. Only consulted
+        when the ManagedCluster kind is positively not served; without records that refuses
+        as an unverifiable inventory.
+    type: bool
+    default: false
 """
 
 EXAMPLES = r"""
@@ -40,7 +74,7 @@ EXAMPLES = r"""
   tomazb.acm_switchover.acm_managed_cluster_detachment:
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_switchover_mc_detachment
+  register: _acm_mc_detachment
 """
 
 RETURN = r"""
@@ -54,8 +88,9 @@ passed:
   returned: always
 reason:
   description:
-    - Empty when C(passed). Otherwise C(managed_clusters_not_detached) or
-      C(managed_cluster_inventory_unverifiable).
+    - Empty when C(passed). Otherwise C(managed_clusters_not_detached),
+      C(managed_cluster_inventory_unverifiable), C(managed_cluster_no_longer_detached),
+      C(unverifiable) (a named read that cannot be judged) or C(invalid_argument).
   type: str
   returned: always
 message:
@@ -63,7 +98,7 @@ message:
   type: str
   returned: always
 hub:
-  description: The kube context and the API server URL (scheme, host, port and path only).
+  description: The kube context and the API server URL (C(scheme://host[:port]) only).
   type: dict
   returned: always
 hub_text:
@@ -84,7 +119,7 @@ counts_text:
   type: str
   returned: always
 wait_bound_seconds:
-  description: The wait bound derived from the last judged inventory; 0 when it could not be judged.
+  description: The wait bound fixed at the first judged read; 0 when it could not be judged.
   type: int
   returned: always
 waited:
@@ -96,64 +131,91 @@ progress:
   type: list
   elements: str
   returned: always
+state:
+  description: With O(name), the judged state of that ManagedCluster, or C(absent).
+  type: str
+  returned: with O(name)
+cluster:
+  description: With O(name), the judged ManagedCluster's name.
+  type: str
+  returned: with O(name)
 """
 
+import math
 import time
-from copy import deepcopy
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.kubernetes.core.plugins.module_utils.args_common import AUTH_ARG_SPEC
-from ansible_collections.kubernetes.core.plugins.module_utils.k8s.client import get_api_client
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import strict_read
-from ansible_collections.tomazb.acm_switchover.plugins.module_utils.kubeconfig_file import (
-    load_kubeconfig_file,
-    select_context_entries,
-)
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.managed_cluster_detachment import (
+    PASSING_STATES,
     REASON_INVENTORY_UNVERIFIABLE,
+    REASON_NO_LONGER_DETACHED,
     REASON_NOT_DETACHED,
     MalformedManagedClusterInventory,
+    classify_for_delete,
     format_counts,
+    format_delete_refusal,
     format_gate_refusal,
     format_hub,
     format_inventory_refusal,
     judge_managed_clusters,
     public_api_server,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.uid_guarded_delete import (
+    DEFAULT_REQUEST_TIMEOUT,
+    build_dynamic_client,
+    normalize_timeout,
+)
 
 MANAGED_CLUSTER_API_VERSION = "cluster.open-cluster-management.io/v1"
+MANAGED_CLUSTER_KIND = "ManagedCluster"
+MANAGED_CLUSTER_RESOURCE = "managedclusters"
+
+REASON_INVALID_ARGUMENT = "invalid_argument"
+REASON_UNVERIFIABLE = "unverifiable"
+STATE_ABSENT = "absent"
 
 
-def hub_api_server(kubeconfig, context):
-    """The context's cluster ``server`` from the kubeconfig file, or ``None``.
+class StrictReadClient:
+    """The client surface ``strict_read`` uses, over one explicitly routed DynamicClient.
 
-    Display only: a file that cannot be loaded under the validated contract names no
-    server rather than failing the check. Never reads a credential option.
+    The same surface ``kubernetes.core`` gives ``strict_read`` elsewhere, built instead
+    from ``build_dynamic_client``: the kubeconfig file and context the deletes use, with
+    no ``K8S_AUTH_*`` environment merged in, so the gate judges the cluster the deletes
+    act on.
     """
-    if not isinstance(kubeconfig, str) or not kubeconfig:
-        return None
-    try:
-        document = load_kubeconfig_file(kubeconfig)
-        _name, cluster_entry, _user, _reference = select_context_entries(document, context)
-    except Exception:
-        return None
-    cluster = (cluster_entry or {}).get("cluster")
-    server = cluster.get("server") if isinstance(cluster, dict) else None
-    return server if isinstance(server, str) else None
+
+    def __init__(self, dynamic_client):
+        self.client = dynamic_client
+
+    def resource(self, kind, api_version):
+        return self.client.resources.get(kind=kind, api_version=api_version)
+
+    def get(self, resource, **params):
+        return resource.get(**params)
 
 
-def judge(client):
-    """One fresh strict read, judged; ``None`` when it cannot be read or judged."""
+def client_api_server(dynamic_client) -> str:
+    """The client's API server host as ``scheme://host[:port]``, or ``unknown``."""
+    api_client = getattr(dynamic_client, "client", None)
+    configuration = getattr(api_client, "configuration", None)
+    return public_api_server(getattr(configuration, "host", None))
+
+
+def judge(api_client, *, teardown_records_present):
+    """One fresh strict list, judged; ``None`` when it cannot be read or judged."""
     status, resources, _revision = strict_read(
-        client,
+        api_client,
         read_mode="list",
         api_version=MANAGED_CLUSTER_API_VERSION,
-        kind="ManagedCluster",
-        resource_name="managedclusters",
+        kind=MANAGED_CLUSTER_KIND,
+        resource_name=MANAGED_CLUSTER_RESOURCE,
     )
     if status == "kind_not_served":
-        return judge_managed_clusters([])
+        # With no teardown record, an unserved kind is no evidence that this is an old hub
+        # whose clusters were already removed: refuse as an unverifiable inventory.
+        return judge_managed_clusters([]) if teardown_records_present else None
     if status != "ok":
         return None
     try:
@@ -162,14 +224,8 @@ def judge(client):
         return None
 
 
-def evaluate(client, *, context, api_server, wait, poll_interval, sleep=time.sleep, monotonic=time.monotonic):
-    """The gate's whole decision as the module result, minus ``changed``.
-
-    ``client`` may be ``None`` when no API client could be built; that is an unreadable
-    inventory. ``sleep`` and ``monotonic`` are injectable so the wait is testable.
-    """
-    progress: list = []
-    result = {
+def _base_result(context, api_server) -> dict:
+    return {
         "passed": False,
         "reason": "",
         "message": "",
@@ -180,8 +236,28 @@ def evaluate(client, *, context, api_server, wait, poll_interval, sleep=time.sle
         "counts_text": "",
         "wait_bound_seconds": 0,
         "waited": False,
-        "progress": progress,
+        "progress": [],
     }
+
+
+def evaluate(
+    api_client,
+    *,
+    context,
+    api_server,
+    wait,
+    poll_interval,
+    teardown_records_present=False,
+    sleep=time.sleep,
+    monotonic=time.monotonic,
+):
+    """The gate's whole decision as the module result, minus ``changed``.
+
+    ``api_client`` may be ``None`` when no client could be built; that is an unreadable
+    inventory. ``sleep`` and ``monotonic`` are injectable so the wait is testable.
+    """
+    result = _base_result(context, api_server)
+    progress = result["progress"]
 
     def unverifiable():
         result.update(
@@ -191,26 +267,33 @@ def evaluate(client, *, context, api_server, wait, poll_interval, sleep=time.sle
         )
         return result
 
-    judgement = judge(client) if client is not None else None
+    def read():
+        if api_client is None:
+            return None
+        return judge(api_client, teardown_records_present=teardown_records_present)
+
+    judgement = read()
     if judgement is None:
         return unverifiable()
 
+    # Fixed at the first read, so the reported bound and the refusal's waited time agree.
+    bound = judgement.wait_bound_seconds
     waited_seconds = None
-    if not judgement.passed and wait:
+    if not judgement.passed and wait and judgement.waitable:
         result["waited"] = True
-        waited_seconds = judgement.wait_bound_seconds
-        deadline = monotonic() + judgement.wait_bound_seconds
+        deadline = monotonic() + bound
         while True:
             remaining = deadline - monotonic()
             if remaining <= 0:
+                waited_seconds = bound
                 break
             sleep(min(poll_interval, remaining))
-            current = judge(client)
+            current = read()
             if current is None:
                 return unverifiable()
             judgement = current
             progress.append(format_counts(judgement))
-            if judgement.passed:
+            if judgement.passed or not judgement.waitable:
                 break
 
     result.update(
@@ -218,7 +301,7 @@ def evaluate(client, *, context, api_server, wait, poll_interval, sleep=time.sle
         clusters=[{"name": name, "state": state} for name, state in judgement.states],
         counts=judgement.counts(),
         counts_text=format_counts(judgement),
-        wait_bound_seconds=judgement.wait_bound_seconds,
+        wait_bound_seconds=bound,
     )
     if not judgement.passed:
         result.update(
@@ -228,33 +311,107 @@ def evaluate(client, *, context, api_server, wait, poll_interval, sleep=time.sle
     return result
 
 
+def evaluate_one(api_client, *, name, context, api_server):
+    """The per-delete check: judge one ManagedCluster by a named read."""
+    result = _base_result(context, api_server)
+    result.update(cluster=name, state="")
+    status, resources, _revision = (
+        strict_read(
+            api_client,
+            read_mode="get",
+            api_version=MANAGED_CLUSTER_API_VERSION,
+            kind=MANAGED_CLUSTER_KIND,
+            resource_name=MANAGED_CLUSTER_RESOURCE,
+            name=name,
+        )
+        if api_client is not None
+        else ("error", [], None)
+    )
+    if status == "not_found":
+        result.update(passed=True, state=STATE_ABSENT)
+        return result
+    if status != "ok" or len(resources) != 1:
+        result.update(
+            reason=REASON_UNVERIFIABLE,
+            message=(
+                f"Cannot read ManagedCluster {name} on {format_hub(context, api_server)}, so it "
+                "cannot be proven detached. It was not deleted."
+            ),
+        )
+        return result
+    state = classify_for_delete(resources[0])
+    result.update(state=state, clusters=[{"name": name, "state": state}])
+    if state in PASSING_STATES:
+        result["passed"] = True
+        return result
+    result.update(
+        reason=REASON_NO_LONGER_DETACHED,
+        message=format_delete_refusal(context, api_server, name, state),
+    )
+    return result
+
+
+def _invalid_argument(module, message):
+    module.fail_json(changed=False, passed=False, reason=REASON_INVALID_ARGUMENT, msg=message)
+
+
+def _valid_poll_interval(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
 def run_module(module):
     params = module.params
-    if params["poll_interval"] <= 0:
-        module.fail_json(changed=False, msg="poll_interval must be greater than zero")
+    if not _valid_poll_interval(params["poll_interval"]):
+        _invalid_argument(module, "poll_interval must be a finite number greater than zero")
         return
-    context = params.get("context")
-    api_server = hub_api_server(params.get("kubeconfig"), context)
+    name = params.get("name")
+    if name is not None and (not isinstance(name, str) or not name.strip()):
+        _invalid_argument(module, "name may not be empty")
+        return
+    if name is not None and params["wait"]:
+        _invalid_argument(module, "wait is not accepted with name: the per-delete check reads once")
+        return
     try:
-        client = get_api_client(**params)
-    except Exception:
-        client = None
-    result = evaluate(
-        client,
-        context=context,
-        api_server=api_server,
-        wait=params["wait"],
-        poll_interval=params["poll_interval"],
-    )
-    module.exit_json(changed=False, **result)
+        request_timeout = normalize_timeout(params.get("request_timeout"), "request_timeout", DEFAULT_REQUEST_TIMEOUT)
+    except ValueError as exc:
+        _invalid_argument(module, str(exc))
+        return
+
+    context = params["context"]
+    try:
+        dynamic_client = build_dynamic_client(params["kubeconfig"], context, request_timeout)
+    except Exception:  # noqa: BLE001 -- never interpolated: it may echo kubeconfig content
+        dynamic_client = None
+    api_client = StrictReadClient(dynamic_client) if dynamic_client is not None else None
+    api_server = client_api_server(dynamic_client)
+
+    if name is not None:
+        result = evaluate_one(api_client, name=name, context=context, api_server=api_server)
+    else:
+        result = evaluate(
+            api_client,
+            context=context,
+            api_server=api_server,
+            wait=params["wait"],
+            poll_interval=params["poll_interval"],
+            teardown_records_present=params["teardown_records_present"],
+        )
+    if result["passed"]:
+        module.exit_json(changed=False, **result)
+        return
+    module.fail_json(changed=False, msg=result["message"], **result)
 
 
 def main():
-    spec = deepcopy(AUTH_ARG_SPEC)
-    spec.update(
-        wait={"type": "bool", "default": False},
-        poll_interval={"type": "float", "default": 15},
-    )
+    spec = {
+        "kubeconfig": {"type": "str", "required": True},
+        "context": {"type": "str", "required": True},
+        "request_timeout": {"type": "float", "required": False},
+        "name": {"type": "str", "required": False},
+        "wait": {"type": "bool", "default": False},
+        "poll_interval": {"type": "float", "default": 15},
+        "teardown_records_present": {"type": "bool", "default": False},
+    }
     run_module(AnsibleModule(argument_spec=spec, supports_check_mode=True))
 
 

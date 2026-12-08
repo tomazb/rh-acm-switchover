@@ -4,60 +4,13 @@
 from __future__ import annotations
 
 import importlib
-import sys
-from types import ModuleType
+from types import SimpleNamespace
 
 import pytest
 
-
-def _import_module_under_test():
-    """Import the module without exposing Galaxy collections to the unit lane.
-
-    The same stubbing as ``tests/unit/test_pod_owner_classify.py``: ``get_api_client`` is
-    patched per test, and ``strict_read`` is replaced with scripted reads.
-    """
-
-    def package(name):
-        stub = ModuleType(name)
-        stub.__path__ = []
-        return stub
-
-    args_common = ModuleType("ansible_collections.kubernetes.core.plugins.module_utils.args_common")
-    setattr(args_common, "AUTH_ARG_SPEC", {})
-    client = ModuleType("ansible_collections.kubernetes.core.plugins.module_utils.k8s.client")
-
-    def unavailable_get_api_client(**_kwargs):
-        raise AssertionError("unit test must patch get_api_client before use")
-
-    setattr(client, "get_api_client", unavailable_get_api_client)
-    stubs = {
-        "ansible_collections.kubernetes": package("ansible_collections.kubernetes"),
-        "ansible_collections.kubernetes.core": package("ansible_collections.kubernetes.core"),
-        "ansible_collections.kubernetes.core.plugins": package("ansible_collections.kubernetes.core.plugins"),
-        "ansible_collections.kubernetes.core.plugins.module_utils": package(
-            "ansible_collections.kubernetes.core.plugins.module_utils"
-        ),
-        "ansible_collections.kubernetes.core.plugins.module_utils.args_common": args_common,
-        "ansible_collections.kubernetes.core.plugins.module_utils.k8s": package(
-            "ansible_collections.kubernetes.core.plugins.module_utils.k8s"
-        ),
-        "ansible_collections.kubernetes.core.plugins.module_utils.k8s.client": client,
-    }
-    previous = {name: sys.modules.get(name) for name in stubs}
-    sys.modules.update(stubs)
-    try:
-        return importlib.import_module(
-            "ansible_collections.tomazb.acm_switchover.plugins.modules.acm_managed_cluster_detachment"
-        )
-    finally:
-        for name, stub in previous.items():
-            if stub is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = stub
-
-
-module = _import_module_under_test()
+module = importlib.import_module(
+    "ansible_collections.tomazb.acm_switchover.plugins.modules.acm_managed_cluster_detachment"
+)
 
 CONTEXT = "old-hub"
 API_SERVER = "https://api.old.example:6443"
@@ -67,7 +20,7 @@ CLIENT = object()
 
 
 def _mc(name, available="Unknown", *, deleting=False, lease=None):
-    item: dict = {"metadata": {"name": name, "uid": f"uid-{name}"}}
+    item: dict = {"metadata": {"name": name, "uid": f"uid-{name}", "resourceVersion": "3"}}
     if deleting:
         item["metadata"]["deletionTimestamp"] = "2026-12-08T10:00:00Z"
     if lease is not None:
@@ -82,6 +35,7 @@ def _ok(*items):
 
 
 ERROR: tuple = ("error", [], None)
+NOT_FOUND: tuple = ("not_found", [], None)
 NOT_SERVED: tuple = ("kind_not_served", [], None)
 
 
@@ -115,18 +69,22 @@ def _never_sleep(_seconds):
     raise AssertionError("this path must never wait")
 
 
-def _evaluate(monkeypatch, reads, *, wait=False, clock=None, client=CLIENT):
+def _evaluate(monkeypatch, reads, *, wait=False, clock=None, client=CLIENT, records=False, api_server=API_SERVER):
     monkeypatch.setattr(module, "strict_read", reads)
     clock = clock or _Clock()
     return module.evaluate(
         client,
         context=CONTEXT,
-        api_server=API_SERVER,
+        api_server=api_server,
         wait=wait,
         poll_interval=15,
+        teardown_records_present=records,
         sleep=clock.sleep if wait else _never_sleep,
         monotonic=clock.monotonic,
     )
+
+
+# --------------------------------------------------------------------------- the gate
 
 
 @pytest.mark.parametrize(
@@ -155,7 +113,7 @@ def test_a_cluster_that_is_not_unknown_refuses(monkeypatch, cluster, state, text
 
 @pytest.mark.parametrize(
     "outcome",
-    [ERROR, ("not_found", [], None), _ok({"metadata": {"name": ""}}), _ok(_mc("a", "maybe")), _ok("not-a-mapping")],
+    [ERROR, NOT_FOUND, _ok({"metadata": {"name": ""}}), _ok(_mc("a", "maybe")), _ok("not-a-mapping")],
     ids=["error", "not-found", "nameless", "unknown-status", "non-mapping"],
 )
 def test_an_unreadable_or_malformed_inventory_refuses(monkeypatch, outcome):
@@ -195,9 +153,8 @@ def test_the_read_is_a_strict_list_of_managed_clusters(monkeypatch):
         _ok(_mc("local-cluster", "True"), _mc("spoke-a")),
         _ok(_mc("local-cluster", "True")),
         _ok(_mc("spoke-a", "True", deleting=True), _mc("spoke-b")),
-        NOT_SERVED,
     ],
-    ids=["all-unknown", "local-cluster-true-ignored", "only-local-cluster", "already-deleting", "kind-not-served"],
+    ids=["all-unknown", "local-cluster-true-ignored", "only-local-cluster", "already-deleting"],
 )
 def test_these_pass(monkeypatch, outcome):
     result = _evaluate(monkeypatch, _Reads(outcome))
@@ -205,6 +162,17 @@ def test_these_pass(monkeypatch, outcome):
     assert result["passed"] is True
     assert result["reason"] == ""
     assert result["message"] == ""
+
+
+def test_an_unserved_kind_passes_only_with_a_managed_cluster_teardown_record(monkeypatch):
+    # M5: without a record an unserved kind is no evidence that this hub's clusters are gone.
+    refused = _evaluate(monkeypatch, _Reads(NOT_SERVED), records=False)
+    passed = _evaluate(monkeypatch, _Reads(NOT_SERVED), records=True)
+
+    assert refused["passed"] is False
+    assert refused["reason"] == "managed_cluster_inventory_unverifiable"
+    assert passed["passed"] is True
+    assert passed["clusters"] == []
 
 
 def test_the_result_names_the_hub_and_the_counts(monkeypatch):
@@ -224,17 +192,11 @@ def test_the_result_names_the_hub_and_the_counts(monkeypatch):
     )
 
 
-def test_the_hub_never_shows_userinfo_or_a_query(monkeypatch):
-    monkeypatch.setattr(module, "strict_read", _Reads(_ok()))
-    result = module.evaluate(
-        CLIENT,
-        context=CONTEXT,
-        api_server="https://user:secret@api.old.example:6443/?token=abc#frag",
-        wait=False,
-        poll_interval=15,
-        sleep=_never_sleep,
+def test_the_hub_never_shows_userinfo_a_path_or_a_query(monkeypatch):
+    result = _evaluate(
+        monkeypatch, _Reads(_ok()), api_server="https://user:secret@api.old.example:6443/token-path/?token=abc#frag"
     )
-    assert result["hub"]["api_server"] == API_SERVER + "/"
+    assert result["hub"]["api_server"] == API_SERVER
     assert "secret" not in result["hub_text"] and "token" not in result["hub_text"]
 
 
@@ -276,6 +238,59 @@ def test_a_missing_zero_or_non_integer_lease_counts_as_sixty(monkeypatch, lease)
     assert sum(clock.sleeps) == pytest.approx(360)
 
 
+def test_the_bound_is_capped_at_1800_seconds_and_refuses_there(monkeypatch):
+    clock = _Clock()
+    result = _evaluate(monkeypatch, _Reads(_ok(_mc("spoke-a", "True", lease=3600))), wait=True, clock=clock)
+
+    assert result["wait_bound_seconds"] == 1800
+    assert sum(clock.sleeps) == pytest.approx(1800)
+    assert "within 1800 s" in result["message"]
+
+
+def test_the_bound_is_fixed_at_the_first_read(monkeypatch):
+    clock = _Clock()
+    reads = _Reads(_ok(_mc("spoke-a", "True", lease=30)), _ok(_mc("spoke-a", "True", lease=600)))
+
+    result = _evaluate(monkeypatch, reads, wait=True, clock=clock)
+
+    assert result["wait_bound_seconds"] == 210
+    assert sum(clock.sleeps) == pytest.approx(210)
+    assert "within 210 s" in result["message"]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [_ok(_mc("spoke-a", None)), _ok(_mc("spoke-a", "True"), _mc("spoke-b", None))],
+    ids=["never-joined-alone", "never-joined-beside-true"],
+)
+def test_a_never_joined_cluster_refuses_at_once_without_waiting(monkeypatch, outcome):
+    reads = _Reads(outcome)
+
+    result = _evaluate(monkeypatch, reads, wait=True, clock=SimpleNamespace(sleep=_never_sleep, monotonic=lambda: 0))
+
+    assert result["reason"] == "managed_clusters_not_detached"
+    assert result["waited"] is False
+    assert len(reads.calls) == 1
+    assert "within" not in result["message"]
+
+
+def test_a_blocker_that_cannot_detach_during_the_wait_stops_it_at_once(monkeypatch):
+    clock = _Clock()
+    reads = _Reads(
+        _ok(_mc("spoke-a", "True")),
+        _ok(_mc("spoke-a", "True"), _mc("spoke-new", None)),
+        _ok(_mc("spoke-a")),
+    )
+
+    result = _evaluate(monkeypatch, reads, wait=True, clock=clock)
+
+    assert result["reason"] == "managed_clusters_not_detached"
+    assert clock.sleeps == [15]
+    assert len(reads.calls) == 2
+    assert {"name": "spoke-new", "state": "never_joined"} in result["clusters"]
+    assert "within" not in result["message"]
+
+
 def test_an_unreadable_read_during_the_wait_refuses_at_once(monkeypatch):
     clock = _Clock()
     reads = _Reads(_ok(_mc("spoke-a", "True")), ERROR)
@@ -301,41 +316,71 @@ def test_an_unreadable_first_read_never_waits(monkeypatch):
     assert result["waited"] is False
 
 
-# ---------------------------------------------------------------------- the API server name
-
-KUBECONFIG = """
-apiVersion: v1
-kind: Config
-clusters:
-- {name: old, cluster: {server: 'https://api.old.example:6443'}}
-- {name: new, cluster: {server: 'https://api.new.example:6443'}}
-contexts:
-- {name: old-hub, context: {cluster: old, user: admin}}
-- {name: new-hub, context: {cluster: new, user: admin}}
-current-context: new-hub
-users:
-- {name: admin, user: {token: not-shown}}
-"""
+# ---------------------------------------------------------------- the per-delete check
 
 
-def test_the_api_server_comes_from_the_named_context(tmp_path):
-    path = tmp_path / "kubeconfig"
-    path.write_text(KUBECONFIG)
-    assert module.hub_api_server(str(path), "old-hub") == "https://api.old.example:6443"
-    assert module.hub_api_server(str(path), None) == "https://api.new.example:6443"
+def _evaluate_one(monkeypatch, reads, name="spoke-a", client=CLIENT):
+    monkeypatch.setattr(module, "strict_read", reads)
+    return module.evaluate_one(client, name=name, context=CONTEXT, api_server=API_SERVER)
 
 
-@pytest.mark.parametrize("context", ["missing-context"])
-def test_an_unknown_context_names_no_server(tmp_path, context):
-    path = tmp_path / "kubeconfig"
-    path.write_text(KUBECONFIG)
-    assert module.hub_api_server(str(path), context) is None
+@pytest.mark.parametrize(
+    "item, state",
+    [(_mc("spoke-a"), "detached"), (_mc("spoke-a", "True", deleting=True), "deleting")],
+    ids=["unknown", "deleting"],
+)
+def test_a_detached_named_cluster_passes(monkeypatch, item, state):
+    reads = _Reads(_ok(item))
+
+    result = _evaluate_one(monkeypatch, reads)
+
+    assert result["passed"] is True
+    assert result["state"] == state
+    assert reads.calls == [
+        {
+            "read_mode": "get",
+            "api_version": "cluster.open-cluster-management.io/v1",
+            "kind": "ManagedCluster",
+            "resource_name": "managedclusters",
+            "name": "spoke-a",
+        }
+    ]
 
 
-def test_no_or_unreadable_kubeconfig_names_no_server(tmp_path):
-    assert module.hub_api_server(None, "old-hub") is None
-    assert module.hub_api_server("", "old-hub") is None
-    assert module.hub_api_server(str(tmp_path / "absent"), "old-hub") is None
+@pytest.mark.parametrize(
+    "item, state",
+    [
+        (_mc("spoke-a", "True"), "connected_true"),
+        (_mc("spoke-a", "False"), "connected_false"),
+        (_mc("spoke-a", None), "never_joined"),
+        ({"metadata": {"name": "spoke-a"}, "status": {"conditions": "bad"}}, "unverifiable"),
+    ],
+    ids=["true", "false", "never-joined", "malformed"],
+)
+def test_a_named_cluster_that_is_not_detached_is_refused(monkeypatch, item, state):
+    result = _evaluate_one(monkeypatch, _Reads(_ok(item)))
+
+    assert result["passed"] is False
+    assert result["reason"] == "managed_cluster_no_longer_detached"
+    assert result["state"] == state
+    assert result["cluster"] == "spoke-a"
+    assert result["clusters"] == [{"name": "spoke-a", "state": state}]
+    assert result["message"].startswith(f"Delete of ManagedCluster spoke-a refused on {HUB}")
+
+
+def test_a_named_cluster_that_is_gone_passes_as_absent(monkeypatch):
+    result = _evaluate_one(monkeypatch, _Reads(NOT_FOUND))
+    assert result["passed"] is True
+    assert result["state"] == "absent"
+
+
+@pytest.mark.parametrize("outcome", [ERROR, NOT_SERVED, ("ok", [], "7")], ids=["error", "not-served", "empty"])
+def test_a_named_read_that_cannot_be_judged_fails_without_the_refusal_reason(monkeypatch, outcome):
+    result = _evaluate_one(monkeypatch, _Reads(outcome))
+
+    assert result["passed"] is False
+    assert result["reason"] == "unverifiable"
+    assert "spoke-a" in result["message"]
 
 
 # ------------------------------------------------------------------------------ run_module
@@ -343,7 +388,16 @@ def test_no_or_unreadable_kubeconfig_names_no_server(tmp_path):
 
 class _Module:
     def __init__(self, **params):
-        self.params = {"wait": False, "poll_interval": 15.0, "kubeconfig": None, "context": CONTEXT, **params}
+        self.params = {
+            "kubeconfig": "/tmp/kubeconfig",
+            "context": CONTEXT,
+            "request_timeout": None,
+            "name": None,
+            "wait": False,
+            "poll_interval": 15.0,
+            "teardown_records_present": False,
+            **params,
+        }
         self.exited = None
         self.failed = None
 
@@ -354,34 +408,175 @@ class _Module:
         self.failed = kwargs
 
 
-@pytest.mark.parametrize("interval", [0, -1])
-def test_a_non_positive_poll_interval_fails(interval):
+class _Dynamic:
+    """The DynamicClient surface the module reads its API server from."""
+
+    def __init__(self, host="https://api.old.example:6443"):
+        self.client = SimpleNamespace(configuration=SimpleNamespace(host=host))
+        self.resources = SimpleNamespace(get=self._resolve)
+        self.resolved = []
+
+    def _resolve(self, **kwargs):
+        self.resolved.append(kwargs)
+        return SimpleNamespace(get=lambda **params: ("listed", params))
+
+
+def _patch_client(monkeypatch, dynamic=None):
+    built = []
+    dynamic = dynamic or _Dynamic()
+
+    def build(kubeconfig, context, request_timeout):
+        built.append((kubeconfig, context, request_timeout))
+        return dynamic
+
+    monkeypatch.setattr(module, "build_dynamic_client", build)
+    return built, dynamic
+
+
+def _reads_through_any_client(*outcomes):
+    reads = _Reads(*outcomes)
+
+    def read(client, **kwargs):
+        return reads(CLIENT, **kwargs)
+
+    read.calls = reads.calls  # type: ignore[attr-defined]
+    return read
+
+
+@pytest.mark.parametrize("interval", [0, -1, float("nan"), float("inf"), float("-inf")])
+def test_a_poll_interval_that_is_not_finite_and_positive_is_an_argument_error(interval):
     fake = _Module(poll_interval=interval)
     module.run_module(fake)
-    assert fake.failed["msg"] == "poll_interval must be greater than zero"
+    assert fake.failed["reason"] == "invalid_argument"
+    assert fake.failed["msg"] == "poll_interval must be a finite number greater than zero"
     assert fake.exited is None
 
 
-def test_a_client_that_cannot_be_built_is_an_unverifiable_inventory(monkeypatch):
-    def broken(**_params):
+@pytest.mark.parametrize(
+    "params, text",
+    [
+        ({"name": "spoke-a", "wait": True}, "wait is not accepted with name"),
+        ({"name": "  "}, "name may not be empty"),
+        ({"request_timeout": float("nan")}, "request_timeout must be a positive number"),
+    ],
+    ids=["name-with-wait", "blank-name", "nan-timeout"],
+)
+def test_other_invalid_arguments_fail_before_any_read(monkeypatch, params, text):
+    built, _dynamic = _patch_client(monkeypatch)
+    fake = _Module(**params)
+
+    module.run_module(fake)
+
+    assert fake.failed["reason"] == "invalid_argument"
+    assert text in fake.failed["msg"]
+    assert built == []
+
+
+def test_the_client_is_built_from_the_kubeconfig_and_context_the_deletes_use(monkeypatch):
+    built, dynamic = _patch_client(monkeypatch, _Dynamic(host="https://user:pw@api.old.example:6443/prefix"))
+    monkeypatch.setattr(module, "strict_read", _reads_through_any_client(_ok(_mc("spoke-a"))))
+    fake = _Module(request_timeout=12)
+
+    module.run_module(fake)
+
+    assert built == [("/tmp/kubeconfig", CONTEXT, 12)]
+    assert fake.exited["hub"] == {"context": CONTEXT, "api_server": API_SERVER}
+    assert fake.exited["hub_text"] == HUB
+
+
+def test_the_strict_read_client_resolves_and_reads_through_the_dynamic_client():
+    dynamic = _Dynamic()
+    client = module.StrictReadClient(dynamic)
+
+    resource = client.resource("ManagedCluster", "cluster.open-cluster-management.io/v1")
+
+    assert client.client is dynamic
+    assert dynamic.resolved == [{"kind": "ManagedCluster", "api_version": "cluster.open-cluster-management.io/v1"}]
+    assert client.get(resource, limit=5) == ("listed", {"limit": 5})
+
+
+@pytest.mark.parametrize("dynamic", [None, SimpleNamespace(), _Dynamic(host=None)], ids=["none", "bare", "no-host"])
+def test_a_client_without_a_host_names_the_server_unknown(dynamic):
+    assert module.client_api_server(dynamic) == "unknown"
+
+
+def test_a_client_that_cannot_be_built_refuses_as_an_unverifiable_inventory(monkeypatch):
+    def broken(*_args):
         raise RuntimeError("no config")
 
-    monkeypatch.setattr(module, "get_api_client", broken)
+    monkeypatch.setattr(module, "build_dynamic_client", broken)
     fake = _Module()
 
     module.run_module(fake)
 
-    assert fake.exited["changed"] is False
-    assert fake.exited["passed"] is False
-    assert fake.exited["reason"] == "managed_cluster_inventory_unverifiable"
+    assert fake.exited is None
+    assert fake.failed["changed"] is False
+    assert fake.failed["passed"] is False
+    assert fake.failed["reason"] == "managed_cluster_inventory_unverifiable"
+    assert "no config" not in fake.failed["msg"]
 
 
-def test_run_module_never_reports_a_change(monkeypatch):
-    monkeypatch.setattr(module, "get_api_client", lambda **_params: CLIENT)
-    monkeypatch.setattr(module, "strict_read", _Reads(_ok(_mc("spoke-a"))))
+def test_a_pass_exits_unchanged(monkeypatch):
+    _patch_client(monkeypatch)
+    monkeypatch.setattr(module, "strict_read", _reads_through_any_client(_ok(_mc("spoke-a"))))
     fake = _Module()
 
     module.run_module(fake)
 
+    assert fake.failed is None
     assert fake.exited["changed"] is False
     assert fake.exited["passed"] is True
+
+
+def test_a_refusal_fails_the_task_with_the_structured_fields(monkeypatch):
+    _patch_client(monkeypatch)
+    monkeypatch.setattr(module, "strict_read", _reads_through_any_client(_ok(_mc("spoke-a", "True"))))
+    fake = _Module()
+
+    module.run_module(fake)
+
+    assert fake.exited is None
+    failed = fake.failed
+    assert failed["changed"] is False
+    assert failed["passed"] is False
+    assert failed["reason"] == "managed_clusters_not_detached"
+    assert failed["msg"] == failed["message"]
+    assert failed["msg"].startswith(f"Decommission refused on {HUB}. Nothing was deleted.")
+    assert failed["clusters"] == [{"name": "spoke-a", "state": "connected_true"}]
+    assert failed["hub"] == {"context": CONTEXT, "api_server": API_SERVER}
+    assert failed["counts"]["connected_true"] == 1
+
+
+def test_an_unserved_kind_without_records_fails_the_task(monkeypatch):
+    _patch_client(monkeypatch)
+    monkeypatch.setattr(module, "strict_read", _reads_through_any_client(NOT_SERVED))
+
+    refused, passed = _Module(), _Module(teardown_records_present=True)
+    module.run_module(refused)
+    module.run_module(passed)
+
+    assert refused.failed["reason"] == "managed_cluster_inventory_unverifiable"
+    assert passed.exited["passed"] is True
+
+
+def test_the_per_delete_refusal_fails_the_task_with_its_reason_and_state(monkeypatch):
+    _patch_client(monkeypatch)
+    read = _reads_through_any_client(_ok(_mc("spoke-a", "False")))
+    monkeypatch.setattr(module, "strict_read", read)
+    fake = _Module(name="spoke-a")
+
+    module.run_module(fake)
+
+    assert fake.exited is None
+    assert fake.failed["reason"] == "managed_cluster_no_longer_detached"
+    assert fake.failed["state"] == "connected_false"
+    assert fake.failed["cluster"] == "spoke-a"
+    assert read.calls[0]["read_mode"] == "get"
+
+
+def test_the_module_has_no_credential_or_environment_options():
+    import inspect
+
+    source = inspect.getsource(module.main)
+    assert "AUTH_ARG_SPEC" not in source
+    assert "get_api_client" not in inspect.getsource(module)

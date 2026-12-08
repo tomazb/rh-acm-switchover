@@ -47,7 +47,7 @@ from lib.decommission_outcome import (
     SubstepExecution,
     SubstepOutcome,
 )
-from lib.exceptions import SwitchoverError, TargetDisappeared
+from lib.exceptions import PreconditionConflict, SwitchoverError, TargetDisappeared
 from lib.gitops_detector import safe_record_gitops_markers
 from lib.kube_client import KubeClient
 from lib.managed_cluster_detachment import (
@@ -245,6 +245,15 @@ class _DetachmentUnverifiable(Exception):
     """Private: the gate's wait read an unreadable inventory and must refuse at once."""
 
 
+class _DetachmentNotWaitable(Exception):
+    """Private: a re-read found a blocker that waiting cannot clear; refuse at once."""
+
+
+#: #629: total resourceVersion-bound DELETE attempts for one ManagedCluster. Each
+#: conflict re-reads it by name, re-proves its UID and re-judges it before the next.
+MANAGED_CLUSTER_DELETE_ATTEMPTS = 3
+
+
 class _DrainPass(NamedTuple):
     """What one drain pass proved, before any caller decides what to write."""
 
@@ -329,15 +338,9 @@ class Decommission:
         # #629: before the first prompt, so --non-interactive cannot skip it, and before
         # the first destructive substep (Observability), so a refusal deletes nothing.
         # A dry run runs it too: it only reads.
-        refusal = self._require_detached_managed_clusters()
+        refusal = self._require_detached_managed_clusters(wait=self.wait_for_detached_managed_clusters)
         if refusal is not None:
-            logger.error("%s", refusal.message)
-            return DecommissionResult(
-                substeps={},
-                not_attempted=self._requested_substeps(),
-                changed=False,
-                refusal=refusal,
-            )
+            return self._refused_before_any_delete(refusal)
 
         if interactive and not confirm_action(
             f"\nAre you sure you want to proceed with decommissioning the old hub, {self._hub_label()}? "
@@ -358,7 +361,13 @@ class Decommission:
             # no phase, calls no delete primitive, and no later live run consumes
             # the answer.
             requested = self._requested_substeps()
-            predicted = [self._preview_substep(substep) for substep in requested]
+            try:
+                predicted = [self._preview_substep(substep) for substep in requested]
+            except ManagedClusterNotDetached as exc:
+                # #629: the preview judges each ManagedCluster it would delete, read-only,
+                # as the live per-delete check would.
+                logger.error("%s", exc.refusal.message)
+                return DecommissionResult(substeps={}, not_attempted=requested, changed=False, refusal=exc.refusal)
             logger.info("[DRY-RUN] Decommission preview complete (no changes made)")
             return DecommissionResult(
                 substeps={},
@@ -369,6 +378,7 @@ class Decommission:
 
         outcomes: dict[str, SubstepOutcome] = {}
         changed = False
+        rechecked = False
         for index, substep in enumerate(self._SUBSTEPS):
             if not self._substep_requested(substep):
                 outcomes[substep] = SubstepOutcome.NOT_REQUESTED
@@ -382,6 +392,16 @@ class Decommission:
                     not_attempted=self._remaining_after(index),
                     changed=changed,
                 )
+
+            if not rechecked:
+                # #629: the prompts can leave time for a cluster to reconnect, so judge
+                # the inventory once more, one read and no wait, after the last prompt
+                # before the first destructive substep. Nothing has run yet, so this is
+                # the gate's refusal again. Also without prompts (--non-interactive).
+                rechecked = True
+                refusal = self._require_detached_managed_clusters(wait=False)
+                if refusal is not None:
+                    return self._refused_before_any_delete(refusal)
 
             # The ONE execution-result channel.
             execution = self._run_substep(substep)
@@ -401,6 +421,16 @@ class Decommission:
 
         logger.info("Decommission completed")
         return DecommissionResult(substeps=outcomes, not_attempted=(), changed=changed)
+
+    def _refused_before_any_delete(self, refusal: DecommissionRefusal) -> DecommissionResult:
+        """The result of a detached-ManagedCluster refusal before any substep ran."""
+        logger.error("%s", refusal.message)
+        return DecommissionResult(
+            substeps={},
+            not_attempted=self._requested_substeps(),
+            changed=False,
+            refusal=refusal,
+        )
 
     def _log_decommission_banner(self) -> None:
         """Warn loudly before anything destructive is considered, naming the hub."""
@@ -431,12 +461,13 @@ class Decommission:
     def _judge_detachment(self) -> Optional[DetachmentJudgement]:
         """One fresh strict read, judged; ``None`` when it cannot be read or judged.
 
-        A proven-absent ManagedCluster CRD leaves nothing to judge; the ManagedCluster
-        substep keeps its own handling of that case.
+        A proven-absent ManagedCluster CRD leaves nothing to judge only when an earlier
+        run already recorded ManagedCluster teardown; without such a record it is no
+        evidence that this hub's clusters were removed, so it cannot be judged.
         """
         inventory = self.primary.list_managed_clusters_strict()
         if inventory.status is StrictReadStatus.CRD_ABSENT:
-            return judge_managed_clusters([])
+            return judge_managed_clusters([]) if self._managed_cluster_record_names() else None
         if inventory.status is not StrictReadStatus.ITEMS:
             return None
         try:
@@ -444,13 +475,15 @@ class Decommission:
         except MalformedManagedClusterInventory:
             return None
 
-    def _require_detached_managed_clusters(self) -> Optional[DecommissionRefusal]:
+    def _require_detached_managed_clusters(self, *, wait: bool) -> Optional[DecommissionRefusal]:
         """#629: every ManagedCluster the teardown would delete must be Available=Unknown.
 
-        Returns ``None`` to continue, or the refusal. Reads only. With
-        ``wait_for_detached_managed_clusters`` it re-reads until every judged cluster is
-        detached (or already deleting), bounded by five lease periods of the slowest
-        cluster plus a margin; without it, one read and an immediate answer.
+        Returns ``None`` to continue, or the refusal. Reads only. With ``wait`` it
+        re-reads while every blocking cluster is Available=True or False, bounded by five
+        lease periods of the slowest cluster plus a margin and never more than
+        ``WAIT_BOUND_CAP_SECONDS``, fixed at the first read; a cluster that never joined
+        refuses at once. Without ``wait``, one read and an immediate answer. The dry run
+        never waits.
         """
         context, api_server = self._hub_context_and_server()
         judgement = self._judge_detachment()
@@ -461,7 +494,7 @@ class Decommission:
             )
         self._log_detachment(judgement)
 
-        if not judgement.passed and self.wait_for_detached_managed_clusters:
+        if not judgement.passed and wait and not self.dry_run and judgement.waitable:
             bound = judgement.wait_bound_seconds
             logger.warning(
                 "Waiting up to %ss for every ManagedCluster on the old hub to become Available=Unknown",
@@ -478,6 +511,8 @@ class Decommission:
                 logger.info("ManagedCluster detachment: %s", format_counts(current))
                 if current.passed:
                     return WaitConditionResult.complete(format_counts(current))
+                if not current.waitable:
+                    raise _DetachmentNotWaitable()
                 return WaitConditionResult.pending(format_counts(current))
 
             try:
@@ -493,6 +528,14 @@ class Decommission:
                 return DecommissionRefusal(
                     reason=REASON_INVENTORY_UNVERIFIABLE,
                     message=format_inventory_refusal(context, api_server),
+                )
+            except _DetachmentNotWaitable:
+                judgement = latest[0]
+                self._log_detachment(judgement)
+                return DecommissionRefusal(
+                    reason=REASON_NOT_DETACHED,
+                    message=format_gate_refusal(context, api_server, judgement),
+                    clusters=judgement.states,
                 )
             judgement = latest[0]
             self._log_detachment(judgement)
@@ -948,15 +991,18 @@ class Decommission:
                     )
                 self._record(spec, key, expected_uid, TeardownPhase.DELETE_STARTED, identity=identity)
                 try:
-                    self.primary.delete_custom_resource_preconditioned(
-                        spec.group,
-                        spec.version,
-                        spec.plural,
-                        spec.name,
-                        uid=expected_uid,
-                        namespace=spec.namespace,
-                        timeout_seconds=DELETE_REQUEST_TIMEOUT,
-                    )
+                    if spec.kind == _MANAGED_CLUSTER_KIND:
+                        self._delete_judged_managed_cluster(spec, expected_uid, cr.resource)
+                    else:
+                        self.primary.delete_custom_resource_preconditioned(
+                            spec.group,
+                            spec.version,
+                            spec.plural,
+                            spec.name,
+                            uid=expected_uid,
+                            namespace=spec.namespace,
+                            timeout_seconds=DELETE_REQUEST_TIMEOUT,
+                        )
                 except TargetDisappeared:
                     # The object went away between the proved read and the DELETE.
                     # July step 3's absence poll is "GET until 404/absent", so this is
@@ -1301,6 +1347,61 @@ class Decommission:
             )
         )
 
+    def _delete_judged_managed_cluster(self, spec: TeardownSpec, expected_uid: str, judged: Any) -> None:
+        """#629: delete only the ManagedCluster version that was judged detached.
+
+        Each DELETE carries the UID and the judged ``resourceVersion``. On a
+        precondition conflict the cluster is read again by name: a different UID is
+        not the recorded object, a non-passing state raises ``ManagedClusterNotDetached``,
+        and otherwise the next attempt is bound to the new ``resourceVersion``. After
+        ``MANAGED_CLUSTER_DELETE_ATTEMPTS`` conflicts it fails closed. A re-read that
+        finds the cluster gone raises ``TargetDisappeared``, which the caller proves.
+        """
+        for attempt in range(1, MANAGED_CLUSTER_DELETE_ATTEMPTS + 1):
+            metadata = judged.get("metadata") if isinstance(judged, dict) else None
+            resource_version = metadata.get("resourceVersion") if isinstance(metadata, dict) else None
+            if not isinstance(resource_version, str) or not resource_version.strip():
+                raise SwitchoverError(
+                    f"{spec.kind} {spec.name} was read without a resourceVersion, so its delete cannot be "
+                    "bound to the object that was judged; it was left intact"
+                )
+            try:
+                self.primary.delete_custom_resource_preconditioned(
+                    spec.group,
+                    spec.version,
+                    spec.plural,
+                    spec.name,
+                    uid=expected_uid,
+                    resource_version=resource_version,
+                    namespace=spec.namespace,
+                    timeout_seconds=DELETE_REQUEST_TIMEOUT,
+                )
+                return
+            except PreconditionConflict:
+                if attempt == MANAGED_CLUSTER_DELETE_ATTEMPTS:
+                    break
+            current = self.primary.get_custom_resource_strict(
+                group=spec.group,
+                version=spec.version,
+                plural=spec.plural,
+                name=spec.name,
+                namespace=spec.namespace,
+            )
+            if current.status in (StrictReadStatus.OBJECT_ABSENT, StrictReadStatus.CRD_ABSENT):
+                raise TargetDisappeared(f"{spec.kind} {spec.name} disappeared after a delete conflict")
+            if current.status is not StrictReadStatus.ITEMS:
+                raise SwitchoverError(f"Cannot verify {spec.kind} {spec.name} after a delete conflict")
+            if (current.resource or {}).get("metadata", {}).get("uid") != expected_uid:
+                raise SwitchoverError(
+                    f"{spec.kind} {spec.name} is not the object recorded for teardown; it was left intact"
+                )
+            self._require_still_detached(spec.name, current.resource)
+            judged = current.resource
+        raise SwitchoverError(
+            f"{spec.kind} {spec.name} changed between the check and the delete on each of "
+            f"{MANAGED_CLUSTER_DELETE_ATTEMPTS} attempts; it was left intact"
+        )
+
     def _managed_cluster_teardown_spec(self, name: str) -> TeardownSpec:
         """No-drain TeardownSpec for one ManagedCluster name."""
         return TeardownSpec(
@@ -1410,6 +1511,9 @@ class Decommission:
                 )
             if record is not None and record.phase is TeardownPhase.COMPLETED:
                 raise SwitchoverError(f"{spec.kind} {spec.name} is still present after its completed teardown")
+            if spec.kind == _MANAGED_CLUSTER_KIND:
+                # #629: read-only, as the live per-delete check judges it.
+                self._require_still_detached(spec.name, cr.resource)
             if record is None and spec.kind in IDENTITY_BEARING_KINDS:
                 capture_operator_identity(
                     self.primary,

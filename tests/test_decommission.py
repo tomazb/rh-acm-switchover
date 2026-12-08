@@ -168,6 +168,12 @@ def primary_with_all_resources(mock_primary_client):
             return _mch_present(name)
         if plural == "clusterserviceversions":
             return _strict("ITEMS", resource=_csv(), resource_version="csv-1")
+        if plural == "managedclusters":
+            # #629: the preview judges the named read it would delete, as the live run does.
+            return _strict(
+                "ITEMS",
+                resource=_detached({"metadata": {"name": name, "uid": f"uid-{name}", "resourceVersion": "mc-rv-1"}}),
+            )
         return _strict("ITEMS", resource=_mco())
 
     mock_primary_client.list_custom_resources.side_effect = _list_custom_resources
@@ -1022,7 +1028,9 @@ class TestActualChangeTruth:
             namespace=None,
         )
         assert calls == [
-            # #629: the detached-ManagedCluster gate reads first, before any substep.
+            # #629: the detached-ManagedCluster gate reads first, and once more, with no
+            # wait, immediately before the first destructive substep.
+            call.list_managed_clusters_strict(),
             call.list_managed_clusters_strict(),
             mco_read,
             call.delete_custom_resource_preconditioned(
@@ -1222,7 +1230,7 @@ class TestDeleteApiErrorsReachTheResult:
             resource = by_name.get(name)
             return _strict("ITEMS", resource=resource) if resource else _strict("OBJECT_ABSENT")
 
-        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None):
+        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None, resource_version=None):
             delete_side_effect(group, version, plural, name, uid, namespace, timeout_seconds)
             by_name.pop(name, None)
 
@@ -1297,7 +1305,9 @@ class TestDeleteApiErrorsReachTheResult:
                 return _strict("ITEMS", resource=mc)
             return _strict("OBJECT_ABSENT")
 
-        def delete_preconditioned(group, version, plural, name, uid=None, namespace=None, timeout_seconds=None):
+        def delete_preconditioned(
+            group, version, plural, name, uid=None, namespace=None, timeout_seconds=None, resource_version=None
+        ):
             if plural == "managedclusters":
                 raise self._api_error(409, "Conflict")
             return None
@@ -1475,7 +1485,9 @@ class TestDecommissionIntegration:
 
         named_get.mco_calls = 0
 
-        def delete_preconditioned(group, version, plural, name, uid=None, namespace=None, timeout_seconds=None):
+        def delete_preconditioned(
+            group, version, plural, name, uid=None, namespace=None, timeout_seconds=None, resource_version=None
+        ):
             if plural == "managedclusters":
                 by_name.pop(name, None)
             if plural == "multiclusterhubs":
@@ -2947,7 +2959,7 @@ def _arrange_mc_family(
         # mock clears the name from by_name when accepted.
         return _strict("ITEMS", resource=resource)
 
-    def _delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None):
+    def _delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None, resource_version=None):
         by_name.pop(name, None)
         return None
 
@@ -3048,7 +3060,7 @@ class TestManagedClusterTeardownFamily:
             resource = by_name.get(name)
             return _strict("ITEMS", resource=resource) if resource else _strict("OBJECT_ABSENT")
 
-        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None):
+        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None, resource_version=None):
             track_delete(group, version, plural, name, uid=uid)
             by_name.pop(name, None)
 
