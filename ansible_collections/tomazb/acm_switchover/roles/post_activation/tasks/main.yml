@@ -53,6 +53,16 @@
       vars:
         _acm_role_entry_phase: post_activation
 
+    # #635: the flag added on a resume skips this phase's Observability verification below.
+    - name: Report skip_observability_checks added on this resume
+      ansible.builtin.debug:
+        msg: >-
+          skip_observability_checks was added on this resume (preflight recorded Observability on the
+          secondary hub without it): post_activation skips the Observability verification.
+      when:
+        - acm_switchover_secondary_has_observability | default(false) | bool
+        - acm_switchover_features.skip_observability_checks | default(false) | bool
+
     # As the Python CLI, in every mode: a preview never reports an invalid journal as skipped.
     - name: Refuse an invalid recorded migration journal
       ansible.builtin.fail:

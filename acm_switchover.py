@@ -885,6 +885,33 @@ def _report_argocd_acm_impact(
                 )
 
 
+def _observability_on_resume(
+    recorded: bool,
+    args: argparse.Namespace,
+    logger: logging.Logger,
+    *,
+    hub: str,
+    skipped: str,
+) -> bool:
+    """Apply a ``--skip-observability-checks`` added on a resume to one phase (#635).
+
+    Preflight records a hub's Observability as enabled only when the run started without
+    the flag, so a recorded ``True`` with the flag set now means it was added on this
+    resume: the phase skips its Observability work and says so. The recorded decision is
+    not rewritten. Dropping the flag never reaches a phase; ``lib.workflow`` refuses that
+    resume first.
+    """
+    if recorded and getattr(args, "skip_observability_checks", False):
+        logger.warning(
+            "--skip-observability-checks was added on this resume (preflight recorded Observability on the %s hub "
+            "without it): %s.",
+            hub,
+            skipped,
+        )
+        return False
+    return recorded
+
+
 def _run_phase_primary_prep(
     args: argparse.Namespace,
     state: StateManager,
@@ -902,7 +929,13 @@ def _run_phase_primary_prep(
         primary,
         state,
         facts.primary_version,
-        facts.primary_has_observability,
+        _observability_on_resume(
+            facts.primary_has_observability,
+            args,
+            logger,
+            hub=HUB_ROLE_PRIMARY,
+            skipped="primary preparation skips the Thanos compactor scale-down",
+        ),
         dry_run=args.dry_run,
         argocd_manage=getattr(args, "argocd_manage", False),
         secondary_client=secondary,
@@ -961,7 +994,13 @@ def _run_phase_post_activation(
     verification = PostActivationVerification(
         secondary,
         state,
-        facts.secondary_has_observability,
+        _observability_on_resume(
+            facts.secondary_has_observability,
+            args,
+            logger,
+            hub=HUB_ROLE_SECONDARY,
+            skipped="post-activation verification skips the Observability checks",
+        ),
         dry_run=args.dry_run,
         min_managed_clusters=min_managed_clusters,
         expected_managed_cluster_names=expected_names,
@@ -1098,12 +1137,34 @@ def _run_phase_finalization(
     is_restore_only = getattr(args, "restore_only", False)
     old_hub_action = "none" if is_restore_only else args.old_hub_action
     facts = record.hub_facts()
+    # Finalization reads this one value for both old-hub paths. Keeping the old hub as a
+    # secondary honours a flag added on this resume; the integrated decommission keeps the
+    # decision recorded at the start of the run, so the flag does not change what it deletes.
+    primary_has_observability = facts.primary_has_observability
+    if old_hub_action == "secondary":
+        primary_has_observability = _observability_on_resume(
+            primary_has_observability,
+            args,
+            logger,
+            hub=HUB_ROLE_PRIMARY,
+            skipped="finalization skips the old hub's MultiClusterObservability deletion",
+        )
+    elif (
+        old_hub_action == "decommission"
+        and primary_has_observability
+        and getattr(args, "skip_observability_checks", False)
+    ):
+        logger.warning(
+            "--skip-observability-checks was added on this resume: the integrated decommission keeps the "
+            "Observability decision recorded at the start of the run and still tears down "
+            "MultiClusterObservability on the old hub."
+        )
     finalization = Finalization(
         secondary_client=secondary,
         state_manager=state,
         acm_version=facts.secondary_version,
         primary_client=primary,
-        primary_has_observability=facts.primary_has_observability,
+        primary_has_observability=primary_has_observability,
         dry_run=args.dry_run,
         old_hub_action=old_hub_action,
         manage_auto_import_strategy=getattr(args, "manage_auto_import_strategy", False),

@@ -96,7 +96,7 @@ managed-cluster client is built. See `docs/operations/usage.md`
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `manage_auto_import_strategy` | bool | `false` | Temporarily set ACM 2.14+ auto-import strategy for activation |
-| `skip_observability_checks` | bool | `false` | Explicitly bypass Observability preflight, primary prep, post-activation, and old-hub finalization checks, except the critical preflight `thanos-object-storage` Secret check, which runs whenever preflight runs and the secondary hub has the observability namespace. Observability failures are blocking by default when this is `false` |
+| `skip_observability_checks` | bool | `false` | Explicitly bypass Observability preflight, primary prep, post-activation, and old-hub finalization checks, except the critical preflight `thanos-object-storage` Secret check, which runs whenever preflight runs and the secondary hub has the observability namespace. Observability failures are blocking by default when this is `false`. On a resume past preflight, adding it is honoured from the resumed phase on and dropping it is refused when the run started with it while Observability was detected (see [Observability on a resume](#observability-on-a-resume)) |
 | `skip_gitops_check` | bool | `false` | Skip read-only GitOps marker checks |
 | `skip_rbac_validation` | bool | `false` | Skip RBAC self-validation in preflight |
 | `disable_observability_on_secondary` | bool | `false` | Deprecated compatibility setting; old-hub MCO deletion is now automatic when keeping the old hub as secondary |
@@ -309,6 +309,40 @@ Thanos scale-down in `primary_prep`, post-activation scale-up/readiness/restart
 verification, and old-hub Observability termination in `finalization` must
 succeed. Set `skip_observability_checks: true` only as an explicit bypass when
 Observability will be handled separately.
+
+### Observability on a resume
+
+Preflight checkpoints both the raw Observability detection for each hub
+(`primary_observability_detected`, `secondary_observability_detected`) and the
+effective decision after `skip_observability_checks`
+(`acm_switchover_primary_has_observability`,
+`acm_switchover_secondary_has_observability`). A run that resumes past a completed
+preflight keeps that decision, with two rules for a flag that changed (#635), the
+same as the Python CLI:
+
+- **Adding the flag is honoured from the resumed phase on.** `primary_prep` skips
+  the Thanos compactor scale-down, `post_activation` skips the Observability
+  verification, and `finalization` with `old_hub_action: secondary` skips the old
+  hub's MultiClusterObservability deletion. Each affected role reports once that
+  the flag was added on this resume and what it skips; the checkpoint is not
+  rewritten. `finalization` with `old_hub_action: decommission` reports that the
+  integrated decommission does not read the flag: its teardown follows
+  `acm_switchover_decommission.has_observability`.
+- **Dropping the flag is refused.** When the checkpoint records Observability as
+  detected and skipped on either hub and the resume does not set the flag, the
+  shipped playbooks fail after the identity barrier and Argo CD re-pause recovery,
+  before the first phase and outside the failure rescue, so nothing is resumed,
+  reset or written. Direct `primary_prep`, `activation`, `post_activation` and
+  `finalization` role entries refuse the same way before they restore the recorded
+  facts. The message names the hubs and the next step: set
+  `skip_observability_checks: true` to keep the recorded decision, or start a new
+  run with `acm_switchover_execution.checkpoint.reset: true` (which discards this
+  run's checkpoint) so preflight validates Observability. `validate` mode is not
+  refused.
+- **A checkpoint without raw detection** (written before #635) cannot show
+  whether the flag was dropped. It resumes with its recorded decision unchanged,
+  and the run reports once that a dropped flag cannot be detected for it and
+  which Observability work runs or stays skipped on each hub.
 
 ## Phase 6 Non-Core Input Variables
 

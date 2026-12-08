@@ -88,6 +88,10 @@
           - primary
           - secondary
 
+    # #635: ahead of the Observability fact restored below, as at the other role entries.
+    - name: Apply the skip_observability_checks resume rules at a direct role entry
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_on_resume.yml"
+
     - name: Rehydrate primary Observability fact from checkpoint on direct role entry
       ansible.builtin.set_fact:
         acm_switchover_primary_has_observability: >-
@@ -96,6 +100,16 @@
         - acm_switchover_execution.checkpoint.enabled | default(false)
         - acm_switchover_primary_has_observability is not defined
         - (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('primary_has_observability')) is not none
+
+    # #635: the flag added on a resume skips this phase's Observability work below.
+    - name: Report skip_observability_checks added on this resume
+      ansible.builtin.debug:
+        msg: >-
+          skip_observability_checks was added on this resume (preflight recorded Observability on the
+          primary hub without it): primary_prep skips the Thanos compactor scale-down.
+      when:
+        - acm_switchover_primary_has_observability | default(false) | bool
+        - acm_switchover_features.skip_observability_checks | default(false) | bool
 
     - name: Discover primary hub resources
       ansible.builtin.include_tasks: discover_resources.yml

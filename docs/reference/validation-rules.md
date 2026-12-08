@@ -441,6 +441,7 @@ except ValidationError as e:
 - The collection applies the same waiver and repair rules to `acm_switchover_operation.skip_managed_cluster_expectations`, `managed_cluster_expectation_waiver`, and `migration_cleanup_repair` (shared fixture `tests/fixtures/validation_parity_cases.yml`), refusing them in `validate` mode and for the standalone decommission playbook.
 - Argo CD flags: `--argocd-resume-only` requires `--secondary-context` and cannot be combined with `--validate-only`, `--decommission`, or `--setup`. `--argocd-manage` is allowed with `--validate-only` but has no effect and emits a warning.
 - Setup RBAC extension: `--include-decommission` is only valid during `--setup`, and only with `--role operator` or `--role both`.
+- Observability bypass on a resume: a resume past preflight without `--skip-observability-checks`, of a run that started with it while Observability was detected on either hub, is refused before the first phase runs (preflight did not validate the Observability permissions for that run). The collection refuses the same resume without `acm_switchover_features.skip_observability_checks`, except in `validate` mode. Adding the flag on a resume is allowed and honoured from the resumed phase on; see [Usage](../operations/usage.md#scenario-2-force-skip-observability-checks).
 - Scope exclusion: restore-only needs only the secondary hub and standalone
   decommission remains outside the normal two-hub distinctness predicate.
 

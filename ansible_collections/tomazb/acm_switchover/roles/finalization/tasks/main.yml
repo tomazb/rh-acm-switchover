@@ -122,6 +122,27 @@
     - name: Discover secondary hub resources
       ansible.builtin.include_tasks: discover_resources.yml
 
+    # #635: the flag added on a resume skips the old-hub Observability handling below when
+    # the old hub stays a secondary. The integrated decommission does not read the flag.
+    - name: Report skip_observability_checks added on this resume
+      ansible.builtin.debug:
+        msg: >-
+          skip_observability_checks was added on this resume (preflight recorded Observability on the
+          primary hub without it): {{
+            "finalization skips the old hub's MultiClusterObservability deletion."
+            if _acm_old_hub_action == 'secondary'
+            else "the integrated decommission does not read this flag; its MultiClusterObservability teardown "
+                 ~ "on the old hub still follows acm_switchover_decommission.has_observability."
+          }}
+      vars:
+        _acm_old_hub_action: >-
+          {{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary') }}
+      when:
+        - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
+        - _acm_old_hub_action in ['secondary', 'decommission']
+        - acm_switchover_primary_has_observability | default(false) | bool
+        - acm_switchover_features.skip_observability_checks | default(false) | bool
+
     - name: Disable observability on the old hub for secondary disposition
       ansible.builtin.include_tasks: disable_old_hub_observability.yml
       when:

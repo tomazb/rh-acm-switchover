@@ -68,6 +68,11 @@
     - _acm_recorded_facts.get('expected_managed_cluster_names') is not none
     - _acm_recorded_facts.get('expected_managed_cluster_count') is not none
 
+# #635: ahead of the Observability facts restored below, as the playbooks apply it before
+# post_identity restores them.
+- name: Apply the skip_observability_checks resume rules at a direct role entry
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_on_resume.yml"
+
 - name: Restore the recorded primary Observability fact at a direct role entry
   ansible.builtin.set_fact:
     acm_switchover_primary_has_observability: "{{ _acm_recorded_facts.primary_has_observability | bool }}"

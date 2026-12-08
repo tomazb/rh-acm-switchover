@@ -23,6 +23,8 @@ def test_shared_key_names_match():
     assert ansible_checkpoint.KEY_EXPECTED_MANAGED_CLUSTER_COUNT == py_constants.EXPECTED_MANAGED_CLUSTER_COUNT_KEY
     assert ansible_checkpoint.KEY_PRIMARY_HAS_OBSERVABILITY == py_run_record._KEY_PRIMARY_HAS_OBS
     assert ansible_checkpoint.KEY_SECONDARY_HAS_OBSERVABILITY == py_run_record._KEY_SECONDARY_HAS_OBS
+    assert ansible_checkpoint.KEY_PRIMARY_OBSERVABILITY_DETECTED == py_run_record._KEY_PRIMARY_OBS_DETECTED
+    assert ansible_checkpoint.KEY_SECONDARY_OBSERVABILITY_DETECTED == py_run_record._KEY_SECONDARY_OBS_DETECTED
     assert ansible_checkpoint.KEY_SAVED_BACKUP_SCHEDULE == py_run_record._KEY_SAVED_BACKUP_SCHEDULE
     assert ansible_checkpoint.KEY_BACKUP_SCHEDULE_ENABLED_AT == py_run_record._KEY_BACKUP_WATCH_STARTED_AT
 
