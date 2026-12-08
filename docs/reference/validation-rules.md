@@ -15,6 +15,7 @@ This document describes the comprehensive input validation implemented in the AC
 - [String Validation](#string-validation)
 - [ACM Minor Controller Contract](#8-acm-minor-controller-contract)
 - [Observability Object-Storage Secret](#9-observability-object-storage-secret)
+- [Activation Backup eligibility](#10-activation-backup-eligibility)
 - [Error Handling](#error-handling)
 - [Security Considerations](#security-considerations)
 - [Testing Strategy](#testing-strategy)
@@ -322,6 +323,27 @@ This is a live preflight check, not an input check.
 - `scripts/preflight-check.sh` differs today: it checks the Secret only when the primary hub also
   has the observability namespace
   ([#571](https://github.com/tomazb/rh-acm-switchover/issues/571)).
+
+### 10. Activation Backup eligibility
+
+Preflight uses a strict list of the synced Velero Backups on the secondary hub to predict which Backups activation would freeze.
+Both form factors use the destination ACM minor's controller contract and the same selection
+and eligibility rules that activation uses for passive patch, passive restore, and full restore
+(including restore-only). Preflight applies the check in validate and dry-run modes.
+
+The controller's direct `latest` prediction uses `status.startTimestamp`. If two candidates of
+the same type tie for newest, preflight and activation refuse the prediction. Selected Backups
+must have phase `Completed`, zero errors, and a valid `status.completionTimestamp`. Full restore
+also requires its three concrete Backup names to come from the same schedule run. Preflight
+reports ineligible selections by type, name, and reason before primary preparation.
+
+The critical result is `Activation backup eligibility` in Python and
+`preflight-activation-backup-eligibility` in the collection. The existing latest-Backup status
+check still covers the primary hub during switchover and the secondary hub during restore-only.
+An older failed generation does not block when the relevant predictions select a clean set.
+Activation reads the inventory again when it freezes a new journal. If it refuses the Backup
+set, unpause the BackupSchedule if paused and wait for a clean set to sync to the destination
+hub, or roll back.
 
 ## Error Handling
 

@@ -212,6 +212,7 @@ def test_execute_preflight_reports_backup_checks_from_the_strict_inventory(
 def test_restore_only_execute_reads_secondary_and_reports_empty_backup_list(
     run_preflight_fixture, preflight_hubs, tmp_path
 ):
+    preflight_hubs["secondary"].preflight_inventory["backups"].clear()
     overrides = _overrides(preflight_hubs, "execute")
     overrides["acm_switchover_hubs"] = {"primary": {"context": "", "kubeconfig": ""}}
     overrides["acm_switchover_execution"]["checkpoint"] = {
@@ -494,3 +495,31 @@ def test_preview_fixture_secret_content_is_withheld(run_preflight_fixture, prefl
     assert _secret_requests(preflight_hubs["secondary"]) == []
     for text in (completed.stdout, completed.stderr, json.dumps(report)):
         assert SECRET_CANARY not in text
+
+
+def test_execute_refuses_the_destination_backup_before_primary_preparation(
+    run_preflight_fixture, preflight_hubs, tmp_path
+):
+    secondary = preflight_hubs["secondary"]
+    failing = next(
+        item
+        for item in secondary.preflight_inventory["backups"]
+        if item["metadata"]["name"].startswith("acm-resources-schedule-")
+    )
+    failing["status"]["phase"] = "PartiallyFailed"
+    overrides = _overrides(preflight_hubs, "execute")
+    overrides["acm_switchover_execution"]["checkpoint"] = {
+        "enabled": True,
+        "backend": "file",
+        "path": str(tmp_path / "switchover-checkpoint.json"),
+    }
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, playbook="switchover")
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    results = {item["id"]: item for item in report["results"]}
+    assert results["preflight-backup-latest-completed"]["status"] == "pass"
+    check = results["preflight-activation-backup-eligibility"]
+    assert check["status"] == "fail"
+    assert failing["metadata"]["name"] in check["message"]
+    assert "backup_not_completed" in check["message"]
+    assert not preflight_hubs["primary"].writes
+    assert not secondary.writes

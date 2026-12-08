@@ -34,6 +34,7 @@ For `--setup`, `--include-decommission` is only valid with `--role operator` or 
 - ✓ OADP operator installed on both hubs
 - ✓ DataProtectionApplication configured correctly
 - ✓ Latest backup completed successfully
+- ✓ Secondary hub Backups eligible for activation
 - ✓ **CRITICAL**: All ClusterDeployments have `preserveOnDelete=true`
 - ✓ Passive sync restore is current (Method 1 only)
 - ✓ ACM Observability detected (if present)
@@ -743,6 +744,11 @@ and Velero child Restore that activation accepts as evidence is concrete and jou
 completion re-reads each frozen Backup and fails if it was replaced or its status drifted.
 A resume never refreezes: it reuses the journaled Backups even if newer ones exist.
 
+Preflight predicts this Backup selection on the secondary hub and checks the selected Backups
+before primary preparation, including in `--validate-only` and `--dry-run`. It reports each
+ineligible selection it can identify. If activation refuses the Backup set, unpause the
+BackupSchedule if paused and wait for a clean set to sync to the destination hub, or roll back.
+
 On ACM 2.14–2.16 a patched passive sync Restore may also request `CredentialsHive` and
 `CredentialsCluster` Velero Restores. Activation predicts both before the patch: reuse of the
 frozen credentials Backup (the selector shortcut of the supported Backup schedules) or a
@@ -1386,7 +1392,7 @@ python acm_switchover.py \
 ```
 
 **What happens:**
-1. **Preflight** — validates the target hub only (ACM version, BSL credentials, namespaces)
+1. **Preflight** — validates the target hub only, including the synced Backups activation would select
 2. **Activation** — journals the latest credentials, resources, and managed-clusters Backups
    by name, then creates a one-time full Restore with those concrete names (see
    [Migration evidence](#migration-evidence))

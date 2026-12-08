@@ -751,6 +751,7 @@ def _run_phase_preflight(
         argocd_manage=effective_argocd_manage,
         skip_gitops_check=getattr(args, "skip_gitops_check", False),
         restore_only=is_restore_only,
+        activation_method=getattr(args, "activation_method", "patch"),
     )
     passed, config = validator.validate_all()
     run_record = RunRecord(state)

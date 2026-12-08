@@ -113,6 +113,15 @@ mode with execution mode `execute` follows the same read path. Restore-only
 reads only the secondary hub. Preflight accepts seeded test inventories only
 in explicit `dry_run` or `validate` mode.
 
+Both preflight implementations predict activation's Backup choices from the secondary hub's
+synced inventory with the destination ACM minor's controller contract. The critical result is
+`Activation backup eligibility` in Python and `preflight-activation-backup-eligibility` in the
+collection. Both apply activation's eligibility rules to the predicted choices. A tie for
+newest `status.startTimestamp` within a Backup type refuses selection. The separate latest-Backup
+status check continues to use `metadata.creationTimestamp` and keeps the first inventory entry
+on a tie in both form factors. Activation freezes from a fresh read and now gives the same
+recovery guidance in both form factors when the selected Backup set is refused.
+
 The standalone `argocd_resume.yml` playbook applies the same identity boundary
 when it loads a checkpoint to recover the Argo CD pause `run_id`: it reads live
 `kube-system` namespace UIDs for the hubs it will mutate and fails before
