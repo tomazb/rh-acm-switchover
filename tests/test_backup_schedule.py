@@ -179,7 +179,7 @@ class TestBackupScheduleManager:
     def test_version_based_pause_handling_fails_closed_for_unparseable_version(
         self, schedule_manager, mock_kube_client, acm_version
     ):
-        """Unparseable ACM versions must fail before planning BackupSchedule changes."""
+        """Unparseable ACM versions fail closed before any BackupSchedule read or write."""
         mock_kube_client.list_custom_resources_strict.return_value = _strict(
             [{"metadata": {"name": "schedule-rhacm"}, "spec": {"paused": True}}]
         )
@@ -187,6 +187,10 @@ class TestBackupScheduleManager:
         with pytest.raises(SwitchoverError, match="Invalid ACM version"):
             schedule_manager.ensure_enabled(acm_version)
 
+        # The refusal comes first: no BackupSchedule inventory is read (operator decision 4).
+        mock_kube_client.list_custom_resources_strict.assert_not_called()
+        mock_kube_client.list_custom_resources.assert_not_called()
+        mock_kube_client.get_custom_resource.assert_not_called()
         mock_kube_client.patch_custom_resource.assert_not_called()
 
     def test_multiple_schedules_fail_without_patching(self, schedule_manager, mock_kube_client):

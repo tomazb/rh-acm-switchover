@@ -906,7 +906,7 @@ class TestPrimaryPreparation:
     def test_pause_backup_schedule_fails_closed_for_unparseable_version(
         self, mock_primary_client, mock_state_manager, acm_version
     ):
-        """Unparseable ACM versions fail closed before any BackupSchedule write."""
+        """Unparseable ACM versions fail closed before any BackupSchedule read or write."""
         prep = PrimaryPreparation(
             primary_client=mock_primary_client,
             state_manager=mock_state_manager,
@@ -920,6 +920,10 @@ class TestPrimaryPreparation:
         with pytest.raises(SwitchoverError, match="Invalid ACM version"):
             prep._pause_backup_schedule()
 
+        # The refusal comes first: no BackupSchedule inventory is read (operator decision 4).
+        mock_primary_client.list_custom_resources.assert_not_called()
+        mock_primary_client.list_custom_resources_strict.assert_not_called()
+        mock_primary_client.get_custom_resource.assert_not_called()
         mock_primary_client.patch_custom_resource.assert_not_called()
         mock_primary_client.delete_custom_resource.assert_not_called()
 
