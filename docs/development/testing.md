@@ -16,7 +16,7 @@ This document owns the commands.
 
 | # | Surface | Nature | What it does not prove |
 | --- | --- | --- | --- |
-| 1 | Root Python and Bash tests | Local, fake-backed | Nothing about live clusters. Of the collection it proves only the root parity contracts (`tests/test_*parity*.py`, plus the engine-dependent files under `tests/ansible_engine/`, which run in their own [Ansible-engine parity lane](#root-lane-without-ansible-and-the-ansible-engine-parity-lane)). Some compare declared values across the two runtimes — shared constants (`tests/test_constants_parity.py`), Argo CD `ACM_KINDS`/`ACM_NAMESPACES` (`tests/test_argocd_constants_parity.py`), cross-phase state key names (`tests/test_checkpoint_state_parity.py`), and RBAC expansion (`tests/test_rbac_collection_parity.py`). Others call collection `module_utils` and module functions in-process over shared vectors or identical fake hubs — for example the R4-04 migration-evidence model and transactions (`tests/test_migration_evidence_parity.py`, `tests/test_activation_transaction_parity.py`, `tests/test_post_activation_transaction_parity.py`, `tests/test_restore_cleanup_transaction_parity.py`, `tests/ansible_engine/test_restore_guarded_mutation_parity.py`) — or render one role task file's expressions with Ansible's templar (`tests/ansible_engine/test_managed_cluster_expectation_parity.py`, `tests/ansible_engine/test_preflight_observability_secret_parity.py`). No collection role or playbook is executed |
+| 1 | Root Python and Bash tests | Local, fake-backed | Nothing about live clusters. Of the collection it proves only the root parity contracts (`tests/test_*parity*.py`, plus the engine-dependent files under `tests/ansible_engine/`, which run in their own [Ansible-engine parity lane](#root-lane-without-ansible-and-the-ansible-engine-parity-lane)). Some compare declared values across the two runtimes — shared constants (`tests/test_constants_parity.py`), Argo CD `ACM_KINDS`/`ACM_NAMESPACES` (`tests/test_argocd_constants_parity.py`), cross-phase state key names (`tests/test_checkpoint_state_parity.py`), and RBAC expansion (`tests/test_rbac_collection_parity.py`). Others call collection `module_utils` and module functions in-process over shared vectors or identical fake hubs — for example the R4-04 migration-evidence model and transactions (`tests/test_migration_evidence_parity.py`, `tests/test_activation_transaction_parity.py`, `tests/test_post_activation_transaction_parity.py`, `tests/test_restore_cleanup_transaction_parity.py`, `tests/ansible_engine/test_restore_guarded_mutation_parity.py`) — or render one role task file's expressions with Ansible's templar (`tests/ansible_engine/test_managed_cluster_expectation_parity.py`, `tests/ansible_engine/test_preflight_observability_secret_parity.py`). The root job executes no collection playbook; the engine lane also runs preflight against a loopback spoke (#433) |
 | 2 | Release-framework helpers | Local and fake-backed **only when no release profile is supplied** | Not certification evidence. Non-live only while neither `--release-profile` (including one injected through `PYTEST_ADDOPTS`) nor `ACM_RELEASE_PROFILE` resolves a profile |
 | 3 | Collection unit tests | Local, static and fake-backed | Nothing about live cluster behaviour. Playbook and cross-role wiring is checked statically against the YAML, not by executing it |
 | 4 | Collection integration tests | Local, fake-backed | Nothing about real cluster responses |
@@ -70,7 +70,9 @@ python -m pytest tests/ --ignore=tests/release --ignore=tests/ansible_engine -v 
 
 # Surface 1, continued: Ansible-engine parity lane (CI job `ansible-engine-parity`). Run it in a separate environment
 # with the root requirements.txt, pytest, and one foundation lane's ansible-core (the lanes are
-# defined by the compatibility authority). Without Ansible its conftest stops the run with an error.
+# defined by the compatibility authority). Install the Galaxy dependency for the playbook
+# parity test, which also uses openssl for a temporary loopback certificate.
+ansible-galaxy collection install -r ansible_collections/tomazb/acm_switchover/requirements.yml
 python -m pytest tests/ansible_engine -q -rs
 
 # 2. Release-framework helper tests
@@ -269,13 +271,13 @@ For what a result proves about a claim, see
 `.github/workflows/ci-cd.yml` and `./run_tests.sh` run a separate probe after installing and
 before pytest that fails if `ansible` is importable.
 
-Root parity files compare the form factors through the real Ansible engine: Ansible's
-templar renders a role task file, and a real `AnsibleModule` runs the collection module. They
+Engine parity files compare the form factors through Ansible's templar, a real
+`AnsibleModule`, or the shipped preflight playbook against a loopback API. They
 live in `tests/ansible_engine/`, which the root lane excludes with
 `--ignore=tests/ansible_engine`. The `ansible-engine-parity` job in `ci-cd.yml` runs exactly that
 directory on the same `min`, `current` and `newest-python` lanes as `ansible-collection-foundation.yml`, with the
-root `requirements.txt` plus that lane's `ansible-core`; `tests/test_ci_guardrails.py` pins the
-matrix, the command and the root jobs' probe. `tests/ansible_engine/conftest.py` raises an error
+root `requirements.txt` plus that lane's `ansible-core` and the Collection's Galaxy
+dependency. `tests/test_ci_guardrails.py` pins the matrix, the command and the root jobs' probe. `tests/ansible_engine/conftest.py` raises an error
 when Ansible cannot be imported, so the directory cannot pass with nothing run. It never skips.
 
 Root test files that load collection modules importing `ansible` without the engine use
@@ -550,7 +552,7 @@ Observed on 2026-01-28:
 - **lib/utils.py**: StateManager, Phase enum, helper functions
 - **lib/kube_client.py**: KubeClient initialization, CRUD operations, dry-run mode
 - **modules/preflight/**: the validator package — `base_validator.py`, `backup_validators.py`,
-  `cluster_validators.py`, `namespace_validators.py`, `version_validators.py`, and `reporter.py`.
+  `cluster_validators.py`, `managed_cluster_rbac.py`, `namespace_validators.py`, `version_validators.py`, and `reporter.py`.
   There is no `modules/preflight.py`; the coordinator that drives the package is
   `modules/preflight_coordinator.py`
 

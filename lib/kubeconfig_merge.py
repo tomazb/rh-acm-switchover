@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+from lib.constants import MAX_KUBECONFIG_SIZE, kubeconfig_size_override_ignored
 from lib.exceptions import SwitchoverError
 
 logger = logging.getLogger("acm_switchover")
@@ -57,6 +58,19 @@ def load_merged_kubeconfig(kubeconfig_env: Optional[str], size_limit: int) -> Di
     """Load, validate and merge every kubeconfig file, or raise SwitchoverError."""
     merged, _sources = load_merged_kubeconfig_with_sources(kubeconfig_env, size_limit)
     return merged
+
+
+def load_spoke_kubeconfig(
+    kubeconfig_env: Optional[str],
+) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[Tuple[str, str], str]]:
+    """Load the validated merge and entry sources for spoke clients."""
+    if kubeconfig_size_override_ignored(os.environ.get("ACM_KUBECONFIG_MAX_SIZE")):
+        logger.warning(
+            "ACM_KUBECONFIG_MAX_SIZE must be a positive byte count; using the default %d bytes "
+            "(the kubeconfig size limit can no longer be disabled)",
+            MAX_KUBECONFIG_SIZE,
+        )
+    return load_merged_kubeconfig_with_sources(kubeconfig_env, MAX_KUBECONFIG_SIZE)
 
 
 def load_merged_kubeconfig_with_sources(

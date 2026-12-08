@@ -13,12 +13,15 @@ import logging
 from copy import deepcopy
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
+from kubernetes import client as k8s_client
 from kubernetes.client.rest import ApiException
+from urllib3.exceptions import HTTPError
 
 from lib import KubeClient
 from lib.constants import (
     ACM_NAMESPACE,
     AGENT_NAMESPACE_FORBIDDEN,
+    AGENT_NAMESPACE_MISSING,
     BACKUP_NAMESPACE,
     CSV_API_GROUP,
     CSV_PLURAL,
@@ -29,6 +32,10 @@ from lib.constants import (
     MANAGED_CLUSTER_AGENT_NAMESPACE,
     MANAGED_CLUSTER_API_GROUP,
     MANAGED_CLUSTER_PLURAL,
+    MANAGED_CLUSTER_RBAC_PERMISSION_DENIED,
+    MANAGED_CLUSTER_RBAC_REVIEW_FAILED,
+    MANAGED_CLUSTER_RBAC_UNREACHABLE,
+    MANAGED_CLUSTER_RBAC_VALIDATED,
     MCE_NAMESPACE,
     MULTICLUSTEROBSERVABILITIES_PLURAL,
     OBSERVABILITY_API_GROUP,
@@ -37,6 +44,7 @@ from lib.constants import (
     RBAC_CACHE_KEY_DECOMMISSION_PERMISSIONS,
 )
 from lib.exceptions import ValidationError
+from lib.kube_client import _call_sdk
 
 logger = logging.getLogger("acm_switchover")
 
@@ -57,6 +65,71 @@ IMPORT_SECRET_READ_REMEDIATION = [
 ]
 # Valid Argo CD RBAC validation modes
 VALID_ARGOCD_MODES = ("none", "check", "manage")
+
+
+def _build_access_review(
+    api_group: str, resource: str, verb: str, namespace: Optional[str]
+) -> k8s_client.V1SelfSubjectAccessReview:
+    resource_name, separator, subresource = resource.partition("/")
+    attributes = k8s_client.V1ResourceAttributes(
+        verb=verb,
+        resource=resource_name,
+        subresource=subresource if separator else None,
+        group=api_group or None,
+        namespace=namespace,
+    )
+    return k8s_client.V1SelfSubjectAccessReview(
+        spec=k8s_client.V1SelfSubjectAccessReviewSpec(resource_attributes=attributes)
+    )
+
+
+def probe_managed_cluster_rbac(
+    api_client: k8s_client.ApiClient,
+    permissions: Dict[str, List[Tuple[str, str, List[str]]]],
+    request_timeout: int,
+) -> Tuple[str, List[Tuple[str, str, str]]]:
+    """Prove spoke permissions on an already authenticated client and return fixed outcomes."""
+    denied = []
+    try:
+        core = k8s_client.CoreV1Api(api_client)
+        for namespace, rows in permissions.items():
+            try:
+                namespace_result = _call_sdk(
+                    lambda: core.read_namespace(namespace, _request_timeout=request_timeout), malformed_body=True
+                )
+            except ApiException as exc:
+                if exc.status == 403:
+                    return AGENT_NAMESPACE_FORBIDDEN, []
+                if exc.status == 404:
+                    return AGENT_NAMESPACE_MISSING, []
+                raise
+            if namespace_result is None:
+                return MANAGED_CLUSTER_RBAC_REVIEW_FAILED, []
+
+            authorization = k8s_client.AuthorizationV1Api(api_client)
+            for api_group, resource, verbs in rows:
+                for verb in verbs:
+                    body = _build_access_review(api_group, resource, verb, namespace)
+                    response = _call_sdk(
+                        lambda: authorization.create_self_subject_access_review(body, _request_timeout=request_timeout),
+                        malformed_body=True,
+                    )
+                    allowed = getattr(getattr(response, "status", None), "allowed", None)
+                    if not isinstance(allowed, bool):
+                        return MANAGED_CLUSTER_RBAC_REVIEW_FAILED, []
+                    if not allowed:
+                        denied.append((verb, api_group, resource))
+    except ApiException as exc:
+        # The SDK uses status zero for transport failures.
+        if isinstance(exc.status, int) and 100 <= exc.status <= 599:
+            return f"http_{exc.status}", []
+        return MANAGED_CLUSTER_RBAC_UNREACHABLE, []
+    except (HTTPError, OSError):
+        return MANAGED_CLUSTER_RBAC_UNREACHABLE, []
+    except Exception:  # noqa: BLE001 - malformed responses and SDK failures are never published
+        return MANAGED_CLUSTER_RBAC_REVIEW_FAILED, []
+
+    return (MANAGED_CLUSTER_RBAC_PERMISSION_DENIED, denied) if denied else (MANAGED_CLUSTER_RBAC_VALIDATED, [])
 
 
 def _validate_argocd_mode(argocd_mode: str) -> None:
@@ -455,29 +528,8 @@ class RBACValidator:
         try:
             # Use kubectl auth can-i equivalent via Kubernetes API
             # SelfSubjectAccessReview to check permissions
-            from kubernetes import client as k8s_client
-
             api_instance = k8s_client.AuthorizationV1Api(self.client.core_v1.api_client)
-
-            # Construct resource attributes. Kubernetes SSAR expects subresources
-            # such as statefulsets/scale to be split into separate fields.
-            resource_name = resource
-            subresource = None
-            if "/" in resource:
-                resource_name, subresource = resource.split("/", 1)
-
-            resource_attrs = k8s_client.V1ResourceAttributes(
-                verb=verb,
-                resource=resource_name,
-                subresource=subresource,
-                group=api_group if api_group else None,
-                namespace=namespace,
-            )
-
-            # Create SelfSubjectAccessReview
-            body = k8s_client.V1SelfSubjectAccessReview(
-                spec=k8s_client.V1SelfSubjectAccessReviewSpec(resource_attributes=resource_attrs)
-            )
+            body = _build_access_review(api_group, resource, verb, namespace)
 
             # Check permission
             response = api_instance.create_self_subject_access_review(body)

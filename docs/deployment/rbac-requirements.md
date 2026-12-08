@@ -341,11 +341,12 @@ Managed-cluster klusterlet remediation uses a separate RBAC surface in the `open
 - `deployments` (`get`, `patch`) for operator remediation
 - `secrets` (`get`) and `deployments` (`get`) for validator/read-only inspection
 
-This spoke RBAC is a separate prerequisite from hub RBAC. The collection
-preflight validates this surface for entries supplied in
-`acm_switchover_managed_clusters` that include a `kubeconfig`; clusters without
-managed-cluster kubeconfigs cannot be checked until an operator supplies direct
-managed-cluster access.
+Spoke RBAC is a separate prerequisite from hub RBAC. Both form factors validate the
+operator permissions in preflight. The Collection checks entries in
+`acm_switchover_managed_clusters` that include a `kubeconfig`. Python checks non-local clusters
+in the primary hub inventory whose API URLs select contexts in the validated `KUBECONFIG`
+merge. Python reports clusters with no matching context as skipped and omits the check in
+restore-only.
 
 The `namespaces` read is a rule in the Role in `open-cluster-management-agent`, with no
 `resourceNames`. A Role there authorizes GET of that one Namespace object, not a list of
@@ -371,8 +372,8 @@ For the missing and the unavailable outcomes, check that the managed cluster's k
 points at its API server and that the server's `/api/v1` discovery lists `namespaces` before
 you conclude that the namespace is absent.
 
-**Upgrading:** a Role applied before the `namespaces` read was added lacks it. Collection
-preflight and `check_rbac.py --managed-cluster` then report `agent_namespace_forbidden`.
+**Upgrading:** a Role applied before the `namespaces` read was added lacks it. Preflight in
+both form factors and `check_rbac.py --managed-cluster` can report `agent_namespace_forbidden`.
 
 Re-apply `deploy/acm-policies/policy-managed-cluster-rbac.yaml` only where the policy on the
 hub was deployed as shipped and not changed since: the policy and its templates in `enforce`,
