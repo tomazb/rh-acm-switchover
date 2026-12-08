@@ -420,6 +420,7 @@ Verifies that the ACM switchover completed successfully by validating all critic
 3. **Observability Components** - Checks all observability pods are running (Grafana, Observatorium, Thanos)
 4. **Metrics Collection** - Validates Grafana route and observatorium-api status
 5. **Backup Configuration** - Ensures BackupSchedule is enabled and creating backups
+   - For a BackupSchedule that is not paused, reads `status.phase`: `Enabled` passes; `New` and an empty phase (both occur briefly after creation) warn as not verified; `BackupCollision`, `FailedValidation`, `Failed`, `Unknown`, `Paused`, any other value and a failed read fail, so the script exits non-zero. Failures name the phase and the controller's `status.lastMessage` when present
    - Validates latest backup status, age, and scans recent Velero logs for errors; a latest Backup still in flight (for example `Queued`) is a warning
 5b. **BackupStorageLocation** - Verifies BSL is in "Available" phase (storage accessible for backups)
 6. **ACM Hub Components** - Verifies MultiClusterHub and ACM pods are healthy
@@ -524,7 +525,7 @@ graph TD
     Q --> R[Verify BackupSchedule Enabled]
     R --> S{BackupSchedule<br/>Enabled?}
     S -->|No| T[FAIL: Backups Not Enabled]
-    S -->|Yes| S2[Check BackupSchedule status,<br/>collision, recent backups,<br/>backup age, and Velero logs;<br/>in-flight latest backup warns]
+    S -->|Yes| S2[Check BackupSchedule phase:<br/>Enabled passes, New/empty warn,<br/>other phases or failed read fail;<br/>recent backups,<br/>backup age, and Velero logs;<br/>in-flight latest backup warns]
     S2 --> S3[Check BackupStorageLocation]
     S3 --> S4{BSL Available?}
     S4 -->|No| S5[FAIL: Storage Inaccessible]

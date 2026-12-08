@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Python 3.14 support for the Python CLI.** The root test matrix in `ci-cd.yml` now runs Python
+  3.11, 3.12, 3.13 and 3.14; 3.13 is added so the declared range has no untested version. The
+  container image and the collection execution environment stay on Python 3.12.
+  `tests/test_ci_guardrails.py` now holds `setup.cfg`, the root test matrix, the CLI floor job and
+  every document that states the supported range to one list. Refs
+  [#427](https://github.com/tomazb/rh-acm-switchover/issues/427).
+
+- **Collection lane `newest-python`: `ansible-core` 2.21 on Python 3.14.** The collection foundation
+  workflow and the `ansible-engine-parity` job in `ci-cd.yml` gain a third lane; `min` (2.16 on
+  Python 3.11) and `current` (2.21 on Python 3.12, the execution environment's Python) are
+  unchanged. See `docs/compatibility.md` (Python, CI lanes). Refs
+  [#428](https://github.com/tomazb/rh-acm-switchover/issues/428).
+
 - **Collection preflight requires the `thanos-object-storage` Secret on the secondary hub (parity
   with Python).** When the secondary hub has the `open-cluster-management-observability` namespace,
   Collection preflight reads that Secret with one strict named read and records the critical result
@@ -430,8 +443,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exits 1 with an error; it used to check the two hubs, skip the managed cluster and could exit
   0. Hub RBAC (`deploy/rbac/`, the Helm chart) is unchanged. Refs
   [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
+- **The operator documents now state which Restores the tool deletes or replaces (#594).** Both
+  form factors already did this; no behavior changes. After the journaled Restore cleanup,
+  finalization refuses any object at the journaled name and classifies the other Restores it
+  listed, whoever created them: if any is not named `restore-acm-passive-sync`, `restore-acm-full`
+  or `restore-acm-activate` and lacks `spec.syncRestoreWithNewBackups: true`, it stops before that
+  cleanup sends any DELETE; otherwise it deletes each listed name by name, so a Restore created at
+  a listed name after the list is deleted unclassified (#611). `old_hub_action: secondary` deletes
+  and recreates the old hub's `restore-acm-passive-sync` by name; the documents now tell operators
+  to check that Restore after every such run, whatever the result.
+  Full restore, restore-only and passive one-shot activation delete the
+  destination's newest sync-enabled Restore, if any, under any name, reserved names included, and
+  do not recreate it if the create fails. See `docs/operations/usage.md` (Restores the tool deletes or
+  replaces), the collection `README.md` and `docs/coexistence.md`.
 
 ### Fixed
+
+- `scripts/postflight-check.sh` no longer passes a BackupSchedule whose phase is unhealthy or
+  cannot be read. For a schedule that is not paused, only phase `Enabled` passes. `FailedValidation`, `Failed`,
+  `Unknown`, `Paused`, any phase the script does not know, and a failed read of the phase now fail
+  the check and make the script exit non-zero; failures name the phase and the controller's last
+  message. `New` and an empty phase, which occur briefly after creation, are reported as a warning
+  that the schedule is not verified. Paused schedules and `BackupCollision` are handled as before
+  (#596).
 
 - The full-validation E2E suite now fails the phase or soak cycle when a required command
   fails or times out. It passes both hub contexts and the passive method to shell preflight,
@@ -1241,6 +1275,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed release validation artifact handling so static gates and stream adapters route captured stdout/stderr through the shared redaction audit, live discovery subprocess failures surface explicitly instead of degrading to empty fingerprints, and paused backup schedules no longer misclassify passive hubs as primary during baseline discovery.
 - Fixed Ansible collection activation role so `activation_method: restore` (Option B) can resume after `restore-acm-passive-sync` was deleted and `restore-acm-activate` was already created. The precheck in `verify_passive_sync.yml` no longer fails with "no passive Restore" in this valid resume state; it now detects the lone-activation-restore condition, skips the passive-sync assertion, and publishes the activation Restore as the selection so the planner returns `action: none` without re-creating it. Python CLI already handled this case.
 - Hardened bash completion context caching and candidate matching in `completions/` by using user-private (`0700`) cache directories, per-`KUBECONFIG` cache keys, `mktemp` staging, ownership/symlink checks with direct uncached fallback, and literal prefix matching.
+- `tests/test_rbac_integration.py` now fails, instead of skipping, when a committed RBAC manifest it
+  checks is missing (the Helm chart directory and its `clusterrole.yaml`, `_helpers.tpl` and
+  `namespace.yaml` templates, and `deploy/rbac/role.yaml` and `deploy/rbac/clusterrole.yaml`), so
+  a deleted or renamed manifest can no longer turn those checks green. A guardrail in
+  `tests/test_ci_guardrails.py` parses the file and fails on any `pytest.skip` other than the local
+  no-`helm` skip, and on any `skipif`, `importorskip` or `xfail` (#268 item 3).
+- The Helm render tests in `tests/test_rbac_integration.py` can no longer stop running silently in
+  hosted CI. Both root test jobs in `ci-cd.yml` now install Helm `v4.3.2` from `get.helm.sh` with a
+  SHA-256 check before the tests, and their test steps set `ACM_SWITCHOVER_REQUIRE_HELM=1`, with
+  which a missing `helm` binary fails those tests instead of skipping them; without it (local runs)
+  they still skip with a reason. `tests/test_ci_guardrails.py` fails if a root job loses the pinned,
+  checksum-checked install step, if a test step loses the variable or a `run:` script sets it, or if
+  the tests stop honouring it (#268 item 4).
 
 ### Removed
 
@@ -1255,6 +1302,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   restore"). Preflight already refuses ACM 2.11, so a supported run never reached that path. The
   saved-schedule recreate path on a hub without a BackupSchedule is unchanged. Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
+
+- **Breaking: Python 3.10 is no longer supported by the Python CLI.** Python 3.10 reached end of
+  life on 2026-10-01. `setup.cfg` now declares `python_requires = >=3.11`, mypy targets 3.11, and
+  the root test matrix no longer runs 3.10. RHEL 8 and 9 ship Python 3.11 and 3.12 in AppStream.
+  Refs [#427](https://github.com/tomazb/rh-acm-switchover/issues/427).
 
 - **Removed unsupported `deploy/kustomize/` manifests and `quick-start.sh` wizard (#467, #474).**
   `deploy/kustomize/` failed Kustomize load-restrictor and multi-namespace Role ID validation and
@@ -1276,6 +1328,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the unit tests certifying its unshipped patch shape; parity tests now guard the shipped
   `pause.yml`/`resume.yml` task YAML directly.
 - Removed the deprecated `modules/preflight_validators.py` compatibility shim (past its announced 2026-06-30 removal date) and its backward-compatibility test. Downstream code importing `modules.preflight_validators` now raises `ModuleNotFoundError`; import validators directly from `modules.preflight` instead.
+- Removed the deprecated bash E2E scripts `tests/e2e/quick_start_e2e.sh`,
+  `tests/e2e/e2e_test_orchestrator.sh` and `tests/e2e/phase_monitor.sh`, as announced for 2.0.
+  Run E2E tests with pytest (`pytest -m e2e tests/e2e/`). The real-time resource poller
+  (`phase_monitor.sh`, also started by the Bash orchestrator) is gone with no pytest replacement in
+  2.0: the pytest workflow records cycle and phase metrics only and raises no alerts; wiring the
+  monitor in is tracked in #610. `tests/e2e/MIGRATION.md` maps each old invocation to its pytest
+  equivalent, and `tests/e2e/e2e_analyzer.py` remains for the report workflow (#268 item 8).
 
 ## [1.7.10] - 2026-05-12
 

@@ -1,5 +1,6 @@
 """Static guardrails for CI and local test runner behavior."""
 
+import ast
 import configparser
 import contextlib
 import os
@@ -1278,6 +1279,190 @@ def test_dry_run_skips_live_cleanup_with_configured_contexts(tmp_path, monkeypat
     assert "1 skipped" in result.stdout
 
 
+# #268 item 4: hosted CI must not let the Helm render tests turn into skips.
+_REQUIRE_HELM_ENV = "ACM_SWITCHOVER_REQUIRE_HELM"
+_HELM_RENDER_TESTS = (
+    "tests/test_rbac_integration.py::TestRBACManifestConsistency::test_helm_allows_read_only_custom_validator_rules",
+    "tests/test_rbac_integration.py::TestHelmRenderMatchesRawManifests::test_default_render_omits_the_decommission_clusterrole",
+)
+
+
+_HELM_INSTALL_STEP_ID = "install-helm"
+_HELM_VERSION_PIN = re.compile(r"v\d+\.\d+\.\d+")
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def _root_test_steps(workflow: dict) -> list:
+    """(job_id, job, step index) for every step that runs the root pytest selection."""
+    found = []
+    for job_id, job in workflow["jobs"].items():
+        for index, step in enumerate(job.get("steps", [])):
+            lines = _executed_pytest_lines([_executable_shell(step.get("run") or "")])
+            if any(" tests/ " in f" {line} " and "--ignore=tests/release" in line for line in lines):
+                found.append((job_id, job, index))
+    return found
+
+
+def test_root_ci_steps_require_helm():
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text())
+    root_steps = _root_test_steps(workflow)
+    assert root_steps, "no root test step found in ci-cd.yml"
+    missing = []
+    for job_id, job, index in root_steps:
+        step = job["steps"][index]
+        env = {**(workflow.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+        if str(env.get(_REQUIRE_HELM_ENV)) != "1":
+            missing.append((job_id, step.get("name")))
+    assert not missing, f"root test steps must set {_REQUIRE_HELM_ENV}=1: {missing}"
+
+
+def test_root_ci_jobs_install_a_pinned_checksum_verified_helm():
+    """Each job that requires Helm installs one pinned, checksum-verified release first (#268 item 4)."""
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text())
+    root_steps = _root_test_steps(workflow)
+    assert root_steps, "no root test step found in ci-cd.yml"
+    problems = []
+    for job_id, job, index in root_steps:
+        steps = job["steps"]
+        installs = [position for position, step in enumerate(steps) if step.get("id") == _HELM_INSTALL_STEP_ID]
+        if len(installs) != 1 or installs[0] > index:
+            problems.append(f"{job_id}: needs exactly one `{_HELM_INSTALL_STEP_ID}` step before the root test step")
+            continue
+        install = steps[installs[0]]
+        env = install.get("env") or {}
+        script = _executable_shell(install.get("run") or "")
+        if not _HELM_VERSION_PIN.fullmatch(str(env.get("HELM_VERSION", ""))):
+            problems.append(f"{job_id}: HELM_VERSION must pin one release (vX.Y.Z)")
+        if not _SHA256_HEX.fullmatch(str(env.get("HELM_SHA256", ""))):
+            problems.append(f"{job_id}: HELM_SHA256 must be a 64-digit SHA-256 written in the workflow")
+        for needed in ("set -euo pipefail", "https://get.helm.sh/", "sha256sum --check", "GITHUB_PATH"):
+            if needed not in script:
+                problems.append(f"{job_id}: the install step must contain `{needed}`")
+        # A shell assignment in a run: script would override the step-level YAML value (finding 4).
+        for step in steps:
+            if _REQUIRE_HELM_ENV in _executable_shell(step.get("run") or ""):
+                problems.append(f"{job_id}: step {step.get('name')!r} names {_REQUIRE_HELM_ENV} in its run script")
+    versions = {
+        str(step.get("env", {}).get("HELM_VERSION"))
+        for job_id, job, index in root_steps
+        for step in job["steps"]
+        if step.get("id") == _HELM_INSTALL_STEP_ID
+    }
+    if len(versions) == 1:
+        (version,) = versions
+        testing_doc = (REPO_ROOT / "docs" / "development" / "testing.md").read_text()
+        if f"Helm `{version}`" not in testing_doc:
+            problems.append(f"docs/development/testing.md must name the installed Helm `{version}`")
+    else:
+        problems.append(f"the root jobs must install the same Helm release, found {sorted(versions)}")
+    assert not problems, "\n".join(problems)
+
+
+# #268 item 3: a missing committed RBAC manifest must fail, never skip. The one permitted skip is the
+# local no-helm case inside _helm_binary(); every other skip form in that file is refused.
+_RBAC_INTEGRATION_TESTS = REPO_ROOT / "tests" / "test_rbac_integration.py"
+_ALLOWED_SKIP_FUNCTION = "_helm_binary"
+_REFUSED_PYTEST_NAMES = {"skip", "skipif", "importorskip", "xfail"}
+
+
+def _dotted(node) -> str:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _skip_sites(source: str) -> list:
+    """Every skip-like construct in the source as (line, enclosing function, dotted name)."""
+    tree = ast.parse(source)
+    sites = []
+
+    def visit(node, function):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] in ("pytest", "unittest"):
+            for alias in node.names:
+                if alias.name in _REFUSED_PYTEST_NAMES or alias.name in ("mark", "SkipTest"):
+                    sites.append((node.lineno, function, f"from {node.module} import {alias.name}"))
+        if isinstance(node, ast.Attribute):
+            name = _dotted(node)
+            if (name.startswith("pytest.") and node.attr in _REFUSED_PYTEST_NAMES) or node.attr == "SkipTest":
+                sites.append((node.lineno, function, name))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(tree, None)
+    return sites
+
+
+def _refused_skip_sites(source: str) -> list:
+    sites = _skip_sites(source)
+    allowed = [site for site in sites if site[1:] == (_ALLOWED_SKIP_FUNCTION, "pytest.skip")]
+    refused = [site for site in sites if site not in allowed]
+    if len(allowed) != 1:
+        refused.append((0, _ALLOWED_SKIP_FUNCTION, f"expected exactly one pytest.skip here, found {len(allowed)}"))
+    return refused
+
+
+@pytest.mark.parametrize(
+    "source, refused",
+    [
+        ("def _helm_binary():\n    pytest.skip('x')\n", []),
+        ("def _helm_binary():\n    pytest.skip('x')\ndef f():\n    pytest.skip('y')\n", [(4, "f", "pytest.skip")]),
+        (
+            "def _helm_binary():\n    pytest.skip('x')\n@pytest.mark.skipif(True, reason='r')\ndef t():\n    pass\n",
+            [(3, "t", "pytest.mark.skipif")],
+        ),
+        (
+            "def _helm_binary():\n    pytest.skip('x')\nyaml = pytest.importorskip('yaml')\n",
+            [(3, "None", "pytest.importorskip")],
+        ),
+        (
+            "from pytest import skip\ndef _helm_binary():\n    pytest.skip('x')\n",
+            [(1, "None", "from pytest import skip")],
+        ),
+        (
+            "def _helm_binary():\n    pytest.skip('x')\ndef f():\n    raise pytest.skip.Exception('y')\n",
+            [(4, "f", "pytest.skip")],
+        ),
+        ("def other():\n    pytest.skip('x')\n", [(2, "other", "pytest.skip"), (0, "_helm_binary", "expected")]),
+    ],
+    ids=["helper-only", "second-skip", "skipif", "importorskip", "imported-skip", "skip-exception", "helper-missing"],
+)
+def test_skip_guard_detects_each_skip_form(source, refused):
+    found = [(line, str(function), name) for line, function, name in _refused_skip_sites(source)]
+    assert len(found) == len(refused), found
+    for (line, function, name), (want_line, want_function, want_name) in zip(found, refused):
+        assert (line, function) == (want_line, want_function) and name.startswith(want_name), found
+
+
+def test_rbac_integration_skips_only_for_a_missing_local_helm():
+    refused = _refused_skip_sites(_RBAC_INTEGRATION_TESTS.read_text(encoding="utf-8"))
+    assert not refused, f"tests/test_rbac_integration.py must fail, not skip, on missing manifests: {refused}"
+
+
+@pytest.mark.parametrize("required", [True, False], ids=["required", "not-required"])
+def test_helm_render_tests_fail_only_when_helm_is_required(tmp_path, monkeypatch, required):
+    monkeypatch.setenv("PATH", str(tmp_path))  # no helm on PATH; the child runs sys.executable directly
+    if required:
+        monkeypatch.setenv(_REQUIRE_HELM_ENV, "1")
+    else:
+        monkeypatch.delenv(_REQUIRE_HELM_ENV, raising=False)  # the hosted root lane exports it
+    result = _run_pytest(*_HELM_RENDER_TESTS, "-rs")
+    output = result.stdout + result.stderr
+    if required:
+        assert result.returncode != 0, output
+        assert f"{_REQUIRE_HELM_ENV}=1 requires" in output, output
+        assert "skipped" not in _summary(result) and "passed" not in _summary(result), output
+    else:
+        assert result.returncode == 0, output
+        assert f"{len(_HELM_RENDER_TESTS)} skipped" in result.stdout, output
+        assert "helm binary not available" in result.stdout, output
+
+
 def _summary(result: subprocess.CompletedProcess) -> str:
     return [line for line in (result.stdout + result.stderr).splitlines() if line.strip()][-1]
 
@@ -1794,3 +1979,54 @@ def test_agents_documents_the_release_branch_exception():
     assert "`release-2.0` is the 2.0 stabilization branch" in text
     assert "fix PRs still land on `ansible`" in text
     assert "Only the release PR itself" in text
+
+
+# #427: the Python CLI's supported Python range, stated once. `setup.cfg`, the root test matrix in
+# ci-cd.yml, the CLI floor job and every document that states the range must agree with it, so a
+# change to one surface alone fails here. The collection's control-node Python is a separate policy,
+# owned by its compatibility document and test_compatibility_contract.py.
+SUPPORTED_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
+# Each document and the sentences in it that state the range; `{floor}`, `{newest}` and `{listed}`
+# are filled from SUPPORTED_PYTHONS.
+PYTHON_RANGE_STATEMENTS = {
+    "README.md": ("- Python {floor}+", "Tests across Python {floor}-{newest}"),
+    "docs/getting-started/install.md": ("**Python**: {floor} or later", "Should show: Python {floor}.x or later"),
+    "docs/development/testing.md": ("Unit tests (Python {floor}-{newest})",),
+    "docs/project/deliverables.md": (
+        "**Python versions**: {listed}",
+        "Multi-version testing (Python {floor}-{newest})",
+    ),
+    "docs/project/summary.md": ("- Python {floor}+",),
+    "ansible_collections/tomazb/acm_switchover/docs/compatibility.md": (
+        "The repository's Python CLI targets {floor} – {newest}",
+    ),
+}
+
+
+def test_python_cli_range_agrees_across_metadata_ci_and_documents():
+    floor, newest = SUPPORTED_PYTHONS[0], SUPPORTED_PYTHONS[-1]
+    minors = [int(version.split(".")[1]) for version in SUPPORTED_PYTHONS]
+    assert minors == list(range(minors[0], minors[-1] + 1)), "the supported range must have no hole"
+
+    config = configparser.ConfigParser()
+    config.read(SETUP_CFG)
+    problems = []
+    if config.get("options", "python_requires") != f">={floor}":
+        problems.append(f"setup.cfg python_requires is {config.get('options', 'python_requires')}")
+    if config.get("mypy", "python_version") != floor:
+        problems.append(f"setup.cfg mypy python_version is {config.get('mypy', 'python_version')}")
+
+    matrix = [str(version) for version in _ci_job("test")["strategy"]["matrix"]["python-version"]]
+    if matrix != list(SUPPORTED_PYTHONS):
+        problems.append(f"ci-cd.yml test matrix is {matrix}")
+    if _job_python("kubernetes-min-client-cli") != floor:
+        problems.append(f"kubernetes-min-client-cli runs Python {_job_python('kubernetes-min-client-cli')}")
+
+    values = {"floor": floor, "newest": newest, "listed": ", ".join(SUPPORTED_PYTHONS)}
+    for path, statements in PYTHON_RANGE_STATEMENTS.items():
+        text = (REPO_ROOT / path).read_text()
+        for statement in statements:
+            if statement.format(**values) not in text:
+                problems.append(f"{path} does not state {statement.format(**values)!r}")
+
+    assert not problems, "; ".join(problems)

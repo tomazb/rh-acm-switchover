@@ -27,10 +27,15 @@ jobs:
           - lane: min
             ansible_core: "2.16.*"
             python: "3.11"
-          # Newest tested series. ansible-core 2.21 requires Python >= 3.12.
+          # Newest tested series. ansible-core 2.21 requires Python >= 3.12; 3.12 is also
+          # the Python of the shipped execution-environment.yml.
           - lane: current
             ansible_core: "2.21.*"
             python: "3.12"
+          # Newest tested series on the newest Python it supports.
+          - lane: newest-python
+            ansible_core: "2.21.*"
+            python: "3.14"
     steps:
       - uses: actions/checkout@v6
         with:

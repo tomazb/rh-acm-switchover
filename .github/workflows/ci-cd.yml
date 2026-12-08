@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.11', '3.12']
+        python-version: ['3.11', '3.12', '3.13', '3.14']
     
     steps:
     - name: Checkout code
@@ -46,7 +46,28 @@ jobs:
       run: |
         python -c 'import importlib.util, sys; sys.exit("ansible is importable, but root test jobs must run without it (#371)" if importlib.util.find_spec("ansible") else 0)'
 
+    - name: Install pinned Helm
+      # The Helm render tests in tests/test_rbac_integration.py need helm (#268). Pin the release
+      # that the ubuntu-latest image documents, verify its published SHA-256, and put it first on PATH.
+      id: install-helm
+      env:
+        HELM_VERSION: v4.3.2
+        HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      run: |
+        set -euo pipefail
+        archive="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+        curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${archive}" "https://get.helm.sh/${archive}"
+        echo "${HELM_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+        mkdir -p "${RUNNER_TEMP}/helm"
+        tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/helm" --strip-components=1 linux-amd64/helm
+        echo "${RUNNER_TEMP}/helm" | tee -a "${GITHUB_PATH}" >/dev/null
+        "${RUNNER_TEMP}/helm/helm" version
+
     - name: Run root tests with coverage
+      # Makes a missing helm fail the Helm render tests instead of skipping them
+      # (tests/test_rbac_integration.py, #268); helm comes from the install-helm step.
+      env:
+        ACM_SWITCHOVER_REQUIRE_HELM: "1"
       run: |
         python -m pytest tests/ --ignore=tests/release --ignore=tests/ansible_engine -v -m "not e2e" -n auto --dist worksteal --cov=. --cov-report=xml --cov-report=html --cov-report=term --junitxml=pytest-results-${{ matrix.python-version }}.xml
 
@@ -133,7 +154,26 @@ jobs:
       run: |
         python -c 'import importlib.util, sys; sys.exit("ansible is importable, but root test jobs must run without it (#371)" if importlib.util.find_spec("ansible") else 0)'
 
+    - name: Install pinned Helm
+      # The Helm render tests in tests/test_rbac_integration.py need helm (#268). Pin the release
+      # that the ubuntu-latest image documents, verify its published SHA-256, and put it first on PATH.
+      id: install-helm
+      env:
+        HELM_VERSION: v4.3.2
+        HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+      run: |
+        set -euo pipefail
+        archive="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+        curl -fsSL --retry 3 -o "${RUNNER_TEMP}/${archive}" "https://get.helm.sh/${archive}"
+        echo "${HELM_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+        mkdir -p "${RUNNER_TEMP}/helm"
+        tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/helm" --strip-components=1 linux-amd64/helm
+        echo "${RUNNER_TEMP}/helm" | tee -a "${GITHUB_PATH}" >/dev/null
+        "${RUNNER_TEMP}/helm/helm" version
+
     - name: Run the root suite on the floor client
+      env:
+        ACM_SWITCHOVER_REQUIRE_HELM: "1"
       run: |
         python -m pytest tests/ --ignore=tests/release --ignore=tests/ansible_engine -q -m "not e2e" -n auto --dist worksteal \
           --junitxml=pytest-results-kubernetes-min-client-cli-29.0.0.xml
@@ -251,6 +291,9 @@ jobs:
           - lane: current
             ansible_core: "2.21.*"
             python: "3.12"
+          - lane: newest-python
+            ansible_core: "2.21.*"
+            python: "3.14"
 
     steps:
     - name: Checkout code

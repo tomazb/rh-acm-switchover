@@ -107,7 +107,8 @@ Current boundary tests should verify:
   `tests/test_validation.py`, `tests/test_main.py`, and
   `tests/test_validation_parity.py`; collection parity, integration, and
   scenario coverage use the paths above. The endpoint lanes are
-  `ansible-core` 2.16 on Python 3.11 and `ansible-core` 2.21 on Python 3.12.
+  `ansible-core` 2.16 on Python 3.11, `ansible-core` 2.21 on Python 3.12 and
+  `ansible-core` 2.21 on Python 3.14.
 
 The #342 rows describe regression coverage merged with PR #369, not live
 certification. The separately reviewed

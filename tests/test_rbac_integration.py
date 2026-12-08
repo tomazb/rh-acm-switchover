@@ -7,6 +7,7 @@ These tests verify that:
 3. check_rbac.py argument parsing handles all context combinations
 """
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,6 +24,19 @@ from lib.constants import (
     OBSERVABILITY_NAMESPACE,
 )
 from lib.rbac_validator import RBACValidator
+
+# Hosted CI sets this so a missing helm fails the render tests instead of skipping them (#268).
+REQUIRE_HELM_ENV = "ACM_SWITCHOVER_REQUIRE_HELM"
+
+
+def _helm_binary() -> str:
+    """Return the helm path; without it, fail when CI requires Helm and skip otherwise."""
+    helm = shutil.which("helm")
+    if not helm:
+        if os.environ.get(REQUIRE_HELM_ENV) == "1":
+            pytest.fail(f"helm binary not available, but {REQUIRE_HELM_ENV}=1 requires the Helm render tests")
+        pytest.skip("helm binary not available")
+    return helm
 
 
 class TestRBACPermissionCoverage:
@@ -210,7 +224,7 @@ class TestRBACManifestConsistency:
             Path(__file__).parent.parent / "deploy" / "helm" / "acm-switchover-rbac" / "templates" / "clusterrole.yaml"
         )
         if not path.exists():
-            pytest.skip("Helm clusterrole.yaml not found")
+            pytest.fail("Helm clusterrole.yaml not found")
         return path.read_text(encoding="utf-8")
 
     @pytest.fixture
@@ -218,7 +232,7 @@ class TestRBACManifestConsistency:
         """Read Helm helpers template as text."""
         path = Path(__file__).parent.parent / "deploy" / "helm" / "acm-switchover-rbac" / "templates" / "_helpers.tpl"
         if not path.exists():
-            pytest.skip("Helm _helpers.tpl not found")
+            pytest.fail("Helm _helpers.tpl not found")
         return path.read_text(encoding="utf-8")
 
     @pytest.fixture
@@ -226,23 +240,20 @@ class TestRBACManifestConsistency:
         """Get the Helm chart directory."""
         path = Path(__file__).parent.parent / "deploy" / "helm" / "acm-switchover-rbac"
         if not path.exists():
-            pytest.skip("Helm chart not found")
+            pytest.fail("Helm chart not found")
         return path
 
     @pytest.fixture
     def helm_binary(self) -> str:
-        """Get Helm binary path or skip render tests."""
-        helm = shutil.which("helm")
-        if not helm:
-            pytest.skip("helm binary not available")
-        return helm
+        """Get Helm binary path; see _helm_binary for the CI rule."""
+        return _helm_binary()
 
     @pytest.fixture
     def helm_namespace_content(self) -> str:
         """Read Helm namespace template as text."""
         path = Path(__file__).parent.parent / "deploy" / "helm" / "acm-switchover-rbac" / "templates" / "namespace.yaml"
         if not path.exists():
-            pytest.skip("Helm namespace.yaml not found")
+            pytest.fail("Helm namespace.yaml not found")
         return path.read_text(encoding="utf-8")
 
     @pytest.fixture
@@ -261,7 +272,7 @@ class TestRBACManifestConsistency:
     def kustomize_roles(self, kustomize_role_path) -> List[dict]:
         """Parse Kustomize role.yaml into list of role definitions."""
         if not kustomize_role_path.exists():
-            pytest.skip("Kustomize role.yaml not found")
+            pytest.fail("Kustomize role.yaml not found")
 
         with open(kustomize_role_path) as f:
             content = f.read()
@@ -284,7 +295,7 @@ class TestRBACManifestConsistency:
     def test_kustomize_role_yaml_parseable(self, kustomize_role_path):
         """Test that Kustomize role.yaml is valid YAML."""
         if not kustomize_role_path.exists():
-            pytest.skip("Kustomize role.yaml not found")
+            pytest.fail("Kustomize role.yaml not found")
 
         with open(kustomize_role_path) as f:
             content = f.read()
@@ -491,7 +502,7 @@ class TestRBACManifestConsistency:
     def _read_clusterrole(self, variant: str) -> str:
         path = self.CLUSTERROLE_PATHS[variant]
         if not path.exists():
-            pytest.skip(f"{variant} clusterrole.yaml not found")
+            pytest.fail(f"{variant} clusterrole.yaml not found")
         return path.read_text(encoding="utf-8")
 
     @pytest.mark.parametrize("variant", ["kustomize", "helm"])
@@ -1126,9 +1137,7 @@ def _load_policy_objects(path: Path = _POLICY_PATH) -> dict:
 
 
 def _render_chart(*set_values: str) -> dict:
-    helm = shutil.which("helm")
-    if not helm:
-        pytest.skip("helm binary not available")
+    helm = _helm_binary()
     command = [helm, "template", "acm-switchover-rbac", str(_HELM_CHART_DIR)]
     for value in set_values:
         command.extend(["--set", value])
