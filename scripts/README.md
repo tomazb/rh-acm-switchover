@@ -415,18 +415,20 @@ Verifies that the ACM switchover completed successfully by validating all critic
 ### What It Checks
 
 0. **CLI Tools** - Verifies `oc`/`kubectl` and `jq` are installed
-1. **Restore Status** - Confirms restore completed successfully (Phase: Finished) - Dynamically finds latest restore
-2. **ManagedCluster Status** - Verifies all clusters are Available and Joined
+1. **Restore Status** - Checks the latest Restore. An active BackupSchedule with no Restore is expected after finalization removes switchover Restore objects.
+2. **ManagedCluster Status** - Verifies availability and joined status. Warns about clusters the hub has accepted that are still waiting to join.
 3. **Observability Components** - Checks all observability pods are running (Grafana, Observatorium, Thanos)
 4. **Metrics Collection** - Validates Grafana route and observatorium-api status
 5. **Backup Configuration** - Ensures BackupSchedule is enabled and creating backups
    - For a BackupSchedule that is not paused, reads `status.phase`: `Enabled` passes; `New` and an empty phase (both occur briefly after creation) warn as not verified; `BackupCollision`, `FailedValidation`, `Failed`, `Unknown`, `Paused`, any other value and a failed read fail, so the script exits non-zero. Failures name the phase and the controller's `status.lastMessage` when present
-   - Validates latest backup status, age, and scans recent Velero logs for errors; a latest Backup still in flight (for example `Queued`) is a warning
+   - Validates latest backup status and age and scans recent Velero logs for errors. An in-flight Backup (for example `Queued`) warns. A missing phase fails the status check, and the script still checks the Backup's age.
 5b. **BackupStorageLocation** - Verifies BSL is in "Available" phase (storage accessible for backups)
 6. **ACM Hub Components** - Verifies MultiClusterHub and ACM pods are healthy
-7. **Old Hub Comparison** (if `--old-hub-context` provided) - Checks old hub clusters are disconnected and that the old hub is not still acting as an active observability hub:
-  - Passes if **MCO is absent**, or if **Thanos compactor** and **observatorium-api** are scaled to `0` as a transitional/manual state
-8. **Auto-Import Status** - Verifies no lingering disable-auto-import annotations
+7. **Old Hub Comparison** (if `--old-hub-context` provided)
+   - Checks cluster disconnection, passive sync readiness, and whether a MultiClusterHub remains installed.
+   - Fails if any old-hub BackupSchedule is unpaused or if the old hub still has an MCO and active Thanos compactor or observatorium-api pods. Observability is acceptable if the namespace or MCO is absent, or if both components are scaled to `0`.
+   - Fails and prints the CLI error if any comparison read fails. The script reports ACM as decommissioned only after a successful MultiClusterHub list returns no objects.
+8. **Auto-Import Status** - Checks for lingering disable-auto-import annotations. If the new hub's ManagedCluster read fails, the check fails and prints the CLI error.
 9. **Auto-Import Strategy** (ACM 2.14+) - Ensures `autoImportStrategy` is reset to default post-switchover:
     - Warns if non-default strategy remains configured
     - Provides command to reset to default `ImportOnly`
@@ -460,7 +462,7 @@ Old Hub:        old-hub (for comparison)
 ✓ Found 5 managed cluster(s) (excluding local-cluster)
 ✓ All 5 cluster(s) show Available=True
 ✓ All 5 cluster(s) show Joined=True
-✓ No clusters stuck in Pending Import
+✓ No clusters accepted by the hub are waiting to join
 
 [... additional checks ...]
 
@@ -504,14 +506,14 @@ graph TD
     D2 -->|No| E[FAIL: Restore Not Complete]
     D2 -->|Yes| F[Check ManagedCluster Status]
     D -->|No| D3{BackupSchedule<br/>Enabled?}
-    D3 -->|Yes| D4[PASS: No Restore Expected<br/>OADP cleanup behavior]
+    D3 -->|Yes| D4[PASS: No Restore Expected<br/>after finalization]
     D3 -->|No| E
     D4 --> F
     F --> G{All Clusters<br/>Available?}
     G -->|No| H[FAIL: Clusters Not Connected]
     G -->|Yes| I{All Clusters<br/>Joined?}
     I -->|No| J[WARN: Some Clusters Still Joining]
-    I -->|Yes| I2[Check Pending Import status]
+    I -->|Yes| I2[Check for accepted clusters<br/>waiting to join]
     J --> I2
     I2 --> K[Check Observability Components]
     K --> L{Observability<br/>Installed?}
@@ -535,16 +537,20 @@ graph TD
     V -->|Yes| X{Old Hub<br/>Provided?}
     X -->|Yes| Y[Compare with Old Hub]
     X -->|No| Z[Skip Old Hub Checks]
+    Y -->|Read fails| Y0[FAIL: Report CLI error]
     Y --> AA{Old Hub Clusters<br/>Disconnected?}
     AA -->|No| AB[WARN: Old Hub Still Active]
-    AA -->|Yes| AC[Check Old Hub Backup Paused]
+    AA -->|Yes| AC{Any Old Hub<br/>BackupSchedule Unpaused?}
     AB --> AC
-    AC --> AC2[Check Old Hub MCO or\nScaled-down Observability]
+    AC -->|Yes| AC1[FAIL: BackupSchedule Unpaused]
+    AC -->|No| AC2[Check Old Hub MCO or<br/>Scaled-down Observability]
+    AC1 --> AC2
     AC2 --> AC3{Old Hub Passive Sync<br/>Ready for Failback?}
     AC3 -->|No| AC4[WARN: Failback Not Ready]
     AC3 -->|Yes| AC5[Check Old Hub ACM<br/>Still Installed or Decommissioned]
     AC4 --> AC5
     AC5 --> Y1[Check disable-auto-import<br/>annotations on new hub]
+    Y1 -->|Read fails| Y5[FAIL: Report CLI error]
     Y1 --> Y2[Check Auto-Import Strategy<br/>ACM 2.14+]
     Y2 --> Y3{Non-default<br/>Strategy?}
     Y3 -->|Yes| Y4[WARN: Reset Strategy to Default]

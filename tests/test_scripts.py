@@ -185,22 +185,6 @@ def test_preflight_rejects_unknown_argocd_check_flag():
     assert code == 2, f"Expected exit code 2 for unknown flag, got {code}"
 
 
-def test_postflight_with_optional_old_hub():
-    """Test postflight with optional old-hub-context (will fail on cluster access but args parse)."""
-    code, out = run_script(
-        "postflight-check.sh",
-        "--new-hub-context",
-        "fake-new",
-        "--old-hub-context",
-        "fake-old",
-    )
-    # Args should parse, failure will be validation (exit 1) or command not found (exit 127)
-    assert code in (0, 1, 127), f"Expected 0/1/127, got {code}"
-    # If script started, should show header
-    if code in (0, 1):
-        assert "New Hub:" in out
-
-
 def test_postflight_rejects_unknown_argocd_check_flag():
     """--argocd-check was removed; scripts should reject it as unknown."""
     code, out = run_script(

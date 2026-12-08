@@ -481,6 +481,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   permission: the destination's `managedclusters` `patch` was already required for
   `immediate-import`. Refs [#600](https://github.com/tomazb/rh-acm-switchover/issues/600).
 
+- `scripts/postflight-check.sh` fails and prints the CLI error when an old-hub comparison
+  read or the new hub's disable-auto-import annotation read fails. An unpaused old-hub
+  BackupSchedule also fails verification. The script checks ManagedCluster conditions
+  for clusters waiting to join, attributes Restore cleanup to finalization, and checks
+  the latest Backup's age even when its phase is missing (#632).
+
 - `scripts/postflight-check.sh` no longer passes a BackupSchedule whose phase is unhealthy or
   cannot be read. For a schedule that is not paused, only phase `Enabled` passes. `FailedValidation`, `Failed`,
   `Unknown`, `Paused`, any phase the script does not know, and a failed read of the phase now fail

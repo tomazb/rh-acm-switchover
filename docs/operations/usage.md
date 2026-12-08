@@ -1048,8 +1048,9 @@ accepted outcome. A selected or recorded Backup in a phase that is neither pendi
 selection skips a Backup in any other phase, including a status without a phase, so
 finalization can instead end at the verification timeout; it refuses an ACM-owned Backup with
 no status at once with `invalid_backup_status`. Preflight waits only for the pending phases;
-Bash postflight warns about them and also accepts the legacy `Finished` as complete. This does
-not claim that an old checkpoint recorded the current object's UID.
+Bash postflight warns about them and also accepts the legacy `Finished` as complete. A missing
+Backup phase fails the Bash status check, and the script still evaluates the Backup's age using
+its creation timestamp. None of these phase checks establish the UID recorded by an old checkpoint.
 
 Python reads `config.backup_schedule_enabled_at` without converting falsey values to
 absence. Only an absent key may use exactly one valid historical
@@ -1642,6 +1643,10 @@ oc get backup -n open-cluster-management-backup
 
 **After activation, some clusters not connecting:**
 
+The Bash postflight check uses ManagedCluster conditions to report clusters the hub has accepted
+that are still waiting to join. Use the console or the ManagedCluster's conditions and events
+to diagnose why import has stalled.
+
 **Check:**
 1. Wait 10-15 minutes (auto-import can be slow)
 2. Verify import secrets exist:
@@ -1652,6 +1657,16 @@ oc get backup -n open-cluster-management-backup
    ```bash
    oc describe managedcluster <cluster-name>
    ```
+
+### Issue: Bash postflight cannot verify the old hub
+
+When `scripts/postflight-check.sh` receives `--old-hub-context`, a failed read in the old-hub
+comparison exits with code 1 and prints the CLI error for that resource. Check the context,
+credentials, access and connectivity before rerunning. The annotation check on the new hub
+also fails if it cannot read ManagedClusters.
+
+An unpaused old-hub BackupSchedule fails verification because the two hubs could both write
+backups. Check that the old hub's schedules are paused before treating the switchover as verified.
 
 ### Issue: No Metrics in Grafana After Switchover
 
