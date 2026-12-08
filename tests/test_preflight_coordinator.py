@@ -14,6 +14,14 @@ from modules.preflight import ManagedClusterBackupValidator
 from modules.preflight_coordinator import PreflightValidator
 
 
+@pytest.fixture(autouse=True)
+def synthetic_spoke_kubeconfig(monkeypatch, tmp_path):
+    """Keep these fake-inventory tests independent of the operator's kubeconfig."""
+    config = tmp_path / "empty-spoke.kubeconfig"
+    config.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("KUBECONFIG", str(config))
+
+
 def _build_validator(
     argocd_manage: bool = False,
     include_decommission: bool = False,
@@ -637,7 +645,7 @@ def test_validate_all_asymmetric_observability_end_to_end_rbac(obs_hub, deny_obs
         api.create_self_subject_access_review.side_effect = _create_ssar
         return api
 
-    with patch("kubernetes.client") as mock_k8s_client, patch(
+    with patch("lib.rbac_validator.k8s_client") as mock_k8s_client, patch(
         "modules.preflight_coordinator.AutoImportStrategyValidator"
     ) as auto_import_validator:
         mock_k8s_client.V1ResourceAttributes.side_effect = lambda **kw: SimpleNamespace(**kw)
@@ -678,3 +686,96 @@ def test_restore_only_rbac_failure_blocks_preflight():
     rbac_results = [r for r in validator.reporter.results if r["check"] == "RBAC Permissions"]
     assert len(rbac_results) == 1
     assert rbac_results[0]["passed"] is False
+
+
+@pytest.mark.parametrize("mode", ["execute", "dry-run", "validate-only"])
+def test_spoke_rbac_follows_inventory_for_each_cli_mode(mode, tmp_path, monkeypatch):
+    import logging
+    from argparse import Namespace
+
+    from acm_switchover import _run_phase_preflight
+    from lib.utils import StateManager
+
+    validator = _build_validator(skip_gitops_check=True)
+    # This URL is not present in the synthetic kubeconfig, so the real spoke validator skips it.
+    cluster = {
+        "metadata": {"name": "spoke"},
+        "spec": {"managedClusterClientConfigs": [{"url": "https://spoke.example:6443"}]},
+    }
+    validator.primary.list_managed_clusters_strict.return_value = StrictReadOutcome.from_items([cluster])
+    kubeconfig = tmp_path / "empty.kubeconfig"
+    kubeconfig.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
+    args = Namespace(
+        method="passive",
+        skip_gitops_check=True,
+        skip_rbac_validation=False,
+        skip_observability_checks=True,
+        dry_run=mode == "dry-run",
+        validate_only=mode == "validate-only",
+    )
+    state = StateManager(str(tmp_path / "state.json"))
+
+    with (
+        patch("acm_switchover.PreflightValidator", return_value=validator),
+        patch("modules.preflight_coordinator.validate_rbac_permissions"),
+        patch("modules.preflight_coordinator.AutoImportStrategyValidator"),
+    ):
+        assert _run_phase_preflight(args, state, validator.primary, validator.secondary, logging.getLogger(__name__))
+
+    validator.primary.list_managed_clusters_strict.assert_called_once_with()
+    validator.managed_cluster_backup_validator.run.assert_called_once_with(validator.primary, [cluster])
+    checks = [r["check"] for r in validator.reporter.results]
+    assert checks[-3:] == ["ManagedCluster inventory", "Kubeconfig load", "RBAC Permissions (managed clusters)"]
+    assert validator.reporter.results[-1]["message"] == (
+        "validated on 0 managed cluster(s). Skipped (no kubeconfig context): spoke"
+    )
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_load", "expected_spoke"),
+    [
+        ("skip-rbac", None, None),
+        ("inventory-failed", None, None),
+        ("restore-only", None, "not run in restore-only (no_inventory)"),
+        ("load-failed", False, None),
+    ],
+)
+def test_spoke_rbac_preserves_the_load_and_inventory_gates(
+    scenario, expected_load, expected_spoke, monkeypatch, tmp_path, caplog
+):
+    validator = _build_validator(restore_only=scenario == "restore-only", skip_gitops_check=True)
+    validator.skip_rbac_validation = scenario == "skip-rbac"
+    if scenario == "inventory-failed":
+        validator.primary.list_managed_clusters_strict.return_value = StrictReadOutcome.error("read_failed")
+
+    malformed = tmp_path / "malformed-test.kubeconfig"
+    raw = "sentinel credential content in invalid YAML"
+    malformed.write_text(f"users: [{raw}\n", encoding="utf-8")
+    monkeypatch.setenv("KUBECONFIG", str(malformed))
+
+    with (
+        patch("modules.preflight_coordinator.validate_rbac_permissions"),
+        patch("modules.preflight_coordinator.AutoImportStrategyValidator"),
+    ):
+        validator.validate_all()
+
+    by_check = {r["check"]: r for r in validator.reporter.results}
+    if expected_load is None:
+        assert "Kubeconfig load" not in by_check
+    else:
+        load = by_check["Kubeconfig load"]
+        assert load["passed"] is expected_load and load["critical"] is True
+        assert load["message"].startswith("kubeconfig_load_failed (yaml_invalid): ")
+        assert str(malformed) in load["message"]
+        assert "malformed-test.kubeconfig" not in caplog.text
+        assert raw not in load["message"] and raw not in caplog.text
+    if expected_spoke is None:
+        assert "RBAC Permissions (managed clusters)" not in by_check
+    else:
+        assert by_check["RBAC Permissions (managed clusters)"] == {
+            "check": "RBAC Permissions (managed clusters)",
+            "passed": True,
+            "critical": False,
+            "message": expected_spoke,
+        }

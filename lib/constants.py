@@ -192,8 +192,13 @@ MCE_NAMESPACE = "multicluster-engine"
 GLOBAL_SET_NAMESPACE = "open-cluster-management-global-set"
 # Managed cluster agent namespace (on spoke clusters)
 MANAGED_CLUSTER_AGENT_NAMESPACE = "open-cluster-management-agent"
-# Fixed reason: the identity may not read the agent Namespace object (#433)
+# Fixed spoke RBAC preflight outcomes (#433)
 AGENT_NAMESPACE_FORBIDDEN = "agent_namespace_forbidden"
+AGENT_NAMESPACE_MISSING = "agent_namespace_missing"
+MANAGED_CLUSTER_RBAC_VALIDATED = "validated"
+MANAGED_CLUSTER_RBAC_PERMISSION_DENIED = "permission_denied"
+MANAGED_CLUSTER_RBAC_REVIEW_FAILED = "review_failed"
+MANAGED_CLUSTER_RBAC_UNREACHABLE = "unreachable"
 
 # Secrets (these are Kubernetes secret names, not passwords)
 THANOS_OBJECT_STORAGE_SECRET = "thanos-object-storage"  # nosec B105
@@ -338,6 +343,7 @@ PREFLIGHT_PUBLIC_CHECK_CATEGORIES = (
     ("Clusters imported after backup", "Backup cluster coverage"),
     ("DataProtectionApplication", "Data protection application"),
     ("Kubeconfig User Names", "Kubeconfig identity"),
+    ("Kubeconfig load", "Kubeconfig load"),
     ("ManagedCluster inventory", "Managed cluster inventory"),
     ("ManagedClusters in backup", "Managed cluster backup"),
     ("Namespace", "Namespace availability"),

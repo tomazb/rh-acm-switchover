@@ -12,14 +12,14 @@ Two deliveries, in this order (see "Size and delivery"):
 - **A. Spoke RBAC grant.** `get` on the `open-cluster-management-agent` Namespace joins
   the managed-cluster permission set on every surface. Collection preflight and
   `check_rbac.py --managed-cluster` report a forbidden Namespace read as a named RBAC
-  failure instead of a runtime error.
+  failure. Collection discovery records an unserved Namespace kind separately.
 - **B. Python preflight spoke check.** `lib/rbac_validator.py`, a new validator in
   `modules/preflight/`, its wiring in `modules/preflight_coordinator.py`, a
   behaviour-preserving move of kubeconfig glue out of `modules/post_activation.py`, the
   engine parity test, and the parity documents.
 
-Branch `fix/433-python-spoke-rbac-preflight`, based on `5d47f42f` (`origin/ansible`). No
-protected file and no `AGENTS.md` edit is needed: the runbook, its TL;DR and
+Slice A shipped through #593. Slice B uses `feat/433-python-spoke-rbac-preflight` from the
+current `origin/ansible`. No protected file and no `AGENTS.md` edit is needed: the runbook, its TL;DR and
 `.claude/skills/**` do not mention spoke RBAC, `check_rbac.py --managed-cluster` or the
 managed-cluster policy (searched at the base).
 
@@ -114,8 +114,8 @@ kubeconfig context for; a ClusterRole for the namespace read.
    coordinator loads once and passes the result in; the spoke validator never loads.
    #350 follows and makes the load unconditional.
 2. **Option b.** Grant `get` on the agent Namespace so the probe is permitted for a
-   least-privilege identity. This is a cross-surface RBAC change, and deployed policies
-   must be re-applied (delivery A).
+   least-privilege identity (delivery A). Update existing deployments via the
+   [diff-first upgrade procedure](../../deployment/rbac-requirements.md#managed-cluster-spoke-rbac).
 3. **Critical (revised 2026-12-06).** Preflight fails wherever post-activation would
    stop. Only a spoke with no kubeconfig context (`no_context`) is skipped, as
    post-activation skips it. Critical, each with its existing reason:
@@ -231,7 +231,7 @@ policy-specific ones.
 | 1 | Python matrix | `lib/rbac_validator.py:221-234` | add `("", "namespaces", ["get"])` as the first row of `OPERATOR_` and `VALIDATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS` |
 | 2 | Python spoke probe | `lib/rbac_validator.py:729-736` (`validate_managed_cluster_permissions`) | a 403 from `_namespace_exists_cached` becomes an error entry `agent_namespace_forbidden`; the reviews for that namespace are skipped. Other API errors still raise |
 | 3 | Collection matrix | `plugins/modules/acm_rbac_validate.py:222-235` | the same row in both tables |
-| 4 | Collection probe | `roles/preflight/tasks/validate_managed_cluster_rbac.yml:2-34` | tolerate a 403 only; record `agent_namespace_forbidden`; stop the 403 being recorded as missing; the 404 reason becomes `agent_namespace_missing` |
+| 4 | Collection probe | `roles/preflight/tasks/validate_managed_cluster_rbac.yml` | Tolerate a 403 as `agent_namespace_forbidden`, record `agent_namespace_missing` for an empty read of a served kind, and record `agent_namespace_api_unavailable` for unserved discovery only when the forbidden fact is false. |
 | 5 | Collection summary | `roles/preflight/tasks/validate_rbac.yml:112` | `recommended_action` names the re-apply (text below) |
 | 6 | Diagnostic CLI | `check_rbac.py:203-208` | remediation names the re-apply; the dead anchor points to `docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac`. `:230-234` is unchanged and no longer reached on a 403 |
 | 7 | ACM policy | `deploy/acm-policies/policy-managed-cluster-rbac.yaml:130-138` (operator Role), `:164-172` (validator Role), header comment `:8-10`, description `:21-24` | add the rule to both Roles with comment `# Namespace - preflight confirms the agent namespace exists`; header and description mention the read |
@@ -264,9 +264,9 @@ probe.
 
 | Surface | Today, at the base (read from source, not reproduced) | Pinned by | After delivery A |
 | --- | --- | --- | --- |
-| Collection preflight | `k8s_info` fails: kubernetes.core 6.6.0 turns the 403 into `fail_json` with a message beginning `Exception '403`. The block rescue in `post_identity.yml:183-252` records `preflight-runtime-error` with reason `runtime_error`, naming the task `Verify managed cluster agent namespace exists`. The raw message goes to the checkpoint error | only structurally: `test_rbac_bootstrap_contracts.py:118` asserts the probe has no `failed_when`. No runtime test | `preflight-rbac-managed-clusters`, critical fail, with a denied entry `{target, api_group: "", resource: namespaces, verb: get, namespace: none, reason: agent_namespace_forbidden}` and the new `recommended_action`. No runtime error |
+| Collection preflight | `k8s_info` fails: kubernetes.core 6.6.0 turns the 403 into `fail_json` with a message beginning `Exception '403`. The block rescue in `post_identity.yml:183-252` records `preflight-runtime-error` with reason `runtime_error`, naming the task `Verify managed cluster agent namespace exists`. The raw message goes to the checkpoint error | only structurally: `test_rbac_bootstrap_contracts.py:118` asserts the probe has no `failed_when`. No runtime test | `preflight-rbac-managed-clusters`, critical fail, with a denied entry `{target, api_group: "", resource: namespaces, verb: get, namespace: none, reason: agent_namespace_forbidden}` and the diff-first `recommended_action`. |
 | `check_rbac.py --managed-cluster` | `KubeClient.get_namespace` (`@api_call`, `lib/kube_client.py:658-667`) logs `Failed to get namespace: HTTP 403` and re-raises. `check_rbac.py:230-234` logs `Error during RBAC validation: <API text>`; exit 1 | none | the report prints `✗ STATUS: PERMISSION VALIDATION FAILED` with `Missing permission in open-cluster-management-agent: get core/namespaces (agent_namespace_forbidden)` and the remediation block; exit 1. The `@api_call` error line still appears first |
-| Python preflight (delivery B) | no spoke check | — | `RBAC Permissions (managed clusters)`, critical, `<cluster> (agent_namespace_forbidden: get namespaces)` plus the re-apply sentence |
+| Python preflight (delivery B) | no spoke check | — | `RBAC Permissions (managed clusters)`, critical, `<cluster> (agent_namespace_forbidden: get namespaces)` plus the diff-first reference |
 
 Collection probe rule for the builder:
 
@@ -284,37 +284,36 @@ Collection probe rule for the builder:
 The builder pins today's behaviour first: the runtime 403 case in item 22 asserts
 `preflight-runtime-error`. The builder then makes the change and flips the assertion.
 
-Fixed texts:
+Slice A shipped with three [owner rulings](https://github.com/tomazb/rh-acm-switchover/pull/581#issuecomment-7478190074).
+They made the upgrade instruction conditional, distinguished unserved discovery from a
+missing Namespace, and retained the additional guards that caught demonstrated mutations.
+The [Slice B amendments](https://github.com/tomazb/rh-acm-switchover/issues/433#issuecomment-7488359740)
+also clarify timeout reporting and the focused test selection.
 
-- Collection `recommended_action`: `Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml
-  on the hub that governs the managed clusters, or grant the documented managed-cluster Role,
-  which now includes get on the open-cluster-management-agent Namespace; then run preflight
-  again`.
-- `check_rbac.py` remediation, line 1: `1. ACM Policy (re-apply after upgrading): kubectl
-  apply -f deploy/acm-policies/policy-managed-cluster-rbac.yaml`.
-- Python preflight sentence, added once when any cluster has `agent_namespace_forbidden`:
-  `Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml: a Role applied from an
-  earlier release lacks get on the open-cluster-management-agent Namespace.`
+Fixed reason codes and upgrade guidance:
+
+- Collection preflight classifies an unserved Namespace kind as
+  `agent_namespace_api_unavailable` only when the forbidden fact is false. A forbidden
+  read remains `agent_namespace_forbidden`. An empty result for a served kind remains
+  `agent_namespace_missing`.
+- The Collection `recommended_action` and the `check_rbac.py` remediation refer to the
+  [diff-first upgrade procedure](../../deployment/rbac-requirements.md#managed-cluster-spoke-rbac).
+  Re-apply the shipped policy only where the governing-hub diff confirms the policy is
+  the shipped policy with only the documented changes to the rules and description.
+  For customized policies or hand-maintained Roles, add `get` on `namespaces` without
+  `resourceNames` through the operator's configuration or by hand.
+- Python preflight adds this sentence once if any cluster has `agent_namespace_forbidden`:
+  `Use the diff-first procedure in docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac to grant get on the agent Namespace.`
 
 ### Upgrade guidance
 
-The re-apply instruction goes in four places:
+The Slice A changelog and deployment docs give the conditional instruction:
 
-- **`CHANGELOG.md`**, `[Unreleased]` → `### Changed`:
-
-  ```markdown
-  - **The managed-cluster RBAC Role now grants `get` on the `open-cluster-management-agent`
-    Namespace (upgrade action).** Preflight reads that Namespace before checking the spoke
-    permissions; a Role without the read now fails managed-cluster RBAC preflight as
-    `agent_namespace_forbidden` (Collection) and in `check_rbac.py --managed-cluster`,
-    instead of stopping with a runtime error. Re-apply
-    `deploy/acm-policies/policy-managed-cluster-rbac.yaml` on the hub that governs the managed
-    clusters; with `remediationAction: enforce` the policy adds the rule to the existing Roles.
-    In inform mode, or for Roles created by hand, add the rule yourself. Hub RBAC
-    (`deploy/rbac/`, the Helm chart) is unchanged. Refs
-    [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
-  ```
-
+- **`CHANGELOG.md`**, `[Unreleased]` → `### Changed`: the spoke operator and validator
+  Roles now grant `get` on the `open-cluster-management-agent` Namespace. Use the
+  [diff-first upgrade procedure](../../deployment/rbac-requirements.md#managed-cluster-spoke-rbac)
+  before re-applying the policy. Update customized policy or hand-maintained Roles
+  through their owning configuration. See [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
 - **`docs/deployment/rbac-requirements.md`**, at the end of "Managed-Cluster (Spoke)
   RBAC" (`:347`): the same instruction in two sentences.
 - **`deploy/acm-policies/README.md`**, a short "Upgrading" note under "Deploy Managed
@@ -346,7 +345,9 @@ Steps:
    name-based fallback.
 
 A cluster stops at its first outcome other than a denial; denials are all collected.
-Workers finish before the credential directory is removed, as in post-activation.
+The batch deadline classifies unfinished workers as `worker_timeout`. It does not bound
+wall-clock completion. Cancel queued workers, wait for the running workers to finish,
+then remove the credential directory and publish the result.
 
 ### Outcomes, side by side
 
@@ -360,6 +361,7 @@ Workers finish before the credential directory is removed, as in post-activation
 | Permissions | operator set, with `namespaces` get | the same, from `OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS` |
 | Namespace absent (404) | critical, `agent_namespace_missing` | critical, `agent_namespace_missing` |
 | Namespace read forbidden (403) | critical, `agent_namespace_forbidden`; reviews skipped | critical, `agent_namespace_forbidden`; reviews skipped |
+| Namespace kind unserved in discovery | critical, `agent_namespace_api_unavailable`; no GET or reviews | direct Namespace GET with no discovery step; its HTTP result determines the reason |
 | Review denied | critical; the API reason stays in report details | critical, `permission_denied` plus `verb group/resource`; API reason dropped |
 | Review errors or has no status | counted as denied, critical (unchanged) | critical, `review_failed`. The form factors agree |
 | Unusable context: `context_ambiguous`, `endpoint_mismatch_unverified`, `client_endpoint_mismatch`, snapshot refusal; no usable URL: `endpoint_unavailable`, `endpoint_malformed` | discovery n/a; a mapped kubeconfig or context that cannot be used fails the probe task: `preflight-runtime-error` (unchanged) | critical, with that reason (decision 3). Both fail; which contexts exist to fail is the input-model difference |
@@ -403,7 +405,7 @@ has a critical reason, and passing otherwise. There is no warning result.
   the entry with `check`, `passed`, `critical` and `message`. It reaches
   `preflight-report.json` with no schema change. Message examples:
   - pass: `validated on 4 managed cluster(s). Skipped (no kubeconfig context): c3`
-  - critical: `not proven on 3 of 5 managed cluster(s): c1 (permission_denied: patch apps/deployments); c2 (context_ambiguous); c4 (agent_namespace_forbidden: get namespaces). Re-apply deploy/acm-policies/policy-managed-cluster-rbac.yaml: a Role applied from an earlier release lacks get on the open-cluster-management-agent Namespace. Skipped (no kubeconfig context): c3`
+  - critical: `not proven on 3 of 5 managed cluster(s): c1 (permission_denied: patch apps/deployments); c2 (context_ambiguous); c4 (agent_namespace_forbidden: get namespaces). Use the diff-first procedure in docs/deployment/rbac-requirements.md#managed-cluster-spoke-rbac to grant get on the agent Namespace. Skipped (no kubeconfig context): c3`
   - restore-only: `not run in restore-only (no_inventory)`
 - A load failure keeps the loader's sanitized text:
   `kubeconfig_load_failed (<code>): <path>`.
@@ -488,7 +490,7 @@ Delivery A, focused: the item 18 and 20-23 tests; then the RBAC lane from `AGENT
 Delivery B:
 
 - **Python, `tests/test_preflight_managed_cluster_rbac.py` (new).** Cases:
-  - all granted; one denied; namespace 404; namespace 403 (the re-apply sentence appears
+  - all granted; one denied; namespace 404; namespace 403 (the diff-first sentence appears
     once);
   - cluster with no context (skipped, the result still passes);
   - no usable URL; unusable context; unreachable; `http_500`; review without status;
@@ -517,7 +519,7 @@ uv run --quiet --no-project --with-requirements requirements.txt \
 PYTHONPATH=. uv run --quiet --no-project --with-requirements requirements.txt \
   --with-requirements requirements-dev.txt --with ansible-core --with jsonschema \
   python -m pytest ansible_collections/tomazb/acm_switchover/tests/integration/test_preflight_role.py \
-  -q -n 0 -p no:cacheprovider -k managed_cluster
+  -q -n 0 -p no:cacheprovider -k spoke_rbac
 ```
 
 Gates before each PR, from `docs/development/testing.md`:
@@ -564,9 +566,9 @@ change operators must act on with a feature. #350 follows B.
   kube-apiserver uses the same parser and authorizer.
 - **The 403 message shape** (`Exception '403...`) is read from kubernetes.core 6.6.0 and
   the client source. Delivery A's runtime test pins it.
-- **Re-applying an enforce-mode `musthave` policy** is expected to add the rule to the
-  existing Roles in place. Not verified. `deploy/acm-policies/README.md:114-125` calls
-  inform mode the default while this policy sets `enforce`; the upgrade note covers both.
+- **Re-applying the unchanged shipped policy** is expected to add the rule to the
+  existing Roles in place. No live enforcement was tested. Follow the
+  [diff-first upgrade procedure](../../deployment/rbac-requirements.md#managed-cluster-spoke-rbac).
 - **The spoke identity.** Whether the `klusterlet` service account used by
   `generate-merged-kubeconfig.sh --managed-cluster` can read the Namespace was not
   checked. Re-applying the policy helps only identities bound by the policy's

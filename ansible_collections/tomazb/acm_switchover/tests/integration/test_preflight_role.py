@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from ssl import SSLContext
 from threading import Thread
 
 import pytest
@@ -188,7 +190,8 @@ class _FixtureKubernetesHandler(BaseHTTPRequestHandler):
             return
         content_length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(content_length).decode("utf-8")) if content_length else {}
-        attrs = (body.get("spec") or {}).get("resourceAttributes") or {}
+        spec = body.get("spec") or {}
+        attrs = spec.get("resourceAttributes") or {}
         ssar_requests = getattr(self.server, "fixture_ssar_requests", None)
         if isinstance(ssar_requests, list):
             ssar_requests.append(attrs)
@@ -205,6 +208,7 @@ class _FixtureKubernetesHandler(BaseHTTPRequestHandler):
                 "apiVersion": "authorization.k8s.io/v1",
                 "kind": "SelfSubjectAccessReview",
                 "metadata": {"name": "fixture-ssar"},
+                "spec": spec,
                 "status": status_payload,
             },
             status=201,
@@ -240,6 +244,7 @@ class _ConnectivityAPIServer:
         backup_lists: list[list[dict]] | None = None,
         ssar_handler=None,
         agent_namespace_status: int | None = None,
+        tls_context: SSLContext | None = None,
     ):
         self._server = _ConnectivityHTTPServer(
             ("127.0.0.1", 0),
@@ -253,12 +258,15 @@ class _ConnectivityAPIServer:
         self._server.fixture_ssar_requests = []
         self._server.fixture_ssar_handler = ssar_handler
         self._server.fixture_agent_namespace_status = agent_namespace_status
+        self._scheme = "https" if tls_context else "http"
+        if tls_context:
+            self._server.socket = tls_context.wrap_socket(self._server.socket, server_side=True)
         self._thread = Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self._server.server_port}"
+        return f"{self._scheme}://127.0.0.1:{self._server.server_port}"
 
     @property
     def requests(self) -> list[dict[str, str]]:
@@ -1302,16 +1310,15 @@ SPOKE_NAME = "spoke-a"
 SPOKE_PROBE_TASK = "Verify managed cluster agent namespace exists"
 
 
-def _write_spoke_kubeconfig(path, server: str) -> None:
+def _write_spoke_kubeconfig(path, server: str, *, ca_cert: Path | None = None) -> None:
     """A single-context kubeconfig for the fake spoke (JSON is valid kubeconfig YAML)."""
+    tls = {"certificate-authority": str(ca_cert)} if ca_cert else {"insecure-skip-tls-verify": True}
     path.write_text(
         json.dumps(
             {
                 "apiVersion": "v1",
                 "kind": "Config",
-                "clusters": [
-                    {"name": f"{SPOKE_NAME}-cluster", "cluster": {"server": server, "insecure-skip-tls-verify": True}}
-                ],
+                "clusters": [{"name": f"{SPOKE_NAME}-cluster", "cluster": {"server": server, **tls}}],
                 "contexts": [
                     {"name": SPOKE_NAME, "context": {"cluster": f"{SPOKE_NAME}-cluster", "user": f"{SPOKE_NAME}-user"}}
                 ],
@@ -1327,8 +1334,6 @@ def _run_spoke_rbac_preflight(
     run_preflight_fixture, connectivity_api_factory, tmp_path, agent_namespace_status, advertise_namespace=True
 ):
     """Run passive preflight with hub RBAC allowed and one mapped spoke on a fake API."""
-    primary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
-    secondary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
     spoke = connectivity_api_factory(
         ssar_handler=_allow_all_ssar,
         agent_namespace_status=agent_namespace_status,
@@ -1336,9 +1341,18 @@ def _run_spoke_rbac_preflight(
     )
     spoke_kubeconfig = tmp_path / f"{SPOKE_NAME}.kubeconfig"
     _write_spoke_kubeconfig(spoke_kubeconfig, spoke.url)
-    completed, report = run_preflight_fixture(
+    completed, report = run_spoke_rbac_preflight(run_preflight_fixture, connectivity_api_factory, spoke_kubeconfig)
+    return completed, report, spoke
+
+
+def run_spoke_rbac_preflight(run_preflight_fixture, connectivity_api_factory, spoke_kubeconfig, *, extra_clusters=None):
+    """Run the shipped preflight playbook in validate mode with fake hubs and spoke credentials."""
+    primary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
+    secondary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
+    return run_preflight_fixture(
         "passive_success.yml",
         overrides={
+            "acm_switchover_execution": {"mode": "validate"},
             "acm_switchover_features": {
                 "skip_rbac_validation": False,
                 "skip_observability_checks": True,
@@ -1346,6 +1360,7 @@ def _run_spoke_rbac_preflight(
             },
             "acm_switchover_managed_clusters": {
                 SPOKE_NAME: {"kubeconfig": str(spoke_kubeconfig), "context": SPOKE_NAME},
+                **(extra_clusters or {}),
             },
             "acm_switchover_test_overrides": {
                 "fixture_kubeconfig_servers": {
@@ -1355,7 +1370,6 @@ def _run_spoke_rbac_preflight(
             },
         },
     )
-    return completed, report, spoke
 
 
 _DENIAL_KEYS = ("target", "api_group", "resource", "verb", "namespace", "reason")
@@ -1482,3 +1496,23 @@ def test_spoke_rbac_other_agent_namespace_read_errors_stay_a_runtime_error(
     assert "preflight-rbac-managed-clusters" not in results
     assert spoke.ssar_requests == []
     assert {"method": "GET", "path": AGENT_NAMESPACE_PATH} in spoke.requests
+
+
+def test_spoke_rbac_validate_checks_only_mapped_clusters_with_kubeconfigs(
+    run_preflight_fixture, connectivity_api_factory, tmp_path
+):
+    spoke = connectivity_api_factory(ssar_handler=_allow_all_ssar, agent_namespace_status=200)
+    kubeconfig = tmp_path / "validate.kubeconfig"
+    _write_spoke_kubeconfig(kubeconfig, spoke.url)
+    completed, report = run_spoke_rbac_preflight(
+        run_preflight_fixture,
+        connectivity_api_factory,
+        kubeconfig,
+        extra_clusters={"without-kubeconfig": {"context": SPOKE_NAME}},
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    result = _results_by_id(report)["preflight-rbac-managed-clusters"]
+    assert (result["status"], result["severity"]) == ("pass", "info")
+    assert len(spoke.ssar_requests) == 6
+    assert spoke.requests.count({"method": "GET", "path": AGENT_NAMESPACE_PATH}) == 1

@@ -51,7 +51,7 @@ class TestRBACValidator:
         """Create an RBACValidator instance."""
         return RBACValidator(mock_client)
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_check_permission_allowed(self, mock_k8s_client, validator):
         """Test check_permission when permission is allowed."""
         # Mock SelfSubjectAccessReview response
@@ -68,7 +68,7 @@ class TestRBACValidator:
         assert has_perm is True
         assert error == ""
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_check_permission_denied(self, mock_k8s_client, validator):
         """Test check_permission when permission is denied."""
         # Mock SelfSubjectAccessReview response
@@ -85,7 +85,7 @@ class TestRBACValidator:
         assert has_perm is False
         assert "Forbidden" in error
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_check_permission_splits_subresource_for_ssar(self, mock_k8s_client, validator):
         """Kubernetes SSAR resourceAttributes require resource and subresource to be separate fields."""
         mock_response = MagicMock()
@@ -106,7 +106,7 @@ class TestRBACValidator:
             namespace=OBSERVABILITY_NAMESPACE,
         )
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_check_permission_builds_resource_attributes_for_plain_resource(self, mock_k8s_client, validator):
         """Non-subresource checks must pass the real resource (not None) into the SSAR spec.
 
@@ -134,7 +134,7 @@ class TestRBACValidator:
             resource_attributes=mock_k8s_client.V1ResourceAttributes.return_value
         )
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_check_permission_raises_validation_error_on_api_failure(self, mock_k8s_client, validator):
         """Infrastructure failures should not be reported as missing permissions."""
         mock_api = MagicMock()
@@ -146,7 +146,7 @@ class TestRBACValidator:
         with pytest.raises(ValidationError, match="Unable to check permission get core/pods"):
             validator.check_permission("", "pods", "get", "default")
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_check_permission_cached_api_failure_reraises_fresh_validation_error(self, mock_k8s_client, validator):
         """Cached infrastructure failures should keep the message but not reuse the same exception instance."""
         mock_api = MagicMock()
@@ -165,7 +165,7 @@ class TestRBACValidator:
         assert first_error.value is not second_error.value
         assert mock_api.create_self_subject_access_review.call_count == 1
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_check_permission_reuses_cached_ssar_result(self, mock_k8s_client, validator):
         """Identical permission tuples should not trigger duplicate SSAR API calls."""
         mock_response = MagicMock()
@@ -181,7 +181,7 @@ class TestRBACValidator:
 
         assert mock_api.create_self_subject_access_review.call_count == 1
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_check_permission_cache_is_keyed_by_full_permission_tuple(self, mock_k8s_client, validator):
         """Different permission tuples must not share a cache slot.
 
@@ -1522,7 +1522,7 @@ class TestValidateHubLoop:
             api.create_self_subject_access_review.side_effect = _create_ssar
             return api
 
-        with patch("kubernetes.client") as mock_k8s_client:
+        with patch("lib.rbac_validator.k8s_client") as mock_k8s_client:
             mock_k8s_client.V1ResourceAttributes.side_effect = lambda **kw: SimpleNamespace(**kw)
             mock_k8s_client.V1SelfSubjectAccessReviewSpec.side_effect = lambda **kw: SimpleNamespace(**kw)
             mock_k8s_client.V1SelfSubjectAccessReview.side_effect = lambda **kw: SimpleNamespace(**kw)
@@ -1570,7 +1570,7 @@ class TestValidateHubLoop:
             api.create_self_subject_access_review.side_effect = _create_ssar
             return api
 
-        with patch("kubernetes.client") as mock_k8s_client:
+        with patch("lib.rbac_validator.k8s_client") as mock_k8s_client:
             mock_k8s_client.V1ResourceAttributes.side_effect = lambda **kw: SimpleNamespace(**kw)
             mock_k8s_client.V1SelfSubjectAccessReviewSpec.side_effect = lambda **kw: SimpleNamespace(**kw)
             mock_k8s_client.V1SelfSubjectAccessReview.side_effect = lambda **kw: SimpleNamespace(**kw)
@@ -1725,7 +1725,7 @@ class TestValidateDecommissionPermissions:
         assert all_valid is True
         assert not errors.get("namespaces", [])
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_denied_mco_get_fails_standalone_decommission_permission_validation(
         self, mock_k8s_client, mock_primary_client, caplog
     ):
@@ -1909,7 +1909,7 @@ class TestValidateDecommissionPermissions:
         with pytest.raises(ValueError, match="only applicable to the operator role"):
             validator.validate_decommission_permissions()
 
-    @patch("kubernetes.client")
+    @patch("lib.rbac_validator.k8s_client")
     def test_denied_mch_get_fails_standalone_decommission_permission_validation(
         self, mock_k8s_client, mock_primary_client, caplog
     ):
@@ -2101,3 +2101,84 @@ class TestIntegratedDecommissionNamespacePermissions:
 
         with pytest.raises(ValueError, match="not valid for the validator role"):
             validator.validate_namespace_permissions(include_decommission=True)
+
+
+@pytest.mark.parametrize(
+    ("namespace_status", "review", "expected", "review_count"),
+    [
+        (200, "allowed", ("validated", []), 6),
+        (200, "denied", ("permission_denied", [("patch", "apps", "deployments")]), 6),
+        (404, None, ("agent_namespace_missing", []), 0),
+        (403, None, ("agent_namespace_forbidden", []), 0),
+        (401, None, ("http_401", []), 0),
+        (500, None, ("http_500", []), 0),
+        (0, None, ("unreachable", []), 0),
+        ("connection", None, ("unreachable", []), 0),
+        (200, "no-status", ("review_failed", []), 1),
+        (200, "no-allowed", ("review_failed", []), 1),
+        (200, "review-error", ("review_failed", []), 1),
+        (200, "review-403", ("http_403", []), 1),
+        (200, "review-404", ("http_404", []), 1),
+        (200, "review-500", ("http_500", []), 1),
+    ],
+)
+def test_spoke_rbac_probes_namespace_and_exact_operator_reviews(
+    namespace_status, review, expected, review_count, caplog
+):
+    from kubernetes import client
+    from urllib3.exceptions import MaxRetryError
+
+    api_client = MagicMock()
+    sentinel = "raw fake spoke response"
+    permissions = RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS
+
+    def read_namespace(*_args, **_kwargs):
+        logging.getLogger("kubernetes.client.rest").debug(sentinel)
+        if namespace_status == "connection":
+            raise MaxRetryError(None, "/api")
+        if namespace_status != 200:
+            raise ApiException(status=namespace_status, reason=sentinel)
+        return SimpleNamespace(metadata=SimpleNamespace(name=MANAGED_CLUSTER_AGENT_NAMESPACE))
+
+    def submit_review(body, **_kwargs):
+        logging.getLogger("kubernetes.client.rest").debug(sentinel)
+        if review and review.startswith("review-") and review != "review-error":
+            raise ApiException(status=int(review.removeprefix("review-")), reason=sentinel)
+        if review == "review-error":
+            raise ValueError(sentinel)
+        if review == "no-status":
+            return SimpleNamespace(status=None)
+        if review == "no-allowed":
+            return SimpleNamespace(status=SimpleNamespace(allowed=None))
+        attrs = body.spec.resource_attributes
+        denied = review == "denied" and (attrs.verb, attrs.resource) == ("patch", "deployments")
+        return SimpleNamespace(status=SimpleNamespace(allowed=not denied, reason=sentinel))
+
+    with (
+        patch.object(client, "CoreV1Api") as core,
+        patch.object(client, "AuthorizationV1Api") as auth,
+        caplog.at_level(logging.DEBUG),
+    ):
+        core.return_value.read_namespace.side_effect = read_namespace
+        ssar = auth.return_value.create_self_subject_access_review
+        ssar.side_effect = submit_review
+        assert rbac_validator.probe_managed_cluster_rbac(api_client, permissions, 17) == expected
+
+    core.assert_called_once_with(api_client)
+    core.return_value.read_namespace.assert_called_once_with(MANAGED_CLUSTER_AGENT_NAMESPACE, _request_timeout=17)
+    assert ssar.call_count == review_count
+    if review_count:
+        auth.assert_called_once_with(api_client)
+    if review_count == 6:
+        assert [
+            (attrs.group or "", attrs.resource, attrs.verb, attrs.namespace, attrs.name)
+            for request in ssar.call_args_list
+            for attrs in [request.args[0].spec.resource_attributes]
+        ] == [
+            (group, resource, verb, namespace, None)
+            for namespace, rows in permissions.items()
+            for group, resource, verbs in rows
+            for verb in verbs
+        ]
+    assert all(request.kwargs == {"_request_timeout": 17} for request in ssar.call_args_list)
+    assert sentinel not in caplog.text
