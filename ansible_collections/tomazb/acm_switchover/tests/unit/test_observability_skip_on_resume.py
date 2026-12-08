@@ -88,16 +88,17 @@ def _render_gate(facts: dict, *, flag: bool, mode: str = "execute", defined: dic
         "acm_switchover_execution": {"mode": mode},
         **(defined or {}),
     }
-    outcome = {"refused": None, "notes": []}
+    refused: str | None = None
+    notes: list[str] = []
     for task in _load(GATE):
         scoped = _with_task_vars(task, variables)
         if not _holds(task, scoped):
             continue
         if "ansible.builtin.fail" in task:
-            outcome["refused"] = " ".join(_template(scoped, task["ansible.builtin.fail"]["msg"]).split())
+            refused = " ".join(_template(scoped, task["ansible.builtin.fail"]["msg"]).split())
             break
-        outcome["notes"].append(" ".join(_template(scoped, task["ansible.builtin.debug"]["msg"]).split()))
-    return outcome
+        notes.append(" ".join(_template(scoped, task["ansible.builtin.debug"]["msg"]).split()))
+    return {"refused": refused, "notes": notes}
 
 
 # --- dropping the flag on a resume ----------------------------------------------------------
