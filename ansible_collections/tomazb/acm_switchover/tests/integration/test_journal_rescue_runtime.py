@@ -622,10 +622,6 @@ def _restore_only_vars(*, resume_on_failure=False, minor="2.14.3", run_id=True):
     variables = _variables(resume_on_failure=resume_on_failure)
     if not run_id:
         del variables["acm_switchover_argocd"]["run_id"]
-    # Preflight of a first run reads the Backups; a run past preflight reads only the MultiClusterHub.
-    variables["acm_secondary_backups_info"] = {
-        "resources": [{"metadata": {"name": "backups"}, "status": {"phase": "Completed"}}]
-    }
     variables["acm_secondary_mch_info"] = {
         "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": minor}}]
     }
