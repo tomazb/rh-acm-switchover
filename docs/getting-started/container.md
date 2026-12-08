@@ -42,7 +42,7 @@ the image's SBOM as `sbom.spdx.json`.
 The container image includes:
 
 - **Python 3.12** - Runtime environment
-- **OpenShift CLI (oc)** - Kubernetes API client (stable-4.21)
+- **OpenShift CLI (oc)** - Kubernetes API client (stable-5.0)
 - **kubectl** - Kubernetes command-line tool (via oc)
 - **jq** - JSON processor for debugging
 - **curl** - HTTP client for downloads
@@ -488,18 +488,23 @@ needs `qemu-user-static`.
 
 ### Customize OC Stream
 
+The image ships `stable-5.0`, the newest supported OpenShift client stream. Red Hat says a newer
+`oc` client on an older server "might provide options and features that might not be compatible
+with the accessed server." [Red Hat OpenShift CLI compatibility matrix](https://docs.redhat.com/en/documentation/openshift_container_platform/5.0/html/cli_tools/openshift-cli-oc)
+
+Use `--build-arg OC_VERSION=<X.Y>` to build an image with the client stream that matches your hub.
+
 ```bash
-# Build with a specific OpenShift CLI stream
+# Build for an OpenShift 4.21 hub
 podman build \
   --build-arg OC_VERSION=4.21 \
   -f container-bootstrap/Containerfile \
   -t localhost/acm-switchover:oc421 .
 ```
 
-`OC_VERSION` selects the `stable-<version>` OpenShift client stream. By default, the build downloads
-the matching checksum from the same OpenShift mirror stream before extracting the archive. To pin a
-specific archive checksum instead, override `OPENSHIFT_CLIENT_LINUX_AMD64_SHA256` and
-`OPENSHIFT_CLIENT_LINUX_ARM64_SHA256`.
+By default, the build downloads the matching checksum from the same OpenShift mirror stream before
+extracting the archive. To pin a specific archive checksum, override
+`OPENSHIFT_CLIENT_LINUX_AMD64_SHA256` and `OPENSHIFT_CLIENT_LINUX_ARM64_SHA256`.
 
 The image also verifies `jq` during the build. Override `JQ_VERSION` only together with the matching
 `JQ_LINUX_AMD64_SHA256` and `JQ_LINUX_ARM64_SHA256` values from the upstream jq checksum file.
