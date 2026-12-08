@@ -108,13 +108,26 @@ def test_the_detachment_boundary_never_carries_the_exception(monkeypatch, capsys
     assert "Nothing was deleted" in result["msg"]
 
 
+def test_the_report_only_wait_boundary_exits_without_the_exception(monkeypatch, capsys):
+    """The integrated pre-wait decides nothing, so its crash boundary reports and exits."""
+    monkeypatch.setattr(detachment, "run_module", _raise_marker)
+
+    result, printed = _run(monkeypatch, capsys, detachment, {**DETACHMENT_ARGS, "wait": True, "report_only": True})
+
+    assert result.get("failed") is not True
+    assert result["passed"] is False
+    assert result["reason"] == "managed_cluster_inventory_unverifiable"
+    assert "decides nothing" in result["msg"]
+    assert MARKER not in printed
+
+
 def test_the_per_delete_detachment_boundary_never_carries_the_exception(monkeypatch, capsys):
     monkeypatch.setattr(detachment, "run_module", _raise_marker)
 
     result, printed = _run(monkeypatch, capsys, detachment, {**DETACHMENT_ARGS, "name": "spoke-a"})
 
     _assert_sanitized(result, printed)
-    assert result["reason"] == "unverifiable"
+    assert result["reason"] == "unexpected_error"
     assert result["cluster"] == "spoke-a"
 
 

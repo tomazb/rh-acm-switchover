@@ -272,6 +272,18 @@ def test_both_per_delete_classifiers_agree(case_id, item, expected):
     assert message == collection_side.format_delete_refusal("old-hub", "https://api.old.example:6443", "a", expected)
 
 
+@pytest.mark.unit
+def test_a_cluster_with_no_available_condition_is_refused_for_what_was_observed():
+    """A missing condition shows only that this hub cannot report the cluster as available."""
+    message = python_side.format_delete_refusal("old-hub", "https://api.old.example:6443", "a", "never_joined")
+
+    assert (
+        "no ManagedClusterConditionAvailable condition, so this hub cannot show it detached; before removing it "
+        "by hand, confirm on that cluster that its klusterlet no longer reports to this hub"
+    ) in message
+    assert "never joined" not in message
+
+
 HUB_CASES = [
     ("old-hub", "https://api.old.example:6443", "hub context 'old-hub' (API server https://api.old.example:6443)"),
     (
@@ -367,7 +379,11 @@ def test_a_refusal_names_every_blocking_cluster_the_runbook_step_and_the_checks(
     assert "Nothing was deleted" in message
     assert "Available=True, still connected to this hub: a-true" in message
     assert "Available=False, its agent still reports to this hub: b-false" in message
-    assert "never joined this hub (remove these by hand): c-never" in message
+    assert (
+        "no ManagedClusterConditionAvailable condition, so this hub cannot show them detached (before removing "
+        "one by hand, confirm on that cluster that its klusterlet no longer reports to this hub): c-never"
+    ) in message
+    assert "never joined" not in message
     assert "d-ok" not in message
     assert "Step 14.3" in message
     assert "uninstalls its workloads" in message

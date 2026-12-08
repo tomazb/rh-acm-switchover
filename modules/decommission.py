@@ -265,11 +265,11 @@ class ManagedClusterNotDetached(SwitchoverError):
 
 
 class _DetachmentUnverifiable(Exception):
-    """Private: the gate's wait read an unreadable inventory and must refuse at once."""
+    """Private: a read during the pre-wait was unreadable, so waiting stops at once."""
 
 
 class _DetachmentNotWaitable(Exception):
-    """Private: a re-read found a blocker that waiting cannot clear; refuse at once."""
+    """Private: a re-read during the pre-wait found a blocker that waiting cannot clear."""
 
 
 #: #629: total resourceVersion-bound DELETE attempts for one ManagedCluster. Each
@@ -320,7 +320,6 @@ class Decommission:
         dry_run: bool = False,
         secondary_client: Optional[KubeClient] = None,
         acknowledge_observability_not_migrated: bool = False,
-        wait_for_detached_managed_clusters: bool = False,
     ) -> None:
         self.primary = primary_client
         self.has_observability = has_observability
@@ -334,11 +333,6 @@ class Decommission:
         # it writes no teardown record through it yet.
         self.run_record = run_record
         self.dry_run = dry_run
-        # #629: whether the detached-ManagedCluster gate waits for the old hub to mark
-        # its clusters Unknown. Only the integrated switchover asks for it, explicitly;
-        # it is never inferred from ``secondary_client``. It changes whether the gate
-        # waits, never what passes.
-        self.wait_for_detached_managed_clusters = wait_for_detached_managed_clusters
         # Counts from the gate's last read, shown in the prompts.
         self._detachment_counts = ""
 
@@ -360,8 +354,9 @@ class Decommission:
 
         # #629: before the first prompt, so --non-interactive cannot skip it, and before
         # the first destructive substep (Observability), so a refusal deletes nothing.
-        # A dry run runs it too: it only reads.
-        refusal = self._require_detached_managed_clusters(wait=self.wait_for_detached_managed_clusters)
+        # A dry run runs it too: it only reads. It never waits; the integrated switchover
+        # waits beforehand, read-only, through `wait_for_detached_managed_clusters`.
+        refusal = self._require_detached_managed_clusters()
         if refusal is not None:
             return self._refused_before_any_delete(refusal)
 
@@ -422,7 +417,7 @@ class Decommission:
                 # before the first destructive substep. Nothing has run yet, so this is
                 # the gate's refusal again. Also without prompts (--non-interactive).
                 rechecked = True
-                refusal = self._require_detached_managed_clusters(wait=False)
+                refusal = self._require_detached_managed_clusters()
                 if refusal is not None:
                     return self._refused_before_any_delete(refusal)
 
@@ -498,15 +493,75 @@ class Decommission:
         except MalformedManagedClusterInventory:
             return None
 
-    def _require_detached_managed_clusters(self, *, wait: bool) -> Optional[DecommissionRefusal]:
+    def wait_for_detached_managed_clusters(self) -> None:
+        """#629: the integrated switchover's read-only delay before its evidence check.
+
+        The old hub marks a ManagedCluster Unknown only after five missed lease periods,
+        which can still be running when finalization reaches the old hub. This re-reads
+        while every blocking cluster is Available=True or False, bounded by five lease
+        periods of the slowest cluster plus a margin and never more than
+        ``WAIT_BOUND_CAP_SECONDS``, fixed at the first read. It decides nothing: it stops
+        waiting when every cluster passes, at the bound, when a blocker cannot become
+        Unknown by waiting, or on an unreadable read, and returns. The gate in
+        ``decommission()`` then reads once and refuses or passes. The caller runs this
+        before the migration evidence check, so that check stays immediately before the
+        decommission. A dry run never waits.
+        """
+        if self.dry_run:
+            return
+        judgement = self._judge_detachment()
+        if judgement is None or judgement.passed or not judgement.waitable:
+            # Nothing to wait for, or nothing waiting can change: the gate decides.
+            return
+        self._log_detachment(judgement)
+        bound = judgement.wait_bound_seconds
+        logger.warning(
+            "Waiting up to %ss for every ManagedCluster on the old hub to become Available=Unknown",
+            bound,
+        )
+
+        def all_detached() -> WaitConditionResult:
+            current = self._judge_detachment()
+            if current is None:
+                raise _DetachmentUnverifiable()
+            self._log_detachment(current)
+            if current.passed:
+                return WaitConditionResult.complete(format_counts(current))
+            if not current.waitable:
+                raise _DetachmentNotWaitable()
+            return WaitConditionResult.pending(format_counts(current))
+
+        try:
+            detached = wait_for_condition(
+                "ManagedClusters to become Available=Unknown on the old hub",
+                all_detached,
+                timeout=bound,
+                interval=POLL_INTERVAL_SECONDS,
+                allow_success_after_timeout=True,
+                logger=logger,
+            )
+        except _DetachmentUnverifiable:
+            logger.warning(
+                "Stopped waiting: the ManagedCluster inventory could not be read. The detached check decides."
+            )
+            return
+        except _DetachmentNotWaitable:
+            logger.warning(
+                "Stopped waiting: a ManagedCluster cannot become Available=Unknown by waiting. "
+                "The detached check decides."
+            )
+            return
+        if not detached:
+            logger.warning(
+                "The ManagedClusters did not all become Available=Unknown within %s s. The detached check decides.",
+                bound,
+            )
+
+    def _require_detached_managed_clusters(self) -> Optional[DecommissionRefusal]:
         """#629: every ManagedCluster the teardown would delete must be Available=Unknown.
 
-        Returns ``None`` to continue, or the refusal. Reads only. With ``wait`` it
-        re-reads while every blocking cluster is Available=True or False, bounded by five
-        lease periods of the slowest cluster plus a margin and never more than
-        ``WAIT_BOUND_CAP_SECONDS``, fixed at the first read; a cluster that never joined
-        refuses at once. Without ``wait``, one read and an immediate answer. The dry run
-        never waits.
+        Returns ``None`` to continue, or the refusal. One fresh strict read and an
+        immediate answer: it reads only and never waits.
         """
         context, api_server = self._hub_context_and_server()
         judgement = self._judge_detachment()
@@ -516,60 +571,6 @@ class Decommission:
                 message=format_inventory_refusal(context, api_server),
             )
         self._log_detachment(judgement)
-
-        if not judgement.passed and wait and not self.dry_run and judgement.waitable:
-            bound = judgement.wait_bound_seconds
-            logger.warning(
-                "Waiting up to %ss for every ManagedCluster on the old hub to become Available=Unknown",
-                bound,
-            )
-            latest = [judgement]
-
-            def all_detached() -> WaitConditionResult:
-                current = self._judge_detachment()
-                if current is None:
-                    # Refused at once, never waited out.
-                    raise _DetachmentUnverifiable()
-                latest[0] = current
-                logger.info("ManagedCluster detachment: %s", format_counts(current))
-                if current.passed:
-                    return WaitConditionResult.complete(format_counts(current))
-                if not current.waitable:
-                    raise _DetachmentNotWaitable()
-                return WaitConditionResult.pending(format_counts(current))
-
-            try:
-                detached = wait_for_condition(
-                    "ManagedClusters to become Available=Unknown on the old hub",
-                    all_detached,
-                    timeout=bound,
-                    interval=POLL_INTERVAL_SECONDS,
-                    allow_success_after_timeout=True,
-                    logger=logger,
-                )
-            except _DetachmentUnverifiable:
-                return DecommissionRefusal(
-                    reason=REASON_INVENTORY_UNVERIFIABLE,
-                    message=format_inventory_refusal(context, api_server),
-                )
-            except _DetachmentNotWaitable:
-                judgement = latest[0]
-                self._log_detachment(judgement)
-                return DecommissionRefusal(
-                    reason=REASON_NOT_DETACHED,
-                    message=format_gate_refusal(context, api_server, judgement),
-                    clusters=judgement.states,
-                )
-            judgement = latest[0]
-            self._log_detachment(judgement)
-            if detached and judgement.passed:
-                return None
-            return DecommissionRefusal(
-                reason=REASON_NOT_DETACHED,
-                message=format_gate_refusal(context, api_server, judgement, waited_seconds=bound),
-                clusters=judgement.states,
-            )
-
         if judgement.passed:
             return None
         return DecommissionRefusal(

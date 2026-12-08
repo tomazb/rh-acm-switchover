@@ -8,11 +8,14 @@ request at all, and publish the refusal in ``acm_switchover_decommission_result`
 
 from __future__ import annotations
 
+import shutil
+
 import pytest
-from test_decommission_role_contracts import _managed_cluster_object, run_decommission_role
+from test_decommission_role_contracts import ROLES_DIR, _managed_cluster_object, run_decommission_role
 
 _MODULE = "tomazb.acm_switchover.acm_managed_cluster_detachment"
 _GATE_TASK = "Judge whether the ManagedClusters this decommission would delete are detached"
+_PRE_WAIT_TASK = "Wait read-only for the old hub to mark its ManagedClusters Unknown"
 _HUB = "hub context 'primary-hub' (API server http://127.0.0.1:"
 _MC_KEY = "cluster.open-cluster-management.io/v1/ManagedCluster//{name}"
 #: The harness's ManagedCluster inventory knob changes how many clusters exist; each
@@ -70,7 +73,13 @@ def _assert_refused_before_any_delete(result, reason):
     [
         ("True", "connected_true", "Available=True, still connected to this hub: spoke-a"),
         ("False", "connected_false", "Available=False, its agent still reports to this hub: spoke-a"),
-        ("", "never_joined", "no Available condition, never joined this hub (remove these by hand): spoke-a"),
+        (
+            "",
+            "never_joined",
+            "no ManagedClusterConditionAvailable condition, so this hub cannot show them detached "
+            "(before removing one by hand, confirm on that cluster that its klusterlet no longer "
+            "reports to this hub): spoke-a",
+        ),
     ],
     ids=["available-true", "available-false", "no-condition"],
 )
@@ -87,6 +96,31 @@ def test_the_role_refuses_a_cluster_that_is_not_unknown_before_observability(ava
     assert "Nothing was deleted" in message and "Step 14.3" in message
     assert text in message
     assert "harness" not in message.lower() and "token" not in message.lower()
+
+
+#: What an earlier decommission in the same play leaves behind when every substep changed.
+_EARLIER_INVOCATION_CHANGED = {
+    "acm_switchover_mco_delete": {"changed": True, "would_change": True},
+    "_acm_mco_changed": True,
+    "_acm_mco_would_change": True,
+    "_acm_mc_changed": True,
+    "_acm_mc_would_change": True,
+    "_acm_mch_changed": True,
+    "_acm_mch_would_change": True,
+}
+
+
+def test_a_gate_refusal_never_publishes_change_flags_from_an_earlier_invocation():
+    result = run_decommission_role(
+        managed_cluster_objects=[_mc("spoke-a", "True")],
+        earlier_invocation_facts=_EARLIER_INVOCATION_CHANGED,
+        **_EVERYTHING_PRESENT,
+    )
+
+    _assert_refused_before_any_delete(result, "managed_clusters_not_detached")
+    summary = result["acm_switchover_decommission_result"]
+    assert summary["changed"] is False
+    assert summary["would_change"] is False
 
 
 def test_an_unreadable_inventory_refuses_before_any_delete():
@@ -154,10 +188,47 @@ def test_unknown_deleting_and_local_cluster_true_proceed():
         assert call["expected_resource_version"] == "1"
 
 
-# ---------------------------------------------------------------------- the integrated wait
+# ------------------------------------------------------ the integrated read-only pre-wait
+#
+# P1: the integrated switchover waits for the old hub to mark its ManagedClusters Unknown
+# BEFORE its fresh old-hub evidence check, so the evidence stays immediately before the
+# decommission (R4-04). The pre-wait decides nothing: the decommission's own detached check
+# reads once afterwards and decides. The decommission role itself never waits.
+
+_POLL_FAST = {"_acm_old_hub_detach_poll_interval": 0.2}
+_EVIDENCE_TASK = "Require the migration evidence before an old-hub action"
 
 
-def test_the_integrated_path_waits_and_proceeds_once_the_cluster_is_unknown():
+def _pre_wait_results(result):
+    return [
+        task["result"]
+        for task in result["tasks"]
+        if task["module"] == _MODULE and task["name"] == _PRE_WAIT_TASK and not task["skipped"]
+    ]
+
+
+def _first_index(result, name):
+    return next(index for index, task in enumerate(result["tasks"]) if task["name"] == name and not task["skipped"])
+
+
+def _collection_copy(tmp_path, edits):
+    """A private collection copy with ``{relative path: (old, new)}`` applied once each.
+
+    Only the copy changes, never the shipped collection, so concurrent workers never see it.
+    """
+    collection = ROLES_DIR.parent
+    root = tmp_path / "collection-root"
+    collection_copy = root / "ansible_collections" / "tomazb" / "acm_switchover"
+    shutil.copytree(collection, collection_copy, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    for relative, (old, new) in edits.items():
+        path = collection_copy / relative
+        text = path.read_text(encoding="utf-8")
+        assert text.count(old) == 1, (relative, old)
+        path.write_text(text.replace(old, new), encoding="utf-8")
+    return root
+
+
+def test_the_integrated_path_waits_then_proves_the_evidence_then_decides():
     result = run_decommission_role(
         integrated_finalization=True,
         managed_cluster_list_sequence=[
@@ -165,40 +236,167 @@ def test_the_integrated_path_waits_and_proceeds_once_the_cluster_is_unknown():
             [_mc("local-cluster"), _mc("spoke-a", "True", lease_duration_seconds=1)],
             [_mc("local-cluster"), _mc("spoke-a", lease_duration_seconds=1)],
         ],
-        extra_vars_overrides={"_acm_decommission_detach_poll_interval": 0.2},
+        extra_vars_overrides=_POLL_FAST,
     )
 
     assert result["returncode"] == 0
+    (pre_wait,) = _pre_wait_results(result)
+    assert pre_wait["waited"] is True and pre_wait["passed"] is True
+    assert len(pre_wait["progress"]) == 2
     (gate,) = _gate_results(result)
-    assert gate["waited"] is True and gate["passed"] is True
-    assert len(gate["progress"]) == 2
+    assert gate["waited"] is False and gate["passed"] is True
+    # The wait, then the fresh evidence check, then the gate, which comes before every delete.
+    assert (
+        _first_index(result, _PRE_WAIT_TASK) < _first_index(result, _EVIDENCE_TASK) < _first_index(result, _GATE_TASK)
+    )
+    # Three reads while waiting, the gate's one, then the ManagedCluster family's own.
+    assert len(_managed_cluster_lists(result)) >= 4
     assert result["acm_switchover_decommission_result"]["status"] == "pass"
     assert any(call["path"].endswith("/managedclusters/spoke-a") for call in result["delete_calls"])
 
 
-def test_an_unreadable_read_during_the_integrated_wait_refuses_at_once():
+def test_a_restore_that_appears_at_the_locator_during_the_wait_stops_before_any_delete():
     result = run_decommission_role(
         integrated_finalization=True,
-        managed_cluster_objects=[_mc("local-cluster"), _mc("spoke-a", "True")],
-        managed_cluster_list_statuses=[200, 500],
-        extra_vars_overrides={"_acm_decommission_detach_poll_interval": 0.2},
+        destination_restore_at_locator=True,
+        managed_cluster_list_sequence=[
+            [_mc("local-cluster"), _mc("spoke-a", "True", lease_duration_seconds=1)],
+            [_mc("local-cluster"), _mc("spoke-a", lease_duration_seconds=1)],
+        ],
+        extra_vars_overrides=_POLL_FAST,
         **_EVERYTHING_PRESENT,
     )
 
-    _assert_refused_before_any_delete(result, "managed_cluster_inventory_unverifiable")
+    assert result["returncode"] != 0
+    (pre_wait,) = _pre_wait_results(result)
+    assert pre_wait["waited"] is True
+    assert any(task["failed"] and task["name"] == _EVIDENCE_TASK for task in result["tasks"])
+    assert result["delete_calls"] == []
+    assert not [r for r in result["requests"] if "multiclusterobservabilities" in r["path"]]
+    assert _gate_results(result) == []
     assert result["facts"].get("_old_hub_decommission_completed") is not True
 
 
-def test_an_unreadable_first_read_on_the_integrated_path_never_waits():
+def test_a_pre_wait_that_reaches_its_bound_ends_in_the_gates_recorded_refusal(tmp_path):
+    # The copy drops the bound's 60 s margin, so a 1 s lease gives a 5 s bound.
+    root = _collection_copy(
+        tmp_path,
+        {
+            "plugins/module_utils/managed_cluster_detachment.py": (
+                "WAIT_MARGIN_SECONDS = 60\n",
+                "WAIT_MARGIN_SECONDS = 0\n",
+            )
+        },
+    )
     result = run_decommission_role(
         integrated_finalization=True,
-        managed_cluster_list_statuses=[500],
+        collection_root=root,
+        managed_cluster_objects=[_mc("local-cluster"), _mc("spoke-a", "True", lease_duration_seconds=1)],
+        extra_vars_overrides={"_acm_old_hub_detach_poll_interval": 1},
         **_EVERYTHING_PRESENT,
     )
 
+    (pre_wait,) = _pre_wait_results(result)
+    assert pre_wait["waited"] is True and pre_wait["passed"] is False
+    assert pre_wait["wait_bound_seconds"] == 5
+    assert "within 5 s" in pre_wait["message"]
+    assert not any(task["failed"] and task["name"] == _EVIDENCE_TASK for task in result["tasks"])
+    refusal = _assert_refused_before_any_delete(result, "managed_clusters_not_detached")
+    assert refusal["clusters"] == [{"name": "spoke-a", "state": "connected_true"}]
+    # The gate's own single read refuses, with the ordinary text: it did not wait.
+    (gate,) = _gate_results(result)
+    assert gate["waited"] is False
+    assert "within" not in refusal["message"]
+    assert result["facts"].get("_old_hub_decommission_completed") is not True
+
+
+@pytest.mark.parametrize(
+    "statuses, outcome",
+    [([200, 500], "pass"), ([200, 500, 500], "managed_cluster_inventory_unverifiable")],
+    ids=["gate-read-ok", "gate-read-unreadable"],
+)
+def test_an_unreadable_read_stops_the_pre_wait_at_once_and_the_gate_decides(statuses, outcome):
+    result = run_decommission_role(
+        integrated_finalization=True,
+        # A failed read serves no inventory, so the gate's read sees the second one.
+        managed_cluster_list_sequence=[
+            [_mc("local-cluster"), _mc("spoke-a", "True")],
+            [_mc("local-cluster"), _mc("spoke-a")],
+        ],
+        managed_cluster_list_statuses=statuses,
+        extra_vars_overrides=_POLL_FAST,
+        **({} if outcome == "pass" else _EVERYTHING_PRESENT),
+    )
+
+    (pre_wait,) = _pre_wait_results(result)
+    assert pre_wait["waited"] is True and pre_wait["passed"] is False
+    assert pre_wait["reason"] == "managed_cluster_inventory_unverifiable"
+    if outcome == "pass":
+        assert result["returncode"] == 0
+        assert result["acm_switchover_decommission_result"]["status"] == "pass"
+        assert any(call["path"].endswith("/managedclusters/spoke-a") for call in result["delete_calls"])
+    else:
+        _assert_refused_before_any_delete(result, outcome)
+
+
+def test_an_unreadable_first_read_never_waits_and_the_gate_decides():
+    result = run_decommission_role(
+        integrated_finalization=True,
+        managed_cluster_list_statuses=[500, 500],
+        extra_vars_overrides=_POLL_FAST,
+        **_EVERYTHING_PRESENT,
+    )
+
+    (pre_wait,) = _pre_wait_results(result)
+    assert pre_wait["waited"] is False
     _assert_refused_before_any_delete(result, "managed_cluster_inventory_unverifiable")
     (gate,) = _gate_results(result)
     assert gate["waited"] is False
+
+
+def test_the_standalone_role_never_runs_the_pre_wait():
+    result = run_decommission_role(
+        managed_cluster_list_sequence=[[_mc("spoke-a", "True")], [_mc("spoke-a")]],
+        **_EVERYTHING_PRESENT,
+    )
+
+    assert _pre_wait_results(result) == []
+    _assert_refused_before_any_delete(result, "managed_clusters_not_detached")
+    assert len(_managed_cluster_lists(result)) == 1
+
+
+# ------------------------------------------------- an unexpected per-delete failure (P2)
+
+
+def test_an_unexpected_error_in_the_per_delete_check_stops_the_managed_cluster_step(tmp_path):
+    # The copy's module raises in its per-delete check for spoke-a only, so a rescue that
+    # counted it as a survivor and went on would still reach spoke-b and DELETE it.
+    root = _collection_copy(
+        tmp_path,
+        {
+            "plugins/modules/acm_managed_cluster_detachment.py": (
+                '    result = _base_result(context, api_server)\n    result.update(cluster=name, state="")\n',
+                '    if name == "spoke-a":\n'
+                '        raise RuntimeError("injected per-delete fault for spoke-a")\n'
+                '    result = _base_result(context, api_server)\n    result.update(cluster=name, state="")\n',
+            )
+        },
+    )
+    result = run_decommission_role(
+        managed_clusters=["spoke-a", "spoke-b"],
+        observability_outcome="precondition_noop",
+        multiclusterhub_outcome="precondition_noop",
+        collection_root=root,
+    )
+
+    assert result["returncode"] != 0
+    failed = [task["result"] for task in result["tasks"] if task["failed"] and task["module"] == _MODULE]
+    assert [entry.get("reason") for entry in failed] == ["unexpected_error"]
+    assert "injected" not in repr(failed)
+    assert _deleted(result, "managedclusters") == []
+    ran = [task["name"] for task in result["tasks"] if not task["skipped"]]
+    assert "Propagate unexpected ManagedCluster teardown failures" in ran
+    assert "Record this ManagedCluster as a survivor" not in ran
 
 
 # ------------------------------------------------------------------- the per-delete check
@@ -381,7 +579,7 @@ def test_a_refusal_after_an_earlier_survivor_names_that_survivor():
 # ------------------------------------------------------------- check mode never waits (M2)
 
 
-def test_the_integrated_path_under_check_mode_reads_once_and_never_waits():
+def test_the_integrated_path_under_check_mode_skips_the_pre_wait_and_reads_once():
     result = run_decommission_role(
         integrated_finalization=True,
         check_mode=True,
@@ -389,11 +587,12 @@ def test_the_integrated_path_under_check_mode_reads_once_and_never_waits():
             [_mc("local-cluster"), _mc("spoke-a", "True", lease_duration_seconds=1)],
             [_mc("local-cluster"), _mc("spoke-a", lease_duration_seconds=1)],
         ],
-        extra_vars_overrides={"_acm_decommission_detach_poll_interval": 0.2},
+        extra_vars_overrides=_POLL_FAST,
         **_EVERYTHING_PRESENT,
     )
 
     _assert_refused_before_any_delete(result, "managed_clusters_not_detached")
+    assert _pre_wait_results(result) == []
     (gate,) = _gate_results(result)
     assert gate["waited"] is False
     assert len(_managed_cluster_lists(result)) == 1

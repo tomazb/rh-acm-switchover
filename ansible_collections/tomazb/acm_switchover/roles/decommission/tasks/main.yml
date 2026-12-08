@@ -89,6 +89,17 @@
     _acm_decommission_substep_rescued: false
     # #629: set only when the detached-ManagedCluster rule refuses; published as `refusal`.
     _acm_decommission_refusal: {}
+    # The change inputs the result publishes, reset for THIS invocation before the
+    # detached check. Each substep sets them only when it runs, so a refusal before the
+    # first substep would otherwise publish flags left by an earlier decommission in the
+    # same play. A substep that runs sets its own again.
+    acm_switchover_mco_delete: {}
+    _acm_mco_changed: false
+    _acm_mco_would_change: false
+    _acm_mc_changed: false
+    _acm_mc_would_change: false
+    _acm_mch_changed: false
+    _acm_mch_would_change: false
     _acm_decommission_records_outcomes: >-
       {{
         (not ansible_check_mode)
@@ -137,21 +148,13 @@
     # mode never gets here. The module decides every refusal on its own read and fails
     # the task itself; no later task can turn a refusal into a pass, and the gate task
     # has no `when`. Only the module's own failure reaches this rescue: the checkpoint
-    # read it uses runs before the block. It waits only when the caller asks for it
-    # explicitly (finalization's handle_old_hub.yml) and the run can delete (execute
-    # mode, not --check); the role never infers its caller, and the wait never changes
-    # what passes. There is no override.
+    # read it uses runs before the block. It reads once and never waits: the integrated
+    # switchover waits beforehand, read-only, in finalization's handle_old_hub.yml, before
+    # its migration evidence check. There is no override.
     - name: Require every ManagedCluster to be detached before any decommission delete
       block:
         - name: Judge whether the ManagedClusters this decommission would delete are detached
           tomazb.acm_switchover.acm_managed_cluster_detachment:
-            wait: >-
-              {{
-                (_acm_decommission_wait_for_detached_managed_clusters | default(false) | bool)
-                and not ansible_check_mode
-                and (acm_switchover_execution.mode | default('dry_run')) == 'execute'
-              }}
-            poll_interval: "{{ _acm_decommission_detach_poll_interval | default(15) }}"
             # Consulted only when the ManagedCluster kind is not served: an earlier run's
             # ManagedCluster teardown record is what makes an unserved kind a pass.
             teardown_records_present: >-

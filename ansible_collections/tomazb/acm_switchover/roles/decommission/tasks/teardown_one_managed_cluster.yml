@@ -299,9 +299,11 @@
         #   read could not be judged, so this cluster was not deleted.
         # Checkpoint/action/plugin/template/programming failures have none of these
         # signals and must propagate so later targets are not destroyed after an
-        # unclassified error; so does any other detachment reason (invalid_argument, for
-        # one). The #629 refusal (managed_cluster_no_longer_detached) is never a
-        # survivor: it propagates and stops the family.
+        # unclassified error; so does any other detachment reason (invalid_argument, and
+        # unexpected_error from the module's own crash boundary, which stops the family as
+        # an unexpected exception stops it in the Python CLI). The #629 refusal
+        # (managed_cluster_no_longer_detached) is never a survivor: it propagates and stops
+        # the family.
         _acm_mc_failed_action: "{{ ansible_failed_task.action | default('', true) | string }}"
         _acm_mc_failed_reason: "{{ ansible_failed_result.reason | default('', true) | string | trim }}"
         _acm_mc_expected_operational_failure_json: >-

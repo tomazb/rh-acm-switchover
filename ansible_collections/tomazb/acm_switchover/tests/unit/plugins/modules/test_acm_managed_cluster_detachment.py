@@ -97,7 +97,11 @@ def _evaluate(monkeypatch, reads, *, wait=False, clock=None, client=CLIENT, reco
     [
         (_mc("spoke-a", "True"), "connected_true", "Available=True, still connected to this hub: spoke-a"),
         (_mc("spoke-a", "False"), "connected_false", "Available=False, its agent still reports to this hub: spoke-a"),
-        (_mc("spoke-a", None), "never_joined", "no Available condition, never joined this hub"),
+        (
+            _mc("spoke-a", None),
+            "never_joined",
+            "no ManagedClusterConditionAvailable condition, so this hub cannot show them detached",
+        ),
     ],
     ids=["available-true", "available-false", "no-condition"],
 )
@@ -218,6 +222,32 @@ def test_a_cluster_that_turns_unknown_during_the_wait_passes(monkeypatch):
     assert result["waited"] is True
     assert clock.sleeps == [15, 15]
     assert len(result["progress"]) == 2
+
+
+def test_a_read_that_ends_past_the_bound_still_counts_when_every_cluster_is_unknown(monkeypatch):
+    clock = _Clock()
+    start = clock.now
+    reads = _Reads(
+        _ok(_mc("spoke-a", "True", lease=30)),
+        _ok(_mc("spoke-a", "True", lease=30)),
+        _ok(_mc("spoke-a", lease=30)),
+    )
+
+    def slow_after_the_first(client, **kwargs):
+        # The first read fixes the bound at 5 * 30 + 60 = 210 s. Each later read takes
+        # 100 s, as on a slow API server, so the third one ends 15 + 100 + 15 + 100 = 230 s
+        # in, past the bound, and its Unknown answer is the one the wait stands on.
+        if reads.calls:
+            clock.now += 100
+        return reads(client, **kwargs)
+
+    result = _evaluate(monkeypatch, slow_after_the_first, wait=True, clock=clock)
+
+    assert result["passed"] is True
+    assert result["waited"] is True
+    assert result["wait_bound_seconds"] == 210
+    assert clock.now - start == pytest.approx(230)
+    assert len(reads.calls) == 3
 
 
 def test_one_that_never_does_is_refused_at_the_lease_bound(monkeypatch):
@@ -400,6 +430,7 @@ class _Module:
             "request_timeout": None,
             "name": None,
             "wait": False,
+            "report_only": False,
             "poll_interval": 15.0,
             "teardown_records_present": False,
             **params,
@@ -464,8 +495,18 @@ def test_a_poll_interval_that_is_not_finite_and_positive_is_an_argument_error(in
         ({"name": "spoke-a", "wait": True}, "wait is not accepted with name"),
         ({"name": "  "}, "name may not be empty"),
         ({"request_timeout": float("nan")}, "request_timeout must be a positive number"),
+        ({"report_only": True}, "report_only is accepted only with wait"),
+        ({"name": "spoke-a", "report_only": True}, "report_only is accepted only with wait"),
+        ({"name": "spoke-a", "wait": True, "report_only": True}, "wait is not accepted with name"),
     ],
-    ids=["name-with-wait", "blank-name", "nan-timeout"],
+    ids=[
+        "name-with-wait",
+        "blank-name",
+        "nan-timeout",
+        "report-only-gate",
+        "report-only-per-delete",
+        "report-only-per-delete-wait",
+    ],
 )
 def test_other_invalid_arguments_fail_before_any_read(monkeypatch, params, text):
     built, _dynamic = _patch_client(monkeypatch)
@@ -553,6 +594,38 @@ def test_a_refusal_fails_the_task_with_the_structured_fields(monkeypatch):
     assert failed["counts"]["connected_true"] == 1
 
 
+@pytest.mark.parametrize(
+    "outcome, reason",
+    [
+        (_ok(_mc("spoke-a", None)), "managed_clusters_not_detached"),
+        (ERROR, "managed_cluster_inventory_unverifiable"),
+    ],
+    ids=["not-detached", "unreadable"],
+)
+def test_a_report_only_wait_exits_unchanged_whatever_it_saw(monkeypatch, outcome, reason):
+    _patch_client(monkeypatch)
+    monkeypatch.setattr(module, "strict_read", _reads_through_any_client(outcome))
+    fake = _Module(wait=True, report_only=True)
+
+    module.run_module(fake)
+
+    assert fake.failed is None
+    assert fake.exited["changed"] is False
+    assert fake.exited["passed"] is False
+    assert fake.exited["reason"] == reason
+
+
+def test_without_report_only_the_same_wait_fails_the_task(monkeypatch):
+    _patch_client(monkeypatch)
+    monkeypatch.setattr(module, "strict_read", _reads_through_any_client(_ok(_mc("spoke-a", None))))
+    fake = _Module(wait=True)
+
+    module.run_module(fake)
+
+    assert fake.exited is None
+    assert fake.failed["reason"] == "managed_clusters_not_detached"
+
+
 def test_an_unserved_kind_without_records_fails_the_task(monkeypatch):
     _patch_client(monkeypatch)
     monkeypatch.setattr(module, "strict_read", _reads_through_any_client(NOT_SERVED))
@@ -589,6 +662,7 @@ def test_the_module_has_no_credential_or_environment_options():
         "request_timeout",
         "name",
         "wait",
+        "report_only",
         "poll_interval",
         "teardown_records_present",
     }
@@ -631,13 +705,24 @@ def test_an_unexpected_error_in_the_gate_fails_sanitized_as_an_unverifiable_inve
     assert "Nothing was deleted" in fake.failed["msg"]
 
 
-def test_an_unexpected_error_in_the_per_delete_check_fails_sanitized_as_unverifiable(monkeypatch):
+def test_an_unexpected_error_in_the_per_delete_check_fails_sanitized_with_its_own_reason(monkeypatch):
     fake = _main_with(monkeypatch, _Module(name="spoke-a"), _Boom("token=s3cret"))
 
-    assert fake.failed["reason"] == "unverifiable"
+    # Not ``unverifiable``: the decommission role counts that as a cluster left behind and
+    # goes on, but an unexpected failure stops the ManagedCluster step, as in the CLI.
+    assert fake.failed["reason"] == "unexpected_error"
     assert fake.failed["cluster"] == "spoke-a"
     assert "s3cret" not in repr(fake.failed)
     assert "It was not deleted" in fake.failed["msg"]
+
+
+def test_an_unexpected_error_in_a_report_only_wait_exits_sanitized(monkeypatch):
+    fake = _main_with(monkeypatch, _Module(wait=True, report_only=True), _Boom("token=s3cret"))
+
+    assert fake.failed is None
+    assert fake.exited["passed"] is False
+    assert fake.exited["reason"] == "managed_cluster_inventory_unverifiable"
+    assert "s3cret" not in repr(fake.exited)
 
 
 def test_system_exit_from_the_module_is_not_swallowed(monkeypatch):

@@ -14,17 +14,22 @@ description:
     not pass. A positively unserved ManagedCluster kind passes only when
     O(teardown_records_present) says an earlier run already recorded ManagedCluster teardown.
   - Every refusal fails the task with C(failed=true) and the structured fields below; the
-    decision is made here, on this module's own read, never by a later task.
+    decision is made here, on this module's own read, never by a later task. Only a
+    report-only wait (O(report_only)) exits without failing, because it decides nothing.
   - With C(wait=true) it re-reads while every blocking cluster is C(True) or C(False), for at
     most five times the largest C(spec.leaseDurationSeconds) (60 when missing, zero or not an
     integer) plus 60 seconds, and never more than 1800 seconds. The bound is fixed at the first
-    read. A cluster with no C(Available) condition never detaches by itself, so it refuses at
-    once. With C(wait=false) it reads once.
+    read. A cluster with no C(ManagedClusterConditionAvailable) condition cannot become
+    C(Unknown) by waiting, so the wait stops at once, as it does on an unreadable read. With
+    C(wait=false) it reads once.
   - With O(name) it judges that one ManagedCluster by a named read instead (the per-delete
     check), never waits, and refuses with reason C(managed_cluster_no_longer_detached).
   - Read-only; always reports C(changed=false) and runs unchanged in check mode. It reads no
-    Secret. An unexpected error fails the task with a sanitized message and the unverifiable
-    reason of the mode in use. The client is built from O(kubeconfig) and O(context) exactly as
+    Secret. An unexpected error fails the task with a sanitized message, with reason
+    C(managed_cluster_inventory_unverifiable) for the whole inventory, and with reason
+    C(unexpected_error) with O(name), which the decommission role never counts as a cluster
+    left behind, so it stops the ManagedCluster step as the Python CLI does.
+  - The client is built from O(kubeconfig) and O(context) exactly as
     C(acm_uid_guarded_delete) builds its own, and the API server it names is that client's
     host, reduced to C(scheme://host[:port]).
 author:
@@ -57,8 +62,19 @@ options:
   wait:
     description:
       - Re-read until every judged ManagedCluster is detached or already deleting, up to the
-        lease-derived bound. Only the integrated switchover sets it; it never changes what
-        passes. Not accepted with O(name).
+        lease-derived bound. It never changes what passes. Not accepted with O(name).
+      - Only the integrated switchover sets it, with O(report_only), in finalization's
+        read-only wait before its migration evidence check. The decommission role's own check
+        reads once afterwards and decides. The decommission role never waits.
+    type: bool
+    default: false
+  report_only:
+    description:
+      - Report the outcome without deciding anything. The task never fails on what it
+        read, on an unreadable inventory or on an unexpected error; C(passed) and
+        C(reason) only describe what the wait saw. Invalid arguments still fail.
+      - Accepted only with O(wait=true) and never with O(name), so a gate or a per-delete
+        check can never be made report-only.
     type: bool
     default: false
   poll_interval:
@@ -95,7 +111,8 @@ reason:
   description:
     - Empty when C(passed). Otherwise C(managed_clusters_not_detached),
       C(managed_cluster_inventory_unverifiable), C(managed_cluster_no_longer_detached),
-      C(unverifiable) (a named read that cannot be judged) or C(invalid_argument).
+      C(unverifiable) (a named read that cannot be judged), C(unexpected_error) (an unexpected
+      failure with O(name)) or C(invalid_argument).
   type: str
   returned: always
 message:
@@ -179,6 +196,10 @@ MANAGED_CLUSTER_RESOURCE = "managedclusters"
 
 REASON_INVALID_ARGUMENT = "invalid_argument"
 REASON_UNVERIFIABLE = "unverifiable"
+#: The per-delete check failed unexpectedly. Not `unverifiable`: the decommission role counts
+#: an unreadable named read as a cluster left behind and goes on, but an unexpected failure
+#: stops the ManagedCluster step, as an unexpected exception stops it in the Python CLI.
+REASON_UNEXPECTED_ERROR = "unexpected_error"
 STATE_ABSENT = "absent"
 
 
@@ -383,6 +404,9 @@ def run_module(module):
     if name is not None and params["wait"]:
         _invalid_argument(module, "wait is not accepted with name: the per-delete check reads once")
         return
+    if params["report_only"] and not params["wait"]:
+        _invalid_argument(module, "report_only is accepted only with wait: a check that decides is never report-only")
+        return
     # fail_json runs outside each handler below: with no exception pending it never
     # formats the caught exception into the result, even with error tracebacks enabled.
     timeout_error = None
@@ -415,7 +439,7 @@ def run_module(module):
             poll_interval=params["poll_interval"],
             teardown_records_present=params["teardown_records_present"],
         )
-    if result["passed"]:
+    if result["passed"] or params["report_only"]:
         module.exit_json(changed=False, **result)
         return
     module.fail_json(changed=False, msg=result["message"], **result)
@@ -430,14 +454,30 @@ def _argument_spec() -> dict:
         "request_timeout": {"type": "float", "required": False},
         "name": {"type": "str", "required": False},
         "wait": {"type": "bool", "default": False},
+        "report_only": {"type": "bool", "default": False},
         "poll_interval": {"type": "float", "default": 15},
         "teardown_records_present": {"type": "bool", "default": False},
     }
 
 
 def _fail_unexpected(module) -> None:
-    """Fail closed on a surprise, with a sanitized message and the mode's unverifiable reason."""
+    """Fail closed on a surprise, with a sanitized message and a reason that stops the step.
+
+    A report-only wait decides nothing, so it reports the same sanitized fields and exits.
+    """
     name = module.params.get("name")
+    if module.params.get("report_only") and module.params.get("wait") and name is None:
+        module.exit_json(
+            msg=(
+                "The ManagedCluster detachment wait failed before it could judge the inventory. "
+                "It decides nothing; the decommission's own check reads again and decides."
+            ),
+            changed=False,
+            passed=False,
+            reason=REASON_INVENTORY_UNVERIFIABLE,
+            clusters=[],
+        )
+        return
     if isinstance(name, str) and name.strip():
         module.fail_json(
             msg=(
@@ -446,7 +486,7 @@ def _fail_unexpected(module) -> None:
             ),
             changed=False,
             passed=False,
-            reason=REASON_UNVERIFIABLE,
+            reason=REASON_UNEXPECTED_ERROR,
             cluster=name,
             state="",
         )

@@ -50,7 +50,8 @@ STATES = (
 )
 PASSING_STATES = frozenset({STATE_DETACHED, STATE_DELETING})
 #: The only blocking states the hub can still turn into ``detached`` by itself: an agent
-#: that stops renewing its lease. A cluster that never joined never gets a condition.
+#: that stops renewing its lease. A cluster with no Available condition does not get one
+#: by waiting.
 WAITABLE_STATES = frozenset({STATE_CONNECTED_TRUE, STATE_CONNECTED_FALSE})
 
 REASON_NOT_DETACHED = "managed_clusters_not_detached"
@@ -87,13 +88,21 @@ _COUNT_LABELS = {
 _BLOCKING_LABELS = {
     STATE_CONNECTED_TRUE: "Available=True, still connected to this hub",
     STATE_CONNECTED_FALSE: "Available=False, its agent still reports to this hub",
-    STATE_NEVER_JOINED: "no Available condition, never joined this hub (remove these by hand)",
+    STATE_NEVER_JOINED: (
+        "no ManagedClusterConditionAvailable condition, so this hub cannot show them detached "
+        "(before removing one by hand, confirm on that cluster that its klusterlet no longer "
+        "reports to this hub)"
+    ),
 }
 
 _DELETE_LABELS = {
     STATE_CONNECTED_TRUE: "Available=True, still connected to this hub",
     STATE_CONNECTED_FALSE: "Available=False, its agent still reports to this hub",
-    STATE_NEVER_JOINED: "no Available condition",
+    STATE_NEVER_JOINED: (
+        "no ManagedClusterConditionAvailable condition, so this hub cannot show it detached; "
+        "before removing it by hand, confirm on that cluster that its klusterlet no longer "
+        "reports to this hub"
+    ),
     STATE_UNVERIFIABLE: "its Available condition cannot be read",
 }
 
@@ -171,9 +180,10 @@ def classify_managed_cluster(item: Any) -> str:
 
     A ``metadata.deletionTimestamp`` that is an RFC 3339 timestamp wins: the delete was
     already accepted. Any other set value is malformed. Otherwise
-    the single ``ManagedClusterConditionAvailable`` condition decides; no condition at all
-    means the cluster never joined this hub. Any shape that cannot be read that way is
-    malformed, never a pass.
+    the single ``ManagedClusterConditionAvailable`` condition decides. No condition at all
+    is ``never_joined``: it shows only that this hub cannot report the cluster as available,
+    so it cannot show it detached; it does not prove the cluster never joined. Any shape
+    that cannot be read that way is malformed, never a pass.
     """
     _member_name(item)
     deletion_timestamp = item["metadata"].get("deletionTimestamp")

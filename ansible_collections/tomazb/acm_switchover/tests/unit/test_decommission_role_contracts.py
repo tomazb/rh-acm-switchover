@@ -450,12 +450,15 @@ class TestDecommissionMain:
 
 
 _DETACHMENT_MODULE = "tomazb.acm_switchover.acm_managed_cluster_detachment"
-_DETACHMENT_WAIT_VAR = "_acm_decommission_wait_for_detached_managed_clusters"
+#: Retired in round 5: the decommission role no longer waits, so nothing may ask it to.
+_RETIRED_WAIT_VARS = ("_acm_decommission_wait_for_detached_managed_clusters", "_acm_decommission_detach_poll_interval")
 HANDLE_OLD_HUB = ROLES_DIR / "finalization" / "tasks" / "handle_old_hub.yml"
+_PRE_WAIT_TASK = "Wait read-only for the old hub to mark its ManagedClusters Unknown"
+_PRE_WAIT_REGISTER = "_acm_old_hub_detachment_wait"
 
 
 class TestDetachedManagedClusterGate:
-    """#629 static contract: placement, no skip path, and who may ask for the wait."""
+    """#629 static contract: placement, no skip path, and where the integrated wait runs."""
 
     def setup_method(self):
         self.tasks = _flatten_tasks(yaml.safe_load(DECOMMISSION_MAIN.read_text()) or [])
@@ -493,19 +496,38 @@ class TestDetachedManagedClusterGate:
         assert args["kubeconfig"] == "{{ acm_switchover_hubs.primary.kubeconfig }}"
         assert args["context"] == "{{ acm_switchover_hubs.primary.context }}"
         assert set(args) == {
-            "wait",
-            "poll_interval",
             "teardown_records_present",
             "kubeconfig",
             "context",
-        }, "no credential option is passed"
+        }, "no credential option is passed, and the gate never waits"
 
-    def test_the_wait_is_off_unless_the_caller_asks_and_the_run_can_delete(self):
-        args = self.tasks[index_of_task_using(self.tasks, _DETACHMENT_MODULE)][_DETACHMENT_MODULE]
-        wait = " ".join(str(args["wait"]).split())
-        assert f"({_DETACHMENT_WAIT_VAR} | default(false) | bool)" in wait
-        assert "and not ansible_check_mode" in wait
-        assert "and (acm_switchover_execution.mode | default('dry_run')) == 'execute'" in wait
+    @staticmethod
+    def _detachment_tasks(paths):
+        """Every task that calls the detachment module, at any depth of any YAML file."""
+
+        def walk(node):
+            if isinstance(node, dict):
+                if _DETACHMENT_MODULE in node:
+                    yield node
+                for value in node.values():
+                    yield from walk(value)
+            elif isinstance(node, list):
+                for item in node:
+                    yield from walk(item)
+
+        for path in paths:
+            for task in walk(yaml.safe_load(path.read_text())):
+                yield path, task
+
+    def test_no_decommission_task_waits(self):
+        """The gate reads once; the integrated switchover waits before its evidence check instead."""
+        sources = list((ROLES_DIR / "decommission").rglob("*.yml")) + [DECOMMISSION_PLAYBOOK]
+        found = list(self._detachment_tasks(sources))
+        assert found, "the decommission role calls the detachment module"
+        for path, task in found:
+            args = task[_DETACHMENT_MODULE]
+            assert isinstance(args, dict), (path.name, task.get("name"))
+            assert not {"wait", "poll_interval", "report_only"} & set(args), (path.name, task.get("name"))
 
     def test_records_present_comes_from_the_role_own_checkpoint_read(self):
         names = [task.get("name") for task in self.tasks]
@@ -514,18 +536,51 @@ class TestDetachedManagedClusterGate:
         args = self.tasks[index_of_task_using(self.tasks, _DETACHMENT_MODULE)][_DETACHMENT_MODULE]
         assert "_acm_mc_gate_checkpoint.facts.teardown_records" in str(args["teardown_records_present"])
 
-    def test_only_finalization_asks_for_the_wait(self):
-        collection = ROLES_DIR.parent
-        setters = sorted(
-            str(path.relative_to(collection))
-            for path in list(ROLES_DIR.rglob("*.yml")) + list(PLAYBOOKS_DIR.rglob("*.yml"))
-            if _DETACHMENT_WAIT_VAR in path.read_text() and path != DECOMMISSION_MAIN
-        )
-        assert setters == ["roles/finalization/tasks/handle_old_hub.yml"]
-        assert f"{_DETACHMENT_WAIT_VAR}: true" in HANDLE_OLD_HUB.read_text()
+    def test_the_retired_wait_request_is_gone(self):
+        for path in list(ROLES_DIR.rglob("*.yml")) + list(PLAYBOOKS_DIR.rglob("*.yml")):
+            text = path.read_text()
+            for retired in _RETIRED_WAIT_VARS:
+                assert retired not in text, (path.name, retired)
         defaults = ROLES_DIR / "decommission" / "defaults" / "main.yml"
         if defaults.exists():
             assert "detach" not in defaults.read_text()
+
+    def test_only_the_integrated_pre_wait_waits(self):
+        paths = list(ROLES_DIR.rglob("*.yml")) + list(PLAYBOOKS_DIR.rglob("*.yml"))
+        waiters = sorted(
+            (path.name, task.get("name"))
+            for path, task in self._detachment_tasks(paths)
+            if not isinstance(task[_DETACHMENT_MODULE], dict) or {"wait", "report_only"} & set(task[_DETACHMENT_MODULE])
+        )
+        assert waiters == [("handle_old_hub.yml", _PRE_WAIT_TASK)]
+
+    def test_the_integrated_pre_wait_runs_before_the_evidence_check_and_decides_nothing(self):
+        """R4-04 stays fresh: wait, then prove the evidence, then decommission (whose gate decides)."""
+        tasks = _flatten_tasks(yaml.safe_load(HANDLE_OLD_HUB.read_text()) or [])
+        names = [task.get("name") for task in tasks]
+        wait = names.index(_PRE_WAIT_TASK)
+        evidence = names.index("Require the migration evidence before the integrated old hub decommission")
+        decommission = names.index("Decommission old hub")
+        assert wait < evidence < decommission
+        pre_wait = tasks[wait]
+        # The module's own report-only mode keeps it from failing the play; finalization
+        # never absorbs a failure with failed_when or ignore_errors.
+        assert pre_wait[_DETACHMENT_MODULE]["wait"] is True
+        assert pre_wait[_DETACHMENT_MODULE]["report_only"] is True
+        assert not {"failed_when", "ignore_errors"} & set(pre_wait)
+        assert pre_wait["register"] == _PRE_WAIT_REGISTER
+        conditions = " ".join(str(condition) for condition in pre_wait["when"])
+        assert "old_hub_action | default('secondary')) == 'decommission'" in conditions
+        assert "(acm_switchover_execution.mode | default('dry_run')) == 'execute'" in conditions
+        assert "not ansible_check_mode" in conditions
+        # Without the finalization migration context the evidence include refuses before any
+        # old-hub request, so the wait must not read the old hub first.
+        for name in ("_acm_journal", "_acm_has_journal", "acm_switchover_journaled_restore_cleanup_result"):
+            assert f"{name} is defined" in conditions
+        # Nothing decides on what the wait saw: only the report line reads its result.
+        readers = [task.get("name") for task in tasks if task is not pre_wait and _PRE_WAIT_REGISTER in str(task)]
+        assert readers == ["Report the read-only wait for ManagedCluster detachment"]
+        assert not [key for key in tasks[decommission].get("vars", {}) if "wait" in key], "the role never waits"
 
     def test_there_is_no_operator_override(self):
         """No operator-facing variable can turn the requirement off or loosen it."""
@@ -598,6 +653,9 @@ class TestDetachedManagedClusterGate:
             ("tomazb.acm_switchover.acm_uid_guarded_delete", None, False),
             ("tomazb.acm_switchover.acm_uid_guarded_delete", "managed_cluster_no_longer_detached", False),
             ("tomazb.acm_switchover.acm_managed_cluster_detachment", "unverifiable", True),
+            # P2: the module's crash boundary for a named check stops the step, as an
+            # unexpected exception stops it in the Python CLI.
+            ("tomazb.acm_switchover.acm_managed_cluster_detachment", "unexpected_error", False),
             ("tomazb.acm_switchover.acm_managed_cluster_detachment", "invalid_argument", False),
             ("tomazb.acm_switchover.acm_managed_cluster_detachment", "managed_cluster_inventory_unverifiable", False),
             ("tomazb.acm_switchover.acm_managed_cluster_detachment", "managed_clusters_not_detached", False),
@@ -2621,6 +2679,8 @@ def run_decommission_role(
     old_hub_evidence: bool = True,
     decommission_confirmed: Optional[bool] = True,
     extra_vars_overrides: Optional[dict] = None,
+    earlier_invocation_facts: Optional[dict] = None,
+    destination_restore_at_locator: bool = False,
 ) -> dict:
     """Run the decommission role against declared fakes and return one canonical result.
 
@@ -2639,6 +2699,12 @@ def run_decommission_role(
     if not allow_unknown_execution_mode and execution_mode not in ("execute", "validate", "dry_run"):
         raise ValueError(f"execution_mode={execution_mode!r} is not one of ('execute', 'validate', 'dry_run')")
     entry_points = [standalone_playbook, integrated_finalization, integrated_finalization_secondary]
+    if destination_restore_at_locator and not integrated_finalization:
+        raise ValueError("destination_restore_at_locator only means something on the integrated decommission path")
+    if earlier_invocation_facts and any(entry_points):
+        # Set by a play task before the role, as an earlier decommission in the same play
+        # would leave them; extra vars would outrank set_fact and prove nothing.
+        raise ValueError("earlier_invocation_facts applies only to the plain role entry point")
     if sum(1 for flag in entry_points if flag) > 1:
         raise ValueError(
             "standalone_playbook, integrated_finalization and integrated_finalization_secondary "
@@ -2886,6 +2952,23 @@ def run_decommission_role(
         },
     )
     destination_api = _destination_api(destination_mco, destination_namespace) if with_destination else None
+    if destination_restore_at_locator:
+        # A Restore at the journaled locator on the destination: one that appeared after the
+        # cleanup, for example while the integrated path waited for the clusters to detach.
+        locator = _completed_migration_journal()["restore"]
+        destination_api.store["restores"] = [
+            {
+                "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+                "kind": "Restore",
+                "metadata": {
+                    "name": locator["name"],
+                    "namespace": locator["namespace"],
+                    "uid": "harness-restore-appeared-uid",
+                    "resourceVersion": "9",
+                },
+                "spec": {},
+            }
+        ]
     try:
         kubeconfig = workspace / "primary.kubeconfig"
         _write_fixture_kubeconfig(kubeconfig, "primary-hub", api.url)
@@ -3113,10 +3196,20 @@ def run_decommission_role(
                             "connection": "local",
                             "gather_facts": False,
                             "tasks": [
+                                *(
+                                    [
+                                        {
+                                            "name": f"{_HARNESS_TASK_PREFIX}leave an earlier invocation's facts",
+                                            "ansible.builtin.set_fact": dict(earlier_invocation_facts),
+                                        }
+                                    ]
+                                    if earlier_invocation_facts
+                                    else []
+                                ),
                                 {
                                     "name": f"{_HARNESS_TASK_PREFIX}run the decommission role",
                                     "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.decommission"},
-                                }
+                                },
                             ],
                         }
                     ],

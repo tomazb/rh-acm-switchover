@@ -7,8 +7,9 @@ fakes only. The gate is pinned:
 * before the first destructive substep (Observability) and before the first prompt, so
   ``--non-interactive`` and a dry run cannot skip it, and a refusal deletes nothing;
 * on exactly the set the ManagedCluster teardown deletes (``local-cluster`` excluded);
-* waiting only when the caller asks (the integrated switchover), bounded by the lease
-  and never past 1800 s, and only while every blocker is a connected agent;
+* reading once and never waiting: the integrated switchover waits beforehand, read-only,
+  through ``wait_for_detached_managed_clusters``, bounded by the lease and never past
+  1800 s, and only while every blocker is a connected agent; that pre-wait decides nothing;
 * once more, one read and no wait, after the prompts and before the first delete;
 * again at each ManagedCluster delete, where a refusal stops the substep, and the DELETE
   is bound to the resourceVersion that was judged.
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import inspect
 import logging
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -120,14 +122,20 @@ def no_sleep(monkeypatch):
     monkeypatch.setattr("lib.waiter.time.sleep", refuse)
 
 
-def _decommission(hub, tmp_path, *, has_observability=True, dry_run=False, wait=False):
+def _decommission(hub, tmp_path, *, has_observability=True, dry_run=False):
     return Decommission(
         hub,
         has_observability,
         run_record=RunRecord(StateManager(str(tmp_path / "state.json"))),
         dry_run=dry_run,
-        wait_for_detached_managed_clusters=wait,
     )
+
+
+def _pre_wait_then_decommission(decommission):
+    """The integrated order: the read-only pre-wait, then (after the caller's evidence
+    check) ``decommission()``, whose gate reads once and decides."""
+    decommission.wait_for_detached_managed_clusters()
+    return decommission.decommission(interactive=False)
 
 
 def _stub_substeps(decommission):
@@ -164,7 +172,9 @@ class TestTheGateRefusesBeforeAnyDelete:
             (
                 _mc("spoke-a", None),
                 "never_joined",
-                "no Available condition, never joined this hub (remove these by hand): spoke-a",
+                "no ManagedClusterConditionAvailable condition, so this hub cannot show them detached "
+                "(before removing one by hand, confirm on that cluster that its klusterlet no longer "
+                "reports to this hub): spoke-a",
             ),
         ],
         ids=["available-true", "available-false", "no-condition"],
@@ -331,7 +341,7 @@ class TestHubIdentityInBannerAndPrompts:
 
     def test_every_substep_prompt_names_the_hub_and_the_cluster_prompt_the_counts(self, tmp_path, no_sleep):
         decommission = _decommission(_GateHub(_items(_mc("spoke-a"))), tmp_path)
-        decommission._require_detached_managed_clusters(wait=False)
+        decommission._require_detached_managed_clusters()
 
         for substep in Decommission._SUBSTEPS:
             assert HUB in decommission._substep_prompt(substep)
@@ -342,127 +352,173 @@ class TestHubIdentityInBannerAndPrompts:
         assert decommission._hub_label() == "hub context 'unknown' (API server unknown)"
 
 
-# ------------------------------------------------------------------------------- the wait
+# ----------------------------------------------------------------------- the pre-wait
 
 
 @pytest.mark.unit
-class TestTheIntegratedWait:
-    def test_a_cluster_that_turns_unknown_during_the_wait_proceeds(self, tmp_path, clock):
+class TestTheIntegratedPreWait:
+    """P1: the wait runs before the integrated evidence check, read-only, and decides nothing."""
+
+    def test_a_cluster_that_turns_unknown_during_the_pre_wait_lets_the_gate_pass(self, tmp_path, clock):
         hub = _GateHub(
             _items(_mc("spoke-a", "True")),
             _items(_mc("spoke-a", "True")),
             _items(_mc("spoke-a", "True")),
             _items(_mc("spoke-a")),
         )
-        decommission = _stub_substeps(_decommission(hub, tmp_path, wait=True))
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
 
+        decommission.wait_for_detached_managed_clusters()
+
+        assert clock.now == 30
+        assert set(clock.sleeps) == {15}
+        assert _substep_calls(decommission) == [], "the pre-wait deletes nothing"
         result = decommission.decommission(interactive=False)
-
         assert result.succeeded is True
         assert _substep_calls(decommission)[0] == "teardown_observability"
-        assert clock.now < 5 * 60 + 60
-        assert set(clock.sleeps) == {15}
+        assert clock.now == 30, "decommission() itself never waits"
 
-    def test_one_that_never_does_is_refused_at_the_bound_with_nothing_deleted(self, tmp_path, clock):
+    def test_a_pre_wait_that_reaches_its_bound_ends_in_the_gates_ordinary_refusal(self, tmp_path, clock, caplog):
         hub = _GateHub(_items(_mc("spoke-a", "True", lease=30), _mc("spoke-b", "False", lease=90)))
-        decommission = _stub_substeps(_decommission(hub, tmp_path, wait=True))
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
 
-        result = decommission.decommission(interactive=False)
+        with caplog.at_level(logging.WARNING, logger="acm_switchover"):
+            decommission.wait_for_detached_managed_clusters()
 
         bound = 5 * 90 + 60
+        assert clock.now == pytest.approx(bound)
+        assert f"did not all become Available=Unknown within {bound} s. The detached check decides." in caplog.text
+        result = decommission.decommission(interactive=False)
         assert result.succeeded is False
         assert result.refusal.reason == "managed_clusters_not_detached"
-        assert f"They did not all become Available=Unknown within {bound} s." in result.refusal.message
+        assert result.refusal.message.startswith(f"Decommission refused on {HUB}. Nothing was deleted.")
+        assert "within" not in result.refusal.message, "the gate read once; it did not wait"
         assert clock.now == pytest.approx(bound)
         assert _substep_calls(decommission) == []
 
+    def test_a_read_that_ends_past_the_bound_still_counts_when_every_cluster_is_unknown(self, tmp_path, clock):
+        class _SlowHub(_GateHub):
+            # The third read takes 200 s, as on a slow API server: it ends 215 s in, past
+            # the 210 s bound (5 * 30 + 60), and reports every blocker Unknown.
+            def list_managed_clusters_strict(self):
+                if self.list_calls == 2:
+                    clock.now += 200
+                return super().list_managed_clusters_strict()
+
+        hub = _SlowHub(
+            _items(_mc("spoke-a", "True", lease=30)),
+            _items(_mc("spoke-a", "True", lease=30)),
+            _items(_mc("spoke-a", lease=30)),
+        )
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
+
+        result = _pre_wait_then_decommission(decommission)
+
+        assert clock.now == pytest.approx(215)
+        assert clock.sleeps == [15]
+        assert result.succeeded is True
+        assert _substep_calls(decommission) == [
+            "teardown_observability",
+            "teardown_managed_clusters",
+            "teardown_multiclusterhub",
+        ]
+
     def test_a_missing_or_zero_lease_counts_as_sixty_seconds(self, tmp_path, clock):
         hub = _GateHub(_items(_mc("spoke-a", "True", lease=0), _mc("spoke-b", "False")))
-        result = _stub_substeps(_decommission(hub, tmp_path, wait=True)).decommission(interactive=False)
+        _stub_substeps(_decommission(hub, tmp_path)).wait_for_detached_managed_clusters()
 
-        assert "within 360 s" in result.refusal.message
         assert clock.now == pytest.approx(360)
 
-    def test_an_unreadable_list_during_the_wait_refuses_at_once(self, tmp_path, clock):
-        hub = _GateHub(_items(_mc("spoke-a", "True")), ERROR)
-        decommission = _stub_substeps(_decommission(hub, tmp_path, wait=True))
+    @pytest.mark.parametrize(
+        "after, refused",
+        [(_items(_mc("spoke-a")), None), (ERROR, "managed_cluster_inventory_unverifiable")],
+        ids=["gate-read-passes", "gate-read-unreadable"],
+    )
+    def test_an_unreadable_read_stops_the_pre_wait_at_once_and_the_gate_decides(self, tmp_path, clock, after, refused):
+        hub = _GateHub(_items(_mc("spoke-a", "True")), ERROR, after)
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
 
-        result = decommission.decommission(interactive=False)
+        decommission.wait_for_detached_managed_clusters()
 
-        assert result.refusal.reason == "managed_cluster_inventory_unverifiable"
         assert clock.now == 0
-        assert _substep_calls(decommission) == []
+        assert hub.list_calls == 2
+        result = decommission.decommission(interactive=False)
+        if refused is None:
+            assert result.succeeded is True
+        else:
+            assert result.refusal.reason == refused
+            assert _substep_calls(decommission) == []
 
     @pytest.mark.parametrize(
         "inventory",
         [_items(_mc("spoke-a", None)), _items(_mc("spoke-a", "True"), _mc("spoke-b", None))],
-        ids=["never-joined-alone", "never-joined-beside-true"],
+        ids=["no-condition-alone", "no-condition-beside-true"],
     )
-    def test_a_never_joined_cluster_refuses_at_once_without_waiting(self, tmp_path, clock, inventory):
-        # M3: a cluster that never joined never becomes Unknown, so waiting cannot help.
-        decommission = _stub_substeps(_decommission(_GateHub(inventory), tmp_path, wait=True))
+    def test_a_cluster_with_no_available_condition_stops_it_at_once(self, tmp_path, clock, inventory):
+        # M3: a cluster with no Available condition does not get one by waiting.
+        hub = _GateHub(inventory)
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
 
-        result = decommission.decommission(interactive=False)
+        result = _pre_wait_then_decommission(decommission)
 
+        assert clock.now == 0
+        assert hub.list_calls == 2, "the pre-wait's one read and the gate's one read"
         assert result.refusal.reason == "managed_clusters_not_detached"
         assert ("spoke-a" if len(inventory.items) == 1 else "spoke-b", "never_joined") in result.refusal.clusters
-        assert "within" not in result.refusal.message
-        assert clock.now == 0
         assert _substep_calls(decommission) == []
 
-    def test_a_blocker_that_cannot_detach_during_the_wait_stops_it_at_once(self, tmp_path, clock):
+    def test_a_blocker_that_cannot_detach_during_the_pre_wait_stops_it_at_once(self, tmp_path, clock):
         hub = _GateHub(
             _items(_mc("spoke-a", "True")),
             _items(_mc("spoke-a", "True"), _mc("spoke-new", None)),
-            _items(_mc("spoke-a")),
         )
-        decommission = _stub_substeps(_decommission(hub, tmp_path, wait=True))
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
 
+        decommission.wait_for_detached_managed_clusters()
+
+        assert clock.now == 0, "stopped at the re-read that found it, with no sleep"
+        assert hub.list_calls == 2
         result = decommission.decommission(interactive=False)
-
         assert result.refusal.clusters == (("spoke-a", "connected_true"), ("spoke-new", "never_joined"))
         assert "within" not in result.refusal.message
-        assert clock.now == 0, "refused at the re-read that found it, with no further sleep"
-        assert hub.list_calls == 2
 
     def test_the_bound_is_capped_at_1800_seconds(self, tmp_path, clock):
         hub = _GateHub(_items(_mc("spoke-a", "True", lease=600)))
-        result = _stub_substeps(_decommission(hub, tmp_path, wait=True)).decommission(interactive=False)
+        _decommission(hub, tmp_path).wait_for_detached_managed_clusters()
 
-        assert "within 1800 s" in result.refusal.message
         assert clock.now == pytest.approx(1800)
 
     def test_the_bound_is_fixed_at_the_first_read(self, tmp_path, clock):
         hub = _GateHub(_items(_mc("spoke-a", "True", lease=30)), _items(_mc("spoke-a", "True", lease=600)))
-        result = _stub_substeps(_decommission(hub, tmp_path, wait=True)).decommission(interactive=False)
+        _decommission(hub, tmp_path).wait_for_detached_managed_clusters()
 
-        assert "within 210 s" in result.refusal.message
         assert clock.now == pytest.approx(210)
 
-    def test_a_dry_run_never_waits(self, tmp_path, no_sleep):
+    def test_a_pass_on_the_first_read_never_waits(self, tmp_path, no_sleep):
+        hub = _GateHub(_items(_mc("spoke-a")))
+        _decommission(hub, tmp_path).wait_for_detached_managed_clusters()
+
+        assert hub.list_calls == 1
+
+    def test_a_dry_run_never_waits_or_reads(self, tmp_path, no_sleep):
         hub = _GateHub(_items(_mc("spoke-a", "True")), _items(_mc("spoke-a")))
 
-        result = _decommission(hub, tmp_path, dry_run=True, wait=True).decommission(interactive=False)
+        _decommission(hub, tmp_path, dry_run=True).wait_for_detached_managed_clusters()
+
+        assert hub.list_calls == 0
+
+    def test_decommission_itself_never_waits(self, tmp_path, no_sleep):
+        hub = _GateHub(_items(_mc("spoke-a", "True")), _items(_mc("spoke-a")))
+
+        result = _decommission(hub, tmp_path).decommission(interactive=False)
 
         assert result.refusal.reason == "managed_clusters_not_detached"
+        assert "within" not in result.refusal.message
         assert hub.list_calls == 1
 
-    def test_the_standalone_path_never_waits(self, tmp_path, no_sleep):
-        hub = _GateHub(_items(_mc("spoke-a", "True")), _items(_mc("spoke-a")))
-
-        result = _decommission(hub, tmp_path, wait=False).decommission(interactive=False)
-
-        assert result.refusal is not None
-        assert hub.list_calls == 1
-
-    def test_the_constructor_does_not_infer_the_wait_from_a_secondary_client(self, tmp_path):
-        decommission = Decommission(
-            _GateHub(_items()),
-            True,
-            run_record=RunRecord(StateManager(str(tmp_path / "state.json"))),
-            secondary_client=Mock(),
-        )
-        assert decommission.wait_for_detached_managed_clusters is False
+    def test_the_constructor_takes_no_wait_request(self):
+        assert "wait_for_detached_managed_clusters" not in inspect.signature(Decommission).parameters
+        assert not any("wait" in name for name in inspect.signature(Decommission).parameters)
 
 
 # ------------------------------------------------------------------------- the recheck
@@ -503,14 +559,15 @@ class TestTheRecheckBeforeTheFirstDelete:
             _items(_mc("spoke-a", "True")),
             _items(_mc("spoke-a", "True")),
             _items(_mc("spoke-a")),
+            _items(_mc("spoke-a")),
             _items(_mc("spoke-a", "True")),
         )
-        decommission = _stub_substeps(_decommission(hub, tmp_path, wait=True))
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
 
-        result = decommission.decommission(interactive=False)
+        result = _pre_wait_then_decommission(decommission)
 
-        assert clock.now == 15, "only the gate's own wait slept"
-        assert hub.list_calls == 4
+        assert clock.now == 15, "only the integrated pre-wait slept"
+        assert hub.list_calls == 5
         assert result.refusal.reason == "managed_clusters_not_detached"
         assert "within" not in result.refusal.message
         assert _substep_calls(decommission) == []
@@ -889,27 +946,61 @@ class TestTheResumedAndPreviewedDelete:
 
 @pytest.mark.unit
 class TestEntryPoints:
-    def test_finalization_asks_for_the_wait_and_carries_the_refusal_text(self, tmp_path):
-        fin = Finalization(
+    @staticmethod
+    def _integrated(**kwargs):
+        return Finalization(
             secondary_client=Mock(),
             state_manager=Mock(),
             acm_version="2.12.0",
             primary_client=Mock(),
             primary_has_observability=True,
             old_hub_action="decommission",
+            **kwargs,
         )
+
+    def test_finalization_waits_then_proves_the_evidence_then_decommissions(self):
+        fin = self._integrated()
+        order = []
         refusal = DecommissionRefusal(
             reason="managed_clusters_not_detached", message="REFUSAL TEXT", clusters=(("a", "connected_true"),)
         )
-        with patch("modules.finalization.Decommission") as decommission_class:
-            decommission_class.return_value.decommission.return_value = DecommissionResult(
+        with (
+            patch("modules.finalization.Decommission") as decommission_class,
+            patch.object(fin, "_require_old_hub_evidence", side_effect=lambda: order.append("evidence")),
+        ):
+            instance = decommission_class.return_value
+            instance.wait_for_detached_managed_clusters.side_effect = lambda: order.append("wait")
+            instance.decommission.side_effect = lambda **_: order.append("decommission") or DecommissionResult(
                 not_attempted=("observability", "managed_clusters", "multiclusterhub"), refusal=refusal
             )
             with pytest.raises(SwitchoverError) as excinfo:
-                fin._decommission_old_hub()
+                fin._handle_old_hub()
 
-        assert decommission_class.call_args.kwargs["wait_for_detached_managed_clusters"] is True
+        assert order == ["wait", "evidence", "decommission"]
+        for constructed in decommission_class.call_args_list:
+            assert not any("wait" in name for name in constructed.kwargs)
         assert "Old hub decommission refused: REFUSAL TEXT" in str(excinfo.value)
+
+    def test_a_dry_run_finalization_skips_the_pre_wait(self):
+        fin = self._integrated(dry_run=True)
+        with patch("modules.finalization.Decommission") as decommission_class:
+            fin._wait_for_old_hub_detachment()
+
+        decommission_class.assert_not_called()
+        fin.primary.list_managed_clusters_strict.assert_not_called()
+
+    @pytest.mark.parametrize("old_hub_action", ["secondary", "none"])
+    def test_other_old_hub_actions_never_wait(self, old_hub_action):
+        fin = self._integrated()
+        fin.old_hub_action = old_hub_action
+        with (
+            patch.object(fin, "_wait_for_old_hub_detachment") as pre_wait,
+            patch.object(fin, "_require_old_hub_evidence"),
+            patch.object(fin, "_setup_old_hub_as_secondary"),
+        ):
+            fin._handle_old_hub()
+
+        pre_wait.assert_not_called()
 
     def _args(self, *, dry_run):
         return argparse.Namespace(dry_run=dry_run, non_interactive=True, skip_rbac_validation=True)
@@ -927,7 +1018,7 @@ class TestEntryPoints:
         assert "Available=True, still connected to this hub: spoke-a" in str(excinfo.value)
         assert hub.list_calls == 1
 
-    def test_standalone_does_not_ask_for_the_wait(self, tmp_path):
+    def test_standalone_never_runs_the_pre_wait(self, tmp_path):
         hub = Mock()
         hub.namespace_exists.return_value = False
         with patch("acm_switchover.Decommission") as decommission_class:
@@ -935,7 +1026,8 @@ class TestEntryPoints:
             acm_switchover.run_decommission(
                 self._args(dry_run=False), hub, StateManager(str(tmp_path / "s.json")), logging.getLogger("t")
             )
-        assert "wait_for_detached_managed_clusters" not in decommission_class.call_args.kwargs
+        decommission_class.return_value.wait_for_detached_managed_clusters.assert_not_called()
+        assert not any("wait" in name for name in decommission_class.call_args.kwargs)
 
     def test_the_refusal_reaches_the_decommission_report_with_the_hub_kept(self):
         args = SimpleNamespace(argocd_resume_only=False, verbose=False, state_file="state.json", decommission=True)

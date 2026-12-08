@@ -1247,6 +1247,10 @@ class Finalization:
 
         if self.old_hub_action == "decommission":
             logger.info("Decommissioning old primary hub...")
+            # #629: wait first, read-only, so the evidence proof below stays immediately
+            # before the decommission (R4-04). The wait decides nothing: the gate inside
+            # decommission() reads once afterwards and refuses or passes.
+            self._wait_for_old_hub_detachment()
             self._require_old_hub_evidence()
             self._decommission_old_hub()
             return
@@ -1254,6 +1258,29 @@ class Finalization:
         raise SwitchoverError(
             f"Unknown old_hub_action '{self.old_hub_action}'. " "Expected one of: secondary, decommission, none."
         )
+
+    def _old_hub_decommission(self) -> Decommission:
+        """The Decommission the integrated old-hub action uses, for its pre-wait and its run."""
+        return Decommission(
+            self.primary,
+            self.primary_has_observability,
+            run_record=self.run_record,
+            dry_run=self.dry_run,
+            secondary_client=self.secondary,
+            acknowledge_observability_not_migrated=self.acknowledge_observability_not_migrated,
+        )
+
+    @dry_run_skip(message="Would wait for the old hub's ManagedClusters to become Available=Unknown")
+    def _wait_for_old_hub_detachment(self) -> None:
+        """#629: the read-only wait before the old-hub evidence check; it decides nothing.
+
+        The old hub marks its ManagedClusters Unknown only after five missed lease periods,
+        which can still be running when finalization reaches this step. Waiting here, before
+        ``_require_old_hub_evidence``, keeps that proof fresh for the decommission.
+        """
+        if not self.primary:
+            return
+        self._old_hub_decommission().wait_for_detached_managed_clusters()
 
     @dry_run_skip(message="Would decommission old primary hub")
     def _decommission_old_hub(self):
@@ -1271,18 +1298,9 @@ class Finalization:
         logger.warning("This will remove ACM components from the old hub!")
         logger.warning("=" * 60)
 
-        decom = Decommission(
-            self.primary,
-            self.primary_has_observability,
-            run_record=self.run_record,
-            dry_run=self.dry_run,
-            secondary_client=self.secondary,
-            acknowledge_observability_not_migrated=self.acknowledge_observability_not_migrated,
-            # #629: the integrated path asks for the wait explicitly. The old hub marks
-            # its clusters Unknown only after five missed lease periods, which can still
-            # be running when finalization reaches this step.
-            wait_for_detached_managed_clusters=True,
-        )
+        # #629: no wait here. `_wait_for_old_hub_detachment` already waited, before the
+        # evidence check; the gate inside decommission() reads once and decides.
+        decom = self._old_hub_decommission()
 
         # Run decommission non-interactively since we're in automated mode
         result = decom.decommission(interactive=False)
