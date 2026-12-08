@@ -36,6 +36,7 @@ _PHASE_BY_STEP_PREFIX = {
     "activate_managed_clusters": "activation",
     "create_full_restore": "activation",
     "wait_restore_completion": "activation",
+    "clear_destination_disable_auto_import": "activation",
     "apply_immediate_import": "activation",
     "verify_clusters_connected": "post_activation",
     "verify_klusterlet": "post_activation",

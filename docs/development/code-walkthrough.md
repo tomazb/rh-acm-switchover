@@ -446,7 +446,7 @@ flowchart TD
 | --- | --- |
 | `preflight` | Validates inputs, GitOps risk, kubeconfig reachability, versions, namespaces, RBAC, backups, restores, and cluster backups |
 | `primary_prep` | Pauses Argo CD when enabled, pauses BackupSchedule, manages auto-import markers/strategy, scales observability |
-| `activation` | Verifies passive sync when needed, manages auto-import strategy, activates or creates restore resources, waits for completion, applies immediate-import annotations |
+| `activation` | Verifies passive sync when needed, manages auto-import strategy, activates or creates restore resources, waits for completion, removes a stale `disable-auto-import` from the destination's non-local ManagedClusters, applies immediate-import annotations |
 | `post_activation` | Verifies managed clusters, klusterlet state, optional remediation, auto-import cleanup, and observability |
 | `finalization` | Cleans restore resources, enables backups, repairs an observed BackupSchedule collision, verifies backups/MCH, resets auto-import strategy, handles old hub |
 | `decommission` | Performs old-hub teardown as a separate workflow |

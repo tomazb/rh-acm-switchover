@@ -25,6 +25,7 @@ from lib.constants import (
     CLUSTER_BACKUP_API_VERSION,
     CLUSTER_BACKUP_API_VERSION_FULL,
     DELETE_REQUEST_TIMEOUT,
+    DISABLE_AUTO_IMPORT_ANNOTATION,
     IMMEDIATE_IMPORT_ANNOTATION,
     IMPORT_CONTROLLER_CONFIG_CM,
     LOCAL_CLUSTER_NAME,
@@ -85,6 +86,15 @@ logger = logging.getLogger("acm_switchover")
 MIN_MANAGED_CLUSTERS = 0
 
 AUTO_IMPORT_VERIFY_ERROR = "Unable to verify autoImportStrategy on the destination hub; verify API access and retry."
+# #600: the collection's clear_destination_auto_import.yml fails with the same two messages.
+CLEAR_AUTO_IMPORT_PATCH_ERROR = "Failed to remove disable-auto-import from the destination hub's ManagedCluster(s)"
+CLEAR_AUTO_IMPORT_STILL_SET_ERROR = (
+    "disable-auto-import is still present on the destination hub's ManagedCluster(s) after its removal"
+)
+CLEAR_AUTO_IMPORT_RETRY_NOTE = "immediate-import was not applied; a retry runs this step again."
+CLEAR_AUTO_IMPORT_READ_BACK_ERROR = (
+    "Could not read back the destination hub's ManagedCluster(s) after removing disable-auto-import"
+)
 
 _VELERO_GROUP = "velero.io"
 _VELERO_VERSION = "v1"
@@ -263,6 +273,12 @@ class SecondaryActivation:
                     self._wait_for_restore_completion()
                 else:
                     self._reconcile_restore_completion()
+
+            # #600: the import controller skips a ManagedCluster that carries disable-auto-import,
+            # whatever immediate-import says; clear the destination's stale annotation first.
+            with self.state.step("clear_destination_disable_auto_import", logger) as should_run:
+                if should_run:
+                    self._clear_destination_disable_auto_import()
 
             # Apply immediate-import annotations when ImportOnly is in effect (ACM 2.14+)
             with self.state.step("apply_immediate_import_annotations", logger) as should_run:
@@ -976,6 +992,89 @@ class SecondaryActivation:
         data = data or {}
         strategy = data.get(AUTO_IMPORT_STRATEGY_KEY, "")
         return strategy or "default"
+
+    def _clear_destination_disable_auto_import(self) -> None:
+        """Remove a stale disable-auto-import from the destination's non-local ManagedClusters (#600).
+
+        The hub being demoted keeps the annotation (primary preparation), so it can still be on
+        this hub's ManagedClusters when this hub is the destination of the next switchover. The
+        import controller skips a ManagedCluster that carries it, under every auto-import strategy
+        and whatever immediate-import says. Only the destination client is used, only annotated
+        clusters are patched, and the removal is read back before immediate-import is applied.
+        Post-activation's cleanup stays as the later check.
+        """
+        targets = self._destination_clusters_with_disable_auto_import()
+        if not targets:
+            logger.info("No destination ManagedCluster carries %s", DISABLE_AUTO_IMPORT_ANNOTATION)
+            return
+        if self.secondary.dry_run:
+            logger.info(
+                "[DRY-RUN] Would remove %s from the destination hub's ManagedCluster(s): %s",
+                DISABLE_AUTO_IMPORT_ANNOTATION,
+                ", ".join(targets),
+            )
+            return
+
+        failures = []
+        for name in targets:
+            try:
+                self.secondary.patch_managed_cluster(
+                    name=name,
+                    patch={"metadata": {"annotations": {DISABLE_AUTO_IMPORT_ANNOTATION: None}}},
+                )
+            except ApiException as exc:
+                logger.warning(
+                    "Failed to remove %s from %s (status=%s): %s",
+                    DISABLE_AUTO_IMPORT_ANNOTATION,
+                    name,
+                    getattr(exc, "status", "unknown"),
+                    exc,
+                )
+                failures.append(name)
+            except Exception as exc:  # a transport failure reaches here as urllib3's or a built-in class
+                logger.warning("Failed to remove %s from %s: %s", DISABLE_AUTO_IMPORT_ANNOTATION, name, exc)
+                failures.append(name)
+        if failures:
+            raise FatalError(f"{CLEAR_AUTO_IMPORT_PATCH_ERROR}: {', '.join(failures)}. {CLEAR_AUTO_IMPORT_RETRY_NOTE}")
+
+        remaining = self._destination_clusters_with_disable_auto_import(patched=targets)
+        if remaining:
+            raise FatalError(
+                f"{CLEAR_AUTO_IMPORT_STILL_SET_ERROR}: {', '.join(remaining)}. {CLEAR_AUTO_IMPORT_RETRY_NOTE}"
+            )
+        logger.info(
+            "Removed %s from the destination hub's ManagedCluster(s): %s",
+            DISABLE_AUTO_IMPORT_ANNOTATION,
+            ", ".join(targets),
+        )
+
+    def _destination_clusters_with_disable_auto_import(self, patched: Optional[List[str]] = None) -> List[str]:
+        """Sorted names of the destination's non-local ManagedClusters that carry disable-auto-import.
+
+        One strict read: a failed read is never an empty inventory, and a nameless member refuses.
+        patched names the clusters just patched when this is the read-back; a failed read-back names them.
+        """
+        outcome = self.secondary.list_managed_clusters_strict()
+        if not outcome.is_success:
+            read_failure = f"ManagedCluster inventory read failed ({outcome.status.value}: {outcome.reason})"
+            if patched:
+                raise FatalError(
+                    f"{CLEAR_AUTO_IMPORT_READ_BACK_ERROR}: {', '.join(patched)}. {read_failure}. "
+                    f"{CLEAR_AUTO_IMPORT_RETRY_NOTE}"
+                )
+            raise FatalError(read_failure)
+        names = []
+        for mc in outcome.items:
+            metadata = mc.get("metadata") if isinstance(mc, dict) else None
+            name = metadata.get("name") if isinstance(metadata, dict) else None
+            if not isinstance(name, str) or not name:
+                raise FatalError(
+                    "ManagedCluster inventory is malformed (malformed_inventory): a ManagedCluster has no name"
+                )
+            annotations = metadata.get("annotations") or {}
+            if name != LOCAL_CLUSTER_NAME and DISABLE_AUTO_IMPORT_ANNOTATION in annotations:
+                names.append(name)
+        return sorted(names)
 
     def _apply_immediate_import_annotations(self) -> None:
         """Apply immediate-import annotations when ImportOnly is in effect (ACM 2.14+)."""
