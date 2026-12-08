@@ -11,6 +11,7 @@ import pytest
 
 from lib import argocd as argocd_lib
 from lib.strict_read import StrictReadOutcome
+from tests.test_preflight_coordinator import synthetic_spoke_kubeconfig  # noqa: F401
 from tests.test_preflight_coordinator import _build_validator
 
 
@@ -69,7 +70,11 @@ def test_an_unprovable_primary_inventory_fails_preflight_and_derives_nothing(out
         pytest.param([], [], id="positively-empty"),
         pytest.param([{"metadata": {"name": "local-cluster"}}], [], id="local-cluster-only"),
         pytest.param(
-            [{"metadata": {"name": "b"}}, {"metadata": {"name": "local-cluster"}}, {"metadata": {"name": "a"}}],
+            [
+                {"metadata": {"name": "b"}, "spec": {"managedClusterClientConfigs": [{"url": "https://b.example"}]}},
+                {"metadata": {"name": "local-cluster"}},
+                {"metadata": {"name": "a"}, "spec": {"managedClusterClientConfigs": [{"url": "https://a.example"}]}},
+            ],
             ["a", "b"],
             id="non-local-sorted",
         ),

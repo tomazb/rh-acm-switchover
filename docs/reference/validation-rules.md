@@ -15,6 +15,7 @@ This document describes the comprehensive input validation implemented in the AC
 - [String Validation](#string-validation)
 - [ACM Minor Controller Contract](#8-acm-minor-controller-contract)
 - [Observability Object-Storage Secret](#9-observability-object-storage-secret)
+- [Managed-Cluster (Spoke) RBAC Preflight](#10-managed-cluster-spoke-rbac-preflight)
 - [Error Handling](#error-handling)
 - [Security Considerations](#security-considerations)
 - [Testing Strategy](#testing-strategy)
@@ -322,6 +323,40 @@ This is a live preflight check, not an input check.
 - `scripts/preflight-check.sh` differs today: it checks the Secret only when the primary hub also
   has the observability namespace
   ([#571](https://github.com/tomazb/rh-acm-switchover/issues/571)).
+
+### 10. Managed-Cluster (Spoke) RBAC Preflight
+
+Both form factors read the `open-cluster-management-agent` Namespace on each selected
+spoke, then check the operator's permissions with six SelfSubjectAccessReviews. The
+reviews cover `namespaces` get, `secrets` get/create/patch and `deployments` get/patch.
+The checks run during execution and preview. `--skip-rbac-validation` in Python and
+`acm_switchover_features.skip_rbac_validation` in the Collection bypass RBAC checks.
+
+Python selects non-local ManagedClusters from one strict primary inventory read. It
+records a separate critical `Kubeconfig load` result for the validated merge. If the
+inventory or load fails, the spoke check does not run. Otherwise Python matches
+contexts by API URL using the same resolver as post-activation. The Collection checks
+only mapped entries with a `kubeconfig`, including in restore-only.
+
+| Outcome | Python result | Collection result |
+| --- | --- | --- |
+| All reviews allow | Passing `RBAC Permissions (managed clusters)` | Passing `preflight-rbac-managed-clusters` |
+| No matching context / no mapped kubeconfig | Names the cluster under `Skipped (no kubeconfig context)` | Omits the cluster |
+| Restore-only | Passing `no_inventory` | Checks mapped clusters |
+| Namespace GET returns 404 or 403 | Critical `agent_namespace_missing` or `agent_namespace_forbidden` | Critical `agent_namespace_missing` or `agent_namespace_forbidden`, respectively |
+| Namespace discovery does not serve the kind | Direct Namespace GET with no discovery step | Critical `agent_namespace_api_unavailable` |
+| Review denies or returns no usable result | Critical `permission_denied` or `review_failed` | Critical, counted as denied |
+| Unusable kubeconfig or unreachable spoke | Critical, with a fixed reason for each failed cluster | Critical `preflight-runtime-error` when the probe cannot run |
+| Batch deadline or credential cleanup failure | Critical `worker_timeout` or `credential_cleanup_failed` | Sequential checks |
+
+Python also fails on a missing or malformed spoke API URL, an ambiguous or near-matching
+context, a refused credential or TLS setting, an unproven client endpoint, or an HTTP
+failure on the probe or a review. The report names each failed cluster and its reason.
+The batch deadline classifies unfinished workers. Python waits for them to exit before
+removing its private credential directory and reporting the result.
+
+For the permissions and the upgrade procedure, see
+[Managed-Cluster (Spoke) RBAC](../deployment/rbac-requirements.md#managed-cluster-spoke-rbac).
 
 ## Error Handling
 

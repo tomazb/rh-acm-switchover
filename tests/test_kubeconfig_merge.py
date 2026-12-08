@@ -340,3 +340,18 @@ def test_a_yaml_set_is_refused_with_its_position(tmp_path):
     assert str(excinfo.value) == (
         f"kubeconfig_load_failed (structure_invalid): {path} line 2 column 8 (YAML sets are not supported)"
     )
+
+
+def test_load_spoke_kubeconfig_returns_sources(tmp_path):
+    from lib.kubeconfig_merge import load_spoke_kubeconfig
+
+    first = _write(tmp_path / "first.yaml", _doc("a"))
+    second = _write(tmp_path / "second.yaml", _doc("b"))
+    merged, sources = load_spoke_kubeconfig(f"{first}:{second}")
+
+    assert [entry["name"] for entry in merged["contexts"]] == ["a", "b"]
+    assert sources == {
+        (section, name): source
+        for section in ("contexts", "clusters", "users")
+        for name, source in (("a", first), ("b", second))
+    }

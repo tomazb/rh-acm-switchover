@@ -277,7 +277,7 @@ class TestPostActivationVerification:
             has_observability=False,
         )
 
-        with patch("modules.post_activation.MAX_KUBECONFIG_SIZE", 16):
+        with patch("lib.kubeconfig_merge.MAX_KUBECONFIG_SIZE", 16):
             with patch.object(verify, "_check_klusterlet_targets") as check:
                 with pytest.raises(SwitchoverError, match=r"kubeconfig_load_failed \(oversized\)"):
                     verify._verify_klusterlet_connections()
@@ -2231,7 +2231,7 @@ class TestKubeconfigLoading:
         pav = _make_pav(mock_secondary_client, mock_state_manager)
 
         with patch.dict("os.environ", {"KUBECONFIG": str(cfg)}):
-            with patch("modules.post_activation.MAX_KUBECONFIG_SIZE", 100):
+            with patch("lib.kubeconfig_merge.MAX_KUBECONFIG_SIZE", 100):
                 with pytest.raises(SwitchoverError, match=r"kubeconfig_load_failed \(oversized\)"):
                     pav._load_kubeconfig_data()
 

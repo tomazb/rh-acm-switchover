@@ -437,6 +437,16 @@ Before that commit the probe reported an undeterminable expected endpoint as a n
 real wrong-hub check. A completed phase is skipped on resume with no new probe, and the
 Collection emits no runtime warning. Treat such a checkpoint under the same hold.
 
+**Preflight managed-cluster RBAC.** During switchover, Python reuses the strict primary hub
+inventory and loads the validated `KUBECONFIG` merge. For each non-local ManagedCluster, it
+selects a context by API URL and checks the operator's permissions in
+`open-cluster-management-agent`. A cluster with no matching context is skipped and named in the
+report. An ambiguous context, an unusable URL or kubeconfig, a failed probe, or a denied
+permission stops preflight. The checks run with `--dry-run` and `--validate-only`.
+`--skip-rbac-validation` skips the hub and spoke RBAC checks. Python restore-only records the
+spoke check as skipped because it has no primary inventory. See
+[Managed-Cluster (Spoke) RBAC Preflight](../reference/validation-rules.md#10-managed-cluster-spoke-rbac-preflight).
+
 **Post-activation klusterlet remediation:**
 After activation, the tool verifies that managed clusters are joined and
 available, then checks whether each reachable klusterlet still points at the old
@@ -589,8 +599,8 @@ fail-closed. Every file named in `KUBECONFIG` (or `~/.kube/config` when
 parse as YAML without duplicate keys, `<<` merge keys, sets or recursive
 aliases, and have a valid kubeconfig structure (an absent or `null` section and
 an empty `user`/`cluster` in a context are accepted as kubectl writes them).
-Otherwise the klusterlet step fails with `kubeconfig_load_failed (<reason>)`
-(reason one of `missing`, `unreadable`, `oversized`, `yaml_invalid`,
+The `Kubeconfig load` preflight check and the post-activation klusterlet step report
+violations as `kubeconfig_load_failed (<reason>)` (reason one of `missing`, `unreadable`, `oversized`, `yaml_invalid`,
 `duplicate_yaml_key`, `structure_invalid`). A cluster, context or user name
 defined more than once across the whole `KUBECONFIG` chain is used once when
 every definition is identical, and fails the step with

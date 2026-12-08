@@ -45,7 +45,6 @@ from lib.constants import (
     MANAGED_CLUSTER_API_VERSION,
     MANAGED_CLUSTER_EXPECTATION_WAIVER_FLAG,
     MANAGED_CLUSTER_PLURAL,
-    MAX_KUBECONFIG_SIZE,
     OBSERVABILITY_NAMESPACE,
     OBSERVABILITY_POD_LABEL_SELECTOR,
     OBSERVABILITY_POD_TIMEOUT,
@@ -55,7 +54,6 @@ from lib.constants import (
     SECRET_VISIBILITY_TIMEOUT,
     THANOS_COMPACTOR_LABEL_SELECTOR,
     THANOS_COMPACTOR_STATEFULSET,
-    kubeconfig_size_override_ignored,
 )
 from lib.endpoint_identity import (
     REASON_EXPECTED_ENDPOINT_MALFORMED,
@@ -70,15 +68,15 @@ from lib.endpoint_identity import (
 )
 from lib.exceptions import FatalError, SwitchoverError
 from lib.kube_client import KubeClient
-from lib.kubeconfig_merge import load_merged_kubeconfig_with_sources
+from lib.kubeconfig_merge import load_spoke_kubeconfig
 from lib.kubeconfig_snapshot import (
     REASON_CLIENT_CONSTRUCTION_FAILED,
     SnapshotError,
     SpokeSnapshot,
     build_api_client,
-    build_snapshot,
     new_private_dir,
     remove_private_dir,
+    snapshot_for_context,
 )
 from lib.migration_evidence import MigrationEvidenceError
 from lib.migration_post_activation import (
@@ -1435,41 +1433,7 @@ class PostActivationVerification:
 
     def _spoke_snapshot(self, kubeconfig_data: Dict, context_name: str) -> SpokeSnapshot:
         """Capture the selected context from the validated merge (amendment §6), or raise."""
-        context = next(entry for entry in kubeconfig_data.get("contexts", []) if entry["name"] == context_name)
-        body = context.get("context") or {}
-        cluster_name = body.get("cluster")
-        user_name = body.get("user") or None
-        cluster = next(entry for entry in kubeconfig_data.get("clusters", []) if entry["name"] == cluster_name)
-        user = next((entry for entry in kubeconfig_data.get("users", []) if entry["name"] == user_name), None)
-        try:
-            return build_snapshot(
-                context_name,
-                cluster.get("cluster") or {},
-                self._source_dir("clusters", cluster_name),
-                (user.get("user") or {}) if user is not None else None,
-                self._source_dir("users", user_name) if user_name else None,
-                user_name,
-                MAX_KUBECONFIG_SIZE,
-                source=self._kubeconfig_sources.get(("contexts", context_name), ""),
-            )
-        except SnapshotError as refusal:
-            # Locate the refused entry for the operator: kind, name and source, never content.
-            name = cluster_name if refusal.entry == "cluster" else user_name
-            section = "clusters" if refusal.entry == "cluster" else "users"
-            logger.warning(
-                "Kubeconfig %s %r (context %r, from %s) cannot build a spoke client: %s",
-                refusal.entry or "entry",
-                name,
-                context_name,
-                self._kubeconfig_sources.get((section, name or ""), "an unknown file"),
-                refusal.reason,
-            )
-            raise
-
-    def _source_dir(self, section: str, name: Optional[str]) -> Optional[str]:
-        """The entry's own source directory, or None: a relative credential path is then refused."""
-        source = self._kubeconfig_sources.get((section, name or ""))
-        return os.path.dirname(source) if source else None
+        return snapshot_for_context(kubeconfig_data, self._kubeconfig_sources, context_name, log_refusal=True)
 
     def _expected_hub_endpoint(self, cluster_name: str) -> Tuple[Optional[str], Optional[str]]:
         """The expected hub endpoint for one cluster (amendment §2.4), or the reason it is unusable.
@@ -1675,15 +1639,7 @@ class PostActivationVerification:
         invalid or structurally malformed file aborts the klusterlet step before any
         cluster is read; the size limit cannot be bypassed.
         """
-        if kubeconfig_size_override_ignored(os.environ.get("ACM_KUBECONFIG_MAX_SIZE")):
-            logger.warning(
-                "ACM_KUBECONFIG_MAX_SIZE must be a positive byte count; using the default %d bytes "
-                "(the kubeconfig size limit can no longer be disabled)",
-                MAX_KUBECONFIG_SIZE,
-            )
-        merged, self._kubeconfig_sources = load_merged_kubeconfig_with_sources(
-            os.environ.get("KUBECONFIG"), MAX_KUBECONFIG_SIZE
-        )
+        merged, self._kubeconfig_sources = load_spoke_kubeconfig(os.environ.get("KUBECONFIG"))
         return merged
 
     def _check_klusterlet_connection(  # noqa: C901
