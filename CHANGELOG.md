@@ -230,8 +230,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the MultiClusterObservability substep and before the first prompt, and on `--dry-run`,
   collection `dry_run` and check mode too. The Python CLI reads once more, without waiting, after
   its prompts. Each ManagedCluster delete checks again on its own named read, sends that read's UID
-  and `resourceVersion` as preconditions, re-judges after a conflict (at most three attempts, then
-  it fails closed), and stops the substep if the cluster has reconnected; deletes before that stay
+  and `resourceVersion` as preconditions, re-judges after every conflict (at most three DELETEs; the
+  third conflict is re-read only to name the cause, then a cluster still the same and detached fails
+  closed), and stops the substep if the cluster has reconnected; deletes before that stay
   done. Standalone decommission reads once. An integrated switchover with `old_hub_action:
   decommission` waits, only while every blocking cluster is `True` or `False` and never in a
   preview, up to five times the largest `leaseDurationSeconds` (60 when unset) plus 60 seconds,
@@ -239,7 +240,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (scheme, host and port only), with counts. A refusal cites Step 14.3 and lists each blocking
   cluster; one from the checks before the first delete also says nothing was deleted. It is
   recorded in `DecommissionResult.refusal`, `decommission-report.json` and
-  `acm_switchover_decommission_result.refusal`. In the collection the modules decide every refusal.
+  `acm_switchover_decommission_result.refusal`. In the collection the modules decide every refusal,
+  and the ManagedCluster family's working variables use the reserved `_acm_` prefix (all but the
+  role-wide `acm_switchover_decommission_outcomes` map, which decides nothing).
   New: `lib/managed_cluster_detachment.py` and its collection twin, the `acm_managed_cluster_detachment`
   module (whole inventory or one named cluster), the `require_detached_managed_cluster` option of
   `acm_uid_guarded_delete`, and `tests/test_managed_cluster_detachment_parity.py`. See
