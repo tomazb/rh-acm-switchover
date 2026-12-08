@@ -565,6 +565,21 @@ def test_lib_common_print_summary_postflight():
     assert "completed successfully" in out.lower(), "Postflight success should mention completion"
 
 
+@pytest.mark.parametrize(
+    "version,expected",
+    [("2.13.9", 1), ("2.14.0", 0), ("2.17.4", 0), ("5.0.1", 0), ("5.1.0", 0)],
+)
+def test_lib_common_is_acm_214_or_higher(version, expected):
+    """#423: a 5.x major counts as 2.14 or higher; 2.13 stays below the auto-import threshold."""
+    constants = SCRIPTS_DIR / "constants.sh"
+    lib_common = SCRIPTS_DIR / "lib-common.sh"
+    code, out = run_bash_command(
+        f"source '{constants}' && source '{lib_common}' && is_acm_214_or_higher '{version}'; echo \"rc=$?\""
+    )
+    assert code == 0, out
+    assert out.strip().splitlines()[-1] == f"rc={expected}", out
+
+
 def test_constants_exit_codes_defined():
     """Test that exit code constants are defined in constants.sh."""
     constants = SCRIPTS_DIR / "constants.sh"

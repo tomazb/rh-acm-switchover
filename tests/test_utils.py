@@ -1448,11 +1448,24 @@ class TestVersionComparison:
         assert parse_acm_version(version) == expected
 
     @pytest.mark.parametrize(
+        "version,expected",
+        [
+            ("2.17.4", (2, 17, 4)),
+            ("5.0.1", (5, 0, 1)),
+            ("5.1.0", (5, 1, 0)),
+        ],
+    )
+    def test_parse_acm_version_reads_a_5x_major(self, version, expected):
+        """#423: a 5.x major parses to its own tuple; 5.1 is not an accepted minor, but the parser is pure."""
+        assert parse_acm_version(version) == expected
+
+    @pytest.mark.parametrize(
         "version1,version2",
         [
             ("2.12.0", "2.12.0"),
             ("2.11.5", "2.11.5"),
             ("3.0.0", "3.0.0"),
+            ("5.0.1", "5.0.1"),
         ],
     )
     def test_is_acm_version_ge_equal(self, version1, version2):
@@ -1469,6 +1482,10 @@ class TestVersionComparison:
             ("2.12.0", "2.12"),
             ("2.14.3-rc1", "2.12.0"),
             ("2.14.3+build", "2.12.0"),
+            ("5.0.1", "2.14.0"),
+            ("5.0.1", "2.17.4"),
+            ("5.1.0", "2.14.0"),
+            ("5.1.0", "5.0.1"),
         ],
     )
     def test_is_acm_version_ge_greater(self, version1, version2):
@@ -1482,6 +1499,9 @@ class TestVersionComparison:
             ("2.12.0", "2.12.5"),
             ("2.12.0", "3.0.0"),
             ("2.11", "2.12"),
+            ("2.13.9", "2.14.0"),
+            ("2.17.4", "5.0.1"),
+            ("5.0.1", "5.1.0"),
         ],
     )
     def test_is_acm_version_ge_lesser(self, version1, version2):
