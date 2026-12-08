@@ -77,6 +77,20 @@ def test_fixture_lane_table_is_the_pinned_contract_matrix(module):
         assert lane["controller_contract"] == module.controller_contract_for_acm_minor(minor)
 
 
+def test_every_lane_of_a_contract_runs_the_same_vectors():
+    # 2026-12-01 amendment criterion 46: 5.0 runs every active_2_17 vector, 2.14-2.16 every legacy one.
+    members = {}
+    for minor, lane in FIXTURE["lanes"].items():
+        members.setdefault(lane["controller_contract"], set()).add(minor)
+    assert members == {"legacy_2_12_2_16": {"2.14", "2.15", "2.16"}, "active_2_17": {"2.17", "5.0"}}
+    for case in CASES:
+        if case["id"].startswith("contract-") and not case["id"].startswith("contract-unknown-"):
+            continue  # one case per lane by construction
+        lanes = set(case["lanes"])
+        for contract_lanes in members.values():
+            assert not (lanes & contract_lanes) or contract_lanes <= lanes, case["id"]
+
+
 def test_shared_constants_are_equal():
     assert py_evidence.ACM_MINOR_CONTRACTS == col_evidence.ACM_MINOR_CONTRACTS
     assert py_evidence.PINNED_CONTROLLER_SHAS == col_evidence.PINNED_CONTROLLER_SHAS

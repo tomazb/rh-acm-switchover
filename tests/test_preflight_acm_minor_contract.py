@@ -62,7 +62,9 @@ def _run(primary_version, secondary_version, *, restore_only=False):
 
 
 REFUSED = [
-    pytest.param("5.0.1", id="acm-5.0"),
+    pytest.param("5.1.0", id="acm-5.1"),
+    pytest.param("2.13.7", id="acm-2.13-dropped"),
+    pytest.param("2.12.9", id="acm-2.12-dropped"),
     pytest.param("2.11.3", id="acm-2.11"),
     pytest.param("2.18.0", id="future-2.x-minor"),
 ]
@@ -100,7 +102,13 @@ def test_an_unparseable_version_fails_closed(version):
 
 @pytest.mark.parametrize(
     ("version", "contract"),
-    [("2.14.2", "legacy_2_12_2_16"), ("2.16.0-rc1", "legacy_2_12_2_16"), ("2.17.0", "active_2_17")],
+    [
+        ("2.14.2", "legacy_2_12_2_16"),
+        ("2.16.0-rc1", "legacy_2_12_2_16"),
+        ("2.17.0", "active_2_17"),
+        ("5.0.1", "active_2_17"),
+        ("5.0", "active_2_17"),
+    ],
 )
 def test_a_pinned_minor_passes_with_its_contract(version, contract):
     reporter, results = _run(version, version)
@@ -113,7 +121,7 @@ def test_a_pinned_minor_passes_with_its_contract(version, contract):
 
 
 def test_restore_only_checks_the_secondary_only():
-    _reporter, results = _run(None, "5.0.1", restore_only=True)
+    _reporter, results = _run(None, "5.1.0", restore_only=True)
 
     assert set(results) == {f"{CHECK} (secondary)"}
     assert results[f"{CHECK} (secondary)"]["passed"] is False
@@ -130,7 +138,7 @@ def test_restore_only_refuses_a_multiclusterhub_without_current_version():
 
 
 def test_the_refusal_lists_the_accepted_minors_from_the_table():
-    _reporter, results = _run("5.0.1", "5.0.1")
+    _reporter, results = _run("5.1.0", "5.1.0")
 
     assert len(results) == 2
     for result in results.values():
@@ -141,9 +149,9 @@ def test_the_check_is_driven_by_the_contract_table():
     """A minor added to the table passes and a removed one is refused, with no second list to edit."""
     saved = dict(ACM_MINOR_CONTRACTS)
     try:
-        ACM_MINOR_CONTRACTS["5.0"] = "active_2_17"
+        ACM_MINOR_CONTRACTS["5.1"] = "active_2_17"
         del ACM_MINOR_CONTRACTS["2.14"]
-        _reporter, accepted = _run("5.0.1", "5.0.1")
+        _reporter, accepted = _run("5.1.0", "5.1.0")
         _reporter, refused = _run("2.14.2", "2.14.2")
     finally:  # restore in place and in order: the accepted list is printed in table order
         ACM_MINOR_CONTRACTS.clear()
@@ -163,7 +171,7 @@ def test_the_check_has_its_own_public_log_category():
 def test_the_refusal_is_logged_with_its_reason_code(caplog):
     caplog.set_level(logging.ERROR, logger="acm_switchover")
 
-    _run("5.0.1", "5.0.1")
+    _run("5.1.0", "5.1.0")
 
     refusals = [r.getMessage() for r in caplog.records if "unknown_acm_minor" in r.getMessage()]
     assert len(refusals) == 2
@@ -237,7 +245,7 @@ def _switchover(tmp_path, version, *, validate_only):
     return result, state, primary_prep, activation
 
 
-@pytest.mark.parametrize("version", ["5.0.1", "2.11.3"])
+@pytest.mark.parametrize("version", ["5.1.0", "2.11.3"])
 def test_an_unmapped_minor_stops_the_switchover_before_primary_prep(tmp_path, version):
     result, state, primary_prep, activation = _switchover(tmp_path, version, validate_only=False)
 
@@ -249,7 +257,7 @@ def test_an_unmapped_minor_stops_the_switchover_before_primary_prep(tmp_path, ve
 
 
 def test_validate_only_reports_the_refusal_with_its_reason_code(tmp_path):
-    result, state, primary_prep, _activation = _switchover(tmp_path, "5.0.1", validate_only=True)
+    result, state, primary_prep, _activation = _switchover(tmp_path, "5.1.0", validate_only=True)
 
     assert result is False
     primary_prep.assert_not_called()
@@ -273,7 +281,7 @@ def test_an_accepted_minor_reaches_primary_prep(tmp_path):
 
 def test_a_second_multiclusterhub_fails_preflight_even_when_the_named_one_is_accepted():
     reporter = ValidationReporter()
-    VersionValidator(reporter).run(_hub("2.14.2"), _hub("2.14.2", _mch("5.0.1", name="other-hub")))
+    VersionValidator(reporter).run(_hub("2.14.2"), _hub("2.14.2", _mch("5.1.0", name="other-hub")))
 
     results = _contract_results(reporter)
     secondary = results[f"{CHECK} (secondary)"]
@@ -360,7 +368,7 @@ def _prepare(tmp_path, primary, secondary, *, argocd_manage=False):
 
 @pytest.mark.parametrize(
     ("primary_version", "secondary_version"),
-    [("2.14.2", "5.0.1"), ("5.0.1", "2.14.2"), ("2.11.3", "2.11.3")],
+    [("2.14.2", "5.1.0"), ("5.1.0", "2.14.2"), ("2.11.3", "2.11.3")],
     ids=["secondary-5.0", "primary-5.0", "both-2.11"],
 )
 def test_primary_preparation_refuses_an_unmapped_live_minor_before_any_write(
@@ -380,7 +388,7 @@ def test_primary_preparation_refuses_an_unmapped_live_minor_before_any_write(
 
 def test_primary_preparation_refuses_a_second_multiclusterhub(tmp_path):
     primary = _prep_hub("2.14.2")
-    secondary = _prep_hub("2.14.2", _mch("5.0.1", name="other-hub"))
+    secondary = _prep_hub("2.14.2", _mch("5.1.0", name="other-hub"))
 
     result, state, _register = _prepare(tmp_path, primary, secondary)
 
@@ -416,7 +424,7 @@ def test_a_resumed_primary_preparation_refuses_a_hub_upgraded_after_preflight(tm
     RunRecord(state).record_hub_facts(HubFacts(primary_version="2.14.2", secondary_version="2.14.2"))
     state.set_phase(Phase.PRIMARY_PREP)
     state.mark_step_completed("pause_backup_schedule")  # an interrupted earlier attempt
-    primary, secondary = _prep_hub("5.0.1"), _prep_hub("5.0.1")
+    primary, secondary = _prep_hub("5.1.0"), _prep_hub("5.1.0")
 
     with patch("acm_switchover._run_phase_preflight") as preflight, patch(
         "acm_switchover._run_phase_activation", return_value=True
@@ -452,8 +460,8 @@ def _restore_only_args(tmp_path):
 @pytest.mark.parametrize(
     ("resume", "version", "pauses"),
     [
-        ("preflight-completed", "5.0.1", False),
-        ("failed-in-preflight", "5.0.1", False),
+        ("preflight-completed", "5.1.0", False),
+        ("failed-in-preflight", "5.1.0", False),
         ("preflight-completed", "2.14.2", True),  # control: the pause is reachable on a pinned minor
     ],
 )
@@ -536,7 +544,7 @@ def _activation_resume_args(tmp_path, method):
 @pytest.mark.parametrize("resume", ["secondary_verify", "activation", "failed-in-activation"])
 def test_a_resumed_activation_refuses_an_upgraded_destination_before_any_write(tmp_path, method, resume):
     """Preflight and primary preparation are behind the run; the saved secondary version is 2.14.2,
-    the live destination now reports 5.0.1. Activation must refuse before its auto-import write."""
+    the live destination now reports 5.1.0. Activation must refuse before its auto-import write."""
     from lib.constants import MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT
     from lib.run_record import HubFacts, RunRecord
 
@@ -551,7 +559,7 @@ def test_a_resumed_activation_refuses_an_upgraded_destination_before_any_write(t
     if resume == "failed-in-activation":
         state.add_error("earlier activation failure", Phase.ACTIVATION.value)
         state.set_phase(Phase.FAILED)
-    primary, secondary = _prep_hub("2.14.2"), _destination("5.0.1")
+    primary, secondary = _prep_hub("2.14.2"), _destination("5.1.0")
 
     with patch("acm_switchover._run_phase_preflight") as preflight, patch(
         "acm_switchover._run_phase_primary_prep"
@@ -609,6 +617,7 @@ def _restore_with(case_id, **fields):
 
 _PATCH_ON_214 = "journal-passive-patch-pre-patch-null-generation-legacy"
 _FULL_ON_214 = "journal-pre-mutation-full-restore-legacy"
+_PATCH_ON_217 = "journal-passive-patch-pre-patch-null-generation-2.17"
 
 
 @pytest.mark.parametrize(
@@ -621,6 +630,30 @@ _FULL_ON_214 = "journal-pre-mutation-full-restore-legacy"
             "restore.acm_minor is invalid",
             False,
             id="minor-outside-the-table",
+        ),
+        pytest.param(
+            "passive",
+            _restore_with(_PATCH_ON_214, acm_minor="2.12"),
+            "2.14.2",
+            "restore.acm_minor is invalid",
+            False,
+            id="minor-dropped-2.12",
+        ),
+        pytest.param(
+            "passive",
+            _restore_with(_PATCH_ON_214, acm_minor="2.13"),
+            "2.14.2",
+            "restore.acm_minor is invalid",
+            False,
+            id="minor-dropped-2.13",
+        ),
+        pytest.param(
+            "passive",
+            _vector_journal(_PATCH_ON_217),
+            "5.0.1",
+            "(controller_lane_changed)",
+            False,
+            id="lane-changed-2.17-to-5.0",
         ),
         pytest.param(
             "passive",

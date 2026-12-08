@@ -92,8 +92,9 @@ _PATCH_NORMALIZED = {_MC_FIELD: "skip", _CREDS_FIELD: "latest", _RES_FIELD: "lat
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 
 # Child-evidence amendment section 4.1 and August section 5: the minimum child count
-# per list when restore.completed_at is set, applied only to a frozen category. 2.17
-# full_restore adds one unpublished -active role to two lists, which then hold exactly two.
+# per list when restore.completed_at is set, applied only to a frozen category. On the
+# active_2_17 lanes (2.17, 5.0) full_restore adds one unpublished -active role to two lists,
+# which then hold exactly two.
 _COMPLETION_MINIMUMS = {
     "passive_patch": {"managed_clusters": 1, "activation_credentials": 1, "activation_resources_generic": 1},
     "passive_restore": {"managed_clusters": 1, "activation_credentials": 1, "activation_resources_generic": 1},
