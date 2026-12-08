@@ -57,8 +57,24 @@ def test_the_selection_is_one_strict_read_that_skips_local_cluster():
     tasks = yaml.safe_load(SELECT_TASK.read_text())
     read = next(task for task in tasks if task.get("ansible.builtin.include_tasks") == "strict_read.yml")
     assert read["vars"]["_acm_read"]["kind"] == "ManagedCluster"
+    # A failed read is refused either way: the selection read plainly, the read-back naming the
+    # clusters it just patched (_acm_disable_auto_import_patched).
     refuse = next(task for task in tasks if task.get("name") == "Refuse an unverified ManagedCluster inventory")
-    assert refuse["when"] == "_acm_disable_auto_import_read.read_status != 'ok'"
+    assert refuse["when"] == [
+        "_acm_disable_auto_import_read.read_status != 'ok'",
+        "_acm_disable_auto_import_patched | default([]) | length == 0",
+    ]
+    refuse_read_back = next(
+        task for task in tasks if task.get("name") == "Refuse an unverified ManagedCluster read-back"
+    )
+    assert refuse_read_back["when"] == [
+        "_acm_disable_auto_import_read.read_status != 'ok'",
+        "_acm_disable_auto_import_patched | default([]) | length > 0",
+    ]
+    assert "{{ _acm_disable_auto_import_patched | join(', ') }}" in refuse_read_back["ansible.builtin.fail"]["msg"]
+    read_back = _named("Read the destination hub's ManagedClusters back after the removal")
+    assert read_back["vars"]["_acm_disable_auto_import_patched"] == "{{ _acm_clear_auto_import_targets }}"
+    assert "_acm_disable_auto_import_patched" not in _named("Read the destination hub's ManagedClusters")["vars"]
     select = next(task for task in tasks if task.get("name") == "Select ManagedClusters that carry disable-auto-import")
     text = str(select["ansible.builtin.set_fact"])
     assert "'local-cluster'" in text and DISABLE in text

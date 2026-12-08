@@ -92,6 +92,9 @@ CLEAR_AUTO_IMPORT_STILL_SET_ERROR = (
     "disable-auto-import is still present on the destination hub's ManagedCluster(s) after its removal"
 )
 CLEAR_AUTO_IMPORT_RETRY_NOTE = "immediate-import was not applied; a retry runs this step again."
+CLEAR_AUTO_IMPORT_READ_BACK_ERROR = (
+    "Could not read back the destination hub's ManagedCluster(s) after removing disable-auto-import"
+)
 
 _VELERO_GROUP = "velero.io"
 _VELERO_VERSION = "v1"
@@ -1028,10 +1031,13 @@ class SecondaryActivation:
                     exc,
                 )
                 failures.append(name)
+            except Exception as exc:  # a transport failure reaches here as urllib3's or a built-in class
+                logger.warning("Failed to remove %s from %s: %s", DISABLE_AUTO_IMPORT_ANNOTATION, name, exc)
+                failures.append(name)
         if failures:
             raise FatalError(f"{CLEAR_AUTO_IMPORT_PATCH_ERROR}: {', '.join(failures)}. {CLEAR_AUTO_IMPORT_RETRY_NOTE}")
 
-        remaining = self._destination_clusters_with_disable_auto_import()
+        remaining = self._destination_clusters_with_disable_auto_import(patched=targets)
         if remaining:
             raise FatalError(
                 f"{CLEAR_AUTO_IMPORT_STILL_SET_ERROR}: {', '.join(remaining)}. {CLEAR_AUTO_IMPORT_RETRY_NOTE}"
@@ -1042,14 +1048,21 @@ class SecondaryActivation:
             ", ".join(targets),
         )
 
-    def _destination_clusters_with_disable_auto_import(self) -> List[str]:
+    def _destination_clusters_with_disable_auto_import(self, patched: Optional[List[str]] = None) -> List[str]:
         """Sorted names of the destination's non-local ManagedClusters that carry disable-auto-import.
 
         One strict read: a failed read is never an empty inventory, and a nameless member refuses.
+        patched names the clusters just patched when this is the read-back; a failed read-back names them.
         """
         outcome = self.secondary.list_managed_clusters_strict()
         if not outcome.is_success:
-            raise FatalError(f"ManagedCluster inventory read failed ({outcome.status.value}: {outcome.reason})")
+            read_failure = f"ManagedCluster inventory read failed ({outcome.status.value}: {outcome.reason})"
+            if patched:
+                raise FatalError(
+                    f"{CLEAR_AUTO_IMPORT_READ_BACK_ERROR}: {', '.join(patched)}. {read_failure}. "
+                    f"{CLEAR_AUTO_IMPORT_RETRY_NOTE}"
+                )
+            raise FatalError(read_failure)
         names = []
         for mc in outcome.items:
             metadata = mc.get("metadata") if isinstance(mc, dict) else None

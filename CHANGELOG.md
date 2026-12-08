@@ -424,7 +424,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every activation path: passive (patch or restore), full restore and restore-only. It reads the
   destination's ManagedClusters strictly, removes the annotation from each non-local cluster that
   carries it (a hub without it gets no write), reads them back, and fails before `immediate-import`
-  naming the clusters when a removal or the read-back fails; a retry runs the step again. It does
+  naming the clusters when a removal fails (an API error or a lost connection), when the read-back
+  cannot read them, or when the read-back still finds the annotation; a retry runs the step again. It does
   not depend on the ACM version or the auto-import strategy. The hub being demoted keeps the
   annotation, primary preparation is unchanged, and the post-activation cleanup stays as the later
   check. Previews write nothing: a CLI dry run reports the clusters it would clear, collection check

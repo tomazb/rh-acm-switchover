@@ -10,18 +10,22 @@ The fake destination hub extends tests.test_activation_evidence.FakeHub with Man
 annotations and records every ManagedCluster patch separately from the Restore mutations.
 """
 
+import argparse
 import copy
 import logging
+from unittest.mock import Mock
 
 import pytest
 from kubernetes.client.rest import ApiException
+from urllib3.exceptions import ProtocolError
 
 import tests.test_activation_evidence as ev
 from lib.constants import DISABLE_AUTO_IMPORT_ANNOTATION, IMMEDIATE_IMPORT_ANNOTATION, LOCAL_CLUSTER_NAME
 from lib.exceptions import FatalError
 from lib.run_record import HubFacts, RunRecord
 from lib.strict_read import StrictReadOutcome
-from lib.utils import StateManager
+from lib.utils import Phase, StateManager
+from lib.workflow import run_phase_flow
 
 STEP = "clear_destination_disable_auto_import"
 
@@ -201,6 +205,71 @@ def test_an_annotation_still_present_after_the_patch_fails_before_immediate_impo
     assert _activate(hub, state, "full_restore") is True
     assert [p[0] for p in hub.clears()] == ["cluster-a"]
     assert hub.immediate_imports()
+
+
+# A dropped connection reaches the step as the class lib.kube_client._safe_failure keeps: urllib3's.
+_TRANSPORT_FAILURE = ProtocolError("Kubernetes API request failed: connection error")
+
+
+def test_a_transport_failure_of_a_patch_is_a_named_failure_before_immediate_import(state):
+    hub = _hub(state, "passive_patch", annotated=("cluster-a", "cluster-b"), clusters=("cluster-a", "cluster-b"))
+    hub.patch_failures["cluster-a"] = _TRANSPORT_FAILURE
+    assert _activate(hub, state, "passive_patch") is False
+
+    assert "Failed to remove disable-auto-import" in _error(state)
+    assert "cluster-a" in _error(state) and "cluster-b" not in _error(state)
+    assert [p[0] for p in hub.clears()] == ["cluster-a", "cluster-b"], "every cluster is still attempted"
+    assert hub.immediate_imports() == []
+    assert not state.is_step_completed(STEP)
+
+
+def test_a_transport_failure_of_a_patch_runs_the_workflow_phase_failure_callback(state):
+    hub = _hub(state, "passive_patch", annotated=("cluster-a",))
+    hub.patch_failures["cluster-a"] = _TRANSPORT_FAILURE
+    on_phase_failure = Mock()
+
+    def activation_handler(_args, phase_state, _primary, _secondary, _logger):
+        return _activation(hub, phase_state, "passive_patch").activate()
+
+    with ev._no_wait():
+        result = run_phase_flow(
+            argparse.Namespace(dry_run=False),
+            state,
+            None,
+            hub,
+            logging.getLogger("acm_switchover"),
+            ((activation_handler, (Phase.INIT, Phase.ACTIVATION), Phase.ACTIVATION),),
+            "switchover",
+            Mock(return_value=False),
+            Mock(),
+            on_phase_failure,
+            backup_continuity_guard=Mock(return_value=True),
+        )
+    assert result is False
+    on_phase_failure.assert_called_once()
+    assert "cluster-a" in _error(state)
+    assert hub.immediate_imports() == []
+
+
+def test_a_failed_read_back_after_the_patch_names_the_patched_clusters(state):
+    hub = _hub(state, "passive_patch", annotated=("cluster-a", "cluster-b"), clusters=("cluster-a", "cluster-b"))
+    original = hub.patch_managed_cluster
+
+    def patch_then_fail_reads(name, patch):
+        result = original(name, patch)
+        if hub.clears():
+            hub.mc_reads[:] = [StrictReadOutcome.error("read_failed")]
+        return result
+
+    hub.patch_managed_cluster = patch_then_fail_reads
+    assert _activate(hub, state, "passive_patch") is False
+
+    error = _error(state)
+    assert "Could not read back" in error and "cluster-a, cluster-b" in error
+    assert "read_failed" in error
+    assert "immediate-import was not applied; a retry runs this step again." in error
+    assert hub.immediate_imports() == []
+    assert not state.is_step_completed(STEP)
 
 
 @pytest.mark.parametrize(

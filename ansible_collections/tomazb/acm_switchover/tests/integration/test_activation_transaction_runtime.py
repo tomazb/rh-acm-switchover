@@ -1138,18 +1138,27 @@ def test_600_an_annotation_still_present_fails_before_immediate_import(run_activ
 
 
 def test_600_a_failed_read_back_fails_before_immediate_import(run_activation, annotated_hub):
+    annotated_hub.annotated_clusters.add("cluster-b")
     original = annotated_hub._patch_managed_cluster
 
     def patch_then_fail_reads(name, body):
         result = original(name, body)
-        annotated_hub.failures[("GET", _MC_PATH)] = 500
+        if len(_clears(annotated_hub)) == 2:
+            # The failure matches by path prefix: set only after both clusters' own GET and PATCH.
+            annotated_hub.failures[("GET", _MC_PATH)] = 500
         return result
 
     annotated_hub._patch_managed_cluster = patch_then_fail_reads
     run = run_activation("passive_patch", annotated_hub, tasks=CLEAR_TASKS, extra=_ON_214)
     assert run.completed.returncode != 0
     assert "ManagedCluster inventory read failed" in run.output
-    assert _clears(annotated_hub) == [("cluster-a", True)]
+    # The read-back failure names the clusters it just patched, with the retry note.
+    assert (
+        "Could not read back the destination hub's ManagedCluster(s) after removing disable-auto-import: "
+        "cluster-a, cluster-b. ManagedCluster inventory read failed (error). immediate-import was not applied; "
+        "a retry runs this step again."
+    ) in run.output
+    assert _clears(annotated_hub) == [("cluster-a", True), ("cluster-b", True)]
     assert _import_positions(annotated_hub) == []
 
 

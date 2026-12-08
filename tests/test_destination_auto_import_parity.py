@@ -15,6 +15,7 @@ import yaml
 import modules.activation as activation_module
 from modules.activation import (
     CLEAR_AUTO_IMPORT_PATCH_ERROR,
+    CLEAR_AUTO_IMPORT_READ_BACK_ERROR,
     CLEAR_AUTO_IMPORT_RETRY_NOTE,
     CLEAR_AUTO_IMPORT_STILL_SET_ERROR,
     SecondaryActivation,
@@ -85,6 +86,16 @@ def test_both_form_factors_fail_with_the_same_messages():
     assert still_msg.startswith(f"{CLEAR_AUTO_IMPORT_STILL_SET_ERROR}: ")
     assert patch_msg.endswith(f". {CLEAR_AUTO_IMPORT_RETRY_NOTE}")
     assert still_msg.endswith(f". {CLEAR_AUTO_IMPORT_RETRY_NOTE}")
+
+    # A read-back that cannot read names the clusters just patched, with the read failure.
+    helper = yaml.safe_load((ACTIVATION_TASKS / "select_disable_auto_import.yml").read_text())
+    helper_messages = {
+        task["name"]: task["ansible.builtin.fail"]["msg"] for task in helper if "ansible.builtin.fail" in task
+    }
+    read_back_msg = helper_messages["Refuse an unverified ManagedCluster read-back"]
+    assert read_back_msg.startswith(f"{CLEAR_AUTO_IMPORT_READ_BACK_ERROR}: ")
+    assert ". ManagedCluster inventory read failed (" in read_back_msg
+    assert read_back_msg.endswith(f". {CLEAR_AUTO_IMPORT_RETRY_NOTE}")
 
 
 def test_neither_form_factor_reaches_the_hub_being_demoted():

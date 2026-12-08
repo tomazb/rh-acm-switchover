@@ -2,7 +2,8 @@
 # One strict read of the destination hub's ManagedClusters for clear_destination_auto_import.yml
 # (#600). Publishes, in the fact named by _acm_disable_auto_import_fact, the sorted names of the
 # non-local ManagedClusters that carry disable-auto-import. A failed, partial or malformed read
-# fails here: it is never an empty inventory. Mirrors Python
+# fails here: it is never an empty inventory. On the read-back, _acm_disable_auto_import_patched
+# lists the clusters just patched, and a failed read names them. Mirrors Python
 # _destination_clusters_with_disable_auto_import() in modules/activation.py.
 - name: Read the destination hub's ManagedCluster inventory strictly
   ansible.builtin.include_tasks: strict_read.yml
@@ -18,7 +19,16 @@
 - name: Refuse an unverified ManagedCluster inventory
   ansible.builtin.fail:
     msg: "ManagedCluster inventory read failed ({{ _acm_disable_auto_import_read.read_status }})"
-  when: _acm_disable_auto_import_read.read_status != 'ok'
+  when:
+    - _acm_disable_auto_import_read.read_status != 'ok'
+    - _acm_disable_auto_import_patched | default([]) | length == 0
+
+- name: Refuse an unverified ManagedCluster read-back
+  ansible.builtin.fail:
+    msg: "Could not read back the destination hub's ManagedCluster(s) after removing disable-auto-import: {{ _acm_disable_auto_import_patched | join(', ') }}. ManagedCluster inventory read failed ({{ _acm_disable_auto_import_read.read_status }}). immediate-import was not applied; a retry runs this step again."
+  when:
+    - _acm_disable_auto_import_read.read_status != 'ok'
+    - _acm_disable_auto_import_patched | default([]) | length > 0
 
 - name: Find ManagedClusters without a name
   ansible.builtin.set_fact:
