@@ -168,7 +168,10 @@ def test_restore_only_finalization_has_no_old_hub_and_says_nothing(tmp_path, cap
 
 
 def _resume(state, phase, *, flag, dry_run=False):
-    state.set_phase(phase)
+    # Only move the phase when needed: set_phase rewrites the file (and its timestamp), and the
+    # dry-run test compares the bytes from before the resume with the bytes after it.
+    if state.get_current_phase() != phase:
+        state.set_phase(phase)
     handler = Mock(return_value=True)
     failed = []
 
