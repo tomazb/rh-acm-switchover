@@ -60,6 +60,55 @@ enablement and any old-hub action. The journal lives in checkpoint
 and cleanup-repair variables are in [`docs/variable-reference.md`](docs/variable-reference.md),
 and the shared contract is in [`docs/coexistence.md`](docs/coexistence.md).
 
+### Restores the roles delete or replace
+
+The selection rules below match the Python CLI; the differences are named. They apply to Restores
+in `open-cluster-management-backup` and go by name, spec and creation time, never by who created
+the Restore. Preflight does not look for a Restore that would stop finalization, so list the
+Restores on both hubs before you run. Of the Restore DELETE requests, the UID/resourceVersion
+guard named above covers only the activation delete and the journaled Restore cleanup; the
+generic finalization cleanup and the old-hub delete below go by name, with no UID or resourceVersion
+precondition.
+
+- **Activation** (`method: full`, `restore_only`, and `method: passive` with
+  `activation_method: restore`) refuses when its target read finds a Restore at its own target
+  name (`restore-acm-full`, or `restore-acm-activate` for `activation_method: restore`). It then
+  lists the namespace and, before it creates the target, deletes the newest Restore with
+  `spec.syncRestoreWithNewBackups: true` under any name, reserved names included. Before the
+  DELETE it reads that Restore again: the listed UID, still sync-enabled and activation-ready gets
+  a DELETE bound to that UID and the fresh resourceVersion; an absent Restore gets no DELETE and
+  activation continues to the create; another UID, a sync flag no longer `true`, a phase that is
+  not ready or a failed read refuses with no DELETE. Two Restores sharing the newest
+  `creationTimestamp` also refuse. If the create fails,
+  the deleted Restore is not recreated, and a re-run may delete the next newest sync-enabled
+  Restore.
+- **Finalization** deletes the journaled Restore. Then, before BackupSchedule enablement, it
+  refuses (`locator_occupied`) any object at the journaled name, even one that matches the rule
+  that follows. Otherwise it classifies the Restores it listed: if any listed Restore is not named
+  `restore-acm-passive-sync`, `restore-acm-full` or `restore-acm-activate` and lacks
+  `spec.syncRestoreWithNewBackups: true`, the pass stops before this cleanup sends any DELETE;
+  otherwise it sends a DELETE for each listed name. That DELETE goes by name with no UID or
+  resourceVersion precondition, so a Restore created at a listed name after the list is deleted
+  without being classified (#611). A pass that stops here has not reached the BackupSchedule step
+  or the old-hub disposition, but that is not the schedule's live state: check it with
+  `oc get backupschedule -n open-cluster-management-backup`. The role repeats this cleanup on
+  every finalization pass until the phase completes, so a retry can stop here after an earlier
+  pass enabled the BackupSchedule and ran the old-hub disposition.
+- **`old_hub_action: secondary`** works on the old hub's `restore-acm-passive-sync` by name, with
+  no UID or resourceVersion precondition (#611). The role decides whether to send a DELETE from a
+  read taken early in the finalization pass (the Python CLI reads at the disposition); after a
+  DELETE it waits until the name is absent, then writes the standard passive spec with
+  `state: present`. That task updates an object it finds at the name in place by merge, keeping
+  fields outside the standard body, and if its create gets HTTP 409 for an object that appeared
+  after its read, `kubernetes.core` 6.5.0 warns and continues, so the run can report success with
+  another object at the name. Each finalization pass repeats this step until the phase completes.
+  After every run, whatever its result, check on the old hub that `restore-acm-passive-sync`
+  exists, has `spec.syncRestoreWithNewBackups: true`, and which phase it reports:
+  `oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync -n open-cluster-management-backup -o yaml`.
+
+The full statement is in the repository's `docs/operations/usage.md` ("Restores the tool deletes or
+replaces").
+
 ## Distinct physical-hub guard
 
 For a normal two-hub switchover, preflight rejects identical context names and

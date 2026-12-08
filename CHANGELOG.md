@@ -430,6 +430,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exits 1 with an error; it used to check the two hubs, skip the managed cluster and could exit
   0. Hub RBAC (`deploy/rbac/`, the Helm chart) is unchanged. Refs
   [#433](https://github.com/tomazb/rh-acm-switchover/issues/433).
+- **The operator documents now state which Restores the tool deletes or replaces (#594).** Both
+  form factors already did this; no behavior changes. After the journaled Restore cleanup,
+  finalization refuses any object at the journaled name and classifies the other Restores it
+  listed, whoever created them: if any is not named `restore-acm-passive-sync`, `restore-acm-full`
+  or `restore-acm-activate` and lacks `spec.syncRestoreWithNewBackups: true`, it stops before that
+  cleanup sends any DELETE; otherwise it deletes each listed name by name, so a Restore created at
+  a listed name after the list is deleted unclassified (#611). `old_hub_action: secondary` deletes
+  and recreates the old hub's `restore-acm-passive-sync` by name; the documents now tell operators
+  to check that Restore after every such run, whatever the result.
+  Full restore, restore-only and passive one-shot activation delete the
+  destination's newest sync-enabled Restore, if any, under any name, reserved names included, and
+  do not recreate it if the create fails. See `docs/operations/usage.md` (Restores the tool deletes or
+  replaces), the collection `README.md` and `docs/coexistence.md`.
 
 ### Fixed
 
