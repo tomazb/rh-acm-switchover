@@ -29,10 +29,10 @@ options:
       - acm_minor
       - acm_minor_contract
       - activation_waiver
+      - check_activation_backups
       - cleanup_absence_poll
       - cleanup_delete_outcome
       - cleanup_final_absence
-      - check_activation_backups
       - cleanup_generic_restores
       - cleanup_intent
       - cleanup_locator_absent
