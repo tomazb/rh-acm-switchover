@@ -231,9 +231,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collection `dry_run` and check mode too. The Python CLI reads once more, without waiting, after
   its prompts. Each ManagedCluster delete checks again on its own named read, sends that read's UID
   and `resourceVersion` as preconditions, re-judges after every conflict (at most three DELETEs; the
-  third conflict is re-read only to name the cause, then a cluster still the same and detached fails
-  closed), and stops the substep if the cluster has reconnected; deletes before that stay
-  done. Standalone decommission reads once. An integrated switchover with `old_hub_action:
+  third conflict is re-read without another DELETE: a cluster gone by then goes on to the absence
+  proof, and one still the same and detached fails closed), and stops the substep if the cluster
+  has reconnected; deletes before that stay done. Standalone decommission reads once. An integrated switchover with `old_hub_action:
   decommission` waits, only while every blocking cluster is `True` or `False` and never in a
   preview, up to five times the largest `leaseDurationSeconds` (60 when unset) plus 60 seconds,
   capped at 1800 seconds. Banners, prompts and refusals name the hub by context and API server

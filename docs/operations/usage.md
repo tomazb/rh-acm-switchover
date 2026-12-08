@@ -1479,10 +1479,14 @@ read that proves the object's UID. The delete carries that read's UID and
 `resourceVersion`, so the API server rejects it if the cluster changed after it was
 judged. On that conflict decommission reads the cluster again, proves its UID again
 and judges it again, for at most three delete attempts in all. The third conflict is
-read again too, only to report why: a replaced cluster is reported as not the
-recorded object and a reconnected one as no longer detached. Only a cluster that is
-still the same and still detached after three conflicts fails the substep with
-"changed between the check and the delete". It is left intact either way. A cluster that has reconnected
+read again too, and that read decides the outcome without another delete. A
+replaced cluster is reported as not the recorded object and a reconnected one as no
+longer detached, and either is left intact. A cluster that is gone by then goes on
+to the absence proof, as one that is gone after any conflict does, and its delete
+can complete; if a cluster with a different UID has taken its name, the proof
+refuses and leaves that cluster intact. Only a cluster that is still the same and
+still detached after three conflicts fails the substep with "changed between the
+check and the delete", and it is left intact. A cluster that has reconnected
 since the first check is not deleted, and the ManagedCluster substep stops: no
 later ManagedCluster is deleted and the MultiClusterHub substep does not run. This
 refusal does not undo earlier work. MultiClusterObservability and the
@@ -1579,8 +1583,8 @@ configuration, reduced to scheme, host and port, never from a credential. Each
 detached-ManagedCluster refusal and each ManagedCluster delete is decided by a
 module on its own read of the hub, and that module fails its own task; the role
 does not re-derive either from a variable. The role's other working variables,
-such as the inventory reads that choose which ManagedClusters to tear down, use the
-reserved `_acm_` prefix, and #517 protects that prefix from being set with `-e`.
+such as the inventory reads that choose which ManagedClusters to tear down, carry the
+reserved `_acm_` prefix. Refusing those names as `-e` input comes with #517.
 
 A refusal is published as `acm_switchover_decommission_result.status: fail` with
 `refusal.reason`, `refusal.message` and `refusal.clusters`, and it fails the play.
