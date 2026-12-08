@@ -1291,6 +1291,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Breaking (collection module interface): the BackupSchedule delete-to-pause path is gone (Python +
+  Collection).** The `acm_backup_schedule` module no longer returns `action: delete` or
+  `mode: delete` (`mode` is always `pause`), and it fails with "has no BackupSchedule spec.paused
+  support and is not a supported version; no BackupSchedule operation is planned." for an
+  `acm_version` below 2.12, with no `operation` returned. `primary_prep` loses the delete block and
+  its restore-on-failure rescue. The CLI no longer deletes a BackupSchedule to pause it: primary
+  preparation and finalization refuse a version below 2.12 with `SwitchoverError` before any
+  BackupSchedule read or write, where they previously deleted it (pause) or skipped it ("handled via
+  restore"). Preflight already refuses ACM 2.11, so a supported run never reached that path. The
+  saved-schedule recreate path on a hub without a BackupSchedule is unchanged. Refs
+  [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
+
 - **Breaking: Python 3.10 is no longer supported by the Python CLI.** Python 3.10 reached end of
   life on 2026-10-01. `setup.cfg` now declares `python_requires = >=3.11`, mypy targets 3.11, and
   the root test matrix no longer runs 3.10. RHEL 8 and 9 ship Python 3.11 and 3.12 in AppStream.

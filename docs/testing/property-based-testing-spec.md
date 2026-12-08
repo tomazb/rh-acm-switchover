@@ -414,7 +414,7 @@ pytest tests/test_report_artifacts.py -q
 
 **Target code**
 - Python: `modules/backup_schedule.py` —
-  `acm_supports_backup_schedule_pause`,
+  `acm_supports_backup_schedule_pause`, `require_backup_schedule_pause_support`,
   `fail_on_multiple_backup_schedules`, `_backup_schedule_names`,
   `BackupScheduleManager._clean_metadata` and
   `BackupScheduleManager._restore_saved_schedule` (with a mocked
@@ -445,9 +445,13 @@ pytest tests/test_report_artifacts.py -q
   the parsed version is `>= (2, 12, 0)`; for any unparsable version it
   raises `SwitchoverError` (never silently picks a mutation path).
 - **Version decision agreement**: for every parseable generated version,
-  Python pause support agrees with collection pause mode (`True` ↔
-  `"pause"`, `False` ↔ `"delete"`). For unparsable strings both form
-  factors reject, but exception class/message equality is not asserted.
+  Python `require_backup_schedule_pause_support` refuses (`SwitchoverError`)
+  exactly when the collection's `backup_schedule_pause_mode` refuses
+  (`ValueError`), both with the "no BackupSchedule spec.paused support"
+  refusal; otherwise the collection mode is `"pause"`. Below 2.12 both
+  refuse: no form factor deletes a BackupSchedule to pause it (#422). For
+  unparsable strings both form factors reject, but exception class/message
+  equality is not asserted.
 - **Multiplicity safety and agreement**: Python
   `fail_on_multiple_backup_schedules` raises exactly when more than one
   schedule exists. With a valid version and valid intent, the collection

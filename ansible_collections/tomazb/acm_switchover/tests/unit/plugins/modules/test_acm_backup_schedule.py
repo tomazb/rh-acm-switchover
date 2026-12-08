@@ -52,12 +52,50 @@ def _run_module(
     return captured
 
 
-def test_pause_mode_uses_delete_for_acm_211():
-    assert backup_schedule_pause_mode("2.11.6") == "delete"
+@pytest.mark.parametrize("acm_version", ["2.12.0", "2.14.2", "2.17.4", "5.0", "5.0.1", " 5.0.1 ", "5.0.0-rc1"])
+def test_pause_mode_uses_spec_paused_for_acm_212_plus(acm_version):
+    assert backup_schedule_pause_mode(acm_version) == "pause"
 
 
-def test_pause_mode_uses_spec_paused_for_acm_212_plus():
-    assert backup_schedule_pause_mode("2.12.0") == "pause"
+@pytest.mark.parametrize("acm_version", ["2.11.0", "2.11.6", "2.11.999", "2.10.4"])
+def test_pause_mode_refuses_a_version_without_spec_paused(acm_version):
+    with pytest.raises(ValueError, match="no BackupSchedule spec.paused support"):
+        backup_schedule_pause_mode(acm_version)
+
+
+@pytest.mark.parametrize("intent", ["pause", "enable"])
+@pytest.mark.parametrize("acm_version", ["2.11.0", "2.11.9", "2.10.4"])
+def test_a_version_below_2_12_fails_with_no_plan(intent, acm_version):
+    with pytest.raises(ValueError, match="no BackupSchedule spec.paused support"):
+        build_backup_schedule_operation(acm_version, intent, [{"metadata": {"name": "s"}, "spec": {}}], {"spec": {}})
+
+
+def test_no_operation_ever_plans_a_delete():
+    for version in ("2.12.0", "2.14.2", "2.17.4", "5.0.1"):
+        for intent in ("pause", "enable"):
+            for paused in (True, False):
+                schedules = [{"metadata": {"name": "s"}, "spec": {"paused": paused}}]
+                operation = build_backup_schedule_operation(version, intent, schedules)
+                assert operation["action"] in {"none", "patch"} and operation["mode"] == "pause"
+
+
+@pytest.mark.parametrize("intent", ["pause", "enable"])
+def test_run_module_fails_below_2_12_and_returns_no_plan(monkeypatch, intent):
+    """Review Focus 5: a direct module call on ACM 2.11 fails clearly and plans nothing."""
+    result = _run_module(
+        monkeypatch,
+        acm_version="2.11.0",
+        intent=intent,
+        schedules=[{"metadata": {"name": "acm-hub-backup"}, "spec": {"paused": False}}],
+        saved_schedule={"metadata": {"name": "acm-hub-backup"}, "spec": {}},
+    )
+
+    assert "exit" not in result
+    assert set(result["fail"]) == {"msg"}
+    assert result["fail"]["msg"] == (
+        "ACM 2.11.0 has no BackupSchedule spec.paused support and is not a supported version; "
+        "no BackupSchedule operation is planned."
+    )
 
 
 def test_build_pause_operation_for_spec_paused_mode():
@@ -94,7 +132,7 @@ def test_build_returns_none_when_schedules_empty():
 
 def test_build_enable_creates_saved_schedule_when_missing_on_secondary():
     operation = build_backup_schedule_operation(
-        acm_version="2.11.6",
+        acm_version="2.14.2",
         intent="enable",
         schedules=[],
         saved_schedule={
@@ -138,16 +176,6 @@ def test_build_enable_patches_paused_schedule():
     )
     assert operation["action"] == "patch"
     assert operation["patch"]["spec"]["paused"] is False
-
-
-def test_build_pause_delete_mode_for_acm_211():
-    operation = build_backup_schedule_operation(
-        acm_version="2.11.6",
-        intent="pause",
-        schedules=[{"metadata": {"name": "acm-hub-backup"}, "spec": {"paused": False}}],
-    )
-    assert operation["action"] == "delete"
-    assert operation["mode"] == "delete"
 
 
 @pytest.mark.parametrize("acm_version", ["2.14.3-rc1", "2.14.3+build", "2.14.3-rc1+build"])

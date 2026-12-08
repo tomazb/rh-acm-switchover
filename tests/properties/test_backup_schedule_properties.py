@@ -29,6 +29,7 @@ from modules.backup_schedule import _backup_schedule_names as python_backup_sche
 from modules.backup_schedule import (
     acm_supports_backup_schedule_pause,
     fail_on_multiple_backup_schedules,
+    require_backup_schedule_pause_support,
 )
 from tests.properties.strategies import (
     AcmVersionCase,
@@ -166,6 +167,10 @@ def test_recording_kube_client_preserves_missing_attribute_protocol() -> None:
 
 def _expected_pause_support(components: tuple[int, int, int]) -> bool:
     return components >= (2, 12, 0)
+
+
+# The refusal both form factors raise below 2.12 (#422); never a parse failure.
+_NO_SPEC_PAUSED = "has no BackupSchedule spec.paused support and is not a supported version"
 
 
 def _expected_schedule_names(schedules: list[dict[str, Any]]) -> str:
@@ -368,10 +373,14 @@ def test_invalid_python_versions_fail_closed(version: str) -> None:
 @given(parseable_acm_versions())
 @example(AcmVersionCase("2.11", (2, 11, 0)))
 @example(AcmVersionCase("2.12", (2, 12, 0)))
+@example(AcmVersionCase("5.0.1", (5, 0, 1)))
 def test_collection_version_parser_and_threshold_use_independent_oracle(case: AcmVersionCase) -> None:
-    expected_mode = "pause" if _expected_pause_support(case.components) else "delete"
     assert collection_parse_acm_version(case.value) == case.components
-    assert collection_backup_schedule_pause_mode(case.value) == expected_mode
+    if _expected_pause_support(case.components):
+        assert collection_backup_schedule_pause_mode(case.value) == "pause"
+    else:
+        with pytest.raises(ValueError, match=_NO_SPEC_PAUSED):
+            collection_backup_schedule_pause_mode(case.value)
 
 
 @pytest.mark.property
@@ -387,10 +396,21 @@ def test_invalid_collection_versions_fail_closed(version: str) -> None:
 
 @pytest.mark.property
 @given(parseable_acm_versions())
+@example(AcmVersionCase("2.11", (2, 11, 0)))
+@example(AcmVersionCase("2.11.999", (2, 11, 999)))
+@example(AcmVersionCase("2.12", (2, 12, 0)))
+@example(AcmVersionCase("2.12.0", (2, 12, 0)))
+@example(AcmVersionCase("5.0.1", (5, 0, 1)))
 def test_parseable_version_decisions_agree_across_form_factors(case: AcmVersionCase) -> None:
-    python_supports_pause = acm_supports_backup_schedule_pause(case.value)
-    collection_mode = collection_backup_schedule_pause_mode(case.value)
-    assert (python_supports_pause, collection_mode) in {(True, "pause"), (False, "delete")}
+    """#422: Python refuses exactly when the collection refuses; otherwise the collection pauses."""
+    try:
+        require_backup_schedule_pause_support(case.value)
+    except SwitchoverError as python_error:
+        assert _NO_SPEC_PAUSED in str(python_error)
+        with pytest.raises(ValueError, match=_NO_SPEC_PAUSED):
+            collection_backup_schedule_pause_mode(case.value)
+    else:
+        assert collection_backup_schedule_pause_mode(case.value) == "pause"
 
 
 @pytest.mark.property

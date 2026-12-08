@@ -68,7 +68,7 @@ Cross-implementation contracts are enforced by automated parity tests in `tests/
 | `tests/properties/test_argocd_properties.py` | Python `lib/argocd.py` / `lib/gitops_detector.py` and collection `module_utils/argocd.py` / `gitops.py` agree on autosync detection, ACM-touching filtering and pause blockers |
 | `tests/properties/test_rbac_properties.py` | Python `RBACValidator` and collection `acm_rbac_validate` expand identical permission sets and reject the same invalid role and feature combinations |
 | `tests/properties/test_validation_properties.py` | Context-name validators and the method, activation-method and old-hub-action choice domains agree |
-| `tests/properties/test_backup_schedule_properties.py` | ACM version-threshold decisions and recreated BackupSchedule bodies agree |
+| `tests/properties/test_backup_schedule_properties.py` | ACM version-threshold refusals and recreated BackupSchedule bodies agree |
 | `tests/properties/test_checkpoint_properties.py`, `tests/properties/test_report_artifact_properties.py` | Property tests for each form factor's checkpoint identity and resume rules and its report writers. They test each side separately and do not compare the two durable formats, which stay independent |
 | `tests/test_migration_evidence_parity.py` | R4-04 pure model (Backup selection, child evidence, journal, post-activation and cleanup decisions) over `tests/fixtures/r4_04_migration_evidence_vectors.json` |
 | `tests/test_activation_transaction_parity.py`, `tests/test_post_activation_transaction_parity.py`, `tests/test_restore_cleanup_transaction_parity.py` | The R4-04 activation, post-activation and Restore-cleanup transactions decide, mutate and journal identically over identical fake hubs |

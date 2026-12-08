@@ -84,6 +84,20 @@ def acm_supports_backup_schedule_pause(acm_version: str) -> bool:
     return parsed >= (2, 12, 0)
 
 
+def require_backup_schedule_pause_support(acm_version: str) -> None:
+    """Refuse a version without BackupSchedule spec.paused before any BackupSchedule read or write.
+
+    There is no delete-to-pause path any more (#422). Unparseable versions keep the
+    acm_supports_backup_schedule_pause refusal. Mirrored by the collection's
+    acm_backup_schedule.backup_schedule_pause_mode.
+    """
+    if not acm_supports_backup_schedule_pause(acm_version):
+        raise SwitchoverError(
+            f"ACM {acm_version} has no BackupSchedule spec.paused support and is not a supported version; "
+            "refusing to change BackupSchedules."
+        )
+
+
 class BackupScheduleManager:
     """Handles enabling or restoring BackupSchedules on hubs."""
 
@@ -102,6 +116,7 @@ class BackupScheduleManager:
 
     def ensure_enabled(self, acm_version: str) -> None:
         """Ensure a BackupSchedule exists and is not paused."""
+        require_backup_schedule_pause_support(acm_version)
         schedules = self._list_schedules()
         fail_on_multiple_backup_schedules(schedules, self.hub_label)
         if not schedules:
@@ -124,34 +139,28 @@ class BackupScheduleManager:
             )
             return
 
-        if acm_supports_backup_schedule_pause(acm_version):
-            if self.dry_run:
-                logger.info(
-                    "[DRY-RUN] Would unpause BackupSchedule %s on %s via spec.paused",
-                    schedule_name,
-                    self.hub_label,
-                )
-            else:
-                logger.info(
-                    "Unpausing BackupSchedule %s on %s via spec.paused",
-                    schedule_name,
-                    self.hub_label,
-                )
-            self.client.patch_custom_resource(
-                group=CLUSTER_BACKUP_API_GROUP,
-                version=CLUSTER_BACKUP_API_VERSION,
-                plural=BACKUP_SCHEDULE_PLURAL,
-                name=schedule_name,
-                patch={"spec": {"paused": False}},
-                namespace=BACKUP_NAMESPACE,
+        if self.dry_run:
+            logger.info(
+                "[DRY-RUN] Would unpause BackupSchedule %s on %s via spec.paused",
+                schedule_name,
+                self.hub_label,
             )
-            if not self.dry_run:
-                logger.info("BackupSchedule %s enabled", schedule_name)
         else:
             logger.info(
-                "BackupSchedule pause management for ACM %s handled via restore",
-                acm_version,
+                "Unpausing BackupSchedule %s on %s via spec.paused",
+                schedule_name,
+                self.hub_label,
             )
+        self.client.patch_custom_resource(
+            group=CLUSTER_BACKUP_API_GROUP,
+            version=CLUSTER_BACKUP_API_VERSION,
+            plural=BACKUP_SCHEDULE_PLURAL,
+            name=schedule_name,
+            patch={"spec": {"paused": False}},
+            namespace=BACKUP_NAMESPACE,
+        )
+        if not self.dry_run:
+            logger.info("BackupSchedule %s enabled", schedule_name)
 
     def _list_schedules(self) -> List[Dict[str, Any]]:
         """The strictly complete BackupSchedule inventory; an unproven read is never "none"."""
