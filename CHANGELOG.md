@@ -224,19 +224,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old hub, because deleting it uninstalls the cluster's workloads. Before anything is deleted, both
   form factors now check every ManagedCluster the teardown would delete (`local-cluster` excluded),
   using the strict inventory rules. Each must be `ManagedClusterConditionAvailable=Unknown`.
-  `True`, `False`, a missing condition, and an unreadable or malformed inventory refuse. A cluster
-  with an RFC 3339 `deletionTimestamp` does not block. An unserved ManagedCluster kind refuses
+  `True`, `False`, a missing condition, and an unreadable or malformed inventory refuse. A missing
+  condition shows only that the hub cannot show the cluster detached; the refusal asks the operator
+  to confirm on the cluster that its klusterlet no longer reports to this hub before removing it by
+  hand. A cluster with an RFC 3339 `deletionTimestamp` does not block. An unserved ManagedCluster kind refuses
   unless an earlier run recorded ManagedCluster teardown. There is no override. The check runs
   before the MultiClusterObservability substep and before the first prompt, and on `--dry-run`,
   collection `dry_run` and check mode too. The Python CLI reads once more, without waiting, after
-  its prompts. Each ManagedCluster delete checks again on its own named read, sends that read's UID
+  the first requested substep's prompt and before that substep's first delete. Each ManagedCluster delete checks again on its own named read, sends that read's UID
   and `resourceVersion` as preconditions, re-judges after every conflict (at most three DELETEs; the
   third conflict is re-read without another DELETE: a cluster gone by then goes on to the absence
   proof, and one still the same and detached fails closed), and stops the substep if the cluster
-  has reconnected; deletes before that stay done. Standalone decommission reads once. An integrated switchover with `old_hub_action:
-  decommission` waits, only while every blocking cluster is `True` or `False` and never in a
-  preview, up to five times the largest `leaseDurationSeconds` (60 when unset) plus 60 seconds,
-  capped at 1800 seconds. Banners, prompts and refusals name the hub by context and API server
+  has reconnected; deletes before that stay done. An unexpected error in the collection's
+  per-delete check fails with `unexpected_error` and stops the substep, as an unexpected exception
+  does in the Python CLI. Decommission itself reads once and never waits. An integrated switchover
+  with `old_hub_action: decommission` first waits read-only, before its fresh old-hub
+  migration-evidence check so that check stays immediately before the decommission, only while
+  every blocking cluster is `True` or `False` and never in a preview, up to five times the largest
+  `leaseDurationSeconds` (60 when unset) plus 60 seconds, capped at 1800 seconds. That wait decides
+  nothing: decommission's own single read afterwards refuses or passes. A gate refusal publishes
+  `changed: false` even after an earlier decommission in the same play. Banners, prompts and refusals name the hub by context and API server
   (scheme, host and port only), with counts. A refusal cites Step 14.3 and lists each blocking
   cluster; one from the checks before the first delete also says nothing was deleted. It is
   recorded in `DecommissionResult.refusal`, `decommission-report.json` and
@@ -244,7 +251,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the ManagedCluster family's working variables use the reserved `_acm_` prefix (all but the
   role-wide `acm_switchover_decommission_outcomes` map, which decides nothing).
   New: `lib/managed_cluster_detachment.py` and its collection twin, the `acm_managed_cluster_detachment`
-  module (whole inventory or one named cluster), the `require_detached_managed_cluster` option of
+  module (whole inventory or one named cluster, and a `report_only` wait that never fails the task,
+  for finalization's read-only wait), the `require_detached_managed_cluster` option of
   `acm_uid_guarded_delete`, and `tests/test_managed_cluster_detachment_parity.py`. See
   `docs/operations/usage.md` (Decommission Old Hub). Refs
   [#629](https://github.com/tomazb/rh-acm-switchover/issues/629).

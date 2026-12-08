@@ -1451,8 +1451,11 @@ whose agent stopped reporting, after five missed lease periods. Otherwise
 decommission refuses:
 
 - `True`, `False` and a missing condition all refuse. `False` still means the
-  cluster's agent reports to this hub. A missing condition means the cluster never
-  joined this hub: delete those by hand after checking them.
+  cluster's agent reports to this hub. A cluster with no
+  `ManagedClusterConditionAvailable` condition shows only that this hub cannot
+  report it as available, so this hub cannot show it detached. Before removing such
+  a cluster by hand, confirm on the cluster itself that its klusterlet no longer
+  reports to this hub.
 - An unreadable or malformed ManagedCluster inventory refuses.
 - A ManagedCluster already being deleted does not block. It is listed as "already
   deleting". Its `deletionTimestamp` must be an RFC 3339 timestamp; any other value
@@ -1465,10 +1468,16 @@ decommission refuses:
   them `Unknown`, then retry.
 
 The check runs after the banner and before the first prompt, so
-`--non-interactive` does not skip it. It runs once more after the confirmation
-prompts, immediately before the first destructive substep
-(MultiClusterObservability), with one read and no wait, because a cluster can
-reconnect while a prompt waits for an answer. It also runs on `--dry-run`, and the
+`--non-interactive` does not skip it. The confirmation prompts and the destructive
+substeps are interleaved: each substep has its own prompt just before it runs. The
+check runs once more after the opening confirmation and the first requested
+substep's prompt (normally MultiClusterObservability), immediately before that
+substep's first delete, with one read and no wait, because a cluster can reconnect
+while a prompt waits for an answer. The later substeps' prompts come after earlier
+substeps have run, and those substeps rely on their own checks: the ManagedCluster
+substep judges each cluster again at its delete, as described below. With
+`--non-interactive` there are no prompts, and the recheck still runs at the same
+point. It also runs on `--dry-run`, and the
 preview judges each ManagedCluster it would delete, read-only, as the delete would.
 A refusal from these checks names the hub (kube context and API server), cites
 Step 14.3, says nothing was deleted and lists each blocking cluster by state. The
@@ -1493,18 +1502,23 @@ refusal does not undo earlier work. MultiClusterObservability and the
 ManagedClusters deleted before it stay deleted, and the run reports `changed`. Only
 the checks before the first destructive substep guarantee that nothing was deleted.
 
-Standalone `--decommission` reads once and refuses at once. A switchover with
-`--old-hub-action decommission` waits instead, because the old hub may not yet have
-marked the clusters `Unknown` when finalization reaches this step. It waits only
-while every blocking cluster reports `True` or `False`. A cluster with no condition
-(it never joined this hub) or an unreadable inventory refuses at once, and so does a
-re-read that finds one. It re-reads every 15 seconds for up to five times the largest
+Decommission itself never waits: standalone `--decommission` reads once and
+refuses at once. A switchover with `--old-hub-action decommission` waits first,
+read-only, because the old hub may not yet have marked the clusters `Unknown` when
+finalization reaches the old hub. That wait runs before finalization's fresh
+migration-evidence check (the journaled Restore locator must still be absent on the
+new hub), so the evidence check stays immediately before the decommission. The wait
+decides nothing and deletes nothing. It re-reads every 15 seconds while every
+blocking cluster reports `True` or `False`, for up to five times the largest
 `spec.leaseDurationSeconds`, plus 60 seconds. A missing, zero or non-integer lease
 counts as 60 seconds, so the default bound is 360 seconds. The bound is fixed by the
-first read and never exceeds 1800 seconds. Waiting never changes what passes: a
-cluster that is still not `Unknown` at the bound refuses, and finalization fails
-with the same message. `--dry-run` never waits, and a switchover dry run does not
-reach the decommission step.
+first read and never exceeds 1800 seconds. The wait stops when every cluster passes,
+at the bound, when a read finds a cluster with no condition (waiting cannot give it
+one), or on an unreadable read. Then the evidence check runs, and then decommission's
+own check reads once and decides as described above: a cluster that is still not
+`Unknown` refuses with the usual message, finalization fails with it, and the
+refusal is recorded in the decommission result and in the report. `--dry-run` never
+waits, and a switchover dry run does not reach the decommission step.
 
 **Timeline:**
 - Delete Observability: 3-5 minutes
@@ -1607,10 +1621,22 @@ The reasons are:
   ManagedCluster that failed earlier in the substep and is still on the hub, as the
   Python CLI logs them on a line of their own.
 
-The standalone playbook reads once. Finalization with `old_hub_action: decommission`
-waits with the same rules and bound as the Python CLI, but never under native check
-mode: there it reads once. Finalization runs the decommission role only in
-`execute` mode.
+At a ManagedCluster delete, a named read that cannot be read is not a refusal. The
+task fails with reason `unverifiable`, the cluster is recorded as left on the hub,
+and the substep goes on to the next cluster; the step then fails with
+`status: fail` and `refusal: {}`. An unexpected error in the per-delete check itself
+fails with reason `unexpected_error`, which is never counted as a cluster left
+behind: it stops the ManagedCluster substep, as an unexpected exception stops it in
+the Python CLI.
+
+The decommission role reads once and never waits, in the standalone playbook and in
+finalization. Finalization with `old_hub_action: decommission` waits first, in
+`handle_old_hub.yml`, with the same rules and bound as the Python CLI and with the
+same order: the read-only wait, then the migration-evidence check, then the
+decommission role. That wait runs only in `execute` mode and never under native
+check mode. Its outcome never fails the play and decides nothing: the role's own
+check reads once afterwards and decides. Finalization runs the decommission role
+only in `execute` mode.
 
 A `playbooks/switchover.yml --check` run with `old_hub_action: decommission` and
 `mode: execute` can fail before it reaches the integrated decommission, for
