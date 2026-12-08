@@ -364,7 +364,11 @@ def test_setup_rbac_pyyaml_fallback_ignores_cwd_decoy_module(tmp_path: Path):
         f"""#!/bin/bash
 set -eu
 args="$*"
-if [[ "$args" == *"cluster-info"* ]] || [[ "$args" == *"auth can-i"* ]] || [[ "$args" == *"get namespace"* ]]; then
+if [[ "$args" == *"get namespace "* ]]; then
+    echo "namespace/$5"
+    exit 0
+fi
+if [[ "$args" == *"cluster-info"* ]] || [[ "$args" == *"auth can-i"* ]]; then
     exit 0
 fi
 prev=""
@@ -499,7 +503,11 @@ def test_setup_default_operator_role_without_yq_reaches_validation(tmp_path: Pat
         f"""#!/bin/bash
 set -eu
 args="$*"
-if [[ "$args" == *"cluster-info"* ]] || [[ "$args" == *"auth can-i"* ]] || [[ "$args" == *"get namespace"* ]] || [[ "$args" == *"get serviceaccount"* ]]; then
+if [[ "$args" == *"get namespace "* ]]; then
+    echo "namespace/$5"
+    exit 0
+fi
+if [[ "$args" == *"cluster-info"* ]] || [[ "$args" == *"auth can-i"* ]] || [[ "$args" == *"get serviceaccount"* ]]; then
     exit 0
 fi
 if [[ "$args" == *"config view --raw"* ]]; then
