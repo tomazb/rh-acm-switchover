@@ -460,6 +460,7 @@ def _rbac_variables(api, tmp_path: Path, mode: str, *, generate: bool) -> dict:
         "acm_switchover_rbac_bootstrap": {
             "role": "operator",
             "include_decommission": False,
+            "include_import_secret_read": False,
             "generate_kubeconfigs": generate,
             "validate_permissions": False,
             "token_duration": "1h",
