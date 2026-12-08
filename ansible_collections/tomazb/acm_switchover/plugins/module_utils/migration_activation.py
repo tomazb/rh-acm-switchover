@@ -84,6 +84,12 @@ MUTATION_KINDS = ("passive_patch", "passive_restore", "full_restore")
 # ACM Restore phases that precede completion, and Velero Restore phases that are not
 # terminal yet: both keep the completion wait polling (August section 5).
 _ACM_PENDING_PHASES = (None, "", "New", "Started", "Running")
+# Velero Restore phases: pkg/apis/velero/v1/restore_types.go reviewed at Velero v1.18.4
+# (4ee1e79a7aed367fd9b767b8219ec65bd0c96892), identical at openshift/velero oadp-1.6
+# (6ec33ac9e956d7b0c40d31e8b0f488e3d8f195ed). Its six non-terminal phases are all here, both
+# *PartiallyFailed intermediates included; "" is a phase not set yet. Completed is the only proof
+# (migration_child_evidence.py); PartiallyFailed, Failed and FailedValidation are terminal refusals.
+# The repository's tests/fixtures/velero_restore_phases.json records the review (#423).
 _VELERO_PENDING_PHASES = (
     "",
     "New",

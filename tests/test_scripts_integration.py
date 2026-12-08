@@ -970,7 +970,7 @@ BSL_JSON
         exit 0
         ;;
     *"--context=new-hub"*"get "*"multiclusterhub"*"-n open-cluster-management"*"currentVersion"*)
-        echo "2.11.0"
+        echo "${MOCK_NEW_HUB_ACM_VERSION:-2.11.0}"
         exit 0
         ;;
     *"--context=new-hub"*"get "*"multiclusterhub"*"-n open-cluster-management"*"items[0].metadata.name"*)
@@ -1221,6 +1221,28 @@ def test_postflight_success(mock_oc_success):
     else:
         # Exit 1 but only from warnings (not failures)
         assert "Warnings:" in out
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "version,expected",
+    [
+        ("2.13.9", "✓ New hub: ACM version 2.13.9 (autoImportStrategy check not applicable for versions < 2.14)"),
+        ("5.0.1", "✓ New hub: Using default autoImportStrategy (ImportOnly) - correct post-switchover state"),
+    ],
+)
+def test_postflight_auto_import_check_follows_the_new_hub_version(mock_oc_success, version, expected):
+    """#423: a 5.0.1 new hub takes the ACM 2.14+ autoImportStrategy branch; 2.13 does not."""
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_NEW_HUB_ACM_VERSION": version},
+    )
+
+    assert code == 0, out
+    assert expected in out, out
+    assert "Failed:          0" in out, out
 
 
 @pytest.mark.integration

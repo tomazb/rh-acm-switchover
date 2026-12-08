@@ -356,6 +356,7 @@ print(f"PBT07_TEST_MODULE_PATH={tested_path}")
 @example(AcmVersionCase("2.12.0", (2, 12, 0)))
 @example(AcmVersionCase("2.14.3-rc1", (2, 14, 3)))
 @example(AcmVersionCase("2.14.3+build", (2, 14, 3)))
+@example(AcmVersionCase("5.0.1", (5, 0, 1)))
 def test_python_version_threshold_uses_independent_numeric_oracle(case: AcmVersionCase) -> None:
     assert acm_supports_backup_schedule_pause(case.value) is _expected_pause_support(case.components)
 
