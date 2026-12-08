@@ -33,6 +33,7 @@ KUBERNETES_CORE_CONSTRAINT = ">=6.0.0,<7.0.0"
 LANES = {
     "min": ("2.16.*", "2.16.0", "3.11"),
     "current": ("2.21.*", "2.21.0", "3.12"),
+    "newest-python": ("2.21.*", "2.21.0", "3.14"),
 }
 
 # Versions that must be outside the supported range, one on each side of it.

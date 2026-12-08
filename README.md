@@ -133,7 +133,7 @@ See [docs/README.md](docs/README.md) for complete documentation index.
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.11+
 - `kubectl` or `oc` CLI configured for both primary and secondary hubs
 - Both hubs on the identical Red Hat Advanced Cluster Management version, z-stream included, from ACM 2.14 (2.14.2 or later), 2.15, 2.16, 2.17 or 5.0. ACM 2.11, 2.12 and 2.13 are no longer supported and are refused at preflight. See [ACM, MCE and OpenShift](ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift) for the evidence tier
 - ACM Backup configured on both hubs
@@ -493,7 +493,7 @@ See [docs/development/testing.md](docs/development/testing.md) for detailed test
 **Main Pipeline** (`.github/workflows/ci-cd.yml`):
 
 - Runs on every push and pull request
-- Tests across Python 3.10-3.12
+- Tests across Python 3.11-3.14
 - Code quality and security checks
 - Syntax validation
 - Documentation verification

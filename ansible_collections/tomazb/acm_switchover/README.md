@@ -5,8 +5,8 @@ Production-ready Ansible Collection for ACM hub switchover automation.
 ## Compatibility
 
 Requires `ansible-core` `>=2.16.0,<2.22` and `kubernetes.core` `>=6.0.0,<7.0.0`.
-Repository-tested lanes are `ansible-core` 2.16 on Python 3.11 and 2.21 on
-Python 3.12. No AAP combination is repository-tested and no certification claim
+Repository-tested lanes are `ansible-core` 2.16 on Python 3.11 (`min`), 2.21 on
+Python 3.12 (`current`) and 2.21 on Python 3.14 (`newest-python`). No AAP combination is repository-tested and no certification claim
 is made.
 
 [`docs/compatibility.md`](docs/compatibility.md) is the authority: it states the

@@ -1979,3 +1979,54 @@ def test_agents_documents_the_release_branch_exception():
     assert "`release-2.0` is the 2.0 stabilization branch" in text
     assert "fix PRs still land on `ansible`" in text
     assert "Only the release PR itself" in text
+
+
+# #427: the Python CLI's supported Python range, stated once. `setup.cfg`, the root test matrix in
+# ci-cd.yml, the CLI floor job and every document that states the range must agree with it, so a
+# change to one surface alone fails here. The collection's control-node Python is a separate policy,
+# owned by its compatibility document and test_compatibility_contract.py.
+SUPPORTED_PYTHONS = ("3.11", "3.12", "3.13", "3.14")
+# Each document and the sentences in it that state the range; `{floor}`, `{newest}` and `{listed}`
+# are filled from SUPPORTED_PYTHONS.
+PYTHON_RANGE_STATEMENTS = {
+    "README.md": ("- Python {floor}+", "Tests across Python {floor}-{newest}"),
+    "docs/getting-started/install.md": ("**Python**: {floor} or later", "Should show: Python {floor}.x or later"),
+    "docs/development/testing.md": ("Unit tests (Python {floor}-{newest})",),
+    "docs/project/deliverables.md": (
+        "**Python versions**: {listed}",
+        "Multi-version testing (Python {floor}-{newest})",
+    ),
+    "docs/project/summary.md": ("- Python {floor}+",),
+    "ansible_collections/tomazb/acm_switchover/docs/compatibility.md": (
+        "The repository's Python CLI targets {floor} – {newest}",
+    ),
+}
+
+
+def test_python_cli_range_agrees_across_metadata_ci_and_documents():
+    floor, newest = SUPPORTED_PYTHONS[0], SUPPORTED_PYTHONS[-1]
+    minors = [int(version.split(".")[1]) for version in SUPPORTED_PYTHONS]
+    assert minors == list(range(minors[0], minors[-1] + 1)), "the supported range must have no hole"
+
+    config = configparser.ConfigParser()
+    config.read(SETUP_CFG)
+    problems = []
+    if config.get("options", "python_requires") != f">={floor}":
+        problems.append(f"setup.cfg python_requires is {config.get('options', 'python_requires')}")
+    if config.get("mypy", "python_version") != floor:
+        problems.append(f"setup.cfg mypy python_version is {config.get('mypy', 'python_version')}")
+
+    matrix = [str(version) for version in _ci_job("test")["strategy"]["matrix"]["python-version"]]
+    if matrix != list(SUPPORTED_PYTHONS):
+        problems.append(f"ci-cd.yml test matrix is {matrix}")
+    if _job_python("kubernetes-min-client-cli") != floor:
+        problems.append(f"kubernetes-min-client-cli runs Python {_job_python('kubernetes-min-client-cli')}")
+
+    values = {"floor": floor, "newest": newest, "listed": ", ".join(SUPPORTED_PYTHONS)}
+    for path, statements in PYTHON_RANGE_STATEMENTS.items():
+        text = (REPO_ROOT / path).read_text()
+        for statement in statements:
+            if statement.format(**values) not in text:
+                problems.append(f"{path} does not state {statement.format(**values)!r}")
+
+    assert not problems, "; ".join(problems)
