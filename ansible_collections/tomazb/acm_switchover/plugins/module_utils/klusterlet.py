@@ -21,8 +21,10 @@ from typing import Callable, Protocol
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import (
     BOOTSTRAP_HUB_KUBECONFIG_SECRET_NAME,
     HUB_KUBECONFIG_SECRET_NAME,
+    IMPORT_SECRET_READ_CLUSTER_ROLE,
     KLUSTERLET_DEFAULT_WORKERS,
     KLUSTERLET_MAX_WORKERS,
+    KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN,
     KLUSTERLET_RECHECK_INTERVAL,
     KLUSTERLET_REQUEST_TIMEOUT,
     KLUSTERLET_WORKER_TIMEOUT,
@@ -394,12 +396,22 @@ def _prove_target(
     if api_url is None:
         raise _Refusal("failed", url_reason or REASON_ENDPOINT_UNAVAILABLE)
 
-    import_secret = read_secret(
-        secondary_client,
-        cluster_name,
-        f"{cluster_name}-import",
-        request_timeout=request_timeout,
-    )
+    try:
+        import_secret = read_secret(
+            secondary_client,
+            cluster_name,
+            f"{cluster_name}-import",
+            request_timeout=request_timeout,
+        )
+    except Exception as exc:
+        if getattr(exc, "status", None) != 403:
+            raise
+        # #628: the read needs the opt-in import Secret read extension; name the Secret.
+        raise _Refusal(
+            "failed",
+            KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN,
+            f"Secret {cluster_name}/{cluster_name}-import on the secondary hub: {error_summary(exc)}",
+        ) from None
     import_yaml = secret_data(import_secret).get("import.yaml", "")
     try:
         bootstrap_doc = bootstrap_secret_doc(import_yaml)
@@ -612,7 +624,7 @@ def probe_klusterlet_connections(
     def build_probe_result(results: list[dict]) -> dict:
         # An unverified cluster fails the probe exactly as a failed one does (amendment §2.8).
         failed_clusters = [item["cluster"] for item in results if item["status"] in ("failed", "unverified")]
-        return {
+        result = {
             "changed": False,
             "failed": bool(failed_clusters),
             "workers": worker_count,
@@ -623,6 +635,20 @@ def probe_klusterlet_connections(
             "skipped_clusters": [item["cluster"] for item in results if item["status"] == "skipped"],
             "failed_clusters": failed_clusters,
         }
+        forbidden = [
+            item["cluster"] for item in results if item.get("reason") == KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN
+        ]
+        if forbidden:
+            result["msg"] = (
+                "Klusterlet verification failed for cluster(s): "
+                + ", ".join(failed_clusters)
+                + ". The secondary hub refused (HTTP 403 Forbidden) the read of "
+                + ", ".join(f"Secret {cluster}/{cluster}-import" for cluster in forbidden)
+                + f". Apply the opt-in import Secret read extension (ClusterRole {IMPORT_SECRET_READ_CLUSTER_ROLE}) "
+                "on the secondary hub: rbac_bootstrap with acm_switchover_rbac_bootstrap.include_import_secret_read "
+                "true, setup-rbac.sh --include-import-secret-read, or Helm rbac.includeImportSecretReadClusterRole=true"
+            )
+        return result
 
     if check_mode:
         results = [{"cluster": cluster, "status": "planned", "reason": "check_mode"} for cluster in candidates]

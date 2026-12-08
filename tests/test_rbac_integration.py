@@ -1394,7 +1394,9 @@ class TestImportSecretReadExtension:
         assert [rule for rule in clusterrole["rules"] if "resourceNames" in rule] == []
 
     def test_extension_binds_only_the_operator_service_account(self, extension_objects):
-        bindings = {binding for binding in _binding_tuples(extension_objects) if binding[2] == _IMPORT_SECRET_READ_BINDING[2]}
+        bindings = {
+            binding for binding in _binding_tuples(extension_objects) if binding[2] == _IMPORT_SECRET_READ_BINDING[2]
+        }
         assert bindings == {_IMPORT_SECRET_READ_BINDING}
 
     @pytest.mark.parametrize("key", [_IMPORT_SECRET_READ_CLUSTERROLE, _IMPORT_SECRET_READ_CLUSTERROLEBINDING])

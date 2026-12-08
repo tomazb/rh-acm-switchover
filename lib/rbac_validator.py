@@ -51,12 +51,6 @@ logger = logging.getLogger("acm_switchover")
 # Valid roles for RBAC validation
 VALID_ROLES = ("operator", "validator")
 
-# How to grant the opt-in import Secret read extension (#628), for preflight and reports.
-IMPORT_SECRET_READ_HOW_TO_APPLY = (
-    "apply the opt-in import Secret read extension (deploy/rbac/extensions/import-secret-read/) on the new hub: "
-    "setup-rbac.sh --include-import-secret-read, Helm --set rbac.includeImportSecretReadClusterRole=true, "
-    "or the collection's rbac_bootstrap with include_import_secret_read: true"
-)
 IMPORT_SECRET_READ_REMEDIATION = [
     "  For the opt-in import Secret read extension (operator role only):",
     "    - Apply deploy/rbac/extensions/import-secret-read/ (setup-rbac.sh --include-import-secret-read)",
@@ -885,7 +879,9 @@ class RBACValidator:
                     has_perm, error = self.check_permission(api_group, resource, verb, namespace)
                     if not has_perm:
                         group_name = api_group if api_group else "core"
-                        error_msg = f"Missing import Secret read permission in {namespace}: {verb} {group_name}/{resource}"
+                        error_msg = (
+                            f"Missing import Secret read permission in {namespace}: {verb} {group_name}/{resource}"
+                        )
                         if error:
                             error_msg += f" - {error}"
                         errors.append(error_msg)

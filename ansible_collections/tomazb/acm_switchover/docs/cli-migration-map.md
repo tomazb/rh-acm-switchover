@@ -43,6 +43,7 @@
 | `--admin-kubeconfig` | `acm_switchover_hubs.primary.kubeconfig` for the admin bootstrap target |
 | `--role {operator,validator,both}` | `acm_switchover_rbac_bootstrap.role` |
 | `--include-decommission` | `acm_switchover_rbac_bootstrap.include_decommission` |
+| `scripts/setup-rbac.sh --include-import-secret-read` (no `acm_switchover.py --setup` flag) | `acm_switchover_rbac_bootstrap.include_import_secret_read`: the opt-in import Secret read extension, cluster-wide `get` on Secrets, that klusterlet verification needs on the hub that becomes active |
 | `--skip-kubeconfig-generation` | `acm_switchover_rbac_bootstrap.generate_kubeconfigs=false`, which is already the Collection default. The defaults are inverted: Python `--setup` generates kubeconfigs (and then validates them with `check_rbac.py`) unless this flag is given, while the Collection generates none unless `generate_kubeconfigs: true` and runs no permission validation unless `validate_permissions: true` |
 | `--token-duration` | `acm_switchover_rbac_bootstrap.token_duration` |
 | `--output-dir` | `acm_switchover_rbac_bootstrap.output_dir` |

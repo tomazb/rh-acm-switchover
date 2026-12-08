@@ -125,6 +125,15 @@ def main():
         )
         sys.exit(1)
 
+    # The import Secret read is a hub grant (#628); a spoke check would silently ignore it.
+    if args.managed_cluster and args.include_import_secret_read:
+        print(
+            "Error: --include-import-secret-read cannot be used with --managed-cluster. "
+            "The import Secret read extension is checked on the hub that becomes active.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     # --managed-cluster checks one spoke. With both hub flags the dual-hub branch ran instead,
     # skipped the spoke check and could exit 0 (#433).
     if args.managed_cluster and args.primary_context and args.secondary_context:

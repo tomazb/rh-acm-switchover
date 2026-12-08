@@ -102,6 +102,13 @@ class _NotFound(Exception):
     status = 404
 
 
+class _ApiError(Exception):
+    def __init__(self, status, reason):
+        super().__init__(f"{status} {reason}: body that may quote secret material")
+        self.status = status
+        self.reason = reason
+
+
 class Hub:
     """The secondary hub: import secrets and ManagedCluster objects, read fresh per call."""
 
@@ -115,6 +122,8 @@ class Hub:
         secret = self.imports.get(namespace, _import_secret(NEW_HUB))
         if secret is None:
             raise _NotFound()
+        if isinstance(secret, Exception):
+            raise secret
         return secret
 
     def reader_factory(self, kubeconfig, context, request_timeout):
@@ -378,6 +387,38 @@ def test_an_unusable_expected_endpoint_builds_no_spoke_client(mapped, imports, r
 
     assert _status(_probe(fleet, {"a": {"kubeconfig": path}})) == ("unverified", reason)
     assert fleet.constructions == []
+
+
+def test_a_forbidden_import_secret_read_names_the_secret_and_the_403(mapped):
+    """#628: the read needs the opt-in import Secret read extension; the result says so."""
+    path = mapped()
+    fleet = Fleet(Hub(imports={"a": _ApiError(403, "Forbidden")}), {path: Spoke()})
+
+    probe = _probe(fleet, {"a": {"kubeconfig": path}})
+
+    item = next(item for item in probe["results"] if item["cluster"] == "a")
+    assert (item["status"], item["reason"]) == ("failed", "import_secret_forbidden")
+    assert "Secret a/a-import" in item["detail"] and "status=403" in item["detail"]
+    assert probe["failed"] is True and probe["failed_clusters"] == ["a"]
+    assert "Secret a/a-import" in probe["msg"] and "403" in probe["msg"]
+    assert "acm-switchover-import-secret-read" in probe["msg"]
+    assert "body that may quote" not in repr(probe)
+    assert fleet.constructions == []
+
+    remediation = _remediate(fleet, {"a": {"kubeconfig": path}})
+    assert _status(remediation) == ("failed", "import_secret_forbidden")
+    assert fleet.writes() == []
+
+
+def test_another_import_secret_read_failure_keeps_its_status_summary(mapped):
+    """Only the forbidden import Secret read changes; general failure reporting is #648."""
+    path = mapped()
+    fleet = Fleet(Hub(imports={"a": _ApiError(500, "Internal Server Error")}), {path: Spoke()})
+
+    probe = _probe(fleet, {"a": {"kubeconfig": path}})
+
+    assert _status(probe) == ("failed", "status=500 reason=Internal Server Error")
+    assert "msg" not in probe
 
 
 # ---------------------------------------------------------------- client binding (acceptance 8)

@@ -75,6 +75,7 @@ The following table lists the configurable parameters and their default values.
 | `clusterRole.create` | Create cluster roles | `true` |
 | `clusterRole.operator.name` | Operator cluster role name | `acm-switchover-operator` |
 | `clusterRole.validator.name` | Validator cluster role name | `acm-switchover-validator` |
+| `clusterRole.importSecretRead.name` | Opt-in import Secret read cluster role and binding name | `acm-switchover-import-secret-read` |
 | `clusterRoleBinding.create` | Create cluster role bindings | `true` |
 | `role.create` | Create namespace-scoped roles | `true` |
 | `role.namespaces.acm` | ACM namespace | `open-cluster-management` |
@@ -88,6 +89,7 @@ The following table lists the configurable parameters and their default values.
 | `rbac.enabled` | Enable RBAC resource creation | `true` |
 | `rbac.customOperatorRules` | Additional operator ClusterRole rules | `[]` |
 | `rbac.customValidatorRules` | Additional read-only validator ClusterRole rules; verbs are limited to `get`, `list`, and `watch` | `[]` |
+| `rbac.includeImportSecretReadClusterRole` | Add the opt-in import Secret read ClusterRole and ClusterRoleBinding: cluster-wide `get` on `secrets` for the operator service account | `false` |
 
 ## Examples
 
@@ -139,6 +141,26 @@ Install with custom values:
 helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
   -f custom-values.yaml
 ```
+
+### Opt-in Import Secret Read Extension
+
+Klusterlet verification after activation reads Secret `<cluster>-import` in each mapped
+managed cluster's namespace on the new hub. The baseline operator role does not grant that
+read. On the hub that becomes active, when managed clusters are mapped for klusterlet
+verification, add the extension:
+
+```bash
+helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
+  --set rbac.includeImportSecretReadClusterRole=true
+```
+
+It renders one ClusterRole and one ClusterRoleBinding named
+`acm-switchover-import-secret-read`, bound to the operator service account only. The rule is
+`get` on `secrets` in every namespace, without `resourceNames`, `list` or `watch`: the
+service account can read any Secret it names on that hub, including credentials. See
+[RBAC requirements](../../../docs/deployment/rbac-requirements.md#optional-import-secret-read-extension)
+before enabling it, and consider removing it once the switchover is finished. The validator
+role never receives it, and the ACM policy in `deploy/acm-policies/` does not include it.
 
 ### Disable Certain Resources
 

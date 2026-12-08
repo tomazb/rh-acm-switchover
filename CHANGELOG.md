@@ -935,6 +935,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deletion safety checks; accumulated items and revisions are discarded. Missing, null
   and string continuation handling remains compatible.
 
+- **Opt-in import Secret read extension (#628; Python + Collection).** Klusterlet
+  verification after activation reads Secret `<cluster>-import` on the new hub, which the
+  baseline operator role does not grant. A separate, default-off extension now grants the
+  operator service account cluster-wide `get` on Secrets (no `list` or `watch`):
+  `deploy/rbac/extensions/import-secret-read/` and its bundled collection copy, Helm
+  `rbac.includeImportSecretReadClusterRole`, `setup-rbac.sh --include-import-secret-read`,
+  `check_rbac.py --include-import-secret-read` and `rbac_bootstrap`
+  `include_import_secret_read`. The base operator role and the ACM policy are unchanged, and
+  the validator role refuses the extension. When managed clusters are mapped, preflight
+  reviews the read on the secondary hub for each mapped cluster's namespace and fails
+  critically, naming the extension, when it is not granted; with no mapped clusters nothing
+  changes. A 403 on the read in post-activation now names the Secret and the extension
+  instead of an unnamed failure. The RBAC documents no longer say the baseline role is
+  enough for post-activation.
+
 - **Snapshot-built klusterlet spoke clients (R4-06 PR 3, #357; Python + Collection).** Every
   spoke client is built from one snapshot of the selected kubeconfig context, captured when the
   cluster is selected and never re-read: credential file contents are read once (`O_NOFOLLOW`,

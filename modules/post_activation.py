@@ -25,9 +25,11 @@ from lib.constants import (
     CLUSTER_VERIFY_TIMEOUT,
     DELETE_REQUEST_TIMEOUT,
     DISABLE_AUTO_IMPORT_ANNOTATION,
+    IMPORT_SECRET_READ_HOW_TO_APPLY,
     INITIAL_CLUSTER_WAIT_TIMEOUT,
     KLUSTERLET_API_READ_TIMEOUT,
     KLUSTERLET_REASON_EXPECTED_ENDPOINT_CHANGED,
+    KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN,
     KLUSTERLET_RECHECK_INTERVAL,
     KLUSTERLET_RECHECK_TIMEOUT,
     KLUSTERLET_RESULT_FAILED,
@@ -941,7 +943,17 @@ class PostActivationVerification:
                 context_name,
                 redact(cluster_api_url),
             )
-            expected_hub, expected_reason = self._expected_hub_endpoint(cluster_name)
+            try:
+                expected_hub, expected_reason = self._expected_hub_endpoint(cluster_name)
+            except ApiException as exc:
+                if exc.status != 403:
+                    raise
+                # #628: the read needs the opt-in import Secret read extension; name it.
+                forbidden = (
+                    f"{KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN}: Secret {cluster_name}/{cluster_name}-import, "
+                    "HTTP 403 Forbidden"
+                )
+                return (cluster_name, KLUSTERLET_RESULT_FAILED, None, None, None, forbidden)
             if expected_hub is None:
                 return (cluster_name, KLUSTERLET_RESULT_UNVERIFIED, None, None, None, expected_reason)
             try:
@@ -1036,7 +1048,7 @@ class PostActivationVerification:
                 elif result == KLUSTERLET_RESULT_WORKER_TIMEOUT:
                     timed_out.append(cluster_name)
                 elif result == KLUSTERLET_RESULT_FAILED:
-                    failed.append(cluster_name)
+                    failed.append(f"{cluster_name} ({reason})" if reason else cluster_name)
                 else:
                     unreachable.append(cluster_name)
         finally:
@@ -1288,7 +1300,10 @@ class PostActivationVerification:
         if timed_out:
             blocking.append(f"Klusterlet verification timed out for cluster(s): {', '.join(timed_out)}")
         if failed:
-            blocking.append(f"Klusterlet verification failed for cluster(s): {', '.join(failed)}")
+            message = f"Klusterlet verification failed for cluster(s): {', '.join(failed)}"
+            if any(f"({KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN}:" in entry for entry in failed):
+                message += f". To read Secret <cluster>-import on the new hub, {IMPORT_SECRET_READ_HOW_TO_APPLY}"
+            blocking.append(message)
         if unverified:
             blocking.append(
                 "Klusterlet hub connection could not be verified (operator review required) for cluster(s): "

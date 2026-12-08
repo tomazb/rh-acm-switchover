@@ -264,15 +264,15 @@ def test_rbac_bootstrap_import_secret_read_switch_defaults_off_and_reaches_every
     defaults = yaml.safe_load((ROLE_DIR / "defaults" / "main.yml").read_text(encoding="utf-8"))
     assert defaults["acm_switchover_rbac_bootstrap"]["include_import_secret_read"] is False
 
-    plan_task = next(
-        task for task in _load_tasks("main.yml") if "tomazb.acm_switchover.acm_rbac_bootstrap" in task
-    )
+    plan_task = next(task for task in _load_tasks("main.yml") if "tomazb.acm_switchover.acm_rbac_bootstrap" in task)
     plan_arg = plan_task["tomazb.acm_switchover.acm_rbac_bootstrap"]["include_import_secret_read"]
     # A user-supplied acm_switchover_rbac_bootstrap replaces the role default wholesale.
     assert "default(false)" in plan_arg
 
     target_tasks = _load_tasks("validate_permission_target.yml")
-    subject_fact = next(task for task in target_tasks if "_rbac_bootstrap_subject" in task.get("ansible.builtin.set_fact", {}))
+    subject_fact = next(
+        task for task in target_tasks if "_rbac_bootstrap_subject" in task.get("ansible.builtin.set_fact", {})
+    )
     switch_expr = subject_fact["ansible.builtin.set_fact"]["_rbac_bootstrap_target_include_import_secret_read"]
     assert "include_import_secret_read" in switch_expr
     assert "_rbac_bootstrap_role_target == 'operator'" in switch_expr

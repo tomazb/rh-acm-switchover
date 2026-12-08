@@ -116,6 +116,9 @@ RBAC_IMPORT_SECRET_READ_ASSETS = [
     "deploy/rbac/extensions/import-secret-read/clusterrole.yaml",
     "deploy/rbac/extensions/import-secret-read/clusterrolebinding.yaml",
 ]
+IMPORT_SECRET_READ_CLUSTER_ROLE = "acm-switchover-import-secret-read"
+# The secondary hub refused the <cluster>-import Secret read (HTTP 403).
+KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN = "import_secret_forbidden"
 
 # Auto-import strategy constants (ACM 2.14+)
 IMPORT_CONTROLLER_CONFIG_CM = "import-controller-config"

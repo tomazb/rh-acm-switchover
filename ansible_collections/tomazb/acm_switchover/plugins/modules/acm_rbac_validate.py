@@ -343,6 +343,22 @@ def _deduplicate_permissions(
     return list(dict.fromkeys(permissions))
 
 
+def _expand_import_secret_read(
+    role: str, hub_options: bool, argocd_mode: str, namespaces: list[str]
+) -> list[tuple[str, str, str, str | None]]:
+    """`get` on Secrets in each mapped cluster's namespace: the post-activation import reads (#628)."""
+    if role != "operator":
+        raise ValueError("scope import_secret_read is only valid for the operator role")
+    if hub_options:
+        raise ValueError("scope import_secret_read takes no hub options")
+    if argocd_mode != "none":
+        raise ValueError("argocd_mode is only valid for hub scope")
+    permissions: list[tuple[str, str, str, str | None]] = []
+    for namespace in namespaces:
+        permissions.extend(_expand_permission_list(IMPORT_SECRET_READ_PERMISSIONS, namespace=namespace))
+    return permissions
+
+
 def expand_rbac_requirements(
     role: str,
     include_decommission: bool,
@@ -364,16 +380,10 @@ def expand_rbac_requirements(
         raise ValueError(f"Invalid scope '{scope}'. Must be one of: {VALID_SCOPES}")
 
     if scope == "import_secret_read":
-        if role != "operator":
-            raise ValueError("scope import_secret_read is only valid for the operator role")
-        if include_decommission or include_old_hub_finalization or decommission_only or include_import_secret_read:
-            raise ValueError("scope import_secret_read takes no hub options")
-        if argocd_mode != "none":
-            raise ValueError("argocd_mode is only valid for hub scope")
-        import_permissions: list[tuple[str, str, str, str | None]] = []
-        for namespace in managed_cluster_namespaces or []:
-            import_permissions.extend(_expand_permission_list(IMPORT_SECRET_READ_PERMISSIONS, namespace=namespace))
-        return import_permissions
+        hub_options = include_decommission or include_old_hub_finalization or decommission_only
+        return _expand_import_secret_read(
+            role, hub_options or include_import_secret_read, argocd_mode, managed_cluster_namespaces or []
+        )
 
     if managed_cluster_namespaces is not None:
         raise ValueError("managed_cluster_namespaces is only valid for scope import_secret_read")

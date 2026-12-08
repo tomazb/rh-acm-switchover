@@ -182,6 +182,22 @@ class TestMain:
     @patch("check_rbac.KubeClient")
     @patch("check_rbac.RBACValidator")
     @patch("check_rbac.setup_logging")
+    def test_managed_cluster_with_import_secret_read_rejected(self, mock_logging, mock_rbac_cls, mock_kube_cls, capsys):
+        """A spoke check would silently ignore the hub-only import Secret read."""
+        argv = ["check_rbac.py", "--managed-cluster", "--context", "spoke", "--include-import-secret-read"]
+        with patch("sys.argv", argv):
+            from check_rbac import main
+
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+
+        assert exc_info.value.code == 1
+        assert "--include-import-secret-read cannot be used with --managed-cluster" in capsys.readouterr().err
+        mock_kube_cls.assert_not_called()
+
+    @patch("check_rbac.KubeClient")
+    @patch("check_rbac.RBACValidator")
+    @patch("check_rbac.setup_logging")
     def test_validator_role_with_decommission_rejected(self, mock_logging, mock_rbac_cls, mock_kube_cls):
         """Test that --role validator --include-decommission exits with error."""
         with patch(

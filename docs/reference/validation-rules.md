@@ -16,6 +16,7 @@ This document describes the comprehensive input validation implemented in the AC
 - [ACM Minor Controller Contract](#8-acm-minor-controller-contract)
 - [Observability Object-Storage Secret](#9-observability-object-storage-secret)
 - [Managed-Cluster (Spoke) RBAC Preflight](#10-managed-cluster-spoke-rbac-preflight)
+- [Import Secret Read Preflight](#11-import-secret-read-preflight)
 - [Error Handling](#error-handling)
 - [Security Considerations](#security-considerations)
 - [Testing Strategy](#testing-strategy)
@@ -205,6 +206,8 @@ validates the path before writing `preflight-report.json`, `switchover-report.js
 - `--restore-only` cannot be used with `--old-hub-action` (no old hub to manage)
 - `--restore-only` cannot be used with `--decommission`
 - In `check_rbac.py`, `--include-decommission` is only valid with `--role operator`; combining it with `--role validator` is rejected with an explicit error (decommission permissions are operator-only)
+- In `check_rbac.py`, `--include-import-secret-read` is only valid with `--role operator`, and not with `--managed-cluster` (it is a hub grant); either combination is rejected with an explicit error. In dual-hub mode it is checked on the secondary hub only
+- In `setup-rbac.sh`, `--include-import-secret-read` is only valid with `--role operator` or `--role both`
 - In `check_rbac.py`, `--managed-cluster` cannot be combined with both `--primary-context` and `--secondary-context`; the combination is rejected with an explicit error, because it would check the two hubs and skip the managed cluster. Use `--context <managed-cluster-context>`
 - With `--validate-only`, `--argocd-manage` has no effect (management is not performed during validation); a warning is emitted if both are set
 - Preflight automatically checks whether the Argo CD Application API is served. `--skip-gitops-check` disables GitOps detection, including Argo CD discovery.
@@ -357,6 +360,29 @@ removing its private credential directory and reporting the result.
 
 For the permissions and the upgrade procedure, see
 [Managed-Cluster (Spoke) RBAC](../deployment/rbac-requirements.md#managed-cluster-spoke-rbac).
+
+### 11. Import Secret Read Preflight
+
+Klusterlet verification after activation reads Secret `<cluster>-import` in namespace
+`<cluster>` on the new hub. The baseline operator role does not grant that read; the opt-in
+import Secret read extension does (#628). When managed clusters are mapped, preflight
+reviews `get` on `secrets` in each mapped cluster's namespace on the secondary hub, with one
+SelfSubjectAccessReview per cluster. The review answers before that namespace exists. The
+mapped clusters are the ones the spoke RBAC check above selects: in Python, the non-local
+ManagedClusters whose API URL selects a kubeconfig context; in the Collection, the
+`acm_switchover_managed_clusters` entries with a `kubeconfig`.
+
+| Outcome | Python result | Collection result |
+| --- | --- | --- |
+| No mapped cluster | No result, no review | No result, no review |
+| Every review allows | Passing `RBAC Permissions (import Secret read)` | Passing `preflight-rbac-import-secret-read` |
+| A review denies | Critical; names the namespaces, ClusterRole `acm-switchover-import-secret-read` and how to apply it | Critical; the same message, the denied namespaces in `details.denied_permissions`, and the apply steps in `recommended_action` |
+| A review cannot complete | Critical, with the review error | Critical, counted as denied |
+| Restore-only, skipped RBAC, failed inventory or kubeconfig load | Not run, as for the spoke RBAC check | Restore-only checks mapped clusters; `skip_rbac_validation` skips it |
+
+In post-activation, a 403 on the read fails klusterlet verification for that cluster and
+names `Secret <cluster>/<cluster>-import`, the 403 and the extension, in both form factors.
+Other failures of that read keep their existing report.
 
 ## Error Handling
 

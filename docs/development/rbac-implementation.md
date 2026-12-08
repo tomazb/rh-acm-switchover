@@ -46,7 +46,7 @@ This document summarizes the comprehensive RBAC (Role-Based Access Control) impl
   - Multi-cluster governance
   - Inform or enforce modes
   - NIST CSF compliance annotations
-  - Baseline least-privilege alignment; optional decommission extension remains separate
+  - Baseline least-privilege alignment; the optional decommission and import Secret read extensions remain separate
 
 ### 5. RBAC Validation Module (lib/rbac_validator.py)
 - **RBACValidator class**: Programmatic RBAC permission validation
@@ -55,6 +55,7 @@ This document summarizes the comprehensive RBAC (Role-Based Access Control) impl
   - `validate_cluster_permissions()` - Validate cluster-scoped permissions
   - `validate_namespace_permissions()` - Validate namespace-scoped permissions
   - `validate_all_permissions()` - Complete validation
+  - `validate_import_secret_read_permissions()` - Per-namespace review of the opt-in import Secret read (#628), used by preflight on the secondary hub for mapped managed clusters
   - `generate_permission_report()` - Detailed validation report
 - **Integration**: Integrated into pre-flight validation workflow
 - **Subresource handling**: Access reviews split resources such as `statefulsets/scale` into Kubernetes `resource` and `subresource` fields.
@@ -113,6 +114,7 @@ Users can choose from multiple deployment methods based on their requirements:
 - The decommission extension carries `MultiClusterObservability` get alongside its delete so the extension is self-consistent with the calls the standalone teardown makes -- a strict named read before deletion and a final absence proof afterwards -- even though the baseline operator ClusterRole bound to the same service account also grants that read
 - The same extension carries `ManagedCluster` get alongside its delete for the identical named-GET / absence-proof pattern used by UID-preconditioned ManagedCluster teardown. `list` remains on the baseline operator role; the extension must not grow `list`, `patch`, or wildcards on ManagedClusters
 - The same extension carries `MultiClusterHub` get alongside its delete for that identical named-GET / absence-proof pattern: the standalone teardown reads the named `MultiClusterHub` before the UID-preconditioned delete and again to prove it gone. `list` remains on the baseline operator role, and the extension must not grow it
+- The opt-in import Secret read extension (`deploy/rbac/extensions/import-secret-read/`, Helm `rbac.includeImportSecretReadClusterRole`, `setup-rbac.sh --include-import-secret-read`, collection `include_import_secret_read`) grants the operator `get` on `secrets` cluster-wide, without `list` or `watch`, so klusterlet verification can read `<cluster>-import` on the new hub. Its per-cluster namespaces exist there only after the restore, so `resourceNames` cannot narrow it ahead of time. It is off by default, refused for the validator role, and left out of the ACM policy. Preflight reviews it on the secondary hub for every mapped managed cluster, and a 403 on the read in post-activation names the Secret and the extension
 - Explicit enumeration of all required verbs
 
 ### Risk Mitigation

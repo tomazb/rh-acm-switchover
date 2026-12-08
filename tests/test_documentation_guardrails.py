@@ -484,6 +484,25 @@ def test_rbac_requirements_document_current_namespace_permissions():
     assert "- `configmaps` (get, list, create, patch, delete)" in namespace_section
 
 
+def test_rbac_requirements_document_the_import_secret_read_extension():
+    """#628: post-activation needs the opt-in import Secret read; the docs must not deny it."""
+    content = _read("docs/deployment/rbac-requirements.md")
+
+    assert "sufficient for validation, switchover, and post-activation" not in content
+    section = content.split("### Optional Import Secret Read Extension", 1)[1].split("\n### ", 1)[0]
+    assert "`acm-switchover-import-secret-read`" in section
+    assert "`<cluster>-import`" in section
+    assert "deploy/rbac/extensions/import-secret-read/" in section
+    for switch in (
+        "setup-rbac.sh --include-import-secret-read",
+        "rbac.includeImportSecretReadClusterRole=true",
+        "include_import_secret_read: true",
+        "check_rbac.py --include-import-secret-read",
+    ):
+        assert switch in section, switch
+    assert "**Security:**" in section
+
+
 def test_rbac_requirements_document_managed_cluster_namespace_read():
     """The spoke RBAC section must list the agent Namespace read and the policy re-apply (#433)."""
     content = _read("docs/deployment/rbac-requirements.md")
