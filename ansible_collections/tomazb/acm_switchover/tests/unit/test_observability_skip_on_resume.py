@@ -23,11 +23,7 @@ from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar
 from yaml_contract_helpers import _flatten_tasks, _when_text
 
-from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint import (
-    KEY_PRIMARY_OBSERVABILITY_DETECTED,
-    KEY_SECONDARY_OBSERVABILITY_DETECTED,
-    checkpoint_facts,
-)
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint import checkpoint_facts
 
 try:  # ansible-core 2.19+ templates only strings marked as trusted.
     from ansible.template import trust_as_template
@@ -36,6 +32,11 @@ except ImportError:  # pragma: no cover - ansible-core < 2.19
     def trust_as_template(value):
         return value
 
+
+# The persisted key names, spelled out: they are checkpoint content, and
+# tests/test_checkpoint_state_parity.py pins the module constants to Python's.
+KEY_PRIMARY_OBSERVABILITY_DETECTED = "primary_observability_detected"
+KEY_SECONDARY_OBSERVABILITY_DETECTED = "secondary_observability_detected"
 
 COLLECTION = pathlib.Path(__file__).resolve().parents[2]
 ROLES = COLLECTION / "roles"

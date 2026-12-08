@@ -22,10 +22,10 @@ from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar
 
 from acm_switchover import _run_phase_finalization, _run_phase_post_activation, _run_phase_primary_prep
+from lib import workflow
 from lib.constants import MANAGED_CLUSTER_EXPECTATION_DERIVED_FROM_PREFLIGHT
 from lib.run_record import HubFacts, RunRecord
 from lib.utils import Phase, StateManager
-from lib.workflow import _observability_skip_drop_refusal
 
 try:  # ansible-core 2.19+ templates only strings marked as trusted.
     from ansible.template import trust_as_template
@@ -121,7 +121,7 @@ def _collection_refusal(facts, flag):
 @pytest.mark.parametrize("phase", [Phase.PRIMARY_PREP, Phase.POST_ACTIVATION, Phase.FINALIZATION], ids=str)
 def test_both_form_factors_refuse_the_same_dropped_flag(tmp_path, phase, primary, secondary, flag):
     state = _state(tmp_path, HUB_STATES[primary], HUB_STATES[secondary])
-    python = _observability_skip_drop_refusal(SimpleNamespace(skip_observability_checks=flag), state, phase)
+    python = workflow._observability_skip_drop_refusal(SimpleNamespace(skip_observability_checks=flag), state, phase)
     collection = _collection_refusal(_collection_facts(HUB_STATES[primary], HUB_STATES[secondary]), flag)
 
     assert (python is None) is (collection is None)
@@ -140,7 +140,7 @@ def test_neither_form_factor_refuses_a_record_without_raw_detection(tmp_path):
     state._set_config("secondary_has_observability", False)
     args = SimpleNamespace(skip_observability_checks=False)
 
-    assert _observability_skip_drop_refusal(args, state, Phase.POST_ACTIVATION) is None
+    assert workflow._observability_skip_drop_refusal(args, state, Phase.POST_ACTIVATION) is None
     legacy = {
         "primary_observability_detected": None,
         "primary_has_observability": False,
