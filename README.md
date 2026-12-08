@@ -475,12 +475,12 @@ pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cy
   --e2e-max-failures 2
 ```
 
-**Note**: Legacy bash E2E scripts (`quick_start_e2e.sh`, `e2e_test_orchestrator.sh`, `phase_monitor.sh`) are deprecated and will be removed in v2.0. See [tests/e2e/MIGRATION.md](tests/e2e/MIGRATION.md) for migration guide.
+**Note**: The legacy bash E2E scripts (`quick_start_e2e.sh`, `e2e_test_orchestrator.sh`, `phase_monitor.sh`) were removed in 2.0. Use the pytest commands above; [tests/e2e/MIGRATION.md](tests/e2e/MIGRATION.md) maps each old script invocation to its pytest equivalent.
 
 ### Test Coverage
 
 - Unit tests for core utilities and validation modules
-- E2E tests with Python orchestrator and monitoring
+- E2E tests with Python orchestrator and JSONL cycle metrics (no resource monitor in 2.0, see #610)
 - Code quality checks (flake8, pylint, black, isort)
 - Security scanning (bandit, safety)
 - Type checking (mypy)

@@ -1,5 +1,6 @@
 """Static guardrails for CI and local test runner behavior."""
 
+import ast
 import configparser
 import contextlib
 import os
@@ -1276,6 +1277,190 @@ def test_dry_run_skips_live_cleanup_with_configured_contexts(tmp_path, monkeypat
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 skipped" in result.stdout
+
+
+# #268 item 4: hosted CI must not let the Helm render tests turn into skips.
+_REQUIRE_HELM_ENV = "ACM_SWITCHOVER_REQUIRE_HELM"
+_HELM_RENDER_TESTS = (
+    "tests/test_rbac_integration.py::TestRBACManifestConsistency::test_helm_allows_read_only_custom_validator_rules",
+    "tests/test_rbac_integration.py::TestHelmRenderMatchesRawManifests::test_default_render_omits_the_decommission_clusterrole",
+)
+
+
+_HELM_INSTALL_STEP_ID = "install-helm"
+_HELM_VERSION_PIN = re.compile(r"v\d+\.\d+\.\d+")
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def _root_test_steps(workflow: dict) -> list:
+    """(job_id, job, step index) for every step that runs the root pytest selection."""
+    found = []
+    for job_id, job in workflow["jobs"].items():
+        for index, step in enumerate(job.get("steps", [])):
+            lines = _executed_pytest_lines([_executable_shell(step.get("run") or "")])
+            if any(" tests/ " in f" {line} " and "--ignore=tests/release" in line for line in lines):
+                found.append((job_id, job, index))
+    return found
+
+
+def test_root_ci_steps_require_helm():
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text())
+    root_steps = _root_test_steps(workflow)
+    assert root_steps, "no root test step found in ci-cd.yml"
+    missing = []
+    for job_id, job, index in root_steps:
+        step = job["steps"][index]
+        env = {**(workflow.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+        if str(env.get(_REQUIRE_HELM_ENV)) != "1":
+            missing.append((job_id, step.get("name")))
+    assert not missing, f"root test steps must set {_REQUIRE_HELM_ENV}=1: {missing}"
+
+
+def test_root_ci_jobs_install_a_pinned_checksum_verified_helm():
+    """Each job that requires Helm installs one pinned, checksum-verified release first (#268 item 4)."""
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text())
+    root_steps = _root_test_steps(workflow)
+    assert root_steps, "no root test step found in ci-cd.yml"
+    problems = []
+    for job_id, job, index in root_steps:
+        steps = job["steps"]
+        installs = [position for position, step in enumerate(steps) if step.get("id") == _HELM_INSTALL_STEP_ID]
+        if len(installs) != 1 or installs[0] > index:
+            problems.append(f"{job_id}: needs exactly one `{_HELM_INSTALL_STEP_ID}` step before the root test step")
+            continue
+        install = steps[installs[0]]
+        env = install.get("env") or {}
+        script = _executable_shell(install.get("run") or "")
+        if not _HELM_VERSION_PIN.fullmatch(str(env.get("HELM_VERSION", ""))):
+            problems.append(f"{job_id}: HELM_VERSION must pin one release (vX.Y.Z)")
+        if not _SHA256_HEX.fullmatch(str(env.get("HELM_SHA256", ""))):
+            problems.append(f"{job_id}: HELM_SHA256 must be a 64-digit SHA-256 written in the workflow")
+        for needed in ("set -euo pipefail", "https://get.helm.sh/", "sha256sum --check", "GITHUB_PATH"):
+            if needed not in script:
+                problems.append(f"{job_id}: the install step must contain `{needed}`")
+        # A shell assignment in a run: script would override the step-level YAML value (finding 4).
+        for step in steps:
+            if _REQUIRE_HELM_ENV in _executable_shell(step.get("run") or ""):
+                problems.append(f"{job_id}: step {step.get('name')!r} names {_REQUIRE_HELM_ENV} in its run script")
+    versions = {
+        str(step.get("env", {}).get("HELM_VERSION"))
+        for job_id, job, index in root_steps
+        for step in job["steps"]
+        if step.get("id") == _HELM_INSTALL_STEP_ID
+    }
+    if len(versions) == 1:
+        (version,) = versions
+        testing_doc = (REPO_ROOT / "docs" / "development" / "testing.md").read_text()
+        if f"Helm `{version}`" not in testing_doc:
+            problems.append(f"docs/development/testing.md must name the installed Helm `{version}`")
+    else:
+        problems.append(f"the root jobs must install the same Helm release, found {sorted(versions)}")
+    assert not problems, "\n".join(problems)
+
+
+# #268 item 3: a missing committed RBAC manifest must fail, never skip. The one permitted skip is the
+# local no-helm case inside _helm_binary(); every other skip form in that file is refused.
+_RBAC_INTEGRATION_TESTS = REPO_ROOT / "tests" / "test_rbac_integration.py"
+_ALLOWED_SKIP_FUNCTION = "_helm_binary"
+_REFUSED_PYTEST_NAMES = {"skip", "skipif", "importorskip", "xfail"}
+
+
+def _dotted(node) -> str:
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _skip_sites(source: str) -> list:
+    """Every skip-like construct in the source as (line, enclosing function, dotted name)."""
+    tree = ast.parse(source)
+    sites = []
+
+    def visit(node, function):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] in ("pytest", "unittest"):
+            for alias in node.names:
+                if alias.name in _REFUSED_PYTEST_NAMES or alias.name in ("mark", "SkipTest"):
+                    sites.append((node.lineno, function, f"from {node.module} import {alias.name}"))
+        if isinstance(node, ast.Attribute):
+            name = _dotted(node)
+            if (name.startswith("pytest.") and node.attr in _REFUSED_PYTEST_NAMES) or node.attr == "SkipTest":
+                sites.append((node.lineno, function, name))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(tree, None)
+    return sites
+
+
+def _refused_skip_sites(source: str) -> list:
+    sites = _skip_sites(source)
+    allowed = [site for site in sites if site[1:] == (_ALLOWED_SKIP_FUNCTION, "pytest.skip")]
+    refused = [site for site in sites if site not in allowed]
+    if len(allowed) != 1:
+        refused.append((0, _ALLOWED_SKIP_FUNCTION, f"expected exactly one pytest.skip here, found {len(allowed)}"))
+    return refused
+
+
+@pytest.mark.parametrize(
+    "source, refused",
+    [
+        ("def _helm_binary():\n    pytest.skip('x')\n", []),
+        ("def _helm_binary():\n    pytest.skip('x')\ndef f():\n    pytest.skip('y')\n", [(4, "f", "pytest.skip")]),
+        (
+            "def _helm_binary():\n    pytest.skip('x')\n@pytest.mark.skipif(True, reason='r')\ndef t():\n    pass\n",
+            [(3, "t", "pytest.mark.skipif")],
+        ),
+        (
+            "def _helm_binary():\n    pytest.skip('x')\nyaml = pytest.importorskip('yaml')\n",
+            [(3, "None", "pytest.importorskip")],
+        ),
+        (
+            "from pytest import skip\ndef _helm_binary():\n    pytest.skip('x')\n",
+            [(1, "None", "from pytest import skip")],
+        ),
+        (
+            "def _helm_binary():\n    pytest.skip('x')\ndef f():\n    raise pytest.skip.Exception('y')\n",
+            [(4, "f", "pytest.skip")],
+        ),
+        ("def other():\n    pytest.skip('x')\n", [(2, "other", "pytest.skip"), (0, "_helm_binary", "expected")]),
+    ],
+    ids=["helper-only", "second-skip", "skipif", "importorskip", "imported-skip", "skip-exception", "helper-missing"],
+)
+def test_skip_guard_detects_each_skip_form(source, refused):
+    found = [(line, str(function), name) for line, function, name in _refused_skip_sites(source)]
+    assert len(found) == len(refused), found
+    for (line, function, name), (want_line, want_function, want_name) in zip(found, refused):
+        assert (line, function) == (want_line, want_function) and name.startswith(want_name), found
+
+
+def test_rbac_integration_skips_only_for_a_missing_local_helm():
+    refused = _refused_skip_sites(_RBAC_INTEGRATION_TESTS.read_text(encoding="utf-8"))
+    assert not refused, f"tests/test_rbac_integration.py must fail, not skip, on missing manifests: {refused}"
+
+
+@pytest.mark.parametrize("required", [True, False], ids=["required", "not-required"])
+def test_helm_render_tests_fail_only_when_helm_is_required(tmp_path, monkeypatch, required):
+    monkeypatch.setenv("PATH", str(tmp_path))  # no helm on PATH; the child runs sys.executable directly
+    if required:
+        monkeypatch.setenv(_REQUIRE_HELM_ENV, "1")
+    else:
+        monkeypatch.delenv(_REQUIRE_HELM_ENV, raising=False)  # the hosted root lane exports it
+    result = _run_pytest(*_HELM_RENDER_TESTS, "-rs")
+    output = result.stdout + result.stderr
+    if required:
+        assert result.returncode != 0, output
+        assert f"{_REQUIRE_HELM_ENV}=1 requires" in output, output
+        assert "skipped" not in _summary(result) and "passed" not in _summary(result), output
+    else:
+        assert result.returncode == 0, output
+        assert f"{len(_HELM_RENDER_TESTS)} skipped" in result.stdout, output
+        assert "helm binary not available" in result.stdout, output
 
 
 def _summary(result: subprocess.CompletedProcess) -> str:
