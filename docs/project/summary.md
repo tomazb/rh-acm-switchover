@@ -1,6 +1,6 @@
 # ACM Switchover Automation - Project Summary
 
-> **Historical record.** This is the 1.0 record (November 2025), kept unchanged. For the ACM versions 2.0 supports (2.14, 2.15, 2.16, 2.17 and 5.0), see the [README](../../README.md) and [ACM, MCE and OpenShift](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift).
+> **Historical record.** This document began as the 1.0 record (November 2025) and is not maintained for 2.0. For the ACM versions 2.0 supports (2.14, 2.15, 2.16, 2.17 and 5.0), see the [README](../../README.md) and [ACM, MCE and OpenShift](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift).
 
 ## Overview
 
