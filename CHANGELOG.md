@@ -225,18 +225,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   form factors now check every ManagedCluster the teardown would delete (`local-cluster` excluded),
   using the strict inventory rules. Each must be `ManagedClusterConditionAvailable=Unknown`.
   `True`, `False`, a missing condition, and an unreadable or malformed inventory refuse. A cluster
-  with a `deletionTimestamp` does not block. There is no override. The check runs before the
-  MultiClusterObservability substep and before the first prompt, and on `--dry-run`, collection
-  `dry_run` and check mode too. Each ManagedCluster delete checks again on its own named read and
-  stops the substep if the cluster has reconnected. Standalone decommission reads once. An
-  integrated switchover with `old_hub_action: decommission` waits up to five times the largest
-  `leaseDurationSeconds` (60 when unset) plus 60 seconds. Banners, prompts and refusals name the hub
-  by context and API server, with counts. A refusal cites Step 14.3, says nothing was deleted, lists
-  each blocking cluster, and is recorded in `DecommissionResult.refusal`, `decommission-report.json`
-  and `acm_switchover_decommission_result.refusal`. New: `lib/managed_cluster_detachment.py` and its
-  collection twin, the `acm_managed_cluster_detachment` module and per-delete filters, and
-  `tests/test_managed_cluster_detachment_parity.py`. See `docs/operations/usage.md` (Decommission
-  Old Hub). Refs [#629](https://github.com/tomazb/rh-acm-switchover/issues/629).
+  with an RFC 3339 `deletionTimestamp` does not block. An unserved ManagedCluster kind refuses
+  unless an earlier run recorded ManagedCluster teardown. There is no override. The check runs
+  before the MultiClusterObservability substep and before the first prompt, and on `--dry-run`,
+  collection `dry_run` and check mode too. The Python CLI reads once more, without waiting, after
+  its prompts. Each ManagedCluster delete checks again on its own named read, sends that read's UID
+  and `resourceVersion` as preconditions, re-judges after a conflict (at most three attempts, then
+  it fails closed), and stops the substep if the cluster has reconnected; deletes before that stay
+  done. Standalone decommission reads once. An integrated switchover with `old_hub_action:
+  decommission` waits, only while every blocking cluster is `True` or `False` and never in a
+  preview, up to five times the largest `leaseDurationSeconds` (60 when unset) plus 60 seconds,
+  capped at 1800 seconds. Banners, prompts and refusals name the hub by context and API server
+  (scheme, host and port only), with counts. A refusal cites Step 14.3 and lists each blocking
+  cluster; one from the checks before the first delete also says nothing was deleted. It is
+  recorded in `DecommissionResult.refusal`, `decommission-report.json` and
+  `acm_switchover_decommission_result.refusal`. In the collection the modules decide every refusal.
+  New: `lib/managed_cluster_detachment.py` and its collection twin, the `acm_managed_cluster_detachment`
+  module (whole inventory or one named cluster), the `require_detached_managed_cluster` option of
+  `acm_uid_guarded_delete`, and `tests/test_managed_cluster_detachment_parity.py`. See
+  `docs/operations/usage.md` (Decommission Old Hub). Refs
+  [#629](https://github.com/tomazb/rh-acm-switchover/issues/629).
 
 - **Breaking: the ACM support set for 2.0 is 2.14, 2.15, 2.16, 2.17 and 5.0 (Python + Collection +
   Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: preflight refuses them with
