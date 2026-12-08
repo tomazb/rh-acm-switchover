@@ -2101,3 +2101,73 @@ class TestIntegratedDecommissionNamespacePermissions:
 
         with pytest.raises(ValueError, match="not valid for the validator role"):
             validator.validate_namespace_permissions(include_decommission=True)
+
+
+class TestImportSecretReadExtension:
+    """#628: the opt-in extension that grants the operator cluster-wide get on Secrets."""
+
+    @pytest.fixture
+    def validator(self):
+        client = MagicMock()
+        client.namespace_exists = MagicMock(return_value=True)
+        return RBACValidator(client)
+
+    @staticmethod
+    def _deny_secret_get(validator, namespaces=(None,)):
+        def check_permission(api_group, resource, verb, namespace=None):
+            if (api_group, resource, verb) == ("", "secrets", "get") and namespace in namespaces:
+                return (False, "Permission denied")
+            return (True, "")
+
+        validator.check_permission = MagicMock(side_effect=check_permission)
+
+    def test_cluster_wide_read_is_checked_only_when_requested(self, validator):
+        self._deny_secret_get(validator)
+
+        assert validator.validate_cluster_permissions() == (True, [])
+        valid, errors = validator.validate_cluster_permissions(include_import_secret_read=True)
+        assert valid is False
+        assert errors == ["Missing import Secret read permission: get core/secrets - Permission denied"]
+
+    def test_validator_role_refuses_the_extension(self):
+        validator = RBACValidator(MagicMock(), role="validator")
+        with pytest.raises(ValueError, match="include_import_secret_read"):
+            validator.validate_cluster_permissions(include_import_secret_read=True)
+
+    def test_cached_summary_keeps_the_extension_apart(self, validator):
+        self._deny_secret_get(validator)
+
+        assert validator.validate_all_permissions()[0] is True
+        assert validator.validate_all_permissions(include_import_secret_read=True)[0] is False
+
+    def test_report_names_the_extension_and_how_to_apply_it(self, validator):
+        self._deny_secret_get(validator)
+
+        report = validator.generate_permission_report(include_import_secret_read=True)
+
+        assert "deploy/rbac/extensions/import-secret-read/" in report
+        assert "rbac.includeImportSecretReadClusterRole=true" in report
+
+    def test_namespace_reviews_report_each_denied_namespace(self, validator):
+        self._deny_secret_get(validator, namespaces=("spoke-b",))
+
+        valid, errors = validator.validate_import_secret_read_permissions(["spoke-a", "spoke-b"])
+
+        assert valid is False
+        assert errors == ["Missing import Secret read permission in spoke-b: get core/secrets - Permission denied"]
+        assert validator.check_permission.call_args_list == [
+            call("", "secrets", "get", "spoke-a"),
+            call("", "secrets", "get", "spoke-b"),
+        ]
+        validator.client.namespace_exists.assert_not_called()
+
+    def test_namespace_reviews_without_namespaces_check_nothing(self, validator):
+        validator.check_permission = MagicMock()
+
+        assert validator.validate_import_secret_read_permissions([]) == (True, [])
+        validator.check_permission.assert_not_called()
+
+    def test_namespace_reviews_refuse_the_validator_role(self):
+        validator = RBACValidator(MagicMock(), role="validator")
+        with pytest.raises(ValueError, match="operator role"):
+            validator.validate_import_secret_read_permissions(["spoke-a"])

@@ -33,6 +33,10 @@ Examples:
   # Check with decommission permissions
   %(prog)s --include-decommission
 
+  # Check the opt-in import Secret read extension (on the new hub; with both hub
+  # contexts it is checked on the secondary hub only)
+  %(prog)s --context secondary-hub --include-import-secret-read
+
   # Skip observability checks
   %(prog)s --skip-observability
 
@@ -66,6 +70,12 @@ Examples:
         "--include-decommission",
         action="store_true",
         help="Include decommission permission checks",
+    )
+    parser.add_argument(
+        "--include-import-secret-read",
+        action="store_true",
+        help="Include the opt-in import Secret read extension (cluster-wide get on secrets), which "
+        "klusterlet verification needs on the new hub when managed-cluster contexts are given",
     )
     parser.add_argument(
         "--skip-observability",
@@ -107,6 +117,13 @@ def main():
             file=sys.stderr,
         )
         sys.exit(1)
+    if args.role == "validator" and args.include_import_secret_read:
+        print(
+            "Error: --include-import-secret-read cannot be used with --role validator. "
+            "The import Secret read extension is only applicable to the operator role.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     # --managed-cluster checks one spoke. With both hub flags the dual-hub branch ran instead,
     # skipped the spoke check and could exit 0 (#433).
@@ -140,10 +157,12 @@ def main():
             primary_validator = RBACValidator(primary_client, role=args.role)
             primary_valid, _ = primary_validator.validate_all_permissions(
                 include_decommission=args.include_decommission,
+                include_import_secret_read=False,
                 skip_observability=args.skip_observability,
             )
             primary_report = primary_validator.generate_permission_report(
                 include_decommission=args.include_decommission,
+                include_import_secret_read=False,
                 skip_observability=args.skip_observability,
             )
             print(primary_report)
@@ -153,12 +172,15 @@ def main():
             logger.info("SECONDARY HUB (%s) - Role: %s", args.secondary_context, args.role)
             logger.info("=" * 80)
             secondary_validator = RBACValidator(secondary_client, role=args.role)
+            # Decommission runs on the primary hub; the import Secrets are read on the secondary.
             secondary_valid, _ = secondary_validator.validate_all_permissions(
                 include_decommission=False,
+                include_import_secret_read=args.include_import_secret_read,
                 skip_observability=args.skip_observability,
             )
             secondary_report = secondary_validator.generate_permission_report(
-                include_decommission=False,  # Decommission only on primary
+                include_decommission=False,
+                include_import_secret_read=args.include_import_secret_read,
                 skip_observability=args.skip_observability,
             )
             print(secondary_report)
@@ -237,10 +259,12 @@ def main():
                 # Validate hub permissions
                 all_valid, _ = validator.validate_all_permissions(
                     include_decommission=args.include_decommission,
+                    include_import_secret_read=args.include_import_secret_read,
                     skip_observability=args.skip_observability,
                 )
                 report_text = validator.generate_permission_report(
                     include_decommission=args.include_decommission,
+                    include_import_secret_read=args.include_import_secret_read,
                     skip_observability=args.skip_observability,
                 )
                 print(report_text)

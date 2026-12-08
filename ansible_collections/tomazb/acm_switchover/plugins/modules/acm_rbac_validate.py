@@ -29,6 +29,12 @@ options:
         deletes and the namespace-scoped reads the teardown issues.
     type: bool
     default: false
+  include_import_secret_read:
+    description:
+      - Whether to include the cluster-wide C(get) on Secrets granted by the opt-in import Secret
+        read extension. Hub scope, operator role only.
+    type: bool
+    default: false
   include_old_hub_finalization:
     description: Whether to include delete permissions required when normal finalization deletes old-hub MCO.
     type: bool
@@ -44,9 +50,18 @@ options:
       - Permission surface to expand.
       - C(hub) validates hub cluster permissions.
       - C(managed_cluster) validates the managed-cluster agent namespace used for klusterlet operations.
+      - C(import_secret_read) validates the C(get) on Secrets in each of C(managed_cluster_namespaces)
+        on the new hub, which klusterlet verification makes for the C(<cluster>-import) Secret.
+        Operator role only.
     type: str
-    choices: [hub, managed_cluster]
+    choices: [hub, managed_cluster, import_secret_read]
     default: hub
+  managed_cluster_namespaces:
+    description:
+      - Managed-cluster namespaces to expand for C(scope=import_secret_read). Only valid with that scope.
+    type: list
+    elements: str
+    required: false
   skip_observability:
     description: Whether to omit observability-related permissions from the matrix.
     type: bool
@@ -121,7 +136,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.result impor
 
 VALID_ROLES = ("operator", "validator")
 VALID_ARGOCD_MODES = ("none", "check", "manage")
-VALID_SCOPES = ("hub", "managed_cluster")
+VALID_SCOPES = ("hub", "managed_cluster", "import_secret_read")
 
 # Cluster-scoped permissions for operator role
 OPERATOR_CLUSTER_PERMISSIONS = [
@@ -248,6 +263,13 @@ DECOMMISSION_PERMISSIONS = [
     ),
 ]
 
+# Opt-in import Secret read extension (#628). Mirrors IMPORT_SECRET_READ_PERMISSIONS in
+# lib/rbac_validator.py: cluster-wide when the extension is validated, and per managed-cluster
+# namespace on the new hub in preflight.
+IMPORT_SECRET_READ_PERMISSIONS = [
+    ("", "secrets", ["get"]),
+]
+
 OLD_HUB_FINALIZATION_PERMISSIONS = [
     (
         OBSERVABILITY_OPEN_CLUSTER_MANAGEMENT_IO,
@@ -330,6 +352,8 @@ def expand_rbac_requirements(
     include_old_hub_finalization: bool = False,
     decommission_only: bool = False,
     scope: str = "hub",
+    include_import_secret_read: bool = False,
+    managed_cluster_namespaces: list[str] | None = None,
 ) -> list[tuple[str, str, str, str | None]]:
     """Return the full flat list of (api_group, resource, verb, namespace) tuples for a given configuration.
 
@@ -339,11 +363,28 @@ def expand_rbac_requirements(
     if scope not in VALID_SCOPES:
         raise ValueError(f"Invalid scope '{scope}'. Must be one of: {VALID_SCOPES}")
 
+    if scope == "import_secret_read":
+        if role != "operator":
+            raise ValueError("scope import_secret_read is only valid for the operator role")
+        if include_decommission or include_old_hub_finalization or decommission_only or include_import_secret_read:
+            raise ValueError("scope import_secret_read takes no hub options")
+        if argocd_mode != "none":
+            raise ValueError("argocd_mode is only valid for hub scope")
+        import_permissions: list[tuple[str, str, str, str | None]] = []
+        for namespace in managed_cluster_namespaces or []:
+            import_permissions.extend(_expand_permission_list(IMPORT_SECRET_READ_PERMISSIONS, namespace=namespace))
+        return import_permissions
+
+    if managed_cluster_namespaces is not None:
+        raise ValueError("managed_cluster_namespaces is only valid for scope import_secret_read")
+
     if scope == "managed_cluster":
         if include_decommission:
             raise ValueError("include_decommission is only valid for hub scope")
         if include_old_hub_finalization:
             raise ValueError("include_old_hub_finalization is only valid for hub scope")
+        if include_import_secret_read:
+            raise ValueError("include_import_secret_read is only valid for hub scope")
         if decommission_only:
             raise ValueError("decommission_only is only valid for hub scope")
         if argocd_mode != "none":
@@ -383,6 +424,9 @@ def expand_rbac_requirements(
 
     if include_old_hub_finalization and role != "operator":
         raise ValueError("include_old_hub_finalization is only valid for the operator role")
+
+    if include_import_secret_read and role != "operator":
+        raise ValueError("include_import_secret_read is only valid for the operator role")
 
     if role == "validator" and argocd_mode == "manage":
         raise ValueError("validator role cannot use argocd_mode=manage")
@@ -430,6 +474,9 @@ def expand_rbac_requirements(
             if skip_observability and namespace == OBSERVABILITY_NAMESPACE:
                 continue
             permissions.extend(_expand_permission_list(ns_perms, namespace=namespace))
+
+    if include_import_secret_read:
+        permissions.extend(_expand_permission_list(IMPORT_SECRET_READ_PERMISSIONS))
 
     if include_old_hub_finalization and not skip_observability:
         permissions.extend(_expand_permission_list(OLD_HUB_FINALIZATION_PERMISSIONS))
@@ -487,12 +534,14 @@ def main() -> None:
             },
             "include_decommission": {"type": "bool", "default": False},
             "include_old_hub_finalization": {"type": "bool", "default": False},
+            "include_import_secret_read": {"type": "bool", "default": False},
             "decommission_only": {"type": "bool", "default": False},
             "scope": {
                 "type": "str",
                 "default": "hub",
                 "choices": list(VALID_SCOPES),
             },
+            "managed_cluster_namespaces": {"type": "list", "elements": "str", "required": False},
             "skip_observability": {"type": "bool", "default": False},
             "argocd_mode": {
                 "type": "str",
@@ -519,6 +568,8 @@ def main() -> None:
             argocd_install_type=module.params["argocd_install_type"],
             decommission_only=module.params["decommission_only"],
             scope=module.params["scope"],
+            include_import_secret_read=module.params.get("include_import_secret_read", False),
+            managed_cluster_namespaces=module.params.get("managed_cluster_namespaces"),
         )
     except ValueError as exc:
         module.fail_json(msg=str(exc))

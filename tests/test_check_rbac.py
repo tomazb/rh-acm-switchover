@@ -19,6 +19,7 @@ class TestParseArgs:
             assert args.role == "operator"
             assert args.verbose is False
             assert args.include_decommission is False
+            assert args.include_import_secret_read is False
             assert args.skip_observability is False
             assert args.managed_cluster is False
 
@@ -103,12 +104,80 @@ class TestMain:
         ]
         primary_validator.validate_all_permissions.assert_called_once_with(
             include_decommission=True,
+            include_import_secret_read=False,
             skip_observability=False,
         )
         secondary_validator.validate_all_permissions.assert_called_once_with(
             include_decommission=False,
+            include_import_secret_read=False,
             skip_observability=False,
         )
+
+    @patch("check_rbac.KubeClient")
+    @patch("check_rbac.RBACValidator")
+    @patch("check_rbac.setup_logging")
+    def test_dual_hub_import_secret_read_is_checked_on_the_secondary_only(
+        self, mock_logging, mock_rbac_cls, mock_kube_cls
+    ):
+        """#628: post-activation reads the import Secrets on the new hub, so only it needs the extension."""
+        validators = [MagicMock(), MagicMock()]
+        for validator in validators:
+            validator.validate_all_permissions.return_value = (True, [])
+            validator.generate_permission_report.return_value = "OK"
+        mock_rbac_cls.side_effect = validators
+
+        argv = ["check_rbac.py", "--primary-context", "hub1", "--secondary-context", "hub2"]
+        with patch("sys.argv", argv + ["--include-import-secret-read"]):
+            from check_rbac import main
+
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+
+        assert exc_info.value.code == 0
+        primary, secondary = validators
+        primary.validate_all_permissions.assert_called_once_with(
+            include_decommission=False, include_import_secret_read=False, skip_observability=False
+        )
+        secondary.validate_all_permissions.assert_called_once_with(
+            include_decommission=False, include_import_secret_read=True, skip_observability=False
+        )
+        secondary.generate_permission_report.assert_called_once_with(
+            include_decommission=False, include_import_secret_read=True, skip_observability=False
+        )
+
+    @patch("check_rbac.KubeClient")
+    @patch("check_rbac.RBACValidator")
+    @patch("check_rbac.setup_logging")
+    def test_single_context_passes_import_secret_read(self, mock_logging, mock_rbac_cls, mock_kube_cls):
+        validator = MagicMock()
+        validator.validate_all_permissions.return_value = (True, [])
+        validator.generate_permission_report.return_value = "OK"
+        mock_rbac_cls.return_value = validator
+
+        with patch("sys.argv", ["check_rbac.py", "--include-import-secret-read"]):
+            from check_rbac import main
+
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+
+        assert exc_info.value.code == 0
+        validator.validate_all_permissions.assert_called_once_with(
+            include_decommission=False, include_import_secret_read=True, skip_observability=False
+        )
+
+    @patch("check_rbac.KubeClient")
+    @patch("check_rbac.RBACValidator")
+    @patch("check_rbac.setup_logging")
+    def test_validator_role_with_import_secret_read_rejected(self, mock_logging, mock_rbac_cls, mock_kube_cls, capsys):
+        with patch("sys.argv", ["check_rbac.py", "--role", "validator", "--include-import-secret-read"]):
+            from check_rbac import main
+
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+
+        assert exc_info.value.code == 1
+        assert "--include-import-secret-read cannot be used with --role validator" in capsys.readouterr().err
+        mock_kube_cls.assert_not_called()
 
     @patch("check_rbac.KubeClient")
     @patch("check_rbac.RBACValidator")

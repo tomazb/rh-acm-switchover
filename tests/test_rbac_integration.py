@@ -963,13 +963,19 @@ _HELM_CHART_DIR = _REPO_ROOT / "deploy" / "helm" / "acm-switchover-rbac"
 _POLICY_PATH = _REPO_ROOT / "deploy" / "acm-policies" / "policy-rbac.yaml"
 _MANAGED_CLUSTER_POLICY_PATH = _REPO_ROOT / "deploy" / "acm-policies" / "policy-managed-cluster-rbac.yaml"
 
-_DECOMMISSION_EXTENSION_SUBDIR = Path("extensions") / "decommission"
+_EXTENSIONS_SUBDIR = Path("extensions")
+_DECOMMISSION_EXTENSION_SUBDIR = _EXTENSIONS_SUBDIR / "decommission"
+_IMPORT_SECRET_READ_EXTENSION_SUBDIR = _EXTENSIONS_SUBDIR / "import-secret-read"
 
 _ACM_OPERATOR_ROLE = ("Role", "open-cluster-management", "acm-switchover-operator")
 _ACM_VALIDATOR_ROLE = ("Role", "open-cluster-management", "acm-switchover-validator")
 _OPERATOR_CLUSTERROLE = ("ClusterRole", "", "acm-switchover-operator")
 _VALIDATOR_CLUSTERROLE = ("ClusterRole", "", "acm-switchover-validator")
 _DECOMMISSION_CLUSTERROLE = ("ClusterRole", "", "acm-switchover-decommission")
+_IMPORT_SECRET_READ_CLUSTERROLE = ("ClusterRole", "", "acm-switchover-import-secret-read")
+_IMPORT_SECRET_READ_CLUSTERROLEBINDING = ("ClusterRoleBinding", "", "acm-switchover-import-secret-read")
+# #628: the whole grant of the opt-in import Secret read extension.
+_IMPORT_SECRET_READ_PERMISSIONS = frozenset({("", "secrets", "get")})
 
 # The complete, exact permission surface of the operator Role in the ACM namespace
 # after E7. Equality (not membership) is the point: an accidental extra grant fails.
@@ -1055,6 +1061,15 @@ _DECOMMISSION_BINDING = (
     "acm-switchover-decommission",
     _OPERATOR_SUBJECTS,
 )
+_IMPORT_SECRET_READ_BINDING = (
+    "ClusterRoleBinding",
+    "",
+    "acm-switchover-import-secret-read",
+    "ClusterRole",
+    _RBAC_API_GROUP,
+    "acm-switchover-import-secret-read",
+    _OPERATOR_SUBJECTS,
+)
 
 
 def _binding_tuples(objects) -> frozenset:
@@ -1118,9 +1133,12 @@ def _load_manifest_dir(directory: Path, include_extension: bool) -> dict:
     paths = sorted(directory.glob("*.yaml"))
     assert paths, f"No baseline RBAC manifests found in {directory}"
     if include_extension:
-        extension_paths = sorted((directory / _DECOMMISSION_EXTENSION_SUBDIR).glob("*.yaml"))
-        assert extension_paths, f"No decommission extension manifests found under {directory}"
-        paths += extension_paths
+        for subdir in (_DECOMMISSION_EXTENSION_SUBDIR, _IMPORT_SECRET_READ_EXTENSION_SUBDIR):
+            extension_paths = sorted((directory / subdir).glob("*.yaml"))
+            assert extension_paths, f"No {subdir.name} extension manifests found under {directory}"
+            paths += extension_paths
+        shipped = {path.parent.name for path in (directory / _EXTENSIONS_SUBDIR).glob("*/*.yaml")}
+        assert shipped == {_DECOMMISSION_EXTENSION_SUBDIR.name, _IMPORT_SECRET_READ_EXTENSION_SUBDIR.name}
     docs = []
     for path in paths:
         docs.extend(yaml.safe_load_all(path.read_text(encoding="utf-8")))
@@ -1148,8 +1166,8 @@ def _render_chart(*set_values: str) -> dict:
 
 @pytest.fixture(scope="module")
 def helm_objects() -> dict:
-    """Chart rendered with the optional decommission ClusterRole enabled."""
-    return _render_chart("rbac.includeDecommissionClusterRole=true")
+    """Chart rendered with both optional extensions enabled."""
+    return _render_chart("rbac.includeDecommissionClusterRole=true", "rbac.includeImportSecretReadClusterRole=true")
 
 
 @pytest.fixture(scope="module")
@@ -1215,7 +1233,7 @@ class TestMeasuredDecommissionReadSurface:
         """The delta grants permissions; it must not add or retarget any binding."""
         expected = _BASELINE_BINDINGS
         if request.node.callspec.params["rbac_objects"] != "policy":
-            expected = expected | {_DECOMMISSION_BINDING}
+            expected = expected | {_DECOMMISSION_BINDING, _IMPORT_SECRET_READ_BINDING}
         assert _binding_tuples(rbac_objects) == expected
 
 
@@ -1352,3 +1370,79 @@ class TestManagedClusterPolicyMatchesMatrix:
             )
             for role, subjects in (("operator", _OPERATOR_SUBJECTS), ("validator", _VALIDATOR_SUBJECTS))
         }
+
+
+class TestImportSecretReadExtension:
+    """#628: the opt-in extension grants the operator cluster-wide get on Secrets, and nothing else.
+
+    Post-activation reads ``<cluster>-import`` in each managed cluster's namespace on the new
+    hub. Those namespaces do not exist before the restore, so the grant cannot be a Role there;
+    it is a separate ClusterRole, off by default, on the decommission extension's pattern.
+    """
+
+    @pytest.fixture(params=["raw", "bundled", "helm"])
+    def extension_objects(self, request) -> dict:
+        if request.param == "helm":
+            return _render_chart("rbac.includeImportSecretReadClusterRole=true")
+        directory = _RBAC_DIR if request.param == "raw" else _BUNDLED_RBAC_DIR
+        return _load_manifest_dir(directory, include_extension=True)
+
+    def test_extension_grants_exactly_get_on_secrets(self, extension_objects):
+        clusterrole = extension_objects[_IMPORT_SECRET_READ_CLUSTERROLE]
+        assert _permission_tuples(clusterrole["rules"]) == _IMPORT_SECRET_READ_PERMISSIONS
+        # The import Secret names follow the clusters; a name list would deny new clusters.
+        assert [rule for rule in clusterrole["rules"] if "resourceNames" in rule] == []
+
+    def test_extension_binds_only_the_operator_service_account(self, extension_objects):
+        bindings = {binding for binding in _binding_tuples(extension_objects) if binding[2] == _IMPORT_SECRET_READ_BINDING[2]}
+        assert bindings == {_IMPORT_SECRET_READ_BINDING}
+
+    @pytest.mark.parametrize("key", [_IMPORT_SECRET_READ_CLUSTERROLE, _IMPORT_SECRET_READ_CLUSTERROLEBINDING])
+    def test_extension_is_labelled_for_operator_bootstrap(self, extension_objects, key):
+        """The collection applies only documents labelled for a selected role (apply_manifest_file.yml)."""
+        labels = extension_objects[key]["metadata"]["labels"]
+        assert labels["app.kubernetes.io/name"] == "acm-switchover"
+        assert labels["app.kubernetes.io/component"] == "import-secret-read"
+        assert labels["app.kubernetes.io/role"] == "operator"
+
+    def test_static_files_match_the_shipped_names(self):
+        directory = _RBAC_DIR / _IMPORT_SECRET_READ_EXTENSION_SUBDIR
+        assert sorted(path.name for path in directory.glob("*.yaml")) == ["clusterrole.yaml", "clusterrolebinding.yaml"]
+        for name in ("clusterrole.yaml", "clusterrolebinding.yaml"):
+            bundled = _BUNDLED_RBAC_DIR / _IMPORT_SECRET_READ_EXTENSION_SUBDIR / name
+            assert bundled.read_text(encoding="utf-8") == (directory / name).read_text(encoding="utf-8")
+
+    def test_default_render_omits_the_extension(self, helm_default_objects):
+        assert _IMPORT_SECRET_READ_CLUSTERROLE not in helm_default_objects
+        assert _IMPORT_SECRET_READ_CLUSTERROLEBINDING not in helm_default_objects
+        for key, obj in helm_default_objects.items():
+            if key[0] == "ClusterRole":
+                assert not {perm for perm in _permission_tuples(obj["rules"]) if perm[:2] == ("", "secrets")}, key
+
+    def test_switch_renders_only_this_extension(self):
+        rendered = _render_chart("rbac.includeImportSecretReadClusterRole=true")
+        assert _IMPORT_SECRET_READ_CLUSTERROLE in rendered
+        assert _IMPORT_SECRET_READ_CLUSTERROLEBINDING in rendered
+        assert _DECOMMISSION_CLUSTERROLE not in rendered
+
+    def test_switch_is_off_in_chart_values(self):
+        values = yaml.safe_load((_HELM_CHART_DIR / "values.yaml").read_text(encoding="utf-8"))
+        assert values["rbac"]["includeImportSecretReadClusterRole"] is False
+        assert values["clusterRole"]["importSecretRead"]["name"] == "acm-switchover-import-secret-read"
+
+    @pytest.mark.parametrize("clusterrole_key", [_OPERATOR_CLUSTERROLE, _VALIDATOR_CLUSTERROLE])
+    def test_baseline_clusterroles_grant_no_secret_read(self, rbac_objects, clusterrole_key):
+        """The base roles do not change: cluster-wide Secret reads stay in the extension."""
+        granted = _permission_tuples(rbac_objects[clusterrole_key]["rules"])
+        assert not {perm for perm in granted if perm[:2] == ("", "secrets")}
+
+    def test_acm_policy_leaves_the_extension_out(self):
+        """Like the decommission extension, the opt-in grant is not part of the enforced baseline."""
+        objects = _load_policy_objects()
+        assert _IMPORT_SECRET_READ_CLUSTERROLE not in objects
+        assert _IMPORT_SECRET_READ_CLUSTERROLEBINDING not in objects
+        for key, obj in objects.items():
+            if key[0] == "ClusterRole":
+                assert not {perm for perm in _permission_tuples(obj["rules"]) if perm[:2] == ("", "secrets")}, key
+        header = _POLICY_PATH.read_text(encoding="utf-8").split("apiVersion:", 1)[0]
+        assert "import Secret read extension" in header

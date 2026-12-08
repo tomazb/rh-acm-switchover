@@ -11,7 +11,7 @@ The module supports two roles:
 
 import logging
 from copy import deepcopy
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 from kubernetes.client.rest import ApiException
 
@@ -42,6 +42,19 @@ logger = logging.getLogger("acm_switchover")
 
 # Valid roles for RBAC validation
 VALID_ROLES = ("operator", "validator")
+
+# How to grant the opt-in import Secret read extension (#628), for preflight and reports.
+IMPORT_SECRET_READ_HOW_TO_APPLY = (
+    "apply the opt-in import Secret read extension (deploy/rbac/extensions/import-secret-read/) on the new hub: "
+    "setup-rbac.sh --include-import-secret-read, Helm --set rbac.includeImportSecretReadClusterRole=true, "
+    "or the collection's rbac_bootstrap with include_import_secret_read: true"
+)
+IMPORT_SECRET_READ_REMEDIATION = [
+    "  For the opt-in import Secret read extension (operator role only):",
+    "    - Apply deploy/rbac/extensions/import-secret-read/ (setup-rbac.sh --include-import-secret-read)",
+    "    - Or use Helm with --set rbac.includeImportSecretReadClusterRole=true",
+    "    - Or run the collection's rbac_bootstrap with include_import_secret_read: true",
+]
 # Valid Argo CD RBAC validation modes
 VALID_ARGOCD_MODES = ("none", "check", "manage")
 
@@ -249,6 +262,14 @@ class RBACValidator:
             "multiclusterobservabilities",
             ["delete"],
         ),
+    ]
+
+    # Opt-in import Secret read extension (#628, deploy/rbac/extensions/import-secret-read/).
+    # Post-activation reads `<cluster>-import` in each managed cluster's namespace on the new
+    # hub. Checked cluster-wide when the extension itself is validated, and per managed-cluster
+    # namespace in preflight when managed-cluster contexts are mapped.
+    IMPORT_SECRET_READ_PERMISSIONS = [
+        ("", "secrets", ["get"]),
     ]
 
     # Permissions required by normal finalization when the old hub remains as
@@ -487,12 +508,15 @@ class RBACValidator:
         skip_observability: bool = False,
         argocd_mode: str = "none",
         argocd_install_type: str = "unknown",
+        include_import_secret_read: bool = False,
     ) -> Tuple[bool, List[str]]:
         """
         Validate cluster-scoped permissions based on role.
 
         Args:
             include_decommission: Whether to check decommission permissions (operator only)
+            include_import_secret_read: Whether to check the opt-in import Secret read
+                extension, cluster-wide (operator only)
             include_old_hub_finalization: Whether to check old-hub finalization
                 permissions used when normal finalization deletes MCO
             skip_observability: Whether to skip observability permission checks
@@ -578,6 +602,24 @@ class RBACValidator:
                         all_valid = False
                         group_name = api_group if api_group else "core"
                         error_msg = f"Missing decommission permission: {verb} {group_name}/{resource}"
+                        if error:
+                            error_msg += f" - {error}"
+                        errors.append(error_msg)
+                        logger.error(error_msg)
+
+        if include_import_secret_read:
+            if self.role != "operator":
+                raise ValueError(
+                    "include_import_secret_read=True is not valid for the validator role. "
+                    "The import Secret read extension is only applicable to the operator role."
+                )
+            for api_group, resource, verbs in self.IMPORT_SECRET_READ_PERMISSIONS:
+                for verb in verbs:
+                    has_perm, error = self.check_permission(api_group, resource, verb)
+                    if not has_perm:
+                        all_valid = False
+                        group_name = api_group if api_group else "core"
+                        error_msg = f"Missing import Secret read permission: {verb} {group_name}/{resource}"
                         if error:
                             error_msg += f" - {error}"
                         errors.append(error_msg)
@@ -771,6 +813,33 @@ class RBACValidator:
 
         return all_valid, errors
 
+    def validate_import_secret_read_permissions(self, namespaces: Sequence[str]) -> Tuple[bool, List[str]]:
+        """Review the import Secret read in each managed-cluster namespace (#628).
+
+        Post-activation reads ``<cluster>-import`` in namespace ``<cluster>`` on the new hub.
+        An access review answers before that namespace exists, so no namespace is looked up.
+        No namespaces, no reviews.
+
+        Raises:
+            ValueError: For the validator role, which never makes this read.
+            ValidationError: If an access review itself cannot be completed.
+        """
+        if self.role != "operator":
+            raise ValueError("The import Secret read is only applicable to the operator role.")
+        errors = []
+        for namespace in namespaces:
+            for api_group, resource, verbs in self.IMPORT_SECRET_READ_PERMISSIONS:
+                for verb in verbs:
+                    has_perm, error = self.check_permission(api_group, resource, verb, namespace)
+                    if not has_perm:
+                        group_name = api_group if api_group else "core"
+                        error_msg = f"Missing import Secret read permission in {namespace}: {verb} {group_name}/{resource}"
+                        if error:
+                            error_msg += f" - {error}"
+                        errors.append(error_msg)
+                        logger.error(error_msg)
+        return not errors, errors
+
     def validate_all_permissions(
         self,
         include_decommission: bool = False,
@@ -778,12 +847,15 @@ class RBACValidator:
         skip_observability: bool = False,
         argocd_mode: str = "none",
         argocd_install_type: str = "unknown",
+        include_import_secret_read: bool = False,
     ) -> Tuple[bool, Dict[str, List[str]]]:
         """
         Validate all required RBAC permissions.
 
         Args:
             include_decommission: Whether to check decommission permissions
+            include_import_secret_read: Whether to check the opt-in import Secret read
+                extension, cluster-wide (operator only)
             include_old_hub_finalization: Whether to check old-hub finalization
                 permissions used when normal finalization deletes MCO
             skip_observability: Whether to skip observability checks
@@ -803,6 +875,7 @@ class RBACValidator:
             skip_observability,
             argocd_mode,
             argocd_install_type,
+            include_import_secret_read,
         )
 
         def builder() -> Tuple[bool, Dict[str, List[str]]]:
@@ -815,6 +888,7 @@ class RBACValidator:
                 skip_observability=skip_observability,
                 argocd_mode=argocd_mode,
                 argocd_install_type=argocd_install_type,
+                include_import_secret_read=include_import_secret_read,
             )
             if cluster_errors:
                 all_errors["cluster"] = cluster_errors
@@ -950,6 +1024,7 @@ class RBACValidator:
         skip_observability: bool = False,
         argocd_mode: str = "none",
         argocd_install_type: str = "unknown",
+        include_import_secret_read: bool = False,
     ) -> str:
         """
         Generate a detailed permission validation report.
@@ -971,6 +1046,7 @@ class RBACValidator:
             skip_observability=skip_observability,
             argocd_mode=argocd_mode,
             argocd_install_type=argocd_install_type,
+            include_import_secret_read=include_import_secret_read,
         )
 
         report = ["=" * 80]
@@ -1006,6 +1082,8 @@ class RBACValidator:
                 )
             else:
                 report.append("  2. Use Helm: helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/")
+            if include_import_secret_read:
+                report.extend(IMPORT_SECRET_READ_REMEDIATION)
             report.append("")
             report.append("For more information, see docs/deployment/rbac-requirements.md")
 

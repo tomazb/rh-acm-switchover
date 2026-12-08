@@ -1,0 +1,21 @@
+---
+# ClusterRole for ACM Switchover import Secret read
+# Opt-in extension (#628). Klusterlet verification after activation reads the
+# `<cluster>-import` Secret in each managed cluster's namespace on the new hub: the
+# expected hub endpoint, and the manifest remediation applies, come from it. Those
+# namespaces exist on the new hub only after the restore, so the read cannot be granted
+# by a Role created in advance; it is granted cluster-wide here, separately from the
+# baseline operator role. Bind it only where post-activation runs with managed-cluster
+# contexts. It grants `get` and nothing else: no list, no watch, no write.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: acm-switchover-import-secret-read
+  labels:
+    app.kubernetes.io/name: acm-switchover
+    app.kubernetes.io/component: import-secret-read
+    app.kubernetes.io/role: operator
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]

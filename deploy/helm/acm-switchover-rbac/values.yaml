@@ -38,6 +38,10 @@ clusterRole:
   decommission:
     # Name of the optional decommission cluster role
     name: acm-switchover-decommission
+
+  importSecretRead:
+    # Name of the optional import Secret read cluster role
+    name: acm-switchover-import-secret-read
   
   validator:
     # Name of the validator cluster role
@@ -87,6 +91,13 @@ rbac:
   # for explicit old-hub decommission operations. Disabled by default so the
   # baseline operator service account stays least-privilege.
   includeDecommissionClusterRole: false
+
+  # Create an extra ClusterRole/ClusterRoleBinding that grants the operator `get` on
+  # Secrets in every namespace. Klusterlet verification after activation reads the
+  # `<cluster>-import` Secret in each managed cluster's namespace on the new hub when
+  # managed-cluster contexts are given; preflight refuses such a run without it.
+  # Disabled by default so the baseline operator service account stays least-privilege.
+  includeImportSecretReadClusterRole: false
   
   # Additional custom rules for operator ClusterRole
   # Example:

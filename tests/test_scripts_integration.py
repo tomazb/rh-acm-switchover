@@ -83,6 +83,13 @@ class TestScriptArgumentSafety:
         assert "extensions/decommission/clusterrole.yaml" in content
         assert "extensions/decommission/clusterrolebinding.yaml" in content
 
+    def test_setup_rbac_supports_opt_in_import_secret_read_extension(self):
+        content = (SCRIPTS_DIR / "setup-rbac.sh").read_text(encoding="utf-8")
+
+        assert "--include-import-secret-read" in content
+        # The post-deployment check validates the extension it applied (#628).
+        assert "check_args+=(--include-import-secret-read)" in content
+
     def test_generate_sa_kubeconfig_uses_array_based_context_args(self):
         content = (SCRIPTS_DIR / "generate-sa-kubeconfig.sh").read_text(encoding="utf-8")
 
@@ -2481,3 +2488,53 @@ exit 1
             "https://a.example.com:6443",
             "https://b.example.com:6443",
         ]
+
+
+class TestSetupRbacImportSecretReadExtension:
+    """#628: setup-rbac.sh applies the opt-in import Secret read extension only when asked."""
+
+    @staticmethod
+    def _run(tmp_path, *extra):
+        mock_bin = tmp_path / "bin"
+        mock_bin.mkdir()
+        calls = tmp_path / "kubectl.log"
+        kubectl = mock_bin / "kubectl"
+        kubectl.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> {calls}\nexit 0\n', encoding="utf-8")
+        kubectl.chmod(0o755)
+        admin = tmp_path / "admin.kubeconfig"
+        admin.write_text("apiVersion: v1\nkind: Config\n", encoding="utf-8")
+        code, output = run_script(
+            "setup-rbac.sh",
+            "--admin-kubeconfig",
+            str(admin),
+            "--context",
+            "hub",
+            "--skip-kubeconfig",
+            *extra,
+            env={"PATH": f"{mock_bin}:{os.environ.get('PATH', '')}"},
+        )
+        applied = calls.read_text(encoding="utf-8") if calls.exists() else ""
+        return code, output, applied
+
+    def test_flag_applies_both_extension_manifests(self, tmp_path):
+        code, output, applied = self._run(tmp_path, "--role", "both", "--include-import-secret-read")
+
+        assert code == 0, output
+        extension = REPO_ROOT / "deploy" / "rbac" / "extensions" / "import-secret-read"
+        assert f"apply -f {extension / 'clusterrole.yaml'}" in applied
+        assert f"apply -f {extension / 'clusterrolebinding.yaml'}" in applied
+        assert "Include import Secret read RBAC: true" in output
+
+    def test_default_applies_no_extension(self, tmp_path):
+        code, output, applied = self._run(tmp_path, "--role", "both")
+
+        assert code == 0, output
+        assert "import-secret-read" not in applied
+        assert "Include import Secret read RBAC: false" in output
+
+    def test_validator_role_is_refused_before_any_call(self, tmp_path):
+        code, output, applied = self._run(tmp_path, "--role", "validator", "--include-import-secret-read")
+
+        assert code == 1
+        assert "--include-import-secret-read requires --role operator or --role both" in output
+        assert applied == ""

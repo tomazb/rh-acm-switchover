@@ -1179,3 +1179,62 @@ def test_denied_csv_list_fails_integrated_decommission_rbac_closed(monkeypatch):
     rendered = json.dumps(exit_result, default=str)
     assert CSV_PLURAL in rendered
     assert _RAW_SSAR_BODY_SENTINEL not in rendered
+
+
+# #628: the opt-in import Secret read extension.
+_IMPORT_SECRET_READ_CLUSTER_WIDE = ("", "secrets", "get", None)
+
+
+def _hub_options(**overrides):
+    options = dict(
+        role="operator",
+        include_decommission=False,
+        skip_observability=False,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+    )
+    options.update(overrides)
+    return options
+
+
+def test_import_secret_read_extension_adds_one_cluster_wide_secret_get():
+    without = expand_rbac_requirements(**_hub_options())
+    with_extension = expand_rbac_requirements(**_hub_options(include_import_secret_read=True))
+
+    assert _IMPORT_SECRET_READ_CLUSTER_WIDE not in without
+    assert [entry for entry in with_extension if entry not in without] == [_IMPORT_SECRET_READ_CLUSTER_WIDE]
+
+
+def test_validator_role_rejects_import_secret_read():
+    with pytest.raises(ValueError, match="include_import_secret_read"):
+        expand_rbac_requirements(**_hub_options(role="validator", include_import_secret_read=True))
+
+
+@pytest.mark.parametrize("namespaces", [[], ["spoke-a", "spoke-b"]])
+def test_import_secret_read_scope_expands_one_get_per_managed_cluster_namespace(namespaces):
+    permissions = expand_rbac_requirements(
+        **_hub_options(scope="import_secret_read", managed_cluster_namespaces=namespaces)
+    )
+
+    assert permissions == [("", "secrets", "get", namespace) for namespace in namespaces]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"role": "validator"},
+        {"include_decommission": True},
+        {"include_import_secret_read": True},
+        {"argocd_mode": "check"},
+    ],
+)
+def test_import_secret_read_scope_refuses_unrelated_options(overrides):
+    with pytest.raises(ValueError):
+        expand_rbac_requirements(
+            **_hub_options(scope="import_secret_read", managed_cluster_namespaces=["spoke-a"], **overrides)
+        )
+
+
+def test_namespaces_are_refused_outside_the_import_secret_read_scope():
+    with pytest.raises(ValueError, match="managed_cluster_namespaces"):
+        expand_rbac_requirements(**_hub_options(managed_cluster_namespaces=["spoke-a"]))

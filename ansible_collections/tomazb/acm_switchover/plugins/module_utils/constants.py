@@ -111,6 +111,11 @@ RBAC_DECOMMISSION_ASSETS = [
     "deploy/rbac/extensions/decommission/clusterrole.yaml",
     "deploy/rbac/extensions/decommission/clusterrolebinding.yaml",
 ]
+# Opt-in import Secret read extension (#628): cluster-wide get on Secrets for the operator.
+RBAC_IMPORT_SECRET_READ_ASSETS = [
+    "deploy/rbac/extensions/import-secret-read/clusterrole.yaml",
+    "deploy/rbac/extensions/import-secret-read/clusterrolebinding.yaml",
+]
 
 # Auto-import strategy constants (ACM 2.14+)
 IMPORT_CONTROLLER_CONFIG_CM = "import-controller-config"

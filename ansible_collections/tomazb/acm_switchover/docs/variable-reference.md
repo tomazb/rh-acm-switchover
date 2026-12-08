@@ -351,6 +351,7 @@ the role — in execute mode an inconsistent identity is first written as
 |-----|------|---------|-------------|
 | `role` | str | `operator` | Role profile: `operator` (write), `validator` (read-only), or `both` |
 | `include_decommission` | bool | `false` | Append decommission-scoped ClusterRole manifests for `ClusterDeployment` list safety validation plus `ManagedCluster`, `MultiClusterHub`, and `MultiClusterObservability` delete; valid with `role: operator` or `role: both`; baseline operator RBAC already grants `MultiClusterObservability` delete for normal old-hub finalization |
+| `include_import_secret_read` | bool | `false` | Append the import Secret read extension (`deploy/rbac/extensions/import-secret-read/`: a ClusterRole and ClusterRoleBinding granting the operator service account `get` on `secrets` in every namespace); valid with `role: operator` or `role: both`. Needed on the new (secondary) hub when `acm_switchover_managed_clusters` entries carry a `kubeconfig`: klusterlet verification reads each cluster's `<cluster>-import` Secret there, and preflight refuses the run without the grant. With `validate_permissions`, the cluster-wide read is checked too. A settings dictionary without this key keeps the extension off |
 | `generate_kubeconfigs` | bool | `false` | Generate kubeconfigs after manifest apply |
 | `validate_permissions` | bool | `false` | Run `acm_rbac_validate` after apply |
 | `token_duration` | str | `24h` | Token validity duration for generated service account kubeconfigs |

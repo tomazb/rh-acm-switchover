@@ -17,6 +17,8 @@
 # Options:
 #   --role <role>              - Role to deploy: operator, validator, both (default: both)
 #   --include-decommission     - Also deploy/validate optional decommission RBAC for operator teardown
+#   --include-import-secret-read - Also deploy/validate optional import Secret read RBAC (new hub,
+#                                  klusterlet verification with managed-cluster contexts)
 #   --token-duration <dur>     - Token validity duration (default: ${DEFAULT_TOKEN_DURATION})
 #   --output-dir <dir>         - Output directory for kubeconfigs (default: ./kubeconfigs)
 #   --skip-kubeconfig          - Skip kubeconfig generation
@@ -62,6 +64,7 @@ ROLE="both"
 TOKEN_DURATION="${DEFAULT_TOKEN_DURATION}"
 OUTPUT_DIR="./kubeconfigs"
 INCLUDE_DECOMMISSION=false
+INCLUDE_IMPORT_SECRET_READ=false
 SKIP_KUBECONFIG=false
 SKIP_VALIDATION=false
 DRY_RUN=false
@@ -115,6 +118,10 @@ while [[ $# -gt 0 ]]; do
             INCLUDE_DECOMMISSION=true
             shift
             ;;
+        --include-import-secret-read)
+            INCLUDE_IMPORT_SECRET_READ=true
+            shift
+            ;;
         --output-dir)
             if [[ -n "${2:-}" && "${2:0:1}" != "-" ]]; then
                 OUTPUT_DIR="$2"
@@ -148,6 +155,8 @@ while [[ $# -gt 0 ]]; do
             echo "Options:"
             echo "  --role <role>              Role to deploy: operator, validator, both (default: both)"
             echo "  --include-decommission     Also deploy/validate optional decommission RBAC"
+            echo "  --include-import-secret-read"
+            echo "                             Also deploy/validate optional import Secret read RBAC"
             echo "  --token-duration <dur>     Token validity duration (default: ${DEFAULT_TOKEN_DURATION})"
             echo "  --output-dir <dir>         Output directory for kubeconfigs (default: ./kubeconfigs)"
             echo "  --skip-kubeconfig          Skip kubeconfig generation"
@@ -225,6 +234,11 @@ SANITIZED_CONTEXT=$(sanitize_context "$CONTEXT")
 
 if $INCLUDE_DECOMMISSION && [[ "$ROLE" == "validator" ]]; then
     echo "Error: --include-decommission requires --role operator or --role both" >&2
+    exit 1
+fi
+
+if $INCLUDE_IMPORT_SECRET_READ && [[ "$ROLE" == "validator" ]]; then
+    echo "Error: --include-import-secret-read requires --role operator or --role both" >&2
     exit 1
 fi
 
@@ -417,6 +431,7 @@ echo ""
 echo "Deploying to context: $CONTEXT"
 echo "Role configuration: $ROLE"
 echo "Include decommission RBAC: $INCLUDE_DECOMMISSION"
+echo "Include import Secret read RBAC: $INCLUDE_IMPORT_SECRET_READ"
 echo ""
 
 # Step 1: Create namespace
@@ -438,6 +453,15 @@ if $INCLUDE_DECOMMISSION; then
     apply_manifest \
         "${RBAC_MANIFEST_DIR}/extensions/decommission/clusterrolebinding.yaml" \
         "Decommission ClusterRoleBinding"
+fi
+
+if $INCLUDE_IMPORT_SECRET_READ; then
+    echo ""
+    echo "Applying optional import Secret read RBAC extension..."
+    apply_manifest "${RBAC_MANIFEST_DIR}/extensions/import-secret-read/clusterrole.yaml" \
+        "Import Secret read ClusterRole"
+    apply_manifest "${RBAC_MANIFEST_DIR}/extensions/import-secret-read/clusterrolebinding.yaml" \
+        "Import Secret read ClusterRoleBinding"
 fi
 
 # Step 5: Create namespace-scoped Roles
@@ -551,6 +575,7 @@ if ! $SKIP_VALIDATION && ! $DRY_RUN && ! $SKIP_KUBECONFIG; then
             local role="$1"
             local kubeconfig_file="$2"
             local include_decommission="$3"
+            local include_import_secret_read="${4:-false}"
             local check_args=(--role "$role")
             
             echo ""
@@ -558,6 +583,9 @@ if ! $SKIP_VALIDATION && ! $DRY_RUN && ! $SKIP_KUBECONFIG; then
 
             if [[ "$include_decommission" == "true" ]]; then
                 check_args+=(--include-decommission)
+            fi
+            if [[ "$include_import_secret_read" == "true" ]]; then
+                check_args+=(--include-import-secret-read)
             fi
             
             # Set KUBECONFIG to use the generated kubeconfig
@@ -572,13 +600,15 @@ if ! $SKIP_VALIDATION && ! $DRY_RUN && ! $SKIP_KUBECONFIG; then
         
         case "$ROLE" in
             operator)
-                validate_role "operator" "${OUTPUT_DIR}/${SANITIZED_CONTEXT}-operator.yaml" "$INCLUDE_DECOMMISSION"
+                validate_role "operator" "${OUTPUT_DIR}/${SANITIZED_CONTEXT}-operator.yaml" "$INCLUDE_DECOMMISSION" \
+                    "$INCLUDE_IMPORT_SECRET_READ"
                 ;;
             validator)
                 validate_role "validator" "${OUTPUT_DIR}/${SANITIZED_CONTEXT}-validator.yaml" "false"
                 ;;
             both)
-                validate_role "operator" "${OUTPUT_DIR}/${SANITIZED_CONTEXT}-operator.yaml" "$INCLUDE_DECOMMISSION"
+                validate_role "operator" "${OUTPUT_DIR}/${SANITIZED_CONTEXT}-operator.yaml" "$INCLUDE_DECOMMISSION" \
+                    "$INCLUDE_IMPORT_SECRET_READ"
                 validate_role "validator" "${OUTPUT_DIR}/${SANITIZED_CONTEXT}-validator.yaml" "false"
                 ;;
         esac
