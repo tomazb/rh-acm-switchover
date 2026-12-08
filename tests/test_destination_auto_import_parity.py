@@ -2,17 +2,23 @@
 
 Python's SecondaryActivation.activate() and the collection's roles/activation/tasks/main.yml both
 run the clear after the Restore wait and before the immediate-import step, target the destination
-hub only, and fail with the same messages. The runtime behaviour is covered on each side:
+hub only, and fail with the same messages, except that a failed read's label in parentheses is each
+form factor's own strict-read outcome (Python `error: read_failed`, the collection `error`), as in
+post-activation's ManagedCluster read (#619). The runtime behaviour is covered on each side:
 tests/test_activation_destination_auto_import.py and the collection's
 tests/integration/test_activation_transaction_runtime.py.
 """
 
+import re
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import yaml
 
 import modules.activation as activation_module
+from lib.exceptions import FatalError
+from lib.strict_read import StrictReadOutcome
 from modules.activation import (
     CLEAR_AUTO_IMPORT_PATCH_ERROR,
     CLEAR_AUTO_IMPORT_READ_BACK_ERROR,
@@ -96,6 +102,53 @@ def test_both_form_factors_fail_with_the_same_messages():
     assert read_back_msg.startswith(f"{CLEAR_AUTO_IMPORT_READ_BACK_ERROR}: ")
     assert ". ManagedCluster inventory read failed (" in read_back_msg
     assert read_back_msg.endswith(f". {CLEAR_AUTO_IMPORT_RETRY_NOTE}")
+
+
+class _UnreadableDestination:
+    """A destination whose strict ManagedCluster read fails, as on a read-back that cannot read."""
+
+    dry_run = False
+
+    def list_managed_clusters_strict(self):
+        return StrictReadOutcome.error("read_failed")
+
+
+# The read-failure label is each form factor's own strict-read outcome (#619); everything else matches.
+_READ_FAILURE_LABEL = re.compile(r"ManagedCluster inventory read failed \([^)]*\)")
+
+
+def _without_read_failure_label(message):
+    labelled = _READ_FAILURE_LABEL.subn("ManagedCluster inventory read failed (<label>)", message)
+    assert labelled[1] == 1, message
+    return labelled[0]
+
+
+def test_the_read_back_message_is_the_same_at_runtime_but_for_the_read_failure_label(tmp_path):
+    """Python's raised read-back failure against the collection's rendered one, for the same clusters."""
+    from lib.utils import StateManager
+
+    patched = ["cluster-a", "cluster-b"]
+    activation = SecondaryActivation(_UnreadableDestination(), StateManager(str(tmp_path / "state.json")))
+    with pytest.raises(FatalError) as raised:
+        activation._destination_clusters_with_disable_auto_import(patched=patched)
+    python_message = str(raised.value)
+
+    helper = yaml.safe_load((ACTIVATION_TASKS / "select_disable_auto_import.yml").read_text())
+    template = next(task for task in helper if task.get("name") == "Refuse an unverified ManagedCluster read-back")[
+        "ansible.builtin.fail"
+    ]["msg"]
+    expressions = {
+        "{{ _acm_disable_auto_import_patched | join(', ') }}": ", ".join(patched),
+        "{{ _acm_disable_auto_import_read.read_status }}": "error",
+    }
+    collection_message = template
+    for expression, value in expressions.items():
+        assert expression in collection_message, template
+        collection_message = collection_message.replace(expression, value)
+    assert "{{" not in collection_message, collection_message
+
+    assert "cluster-a, cluster-b" in python_message
+    assert _without_read_failure_label(python_message) == _without_read_failure_label(collection_message)
 
 
 def test_neither_form_factor_reaches_the_hub_being_demoted():
