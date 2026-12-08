@@ -1309,35 +1309,23 @@ python acm_switchover.py \
   healthy or not; the form factors differ in when they decide to delete it, see
   [Restores the tool deletes or replaces](#restores-the-tool-deletes-or-replaces).
 
-### Scenario 4: Different ACM Versions (2.11 vs 2.12+)
-
-Preflight refuses an ACM minor that has no pinned controller contract, including 2.11, with
-`unknown_acm_minor` at preflight, and primary preparation refuses it again at its entry before
-pausing anything (see
-[accepted ACM minors](../reference/validation-rules.md#8-acm-minor-controller-contract)). The 2.11
-BackupSchedule path below therefore cannot complete a switchover any more; it remains in the code.
-
-The script auto-detects ACM version and adjusts BackupSchedule handling:
-
-**ACM 2.12+:**
-```
-Using spec.paused for ACM 2.12.0
-BackupSchedule schedule-rhacm paused successfully
-```
-
-**ACM 2.11:**
-```
-ACM 2.11.3 requires deleting BackupSchedule
-BackupSchedule schedule-rhacm deleted (saved to state)
-```
-
-No manual intervention needed - version-aware handling is automatic.
-
 ## Returning to Original Hub (Reverse Switchover)
 
 To return to the original hub after a switchover, perform a **reverse switchover** by swapping the primary and secondary contexts. This is the recommended approach as it uses the same proven switchover workflow.
 
 > **Prerequisite:** Your original switchover must have used `--old-hub-action secondary` to set up passive sync on the old hub. This is why `secondary` is the recommended value for this option.
+
+> **Stale `disable-auto-import` on the original hub:** primary preparation of the first switchover
+> set `import.open-cluster-management.io/disable-auto-import` on the original hub's non-local
+> ManagedClusters, and it stays there. The import controller skips a ManagedCluster that carries
+> it, and `immediate-import` does not override it. Activation therefore removes it from the
+> destination's non-local ManagedClusters after the Restore wait and before `immediate-import` is
+> applied (step `clear_destination_disable_auto_import`; collection
+> `roles/activation/tasks/clear_destination_auto_import.yml`), reads them back, and fails naming
+> the clusters if a removal does not hold. A retry runs the step again. A destination without the
+> annotation gets no write, the hub being demoted keeps it, and post-activation still checks that
+> it is gone. A dry run lists the clusters it would clear; collection check mode reports them,
+> and the collection's `dry_run` and `validate` modes skip the step.
 
 ### Step 1: Verify Old Hub Has Passive Sync
 

@@ -108,6 +108,7 @@ def test_phase_report_from_state_maps_every_recorded_step_name():
         "activate_managed_clusters": "activation",
         "create_full_restore": "activation",
         "wait_restore_completion": "activation",
+        "clear_destination_disable_auto_import": "activation",
         "apply_immediate_import_annotations": "activation",
         "verify_clusters_connected": "post_activation",
         "verify_klusterlet_connections": "post_activation",

@@ -1,0 +1,99 @@
+---
+# Mirrors Python _clear_destination_disable_auto_import() in modules/activation.py (#600).
+# The hub being demoted keeps disable-auto-import on its non-local ManagedClusters
+# (primary_prep). When that hub is the destination of the next switchover, the import
+# controller skips a ManagedCluster that still carries the annotation, and immediate-import
+# does not override it. This runs after the Restore wait and before apply_immediate_import.yml,
+# on the destination hub only, whatever the ACM version or auto-import strategy. Only clusters
+# that carry the annotation are patched, and the removal is read back before immediate-import.
+# The post_activation cleanup (cleanup_auto_import_annotations.yml) stays as the later check.
+- name: Skip the destination disable-auto-import clear in preview modes
+  ansible.builtin.set_fact:
+    acm_switchover_clear_auto_import_result:
+      changed: false
+      skipped: true
+      reason: "{{ acm_switchover_execution.mode | default('dry_run') }}"
+  when: acm_switchover_execution.mode | default('dry_run') != 'execute'
+
+- name: Read the destination hub's ManagedClusters
+  ansible.builtin.include_tasks: select_disable_auto_import.yml
+  vars:
+    _acm_disable_auto_import_fact: _acm_clear_auto_import_targets
+  when: acm_switchover_execution.mode | default('dry_run') == 'execute'
+
+- name: Report the destination ManagedClusters check mode would clear
+  ansible.builtin.debug:
+    msg: >-
+      Would remove disable-auto-import from the destination hub's ManagedCluster(s):
+      {{ _acm_clear_auto_import_targets | join(', ') }}
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - ansible_check_mode
+    - _acm_clear_auto_import_targets | length > 0
+
+- name: Remove disable-auto-import from the destination hub's ManagedClusters
+  kubernetes.core.k8s:
+    api_version: cluster.open-cluster-management.io/v1
+    kind: ManagedCluster
+    name: "{{ item }}"
+    kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
+    context: "{{ acm_switchover_hubs.secondary.context }}"
+    state: patched
+    definition:
+      metadata:
+        annotations:
+          import.open-cluster-management.io/disable-auto-import: null
+  loop: "{{ _acm_clear_auto_import_targets }}"
+  loop_control:
+    label: "{{ item }}"
+  register: _acm_clear_auto_import_patch
+  # Every cluster is attempted; the next task fails naming each one whose patch failed.
+  ignore_errors: true
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - not ansible_check_mode
+
+- name: Fail when disable-auto-import could not be removed
+  ansible.builtin.fail:
+    msg: >-
+      Failed to remove disable-auto-import from the destination hub's ManagedCluster(s):
+      {{ _acm_clear_auto_import_patch.results | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='item') | sort | join(', ') }}.
+      immediate-import was not applied; a retry runs this step again.
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - not ansible_check_mode
+    - (_acm_clear_auto_import_patch.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | list | length) > 0
+
+# kubernetes.core.k8s state: patched reports success for an object it cannot find, so the
+# fresh read is the authority on whether the annotation is gone.
+- name: Read the destination hub's ManagedClusters back after the removal
+  ansible.builtin.include_tasks: select_disable_auto_import.yml
+  vars:
+    _acm_disable_auto_import_fact: _acm_clear_auto_import_remaining
+    _acm_disable_auto_import_patched: "{{ _acm_clear_auto_import_targets }}"
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - not ansible_check_mode
+    - _acm_clear_auto_import_targets | length > 0
+
+- name: Fail when disable-auto-import is still present
+  ansible.builtin.fail:
+    msg: >-
+      disable-auto-import is still present on the destination hub's ManagedCluster(s) after its
+      removal: {{ _acm_clear_auto_import_remaining | join(', ') }}. immediate-import was not
+      applied; a retry runs this step again.
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - not ansible_check_mode
+    - _acm_clear_auto_import_targets | length > 0
+    - _acm_clear_auto_import_remaining | length > 0
+
+- name: Publish the destination disable-auto-import clear result
+  ansible.builtin.set_fact:
+    acm_switchover_clear_auto_import_result: >-
+      {{
+        {'changed': false, 'would_clear': _acm_clear_auto_import_targets}
+        if ansible_check_mode
+        else {'changed': (_acm_clear_auto_import_targets | length) > 0, 'cleared': _acm_clear_auto_import_targets}
+      }}
+  when: acm_switchover_execution.mode | default('dry_run') == 'execute'

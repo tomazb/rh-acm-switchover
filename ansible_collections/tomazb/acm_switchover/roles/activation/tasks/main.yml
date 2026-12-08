@@ -62,6 +62,11 @@
     - name: Wait for restore completion
       ansible.builtin.include_tasks: wait_for_restore.yml
 
+    # #600: the import controller skips a ManagedCluster that carries disable-auto-import,
+    # whatever immediate-import says; clear the destination's stale annotation first.
+    - name: Clear stale disable-auto-import on the destination hub
+      ansible.builtin.include_tasks: clear_destination_auto_import.yml
+
     - name: Apply immediate import annotations when required
       ansible.builtin.include_tasks: apply_immediate_import.yml
 
@@ -78,6 +83,7 @@
           operation: "{{ acm_switchover_restore_activation_result.operation | default({}) }}"
           wait_target: "{{ acm_switchover_restore_activation_result.wait_target | default({}) }}"
           wait: "{{ acm_switchover_wait_for_restore_result | default({}) }}"
+          disable_auto_import_clear: "{{ acm_switchover_clear_auto_import_result | default({}) }}"
           immediate_import: "{{ acm_switchover_immediate_import_result | default({}) }}"
   rescue:
     # Only an acknowledged write proves the marker durable; a visible one may not be.

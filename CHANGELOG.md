@@ -459,6 +459,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Activation clears a stale `disable-auto-import` on the destination hub before
+  `immediate-import` (Python + Collection).** The hub being demoted keeps
+  `import.open-cluster-management.io/disable-auto-import` on its non-local ManagedClusters. When
+  that hub is the destination of the next switchover, the import controller skips a ManagedCluster
+  that still carries it, and `immediate-import` does not override it. Until now the annotation
+  left the destination only as a side effect of the activation Restore, and the tool's own removal
+  ran in post-activation after the wait for connected clusters, so a run whose restored backup
+  carried the annotation, or whose Velero patch was rejected, stalled at that wait. Activation now
+  has a step after the Restore wait and before the immediate-import step (Python
+  `clear_destination_disable_auto_import`, collection `clear_destination_auto_import.yml`) on
+  every activation path: passive (patch or restore), full restore and restore-only. It reads the
+  destination's ManagedClusters strictly, removes the annotation from each non-local cluster that
+  carries it (a hub without it gets no write), reads them back, and fails before `immediate-import`
+  naming the clusters when a removal fails (an API error or a lost connection), when the read-back
+  request fails, or when the read-back still finds the annotation; a retry runs the step again. It does
+  not depend on the ACM version or the auto-import strategy. The hub being demoted keeps the
+  annotation, primary preparation is unchanged, and the post-activation cleanup stays as the later
+  check. Previews write nothing: a CLI dry run reports the clusters it would clear, collection check
+  mode reports them, and the collection's `dry_run` and `validate` skip the step. No new
+  permission: the destination's `managedclusters` `patch` was already required for
+  `immediate-import`. Refs [#600](https://github.com/tomazb/rh-acm-switchover/issues/600).
+
 - `scripts/postflight-check.sh` no longer passes a BackupSchedule whose phase is unhealthy or
   cannot be read. For a schedule that is not paused, only phase `Enabled` passes. `FailedValidation`, `Failed`,
   `Unknown`, `Paused`, any phase the script does not know, and a failed read of the phase now fail
@@ -1290,6 +1312,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tests stop honouring it (#268 item 4).
 
 ### Removed
+
+- **Breaking (collection module interface): the BackupSchedule delete-to-pause path is gone (Python +
+  Collection).** The `acm_backup_schedule` module no longer returns `action: delete` or
+  `mode: delete` (`mode` is always `pause`), and it fails with "has no BackupSchedule spec.paused
+  support and is not a supported version; no BackupSchedule operation is planned." for an
+  `acm_version` below 2.12, with no `operation` returned. `primary_prep` loses the delete block and
+  its restore-on-failure rescue. The CLI no longer deletes a BackupSchedule to pause it: primary
+  preparation and finalization refuse a version below 2.12 with `SwitchoverError` before any
+  BackupSchedule read or write, where they previously deleted it (pause) or skipped it ("handled via
+  restore"). Preflight already refuses ACM 2.11, so a supported run never reached that path. The
+  saved-schedule recreate path on a hub without a BackupSchedule is unchanged. Refs
+  [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 
 - **Breaking: Python 3.10 is no longer supported by the Python CLI.** Python 3.10 reached end of
   life on 2026-10-01. `setup.cfg` now declares `python_requires = >=3.11`, mypy targets 3.11, and

@@ -118,16 +118,26 @@ class TestBackupScheduleManager:
         mock_kube_client.patch_custom_resource.assert_not_called()
         mock_kube_client.create_custom_resource.assert_not_called()
 
-    def test_unpause_schedule_acm_211(self, schedule_manager, mock_kube_client):
-        """Test handling paused schedule for ACM < 2.12.0."""
-        mock_kube_client.list_custom_resources_strict.return_value = _strict(
-            [{"metadata": {"name": "schedule-rhacm"}, "spec": {"paused": True}}]
-        )
+    @pytest.mark.parametrize("acm_version", ["2.11.0", "2.11.5", "2.10.0"])
+    @pytest.mark.parametrize(
+        "schedules", [[], [{"metadata": {"name": "s"}, "spec": {"paused": True}}]], ids=["none", "paused"]
+    )
+    def test_a_version_without_spec_paused_refuses_before_any_backup_schedule_write(
+        self, schedule_manager, mock_kube_client, mock_state_manager, acm_version, schedules
+    ):
+        """#422: below 2.12 there is no pause or "handled via restore" path; refuse before any read or write."""
+        mock_kube_client.list_custom_resources_strict.return_value = _strict(schedules)
+        mock_state_manager._get_config.return_value = {"metadata": {"name": "saved"}, "spec": {}}
 
-        schedule_manager.ensure_enabled("2.11.0")
+        with pytest.raises(SwitchoverError, match="no BackupSchedule spec.paused support"):
+            schedule_manager.ensure_enabled(acm_version)
 
-        # Should not patch for older ACM versions (handled via restore)
+        # The refusal comes first: no BackupSchedule inventory is read (operator decision 4).
+        mock_kube_client.list_custom_resources_strict.assert_not_called()
+        mock_kube_client.list_custom_resources.assert_not_called()
+        mock_kube_client.get_custom_resource.assert_not_called()
         mock_kube_client.patch_custom_resource.assert_not_called()
+        mock_kube_client.create_custom_resource.assert_not_called()
 
     def test_restore_saved_schedule_when_missing(self, schedule_manager, mock_kube_client, mock_state_manager):
         """Test restoring saved schedule when none exists."""
@@ -154,36 +164,22 @@ class TestBackupScheduleManager:
 
         mock_kube_client.create_custom_resource.assert_not_called()
 
-    @pytest.mark.parametrize(
-        "acm_version,should_patch",
-        [
-            ("2.12.0", True),
-            ("2.12.5", True),
-            ("2.13.0", True),
-            ("2.14.3-rc1", True),
-            ("2.14.3+build", True),
-            ("2.11.5", False),
-            ("2.10.0", False),
-        ],
-    )
-    def test_version_based_pause_handling(self, schedule_manager, mock_kube_client, acm_version, should_patch):
-        """Test pause handling for different ACM versions."""
+    @pytest.mark.parametrize("acm_version", ["2.12.0", "2.12.5", "2.13.0", "2.14.3-rc1", "2.14.3+build", "5.0.1"])
+    def test_version_based_pause_handling(self, schedule_manager, mock_kube_client, acm_version):
+        """Every version with spec.paused support, 5.0.1 included, unpauses by patch."""
         mock_kube_client.list_custom_resources_strict.return_value = _strict(
             [{"metadata": {"name": "schedule-rhacm"}, "spec": {"paused": True}}]
         )
 
         schedule_manager.ensure_enabled(acm_version)
 
-        if should_patch:
-            mock_kube_client.patch_custom_resource.assert_called_once()
-        else:
-            mock_kube_client.patch_custom_resource.assert_not_called()
+        mock_kube_client.patch_custom_resource.assert_called_once()
 
     @pytest.mark.parametrize("acm_version", ["not-a-version", "2"])
     def test_version_based_pause_handling_fails_closed_for_unparseable_version(
         self, schedule_manager, mock_kube_client, acm_version
     ):
-        """Unparseable ACM versions must fail before planning BackupSchedule changes."""
+        """Unparseable ACM versions fail closed before any BackupSchedule read or write."""
         mock_kube_client.list_custom_resources_strict.return_value = _strict(
             [{"metadata": {"name": "schedule-rhacm"}, "spec": {"paused": True}}]
         )
@@ -191,6 +187,10 @@ class TestBackupScheduleManager:
         with pytest.raises(SwitchoverError, match="Invalid ACM version"):
             schedule_manager.ensure_enabled(acm_version)
 
+        # The refusal comes first: no BackupSchedule inventory is read (operator decision 4).
+        mock_kube_client.list_custom_resources_strict.assert_not_called()
+        mock_kube_client.list_custom_resources.assert_not_called()
+        mock_kube_client.get_custom_resource.assert_not_called()
         mock_kube_client.patch_custom_resource.assert_not_called()
 
     def test_multiple_schedules_fail_without_patching(self, schedule_manager, mock_kube_client):

@@ -317,7 +317,7 @@ python acm_switchover.py --restore-only \
    - Check passive sync status (Method 1 only)
 
 2. **Primary Hub Preparation**
-   - Pause BackupSchedule (version-aware: ACM 2.11 vs 2.12+; the 2.11 delete-and-recreate path cannot complete a switchover because preflight refuses 2.11)
+   - Pause BackupSchedule through `spec.paused`; a version without it is refused before any BackupSchedule write
    - Add disable-auto-import annotations to ManagedClusters
    - Scale down Thanos compactor (if Observability detected; failures block unless `--skip-observability-checks` is set)
 
@@ -326,8 +326,9 @@ python acm_switchover.py --restore-only \
    - Verify latest passive restore (Method 1) or create full restore (Method 2)
    - Durably journal the Backups the restore controller will use (the migration journal) before any Restore mutation
    - Activate managed clusters on secondary hub (guarded patch, or create `restore-acm-activate`; Method 2 creates `restore-acm-full` with concrete Backup names)
-   - Apply `immediate-import` annotations when `autoImportStrategy=ImportOnly` (ACM 2.14+)
    - Poll until the restore and its Velero child Restores complete, then journal the completion evidence
+   - Remove a stale `disable-auto-import` annotation from the secondary hub's non-local ManagedClusters and read them back (the old primary keeps it; on a switch-back it can still be on this hub)
+   - Apply `immediate-import` annotations when `autoImportStrategy=ImportOnly` (ACM 2.14+)
 
 4. **Post-Activation Verification**
    - Monitor ManagedCluster connection status (5-10 minutes) and journal the name check (or audited waiver) and, last, post-activation completion

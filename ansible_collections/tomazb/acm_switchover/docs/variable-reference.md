@@ -200,7 +200,7 @@ Each role publishes a typed result fact. All facts persist in play scope and are
 | Variable | Phase | Key Fields |
 |----------|-------|------------|
 | `acm_switchover_primary_prep_result` | primary_prep | `phase`, `status`, `changed`; a preview adds `preview: true` and `reason` (the mode). The step results are separate facts: `acm_switchover_pause_backups_result` (`changed`, `operation`), `acm_switchover_auto_import_result` (`changed`, `disabled_clusters`, `status`, `target_strategy`), `acm_switchover_observability_scale_result` (`changed`, `scaled`; set only when Observability is present) |
-| `acm_switchover_activation_result` | activation | `status`, `changed`, `method`, `restore`, `patch` |
+| `acm_switchover_activation_result` | activation | `status`, `changed`, `method`, `restore`, `patch`, `disable_auto_import_clear` (the #600 step's result: `changed` and `cleared`, `would_clear` in check mode, or `skipped` and `reason` in a preview), `immediate_import` |
 | `acm_switchover_post_activation_result` | post_activation | `status`, `changed`, `summary.passed`, `summary.total`, `summary.pending`, `klusterlet_probe`, `klusterlet_remediation` |
 | `acm_switchover_finalization_result` | finalization | `status`, `changed`, `old_hub_action` |
 

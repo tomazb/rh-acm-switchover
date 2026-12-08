@@ -296,13 +296,11 @@ def test_the_walk_sees_the_writes_it_guards():
     """Kill condition for a vacuous walk: the known writers are found and judged."""
     judged = _scan_everything().judged_writes
     # #335's activation/post_activation/finalization writers plus #284's: BackupSchedule
-    # patch, delete and restore, auto-import, compactor scale, Argo CD pause and resume,
+    # patch, auto-import, compactor scale, Argo CD pause and resume,
     # RBAC manifests, kubeconfig directory, token command and kubeconfig file.
     assert len(judged) >= 30
     for expected in (
         "primary_prep/tasks/scale_observability.yml: Scale thanos-compactor",
-        "primary_prep/tasks/pause_backups.yml: Delete BackupSchedule resource for ACM 2.11 pause",
-        "primary_prep/tasks/pause_backups.yml: Restore BackupSchedule from saved body after failed pause delete",
         "primary_prep/tasks/manage_auto_import.yml: Add disable-auto-import annotations",
         "argocd_manage/tasks/pause.yml: Remove automated sync policy",
         "argocd_manage/tasks/resume.yml: Restore original sync policy",

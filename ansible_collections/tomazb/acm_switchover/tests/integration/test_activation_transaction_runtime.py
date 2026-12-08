@@ -652,11 +652,13 @@ def _run_whole_role(
     check=False,
     snapshot=None,
     failures=None,
+    configure_hub=None,
 ):
     """The activation role entered directly, with only the checkpoint as recorded state.
 
     check runs the play in native check mode (--check). A snapshot dict receives the checkpoint
     file's bytes before and after the run. failures maps (method, path) to a status the fake returns.
+    configure_hub, when given, is called with the fake hub before the run.
     """
     fake = FakeMigrationHub(
         version=version,
@@ -665,6 +667,8 @@ def _run_whole_role(
         managed_clusters=managed_clusters,
     )
     fake.failures.update(failures or {})
+    if configure_hub is not None:
+        configure_hub(fake)
     try:
         operation = dict(KIND_OPERATION[kind])
         identity = _identity(operation)
@@ -1065,3 +1069,201 @@ def _run_full_restore(tmp_path, fake, delays, operation):
 # The reads of a run with a one-poll budget, whose every poll is satisfied by its first read
 # (the accepted ManagedCluster decision also skips the post-loop re-read).
 _BASELINE_POLL_READS = {"deleted_restore": 2, "journaled_restore": 5, "velero_restores": 2, "managed_clusters": 1}
+
+
+# -- #600: the destination's stale disable-auto-import is cleared before immediate-import ---------
+# The import controller skips a ManagedCluster that carries disable-auto-import, whatever
+# immediate-import says. Activation clears it on the destination hub after the Restore wait and
+# before apply_immediate_import.yml, reads it back, and fails naming the clusters otherwise.
+
+_DISABLE = "import.open-cluster-management.io/disable-auto-import"
+_IMMEDIATE = "import.open-cluster-management.io/immediate-import"
+_MC_PATH = "/apis/cluster.open-cluster-management.io/v1/managedclusters"
+CLEAR_TASKS = TASKS + ("resolve_auto_import_support", "clear_destination_auto_import", "apply_immediate_import")
+_ON_214 = {"acm_secondary_version": "2.14.3"}
+
+
+@pytest.fixture
+def annotated_hub():
+    fake = FakeMigrationHub(
+        restores=[passive_restore()], controller=complete_on_mutation, managed_clusters=["cluster-a", "cluster-b"]
+    )
+    fake.managed_cluster_patches_served = True
+    fake.annotated_clusters.update({"cluster-a", "local-cluster"})
+    yield fake
+    fake.close()
+
+
+def _clears(hub):
+    return [(name, done) for name, annotations, done in hub.managed_cluster_patches if _DISABLE in annotations]
+
+
+def _import_positions(hub):
+    return [
+        index for index, (_n, annotations, _d) in enumerate(hub.managed_cluster_patches) if _IMMEDIATE in annotations
+    ]
+
+
+@pytest.mark.parametrize("kind", list(KIND_OPERATION))
+def test_600_the_clear_follows_completion_and_precedes_immediate_import(run_activation, annotated_hub, kind):
+    run = run_activation(kind, annotated_hub, tasks=CLEAR_TASKS, extra=_ON_214)
+    assert run.completed.returncode == 0, run.output
+    # Only the annotated non-local cluster, after the Restore completion was journaled.
+    assert _clears(annotated_hub) == [("cluster-a", True)]
+    assert annotated_hub.managed_cluster_patches[0][1] == {_DISABLE: None}
+    assert _import_positions(annotated_hub), "immediate-import must still be applied"
+    assert min(_import_positions(annotated_hub)) > 0
+    assert all(name != "local-cluster" for name, _a, _d in annotated_hub.managed_cluster_patches)
+    assert annotated_hub.annotated_clusters == {"local-cluster"}
+
+
+def test_600_a_destination_without_the_annotation_gets_no_clear_write(run_activation, annotated_hub):
+    annotated_hub.annotated_clusters.clear()
+    run = run_activation("passive_patch", annotated_hub, tasks=CLEAR_TASKS, extra=_ON_214)
+    assert run.completed.returncode == 0, run.output
+    assert _clears(annotated_hub) == []
+    assert _import_positions(annotated_hub)
+
+
+def test_600_a_failed_patch_fails_before_immediate_import_and_the_retry_clears(run_activation, annotated_hub):
+    annotated_hub.annotated_clusters.add("cluster-b")
+    annotated_hub.failures[("PATCH", f"{_MC_PATH}/cluster-b")] = 500
+    run = run_activation("passive_patch", annotated_hub, tasks=CLEAR_TASKS, extra=_ON_214)
+    assert run.completed.returncode != 0
+    assert "Failed to remove disable-auto-import from the destination hub's ManagedCluster(s): cluster-b" in run.output
+    assert _import_positions(annotated_hub) == []
+    assert annotated_hub.annotated_clusters == {"cluster-b", "local-cluster"}
+
+    annotated_hub.failures.clear()
+    retry = run_activation("passive_patch", annotated_hub, tasks=CLEAR_TASKS, extra=_ON_214)
+    assert retry.completed.returncode == 0, retry.output
+    assert [name for name, _done in _clears(annotated_hub)] == ["cluster-a", "cluster-b"]
+    assert _import_positions(annotated_hub)
+    assert annotated_hub.annotated_clusters == {"local-cluster"}
+
+
+def test_600_an_annotation_still_present_fails_before_immediate_import(run_activation, annotated_hub):
+    annotated_hub.ignored_managed_cluster_patches.add("cluster-a")
+    run = run_activation("full_restore", annotated_hub, tasks=CLEAR_TASKS, extra=_ON_214)
+    assert run.completed.returncode != 0
+    assert (
+        "disable-auto-import is still present on the destination hub's ManagedCluster(s) after its removal: cluster-a"
+        in run.output
+    )
+    assert _clears(annotated_hub) == [("cluster-a", True)]
+    assert _import_positions(annotated_hub) == []
+
+
+def test_600_a_failed_read_back_fails_before_immediate_import(run_activation, annotated_hub):
+    annotated_hub.annotated_clusters.add("cluster-b")
+    original = annotated_hub._patch_managed_cluster
+
+    def patch_then_fail_reads(name, body):
+        result = original(name, body)
+        if len(_clears(annotated_hub)) == 2:
+            # The failure matches by path prefix: set only after both clusters' own GET and PATCH.
+            annotated_hub.failures[("GET", _MC_PATH)] = 500
+        return result
+
+    annotated_hub._patch_managed_cluster = patch_then_fail_reads
+    run = run_activation("passive_patch", annotated_hub, tasks=CLEAR_TASKS, extra=_ON_214)
+    assert run.completed.returncode != 0
+    assert "ManagedCluster inventory read failed" in run.output
+    # The read-back failure names the clusters it just patched, with the retry note.
+    assert (
+        "Could not read back the destination hub's ManagedCluster(s) after removing disable-auto-import: "
+        "cluster-a, cluster-b. ManagedCluster inventory read failed (error). immediate-import was not applied; "
+        "a retry runs this step again."
+    ) in run.output
+    assert _clears(annotated_hub) == [("cluster-a", True), ("cluster-b", True)]
+    assert _import_positions(annotated_hub) == []
+
+
+def test_600_check_mode_reads_reports_and_writes_nothing(run_activation, annotated_hub):
+    run = run_activation(
+        "passive_patch",
+        annotated_hub,
+        check=True,
+        tasks=("resolve_auto_import_support", "clear_destination_auto_import"),
+        extra=_ON_214,
+    )
+    assert run.completed.returncode == 0, run.output
+    assert "Would remove disable-auto-import from the destination hub's ManagedCluster(s): cluster-a" in run.output
+    assert annotated_hub.writes == []
+    assert annotated_hub.annotated_clusters == {"cluster-a", "local-cluster"}
+
+
+@pytest.mark.parametrize("mode", ["dry_run", "validate"])
+def test_600_previews_neither_read_nor_write_managed_clusters(run_activation, annotated_hub, mode):
+    run = run_activation(
+        "passive_patch",
+        annotated_hub,
+        mode=mode,
+        tasks=("resolve_auto_import_support", "clear_destination_auto_import"),
+        extra=_ON_214,
+    )
+    assert run.completed.returncode == 0, run.output
+    assert annotated_hub.writes == []
+    assert not [request for request in annotated_hub.requests if request["path"].startswith(_MC_PATH)]
+    assert run.checkpoint_after == run.checkpoint_before
+
+
+def _annotate(*clusters):
+    def configure(fake):
+        fake.managed_cluster_patches_served = True
+        fake.annotated_clusters.update(clusters)
+
+    return configure
+
+
+def test_600_an_incompatible_journal_refuses_before_the_clear(tmp_path):
+    """#584 still comes first: a journal recorded on another controller lane refuses at the early
+    journal check, so the destination's annotated ManagedCluster gets no write. The control is
+    test_600_the_clear_follows_completion_and_precedes_immediate_import."""
+    journal = _vector_journal("journal-passive-patch-pre-patch-null-generation-legacy")
+    completed, checkpoint, fake = _run_whole_role(
+        tmp_path,
+        "passive_patch",
+        operational_data={
+            "expected_managed_cluster_names": ["cluster-a"],
+            "expected_managed_cluster_count": 1,
+            "migration_backups": journal,
+        },
+        managed_clusters=["cluster-a"],
+        version="2.15.1",
+        configure_hub=_annotate("cluster-a", "local-cluster"),
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "(controller_lane_changed)" in output
+    assert _EARLY_CHECK in output, output
+    assert fake.managed_cluster_patches == []
+    assert fake.annotated_clusters == {"cluster-a", "local-cluster"}
+    assert fake.writes == [], output
+    assert checkpoint["operational_data"]["migration_backups"] == journal
+
+
+def test_600_restore_only_entry_clears_the_destination(tmp_path):
+    """The restore-only path enters the same activation role; the clear runs there too, on an ACM
+    version without immediate-import."""
+    checkpoint_path = tmp_path / "checkpoint.json"
+
+    def configure(fake):
+        _annotate("cluster-a", "local-cluster")(fake)
+        fake.journal_probe = lambda: json.loads(checkpoint_path.read_text(encoding="utf-8"))["operational_data"].get(
+            "migration_backups"
+        )
+
+    completed, stored, fake = _run_whole_role(
+        tmp_path,
+        "full_restore",
+        operational_data={"expected_managed_cluster_names": [], "expected_managed_cluster_count": 0},
+        managed_clusters=["cluster-a"],
+        restore_only=True,
+        configure_hub=configure,
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert _clears(fake) == [("cluster-a", True)]
+    assert fake.annotated_clusters == {"local-cluster"}
+    assert stored["operational_data"]["migration_backups"]["restore"]["completed_at"]
