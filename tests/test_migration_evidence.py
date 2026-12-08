@@ -181,17 +181,21 @@ def test_error_is_a_value_error_with_a_stable_code():
     assert excinfo.value.code == "unknown_acm_minor"
 
 
-def test_contract_matrix_is_the_pinned_six_minors():
-    assert ACM_MINOR_CONTRACTS == {
-        "2.12": "legacy_2_12_2_16",
-        "2.13": "legacy_2_12_2_16",
-        "2.14": "legacy_2_12_2_16",
-        "2.15": "legacy_2_12_2_16",
-        "2.16": "legacy_2_12_2_16",
-        "2.17": "active_2_17",
+def test_contract_matrix_is_the_five_accepted_minors():
+    assert list(ACM_MINOR_CONTRACTS.items()) == [
+        ("2.14", "legacy_2_12_2_16"),
+        ("2.15", "legacy_2_12_2_16"),
+        ("2.16", "legacy_2_12_2_16"),
+        ("2.17", "active_2_17"),
+        ("5.0", "active_2_17"),
+    ]
+    assert PINNED_CONTROLLER_SHAS == {
+        "2.14": "f424f4229a1ad8d53de07ca699d09cc6c1f339cc",
+        "2.15": "7359da0b03282cd16da6a0ffb5a9d583a08e9e65",
+        "2.16": "7605595e002b86d0fa50afe3390b302269205254",
+        "2.17": "0538731187d36fd7d033515600a9674039a0c559",
+        "5.0": "a92dcaa6803cf9a05f97390b371145c7dc19b1ab",
     }
-    assert set(PINNED_CONTROLLER_SHAS) == set(ACM_MINOR_CONTRACTS)
-    assert all(len(sha) == 40 for sha in PINNED_CONTROLLER_SHAS.values())
 
 
 def test_schedule_tokens_carry_no_trailing_hyphen():

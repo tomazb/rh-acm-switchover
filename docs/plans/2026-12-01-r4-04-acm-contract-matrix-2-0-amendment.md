@@ -272,7 +272,10 @@ earlier build with `controller_contract: legacy_2_12_2_16` invalid under the §4
    not journaled (§3 rule 5), so the only stale binding a journal can carry is an `acm_minor` or
    `controller_contract` that no longer matches the table, which item 1 refuses.
 
-   The only write that may precede the check is the PR C §2.2 Argo CD re-pause (§4.1).
+   The only write that may precede the check is the PR C §2.2 Argo CD re-pause (§4.1). Here a
+   "write" means a cluster write or a journal write: the run's own state-file and checkpoint flushes
+   at phase entry may precede the check (owner ruling 1a on PR #584, 2026-12-07,
+   <https://github.com/tomazb/rh-acm-switchover/pull/584#issuecomment-7477999682>).
 
    The refusal reaches the operator in one of two forms:
    - `unknown_acm_minor`, when the live hub still runs the dropped minor and a live gate reads it

@@ -45,6 +45,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_cl
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_evidence import (
     ACM_MINOR_CONTRACTS,
+    PINNED_CONTROLLER_SHAS,
     SCHEDULE_TOKENS,
     MigrationEvidenceError,
     controller_contract_for_acm_minor,
@@ -167,7 +168,21 @@ def test_vector(case):
 def test_contract_matrix():
     assert controller_contract_for_acm_minor("2.16") == "legacy_2_12_2_16"
     assert controller_contract_for_acm_minor("2.17") == "active_2_17"
-    assert len(ACM_MINOR_CONTRACTS) == 6
+    assert controller_contract_for_acm_minor("5.0") == "active_2_17"
+    assert list(ACM_MINOR_CONTRACTS.items()) == [
+        ("2.14", "legacy_2_12_2_16"),
+        ("2.15", "legacy_2_12_2_16"),
+        ("2.16", "legacy_2_12_2_16"),
+        ("2.17", "active_2_17"),
+        ("5.0", "active_2_17"),
+    ]
+    assert PINNED_CONTROLLER_SHAS == {
+        "2.14": "f424f4229a1ad8d53de07ca699d09cc6c1f339cc",
+        "2.15": "7359da0b03282cd16da6a0ffb5a9d583a08e9e65",
+        "2.16": "7605595e002b86d0fa50afe3390b302269205254",
+        "2.17": "0538731187d36fd7d033515600a9674039a0c559",
+        "5.0": "a92dcaa6803cf9a05f97390b371145c7dc19b1ab",
+    }
     with pytest.raises(MigrationEvidenceError) as excinfo:
         controller_contract_for_acm_minor("2.18")
     assert excinfo.value.code == "unknown_acm_minor"

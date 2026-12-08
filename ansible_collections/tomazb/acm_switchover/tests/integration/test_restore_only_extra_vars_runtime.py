@@ -165,13 +165,13 @@ def test_resumed_restore_only_accepts_checkpoint_and_reaches_minor_gate_with_con
     primary, secondary, hubs = _setup_hubs(
         tmp_path,
         secondary_apps=[application("argocd", "secondary-owned", automated=True)],
-        secondary_mch_version="5.0.1",
+        secondary_mch_version="5.1.0",
     )
     vars_payload, checkpoint_path, _report_dir = _base_vars(tmp_path, hubs, mode="execute")
     vars_payload["acm_switchover_features"]["argocd"] = {"manage": True, "resume_on_failure": False}
     vars_payload["acm_switchover_argocd"] = {"mode": "pause", "namespace": "argocd", "run_id": "resume-e-test"}
     vars_payload["acm_secondary_mch_info"] = {
-        "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "5.0.1"}}]
+        "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "5.1.0"}}]
     }
     checkpoint_path.write_text(
         json.dumps(

@@ -386,7 +386,7 @@ def test_a_malformed_response_generation_records_no_applied_evidence(run_activat
 # --- completion evidence (8c) -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("version", ["2.14.3", "2.17.1"])
+@pytest.mark.parametrize("version", ["2.14.3", "2.17.1", "5.0.1"])
 @pytest.mark.parametrize("kind", ["passive_patch", "passive_restore", "full_restore"])
 def test_completion_evidence_is_recorded_with_completed_at(run_activation, kind, version):
     fake = FakeMigrationHub(version=version, restores=[passive_restore()], controller=complete_on_mutation)
@@ -542,10 +542,19 @@ def test_a_waiver_with_a_zero_floor_never_admits_an_empty_full_restore_destinati
         assert run.journal["restore"]["completed_at"] is None
 
 
+@pytest.mark.parametrize(
+    "version, minor, contract",
+    [("2.14.3", "2.14", "legacy_2_12_2_16"), ("5.0.1", "5.0", "active_2_17")],
+    ids=["2.14", "5.0"],
+)
 @pytest.mark.parametrize("kind", ["passive_patch", "full_restore"])
-def test_the_whole_activation_role_runs_the_transaction_and_completes_the_phase(tmp_path, kind):
-    """Direct role entry (docs/variable-reference.md): guard, transaction, completion and pass."""
-    fake = FakeMigrationHub(version="2.13.4", restores=[passive_restore()], controller=complete_on_mutation)
+def test_the_whole_activation_role_runs_the_transaction_and_completes_the_phase(
+    tmp_path, kind, version, minor, contract
+):
+    """Direct role entry (docs/variable-reference.md): guard, transaction, completion and pass.
+
+    #422: a 5.0 destination freezes its own minor on the active_2_17 contract."""
+    fake = FakeMigrationHub(version=version, restores=[passive_restore()], controller=complete_on_mutation)
     try:
         operation = KIND_OPERATION[kind]
         kubeconfig = tmp_path / "secondary.kubeconfig"
@@ -625,7 +634,8 @@ def test_the_whole_activation_role_runs_the_transaction_and_completes_the_phase(
     assert stored["completed_phases"] == ["preflight", "primary_prep", "activation"]
     journal = stored["operational_data"]["migration_backups"]
     assert journal["restore"]["completed_at"] and journal["restore"]["names_verified_at"]
-    assert journal["restore"]["mutation_kind"] == kind and journal["restore"]["acm_minor"] == "2.13"
+    assert journal["restore"]["mutation_kind"] == kind and journal["restore"]["acm_minor"] == minor
+    assert journal["restore"]["controller_contract"] == contract
 
 
 def _run_whole_role(
@@ -637,7 +647,7 @@ def _run_whole_role(
     restore_only=False,
     operation_extra=None,
     mode="execute",
-    version="2.13.4",
+    version="2.14.3",
     features=None,
     check=False,
     snapshot=None,
@@ -848,8 +858,14 @@ _LATE_CHECK = "TASK [tomazb.acm_switchover.activation : Require the migration jo
             "2.14.3",
             "resume with the original activation method",
         ),
+        (
+            "passive_patch",
+            "journal-passive-patch-pre-patch-null-generation-2.17",
+            "5.0.1",
+            "(controller_lane_changed)",
+        ),
     ],
-    ids=["lane-changed", "kind-changed"],
+    ids=["lane-changed", "kind-changed", "lane-changed-2.17-to-5.0"],
 )
 @pytest.mark.parametrize("mode", ["execute", "validate", "dry_run", "check"])
 def test_an_incompatible_journal_refuses_before_the_auto_import_write(
@@ -919,11 +935,12 @@ def test_an_unreadable_destination_refuses_as_a_read_failure_before_any_activati
     assert checkpoint["operational_data"]["migration_backups"] == journal
 
 
-def test_a_journal_outside_the_contract_table_refuses_before_the_auto_import_write(tmp_path):
+@pytest.mark.parametrize("minor", ["2.11", "2.12", "2.13"])
+def test_a_journal_outside_the_contract_table_refuses_before_the_auto_import_write(tmp_path, minor):
     """#422: a journal frozen on a minor outside ACM_MINOR_CONTRACTS is invalid and refuses before the
-    import-controller-config write; Slice B's 2.12 journals take this path."""
+    import-controller-config write; journals frozen on the dropped 2.12 and 2.13 take this path."""
     journal = _vector_journal("journal-passive-patch-pre-patch-null-generation-legacy")
-    journal["restore"]["acm_minor"] = "2.11"
+    journal["restore"]["acm_minor"] = minor
     completed, checkpoint, fake = _run_whole_role(
         tmp_path,
         "passive_patch",

@@ -135,6 +135,7 @@ See [docs/README.md](docs/README.md) for complete documentation index.
 
 - Python 3.10+
 - `kubectl` or `oc` CLI configured for both primary and secondary hubs
+- Both hubs on the identical Red Hat Advanced Cluster Management version, z-stream included, from ACM 2.14 (2.14.2 or later), 2.15, 2.16, 2.17 or 5.0. ACM 2.11, 2.12 and 2.13 are no longer supported and are refused at preflight. See [ACM, MCE and OpenShift](ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift) for the evidence tier
 - ACM Backup configured on both hubs
 - OADP operator installed on both hubs
 - Network access to both Kubernetes clusters
@@ -309,7 +310,7 @@ python acm_switchover.py --restore-only \
 1. **Pre-flight Validation**
    - Verify backup completion and status
    - Check ACM version matching between hubs
-   - Refuse an ACM minor with no pinned controller contract (`unknown_acm_minor`), for example 2.11 or 5.0, or a hub without exactly one MultiClusterHub; primary preparation and activation decide this again at every entry, so a resumed run is refused before their own writes (a retry's Argo CD re-pause after a failure rescue is not gated); see [accepted ACM minors](docs/reference/validation-rules.md#8-acm-minor-controller-contract)
+   - Refuse an ACM minor with no pinned controller contract (`unknown_acm_minor`), for example 2.13 or 5.1, or a hub without exactly one MultiClusterHub; primary preparation and activation decide this again at every entry, so a resumed run is refused before their own writes (a retry's Argo CD re-pause after a failure rescue is not gated); see [accepted ACM minors](docs/reference/validation-rules.md#8-acm-minor-controller-contract)
    - Validate OADP operator and DataProtectionApplication
    - **Verify all ClusterDeployments have `spec.preserveOnDelete=true`**
    - **Verify all ManagedClusters are included in latest backup**

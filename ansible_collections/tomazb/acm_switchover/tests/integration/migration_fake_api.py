@@ -103,7 +103,7 @@ def complete(hub: "FakeMigrationHub", name: str, *, kind: str, phase=None, child
     """
     restore = hub.acm[name]
     owner_uid = restore["metadata"]["uid"]
-    legacy = not hub.version.startswith("2.17")
+    legacy = not hub.version.startswith(("2.17", "5.0"))  # the active_2_17 lanes
     children = {}
     status = {}
     if kind == "passive_patch":

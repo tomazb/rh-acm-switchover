@@ -30,29 +30,32 @@ class MigrationEvidenceError(ValueError):
         self.code = code
 
 
-# August amendment section 5: the immutable upstream contract matrix. A minor
-# outside this table is never assigned to an existing contract.
+# The immutable upstream contract matrix (2026-12-01 amendment section 3, which
+# amends August section 5). One pin per minor: the cluster-backup-operator commit of
+# its newest z-stream reviewed. A minor outside this table is never assigned to an
+# existing contract. The contract names are historical identifiers of a controller
+# model, not version ranges: legacy_2_12_2_16 serves 2.14-2.16 and active_2_17 serves
+# 2.17 and 5.0.
 PINNED_CONTROLLER_SHAS = {
-    "2.12": "74b54988a5bd6712ea3fe3e9ceb770e06db91e8b",
-    "2.13": "7a7b240b3df71105da3f15620e4116498f9e2a23",
-    "2.14": "8b489db488739e7d9adca50cb3be0eae79293f22",
-    "2.15": "25b28b762355a14b4fb7f145efe173f73659e740",
-    "2.16": "9efe77eaec2139f106c957051e2297dafc84b482",
-    "2.17": "c8578f94df09deab561e1aa5a7e9fc9b57f7d113",
+    "2.14": "f424f4229a1ad8d53de07ca699d09cc6c1f339cc",
+    "2.15": "7359da0b03282cd16da6a0ffb5a9d583a08e9e65",
+    "2.16": "7605595e002b86d0fa50afe3390b302269205254",
+    "2.17": "0538731187d36fd7d033515600a9674039a0c559",
+    "5.0": "a92dcaa6803cf9a05f97390b371145c7dc19b1ab",
 }
 ACM_MINOR_CONTRACTS = {
-    "2.12": "legacy_2_12_2_16",
-    "2.13": "legacy_2_12_2_16",
     "2.14": "legacy_2_12_2_16",
     "2.15": "legacy_2_12_2_16",
     "2.16": "legacy_2_12_2_16",
     "2.17": "active_2_17",
+    "5.0": "active_2_17",
 }
 
 # Child-evidence amendment section 1: the pinned veleroBackupNames prefixes,
 # keyed by upstream ResourceType, without a trailing hyphen. CredentialsHive and
 # CredentialsCluster exist only on the legacy lanes; CredentialsActive and
-# ResourcesGenericActive only on 2.17. Lane applicability is the caller's.
+# ResourcesGenericActive only on the active_2_17 lanes. Lane applicability is the
+# caller's.
 SCHEDULE_TOKENS = {
     "ManagedClusters": "acm-managed-clusters-schedule",
     "Credentials": "acm-credentials-schedule",

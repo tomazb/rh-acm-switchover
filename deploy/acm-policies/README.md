@@ -63,7 +63,7 @@ The policy deploys RBAC for klusterlet management:
 
 ### Prerequisites
 
-- ACM 2.11+ installed on hub cluster
+- ACM installed on the hub cluster, on a [supported version](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift)
 - Access to ACM hub cluster with policy creation permissions
 
 ### Deploy Hub Cluster Policy

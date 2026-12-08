@@ -74,7 +74,7 @@ def _decide(monkeypatch, version, *, check_mode=False, mch_read=None):
 class TestDecision:
     """The refusal is a returned decision, so preflight reports it like every other finding."""
 
-    @pytest.mark.parametrize("version", ["5.0.1", "2.11.3", "2.18.0"])
+    @pytest.mark.parametrize("version", ["5.1.0", "2.13.7", "2.12.9", "2.11.3", "2.18.0"])
     @pytest.mark.parametrize("check_mode", [False, True])
     def test_an_unmapped_minor_is_refused_with_unknown_acm_minor(self, monkeypatch, version, check_mode):
         result = _decide(monkeypatch, version, check_mode=check_mode)
@@ -95,7 +95,13 @@ class TestDecision:
 
     @pytest.mark.parametrize(
         ("version", "contract"),
-        [("2.14.2", "legacy_2_12_2_16"), ("2.16.0-rc1", "legacy_2_12_2_16"), ("2.17.0", "active_2_17")],
+        [
+            ("2.14.2", "legacy_2_12_2_16"),
+            ("2.16.0-rc1", "legacy_2_12_2_16"),
+            ("2.17.0", "active_2_17"),
+            ("5.0.1", "active_2_17"),
+            ("5.0", "active_2_17"),
+        ],
     )
     def test_a_pinned_minor_passes_with_its_contract(self, monkeypatch, version, contract):
         result = _decide(monkeypatch, version)
@@ -105,7 +111,7 @@ class TestDecision:
         assert contract in result["message"]
 
     def test_the_refusal_lists_the_accepted_minors_from_the_table(self, monkeypatch):
-        result = _decide(monkeypatch, "5.0.1")
+        result = _decide(monkeypatch, "5.1.0")
         accepted = ", ".join(migration_evidence.ACM_MINOR_CONTRACTS)
         assert result["message"].endswith(f"accepted minors: {accepted}")
 
@@ -113,7 +119,7 @@ class TestDecision:
         ("mch_read", "code"),
         [
             pytest.param(_read(), "multiclusterhub_not_unique", id="none"),
-            pytest.param(_read("2.14.2", "5.0.1"), "multiclusterhub_not_unique", id="two"),
+            pytest.param(_read("2.14.2", "5.1.0"), "multiclusterhub_not_unique", id="two"),
             pytest.param(_read("2.14.2", status="error"), "multiclusterhub_unreadable", id="read-error"),
             pytest.param(_read("2.14.2", status="kind_not_served"), "multiclusterhub_unreadable", id="not-served"),
             pytest.param(
@@ -134,9 +140,9 @@ class TestDecision:
         table = migration_evidence.ACM_MINOR_CONTRACTS
         saved = dict(table)
         try:
-            table["5.0"] = "active_2_17"
+            table["5.1"] = "active_2_17"
             del table["2.14"]
-            assert _decide(monkeypatch, "5.0.1")["supported"] is True
+            assert _decide(monkeypatch, "5.1.0")["supported"] is True
             assert _decide(monkeypatch, "2.14.2")["supported"] is False
         finally:  # restore in place and in order: the accepted list is printed in table order
             table.clear()
@@ -187,7 +193,7 @@ class TestRoleWiring:
         ("resources", "version"),
         [
             ([{"status": {"currentVersion": "2.14.2"}}], "2.14.2"),
-            ([{"status": {"currentVersion": "2.14.2"}}, {"status": {"currentVersion": "5.0.1"}}], ""),
+            ([{"status": {"currentVersion": "2.14.2"}}, {"status": {"currentVersion": "5.1.0"}}], ""),
             ([], ""),
         ],
     )
@@ -216,7 +222,7 @@ class TestRoleWiring:
                     "code": "unknown_acm_minor",
                     "acm_minor": "5.0",
                     "controller_contract": None,
-                    "message": "unknown_acm_minor: ACM 5.0.1 (minor 5.0) has no pinned controller contract",
+                    "message": "unknown_acm_minor: ACM 5.1.0 (minor 5.1) has no pinned controller contract",
                 },
                 "fail",
             ),
@@ -234,7 +240,7 @@ class TestRoleWiring:
     )
     def test_each_decision_is_a_critical_result_carrying_its_code(self, decision, status):
         assert self.record["loop"] == "{{ _acm_preflight_acm_minor.results }}"
-        item = {**decision, "version": "5.0.1", "item": {"hub": "secondary"}}
+        item = {**decision, "version": "5.1.0", "item": {"hub": "secondary"}}
         rendered = self._render(
             self.record["ansible.builtin.set_fact"]["acm_switchover_validation_results"],
             {"acm_switchover_validation_results": [{"id": "earlier"}], "item": item},
@@ -246,7 +252,7 @@ class TestRoleWiring:
         assert result["severity"] == "critical" and result["status"] == status
         assert result["message"] == decision["message"]
         assert result["details"]["code"] == decision["code"]
-        assert result["details"]["version"] == "5.0.1"
+        assert result["details"]["version"] == "5.1.0"
         assert result["details"]["controller_contract"] == decision["controller_contract"]
         assert (result["recommended_action"] is None) is decision["supported"]
 

@@ -260,8 +260,10 @@ which ACM releases the tool accepts at all.
 **Source of truth**: the `ACM_MINOR_CONTRACTS` table in
 [`lib/migration_evidence.py`](../../lib/migration_evidence.py) and its collection mirror in
 `ansible_collections/tomazb/acm_switchover/plugins/module_utils/migration_evidence.py`. A minor is
-accepted only when it is a key of that table. At this release the keys are `2.12`, `2.13`, `2.14`,
-`2.15`, `2.16` and `2.17`; the table, not this list, is authoritative.
+accepted only when it is a key of that table. At this release the keys are `2.14`, `2.15`, `2.16`,
+`2.17` and `5.0`; the table, not this list, is authoritative. ACM 2.11, 2.12 and 2.13 are no longer
+supported. The evidence tier and the 2.14.2 floor are in
+[ACM, MCE and OpenShift](../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md#acm-mce-and-openshift).
 
 **Rules**:
 - The decision reads the hub's `MultiClusterHub` inventory in `open-cluster-management`. It must be
@@ -269,8 +271,8 @@ accepted only when it is a key of that table. At this release the keys are `2.12
   its `status.currentVersion` is then mapped to the pinned controller contract. Refusal codes:
   - `multiclusterhub_unreadable`: the inventory could not be read completely;
   - `multiclusterhub_not_unique`: none, or more than one, `MultiClusterHub`;
-  - `unknown_acm_minor`: the minor is not in the table (for example ACM `2.11.x`, `5.0.x` or any
-    newer release) or the version does not parse.
+  - `unknown_acm_minor`: the minor is not in the table (for example ACM `2.11.x`, `2.12.x`, `2.13.x`,
+    `5.1.x` or any newer release) or the version does not parse.
 - **Preflight** decides it on every hub it validates (both hubs for a switchover, the secondary only
   for restore-only) as a **critical** check. On a fresh run the refusal stops the run at preflight,
   before PRIMARY_PREP pauses the BackupSchedule or changes anything else. `--validate-only` and the
