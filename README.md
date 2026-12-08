@@ -315,6 +315,7 @@ python acm_switchover.py --restore-only \
    - **Verify all ClusterDeployments have `spec.preserveOnDelete=true`**
    - **Verify all ManagedClusters are included in latest backup**
    - Verify spoke RBAC for managed clusters with a context selected by API URL in the validated kubeconfig
+   - For those clusters, verify the new hub grants the opt-in import Secret read that klusterlet verification needs
    - Check passive sync status (Method 1 only)
 
 2. **Primary Hub Preparation**

@@ -144,7 +144,7 @@ KLUSTERLET_REASON_EXPECTED_ENDPOINT_CHANGED = "expected_endpoint_changed"
 KLUSTERLET_REASON_CONTEXT_AMBIGUOUS = "context_ambiguous"
 KLUSTERLET_REASON_CLIENT_ENDPOINT_MISMATCH = "client_endpoint_mismatch"
 # #628: the new hub refused the <cluster>-import Secret read (HTTP 403)
-KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN = "import_secret_forbidden"
+KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN = "import_secret_forbidden"  # nosec B105
 KLUSTERLET_RESULT_FAILED = "failed"
 KLUSTERLET_RESULT_WORKER_TIMEOUT = "worker_timeout"
 KLUSTERLET_RESULT_NO_CONTEXT = "no_context"
@@ -320,7 +320,7 @@ LOCAL_CLUSTER_NAME = "local-cluster"
 
 # The opt-in import Secret read extension (#628): cluster-wide get on Secrets for the
 # operator, so post-activation can read <cluster>-import on the new hub.
-IMPORT_SECRET_READ_CLUSTER_ROLE = "acm-switchover-import-secret-read"
+IMPORT_SECRET_READ_CLUSTER_ROLE = "acm-switchover-import-secret-read"  # nosec B105
 IMPORT_SECRET_READ_HOW_TO_APPLY = (
     f"apply the opt-in import Secret read extension (ClusterRole {IMPORT_SECRET_READ_CLUSTER_ROLE}, "
     "deploy/rbac/extensions/import-secret-read/) on the new hub: setup-rbac.sh --include-import-secret-read, "

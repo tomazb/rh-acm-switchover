@@ -552,7 +552,8 @@ Observed on 2026-01-28:
 - **lib/utils.py**: StateManager, Phase enum, helper functions
 - **lib/kube_client.py**: KubeClient initialization, CRUD operations, dry-run mode
 - **modules/preflight/**: the validator package — `base_validator.py`, `backup_validators.py`,
-  `cluster_validators.py`, `managed_cluster_rbac.py`, `namespace_validators.py`, `version_validators.py`, and `reporter.py`.
+  `cluster_validators.py`, `import_secret_read.py`, `managed_cluster_rbac.py`, `namespace_validators.py`,
+  `version_validators.py`, and `reporter.py`.
   There is no `modules/preflight.py`; the coordinator that drives the package is
   `modules/preflight_coordinator.py`
 

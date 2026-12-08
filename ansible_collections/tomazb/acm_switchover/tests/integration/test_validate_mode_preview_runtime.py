@@ -542,6 +542,31 @@ def test_rbac_bootstrap_execute_applies_manifests_and_keeps_its_result_keys(tmp_
     assert summary["assets_applied"] and summary["generated_kubeconfig"] == ""
 
 
+@pytest.mark.parametrize("include", [False, True], ids=["default", "import-secret-read"])
+def test_rbac_bootstrap_execute_applies_the_import_secret_read_extension_only_when_asked(tmp_path, include):
+    """#628: the label filter keeps both extension documents; the switch is off by default."""
+    api = FakeRBACAPI()
+    variables = _rbac_variables(api, tmp_path, "execute", generate=False)
+    if include:
+        variables["acm_switchover_rbac_bootstrap"]["include_import_secret_read"] = True
+    try:
+        completed = _run(tmp_path, f"{PLAYBOOKS}/rbac_bootstrap.yml", variables)
+        created = set(api.objects)
+    finally:
+        api.close()
+
+    assert completed.returncode == 0, _output(completed)
+    extension = {
+        "/apis/rbac.authorization.k8s.io/v1/clusterroles/acm-switchover-import-secret-read",
+        "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/acm-switchover-import-secret-read",
+    }
+    assert "/apis/rbac.authorization.k8s.io/v1/clusterroles/acm-switchover-operator" in created
+    assert extension & created == (extension if include else set())
+    summary = json.loads((tmp_path / "rbac-summary.json").read_text(encoding="utf-8"))
+    applied = [asset for asset in summary["assets_applied"] if "import-secret-read" in asset]
+    assert len(applied) == (2 if include else 0)
+
+
 # --- decision 5: native --check on the execute branch ------------------------------------------
 
 
