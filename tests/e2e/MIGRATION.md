@@ -211,10 +211,10 @@ e2e-output/
 JSONL metrics can be analyzed with:
 ```bash
 # Count events by type
-jq -r .event_type metrics.jsonl | sort | uniq -c
+jq -r .metric_type metrics.jsonl | sort | uniq -c
 
 # Extract cycle durations
-jq -r 'select(.event_type=="cycle_end") | .duration_seconds' metrics.jsonl
+jq -r 'select(.metric_type=="cycle_end") | .duration_seconds' metrics.jsonl
 
 # Find failures
 jq 'select(.success==false)' metrics.jsonl
