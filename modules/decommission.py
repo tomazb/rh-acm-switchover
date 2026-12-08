@@ -223,6 +223,27 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _judged_resource_version(judged: Any) -> Optional[str]:
+    """The judged object's ``metadata.resourceVersion``, or ``None`` when it has none.
+
+    A ManagedCluster delete is bound to the version that was judged detached (#629);
+    without one it cannot be bound, so neither the delete nor its preview proceeds.
+    """
+    metadata = judged.get("metadata") if isinstance(judged, dict) else None
+    resource_version = metadata.get("resourceVersion") if isinstance(metadata, dict) else None
+    if not isinstance(resource_version, str) or not resource_version.strip():
+        return None
+    return resource_version
+
+
+def _unbindable_delete(spec: TeardownSpec) -> SwitchoverError:
+    """The refusal for a judged read that carries no resourceVersion to bind the delete to."""
+    return SwitchoverError(
+        f"{spec.kind} {spec.name} was read without a resourceVersion, so its delete cannot be "
+        "bound to the object that was judged; it was left intact"
+    )
+
+
 _IDENTITY_INCONSISTENT_MESSAGE = (
     "The recorded MultiClusterHub operator Deployment is absent, replaced, or unreadable; recovery is required"
 )
@@ -231,9 +252,11 @@ _IDENTITY_INCONSISTENT_MESSAGE = (
 class ManagedClusterNotDetached(SwitchoverError):
     """One ManagedCluster delete was refused because the cluster is no longer detached.
 
-    Raised by the per-delete check in ``_teardown_resource`` before any durable write or
-    DELETE. Unlike an ordinary per-target failure it stops the whole ManagedCluster
-    substep, so ``_teardown_resource`` re-raises it rather than returning FAILED.
+    Raised by the per-delete check in ``_teardown_resource`` before the target's durable
+    write and DELETE, or by the re-read after a delete conflict, which comes after the
+    ``delete_started`` record. Either way no DELETE of this cluster was accepted. Unlike
+    an ordinary per-target failure it stops the whole ManagedCluster substep, so
+    ``_teardown_resource`` re-raises it rather than returning FAILED.
     """
 
     def __init__(self, refusal: DecommissionRefusal) -> None:
@@ -1173,8 +1196,10 @@ class Decommission:
             raise
         except ManagedClusterNotDetached:
             # Not a per-target failure to aggregate: it stops the whole ManagedCluster
-            # substep, which `teardown_managed_clusters` owns. Nothing was written or
-            # deleted for this target.
+            # substep, which `teardown_managed_clusters` owns. No DELETE of this target
+            # was accepted. The check before the delete refuses before any durable write;
+            # a refusal from the re-read after a delete conflict comes after the
+            # delete_started record, which a later run resumes and judges again.
             raise
         except SwitchoverError as exc:
             # Every expected operational failure, PreconditionConflict included:
@@ -1353,18 +1378,16 @@ class Decommission:
         Each DELETE carries the UID and the judged ``resourceVersion``. On a
         precondition conflict the cluster is read again by name: a different UID is
         not the recorded object, a non-passing state raises ``ManagedClusterNotDetached``,
-        and otherwise the next attempt is bound to the new ``resourceVersion``. After
-        ``MANAGED_CLUSTER_DELETE_ATTEMPTS`` conflicts it fails closed. A re-read that
-        finds the cluster gone raises ``TargetDisappeared``, which the caller proves.
+        and otherwise the next attempt is bound to the new ``resourceVersion``. The last
+        conflict is read again too, only to say why; it sends no further DELETE. After
+        ``MANAGED_CLUSTER_DELETE_ATTEMPTS`` conflicts on the same, still-detached object it
+        fails closed. A re-read that finds the cluster gone raises ``TargetDisappeared``,
+        which the caller proves.
         """
-        for attempt in range(1, MANAGED_CLUSTER_DELETE_ATTEMPTS + 1):
-            metadata = judged.get("metadata") if isinstance(judged, dict) else None
-            resource_version = metadata.get("resourceVersion") if isinstance(metadata, dict) else None
-            if not isinstance(resource_version, str) or not resource_version.strip():
-                raise SwitchoverError(
-                    f"{spec.kind} {spec.name} was read without a resourceVersion, so its delete cannot be "
-                    "bound to the object that was judged; it was left intact"
-                )
+        for _attempt in range(MANAGED_CLUSTER_DELETE_ATTEMPTS):
+            resource_version = _judged_resource_version(judged)
+            if resource_version is None:
+                raise _unbindable_delete(spec)
             try:
                 self.primary.delete_custom_resource_preconditioned(
                     spec.group,
@@ -1378,29 +1401,34 @@ class Decommission:
                 )
                 return
             except PreconditionConflict:
-                if attempt == MANAGED_CLUSTER_DELETE_ATTEMPTS:
-                    break
-            current = self.primary.get_custom_resource_strict(
-                group=spec.group,
-                version=spec.version,
-                plural=spec.plural,
-                name=spec.name,
-                namespace=spec.namespace,
-            )
-            if current.status in (StrictReadStatus.OBJECT_ABSENT, StrictReadStatus.CRD_ABSENT):
-                raise TargetDisappeared(f"{spec.kind} {spec.name} disappeared after a delete conflict")
-            if current.status is not StrictReadStatus.ITEMS:
-                raise SwitchoverError(f"Cannot verify {spec.kind} {spec.name} after a delete conflict")
-            if (current.resource or {}).get("metadata", {}).get("uid") != expected_uid:
-                raise SwitchoverError(
-                    f"{spec.kind} {spec.name} is not the object recorded for teardown; it was left intact"
-                )
-            self._require_still_detached(spec.name, current.resource)
-            judged = current.resource
+                pass
+            judged = self._judge_after_delete_conflict(spec, expected_uid)
         raise SwitchoverError(
             f"{spec.kind} {spec.name} changed between the check and the delete on each of "
             f"{MANAGED_CLUSTER_DELETE_ATTEMPTS} attempts; it was left intact"
         )
+
+    def _judge_after_delete_conflict(self, spec: TeardownSpec, expected_uid: str) -> Any:
+        """Read the ManagedCluster again after a delete conflict and judge it.
+
+        Returns the fresh object when it is still the recorded one and still detached.
+        Raises ``TargetDisappeared`` when it is gone, ``ManagedClusterNotDetached`` when
+        it is no longer detached, and ``SwitchoverError`` when it cannot be read or is
+        not the recorded object.
+        """
+        current = self.primary.get_custom_resource_strict(
+            group=spec.group, version=spec.version, plural=spec.plural, name=spec.name, namespace=spec.namespace
+        )
+        if current.status in (StrictReadStatus.OBJECT_ABSENT, StrictReadStatus.CRD_ABSENT):
+            raise TargetDisappeared(f"{spec.kind} {spec.name} disappeared after a delete conflict")
+        if current.status is not StrictReadStatus.ITEMS:
+            raise SwitchoverError(f"Cannot verify {spec.kind} {spec.name} after a delete conflict")
+        if (current.resource or {}).get("metadata", {}).get("uid") != expected_uid:
+            raise SwitchoverError(
+                f"{spec.kind} {spec.name} is not the object recorded for teardown; it was left intact"
+            )
+        self._require_still_detached(spec.name, current.resource)
+        return current.resource
 
     def _managed_cluster_teardown_spec(self, name: str) -> TeardownSpec:
         """No-drain TeardownSpec for one ManagedCluster name."""
@@ -1512,8 +1540,11 @@ class Decommission:
             if record is not None and record.phase is TeardownPhase.COMPLETED:
                 raise SwitchoverError(f"{spec.kind} {spec.name} is still present after its completed teardown")
             if spec.kind == _MANAGED_CLUSTER_KIND:
-                # #629: read-only, as the live per-delete check judges it.
+                # #629: read-only, as the live per-delete check judges it, and only a read
+                # that carries a resourceVersion can bind the delete it predicts.
                 self._require_still_detached(spec.name, cr.resource)
+                if _judged_resource_version(cr.resource) is None:
+                    raise _unbindable_delete(spec)
             if record is None and spec.kind in IDENTITY_BEARING_KINDS:
                 capture_operator_identity(
                     self.primary,

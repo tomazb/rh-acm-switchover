@@ -645,12 +645,15 @@ class _ServerHub(_GateHub):
         self.objects = {name: copy.deepcopy(item) for name, item in objects.items()}
         self.race = race or (lambda hub, name, attempt: None)
         self.deletes = []
+        self.reads = []
 
     def list_custom_resources_strict(self, group, version, plural, namespace=None, label_selector=None):
         assert plural in ("clusterdeployments", "multiclusterhubs")
         return StrictReadOutcome(status=StrictReadStatus.ITEMS, items=[], resource_version="1")
 
     def get_custom_resource_strict(self, group, version, plural, name, namespace=None):
+        if plural == "managedclusters":
+            self.reads.append(name)
         stored = self.objects.get(name) if plural == "managedclusters" else None
         if stored is None:
             return StrictReadOutcome(status=StrictReadStatus.OBJECT_ABSENT)
@@ -734,6 +737,43 @@ class TestTheDeleteIsBoundToTheJudgedObject:
         assert execution.refusal is None, "an ordinary per-target failure: the family continues"
         assert "c" not in hub.objects
         assert "changed between the check and the delete on each of 3 attempts" in caplog.text
+        # The teardown read, then one re-read after each of the three conflicts.
+        assert hub.reads.count("b") == 4
+
+    # R6: the third conflict is read again once, only to say why, and sends no fourth DELETE.
+    @staticmethod
+    def _changed_twice_then(third):
+        def race(hub, name, attempt):
+            if name == "b" and attempt in (1, 2):
+                hub.objects["b"] = _rv(_mc("b"), str(3 + attempt))
+            elif name == "b" and attempt == 3:
+                hub.objects["b"] = copy.deepcopy(third)
+
+        return race
+
+    def test_a_third_conflict_whose_re_read_has_a_new_uid_is_not_the_recorded_object(self, tmp_path, no_sleep, caplog):
+        race = self._changed_twice_then(_rv(_mc("b"), "9", uid="uid-replacement"))
+
+        with caplog.at_level(logging.ERROR, logger="acm_switchover"):
+            hub, _decommission_, execution = self._run(tmp_path, race)
+
+        assert [entry[2] for entry in hub.deletes if entry[0] == "b"] == ["3", "4", "5"]
+        assert hub.objects["b"]["metadata"]["uid"] == "uid-replacement", "left intact"
+        assert execution.outcome is SubstepOutcome.FAILED
+        assert execution.refusal is None, "an ordinary per-target failure"
+        assert "ManagedCluster b is not the object recorded for teardown" in caplog.text
+        assert "changed between the check and the delete" not in caplog.text
+
+    def test_a_third_conflict_whose_re_read_shows_true_is_refused_as_no_longer_detached(self, tmp_path, no_sleep):
+        race = self._changed_twice_then(_rv(_mc("b", "True"), "9"))
+
+        hub, _decommission_, execution = self._run(tmp_path, race)
+
+        assert [entry[2] for entry in hub.deletes if entry[0] == "b"] == ["3", "4", "5"]
+        assert "b" in hub.objects and "c" in hub.objects, "b left intact and the family stopped"
+        assert execution.outcome is SubstepOutcome.FAILED
+        assert execution.refusal.reason == "managed_cluster_no_longer_detached"
+        assert execution.refusal.clusters == (("b", "connected_true"),)
 
     def test_a_conflict_whose_re_read_has_a_new_uid_is_not_the_recorded_object(self, tmp_path, no_sleep, caplog):
         race = _replace_on({1}, lambda _n: _rv(_mc("b"), "9", uid="uid-replacement"))
@@ -788,6 +828,17 @@ class TestTheResumedAndPreviewedDelete:
         assert result.substeps == {}
         assert result.refusal.reason == "managed_cluster_no_longer_detached"
         assert result.refusal.clusters == (("b", "connected_true"),)
+
+    def test_the_dry_run_preview_refuses_a_cluster_read_without_a_resource_version(self, tmp_path, no_sleep):
+        # R7: the execute path and the collection's check mode refuse it; so does the preview.
+        unbound = _mc("b")
+        del unbound["metadata"]["resourceVersion"]
+        hub = _ServerHub(_items(_mc("a"), _mc("b")), {"a": _mc("a"), "b": unbound})
+
+        with pytest.raises(SwitchoverError, match="ManagedCluster b was read without a resourceVersion"):
+            _decommission(hub, tmp_path, has_observability=False, dry_run=True).decommission(interactive=False)
+
+        assert hub.deletes == []
 
 
 # --------------------------------------------------------------------- the two entry points
