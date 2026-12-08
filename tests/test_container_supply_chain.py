@@ -17,6 +17,7 @@ from lib.validation import InputValidator
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTAINERFILE = REPO_ROOT / "container-bootstrap" / "Containerfile"
+CONTAINER_GUIDE = REPO_ROOT / "docs" / "getting-started" / "container.md"
 CONTAINER_BUILD_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "container-build.yml"
 DOCKERIGNORE = REPO_ROOT / ".dockerignore"
 CONTAINERIGNORE = REPO_ROOT / ".containerignore"
@@ -50,7 +51,13 @@ def test_openshift_client_default_tracks_supported_stream_with_mirror_checksum()
     """The bundled OpenShift client stream should verify the mirror-published checksum."""
     content = _containerfile()
 
-    assert "ARG OC_VERSION=4.21" in content
+    default = re.search(r"^ARG OC_VERSION=(\d+\.\d+)$", content, re.MULTILINE)
+    assert default is not None
+    stream = default.group(1)
+    assert stream == "5.0"
+    guide = CONTAINER_GUIDE.read_text(encoding="utf-8")
+    client_line = next(line for line in guide.splitlines() if line.startswith("- **OpenShift CLI (oc)**"))
+    assert f"(stable-{stream})" in client_line
     assert "stable-${OC_VERSION}" in content
     assert "${OC_BASE_URL}/sha256sum.txt" in content
     assert "openshift-client-linux\\.tar\\.gz" in content

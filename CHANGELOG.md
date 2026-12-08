@@ -215,6 +215,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The container image now ships the `stable-5.0` OpenShift client by default. To match an older hub,
+  build the image with `--build-arg OC_VERSION=<X.Y>`. Refs
+  [#423](https://github.com/tomazb/rh-acm-switchover/issues/423).
+
 - **Breaking: the ACM support set for 2.0 is 2.14, 2.15, 2.16, 2.17 and 5.0 (Python + Collection +
   Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: preflight refuses them with
   `unknown_acm_minor` before any change, as do the primary-preparation and activation entry gates.
