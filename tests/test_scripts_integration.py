@@ -19,9 +19,174 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
+
+from lib.constants import OBSERVABILITY_NAMESPACE
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+
+@pytest.fixture
+def fake_bootstrap_client(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    applied = tmp_path / "applied.jsonl"
+    validation = tmp_path / "validation.jsonl"
+    client = mock_bin / "kubectl"
+    client.write_text(
+        f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+args = [arg for arg in sys.argv[1:] if not arg.startswith(("--kubeconfig=", "--context="))]
+namespace = "{OBSERVABILITY_NAMESPACE}"
+status = os.environ.get("FAKE_OBSERVABILITY_STATUS", "absent")
+if args[:3] == ["get", "namespace", namespace]:
+    if status == "forbidden":
+        sys.exit("Forbidden: cannot read the Observability namespace")
+    if status == "absent":
+        sys.exit(0 if "--ignore-not-found=true" in args else "NotFound")
+    print("namespace/" + namespace)
+elif args[0] == "apply":
+    with Path(args[args.index("-f") + 1]).open() as source:
+        objects = [obj for obj in yaml.safe_load_all(source) if obj]
+    with Path(os.environ["FAKE_APPLIED"]).open("a") as log:
+        for obj in objects:
+            if obj["kind"] == os.environ.get("FAKE_APPLY_ERROR"):
+                sys.exit("admission rejected the RBAC resource")
+            target = obj["metadata"].get("namespace", "")
+            if target == namespace and status == "absent":
+                sys.exit("NotFound: the Observability namespace is absent")
+            print(json.dumps([obj["kind"], target, obj["metadata"]["name"]]), file=log)
+elif args[:2] == ["config", "view"]:
+    expression = args[-1]
+    if "certificate-authority-data" in expression:
+        print("Zml4dHVyZQ==")
+    elif ".server" in expression:
+        print("https://127.0.0.1")
+    else:
+        print("fixture-hub")
+elif args[:2] == ["create", "token"]:
+    print("fixture-token")
+elif args[:1] == ["cluster-info"] or args[:2] == ["auth", "can-i"] or args[:2] == ["get", "serviceaccount"]:
+    pass
+else:
+    sys.exit("Unexpected kubectl request: " + repr(args))
+""",
+        encoding="utf-8",
+    )
+    client.chmod(0o700)
+    python = mock_bin / "python3"
+    python.write_text(
+        f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if Path(args[0]).name != "check_rbac.py":
+    os.execv(sys.executable, [sys.executable, *args])
+with Path(os.environ["FAKE_VALIDATION"]).open("a") as log:
+    print(json.dumps(args[1:]), file=log)
+assert Path(os.environ["KUBECONFIG"]).is_file()
+assert ("--skip-observability" in args) == (os.environ.get("FAKE_OBSERVABILITY_STATUS", "absent") == "absent")
+""",
+        encoding="utf-8",
+    )
+    python.chmod(0o700)
+    monkeypatch.setenv("PATH", str(mock_bin) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("FAKE_APPLIED", str(applied))
+    monkeypatch.setenv("FAKE_VALIDATION", str(validation))
+    return applied, validation
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "role", "status"),
+    [("bash", "both", "absent"), ("cli", "operator", "absent"), ("bash", "validator", "present")],
+)
+def test_rbac_bootstrap_applies_for_discovered_observability(
+    tmp_path, monkeypatch, fake_bootstrap_client, entrypoint, role, status
+):
+    monkeypatch.setenv("FAKE_OBSERVABILITY_STATUS", status)
+    config = tmp_path / "admin.yaml"
+    config.touch()
+    output_dir = tmp_path / "kubeconfigs"
+    context_arg = "--context" if entrypoint == "bash" else "--primary-context"
+    options = [
+        "--admin-kubeconfig",
+        str(config),
+        context_arg,
+        "fixture-hub",
+        "--output-dir",
+        str(output_dir),
+        "--role",
+        role,
+    ]
+    if entrypoint == "bash":
+        code, output = run_script("setup-rbac.sh", *options)
+    else:
+        result = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "acm_switchover.py"), "--setup", *options],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        code, output = result.returncode, result.stdout + result.stderr
+
+    assert code == 0, output
+    applied, validation = fake_bootstrap_client
+    selected = {"operator", "validator"} if role == "both" else {role}
+    expected = []
+    for path in (REPO_ROOT / "deploy/rbac").glob("*.yaml"):
+        for obj in yaml.safe_load_all(path.read_text(encoding="utf-8")):
+            if not obj:
+                continue
+            metadata = obj["metadata"]
+            namespace = metadata.get("namespace", "")
+            if metadata["labels"]["app.kubernetes.io/role"] in selected | {"common"} and (
+                namespace != OBSERVABILITY_NAMESPACE or status == "present"
+            ):
+                expected.append([obj["kind"], namespace, metadata["name"]])
+    assert sorted(map(json.loads, applied.read_text(encoding="utf-8").splitlines())) == sorted(expected)
+    assert len(list(output_dir.glob("*.yaml"))) == len(selected)
+    expected_checks = [["--role", target] for target in sorted(selected)]
+    if status == "absent":
+        for check in expected_checks:
+            check.append("--skip-observability")
+        assert output.count(f"Skipping Observability Roles and RoleBindings because {OBSERVABILITY_NAMESPACE}") == 1
+    assert sorted(map(json.loads, validation.read_text(encoding="utf-8").splitlines())) == expected_checks
+
+
+def test_rbac_bootstrap_forbidden_namespace_read_fails_before_applying(tmp_path, monkeypatch, fake_bootstrap_client):
+    monkeypatch.setenv("FAKE_OBSERVABILITY_STATUS", "forbidden")
+    config = tmp_path / "admin.yaml"
+    config.touch()
+    code, output = run_script("setup-rbac.sh", "--admin-kubeconfig", str(config), "--context", "fixture-hub")
+
+    assert code != 0, output
+    assert "Forbidden: cannot read the Observability namespace" in output
+    assert "Skipping Observability" not in output
+    assert not any(path.exists() for path in fake_bootstrap_client)
+
+
+@pytest.mark.parametrize("role", ["both", "operator"])
+def test_rbac_bootstrap_preserves_apply_error(tmp_path, monkeypatch, fake_bootstrap_client, role):
+    monkeypatch.setenv("FAKE_APPLY_ERROR", "Role")
+    config = tmp_path / "admin.yaml"
+    config.touch()
+    code, output = run_script(
+        "setup-rbac.sh", "--admin-kubeconfig", str(config), "--context", "fixture-hub", "--role", role
+    )
+
+    assert code != 0, output
+    assert "admission rejected the RBAC resource" in output
 
 
 def strip_ansi(text: str) -> str:

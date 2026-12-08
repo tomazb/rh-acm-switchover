@@ -28,6 +28,7 @@
     hub: primary
     role: "{{ _rbac_bootstrap_role_target }}"
     include_decommission: "{{ _rbac_bootstrap_target_include_decommission }}"
+    skip_observability: "{{ acm_switchover_rbac_observability_read.read_status | default('') == 'not_found' }}"
     argocd_mode: "{{ 'manage' if _rbac_bootstrap_role_target == 'operator' else 'check' }}"
     argocd_install_type: operator
     denied_permissions: []
@@ -86,6 +87,7 @@
     hub: primary
     role: "{{ _rbac_bootstrap_role_target }}"
     include_decommission: "{{ _rbac_bootstrap_target_include_decommission }}"
+    skip_observability: "{{ acm_switchover_rbac_observability_read.read_status | default('') == 'not_found' }}"
     argocd_mode: "{{ 'manage' if _rbac_bootstrap_role_target == 'operator' else 'check' }}"
     argocd_install_type: operator
     denied_permissions: "{{ _rbac_denied_permissions | default([]) }}"

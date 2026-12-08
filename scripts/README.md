@@ -754,11 +754,14 @@ Use `--include-decommission` only when the generated operator kubeconfig must su
 ### What It Does
 
 1. **Validates** cluster connection and admin privileges
-2. **Deploys** RBAC namespace and service accounts
-3. **Deploys** ClusterRoles and ClusterRoleBindings
-4. **Deploys** namespace-scoped Roles and RoleBindings (handles missing namespaces gracefully)
+2. **Checks** whether the Observability namespace exists. A failed read stops setup.
+3. **Deploys** the RBAC namespace, service accounts, ClusterRoles and ClusterRoleBindings
+4. **Deploys** namespace-scoped Roles and RoleBindings, skipping Observability when its namespace is absent
 5. **Generates** kubeconfigs with unique user names (using `generate-sa-kubeconfig.sh`)
-6. **Validates** permissions using `check_rbac.py`
+6. **Validates** permissions using `check_rbac.py`, skipping Observability checks when its namespace is absent
+
+Install Mike Farah's `yq` or Python 3 with PyYAML to select a single role or filter
+out the Observability objects.
 
 ### Exit Codes
 

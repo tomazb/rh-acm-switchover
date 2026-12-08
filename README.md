@@ -67,6 +67,9 @@ The ACM Switchover tool uses a **least-privilege RBAC model** with two distinct 
 
 ### Quick RBAC Setup
 
+Use the collection bootstrap described in the deployment guide for hubs without
+Observability. The raw manifests below include the Observability Roles and RoleBindings.
+
 ```bash
 # Deploy RBAC to both hubs (requires cluster-admin)
 kubectl --context primary-hub apply -f deploy/rbac/

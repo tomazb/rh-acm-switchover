@@ -1158,6 +1158,34 @@ def helm_default_objects() -> dict:
     return _render_chart()
 
 
+def test_helm_can_omit_only_namespaced_observability_rbac(helm_default_objects):
+    expected = {key: obj for key, obj in helm_default_objects.items() if key[1] != OBSERVABILITY_NAMESPACE}
+    optional = helm_default_objects.keys() - expected.keys()
+    assert {(kind, name) for kind, _, name in optional} == {
+        (kind, f"acm-switchover-{role}") for kind in ("Role", "RoleBinding") for role in ("operator", "validator")
+    }
+    assert _render_chart("role.createObservability=false") == expected
+
+
+def test_acm_policy_separates_optional_observability_from_baseline():
+    docs = yaml.safe_load_all(_POLICY_PATH.read_text(encoding="utf-8"))
+    policy = next(doc for doc in docs if doc["kind"] == "Policy")
+    templates = {
+        config["metadata"]["name"]: _index_objects(
+            item["objectDefinition"] for item in config["spec"]["object-templates"]
+        )
+        for config in (template["objectDefinition"] for template in policy["spec"]["policy-templates"])
+    }
+    shipped = _load_manifest_dir(_RBAC_DIR, include_extension=False)
+    baseline = {key: obj for key, obj in shipped.items() if key[1] != OBSERVABILITY_NAMESPACE}
+    optional = {key: obj for key, obj in shipped.items() if key[1] == OBSERVABILITY_NAMESPACE}
+    assert optional
+    assert templates == {
+        "policy-acm-switchover-baseline-rbac": baseline,
+        "policy-acm-switchover-observability-rbac": optional,
+    }
+
+
 @pytest.fixture(params=["raw", "bundled", "helm", "policy"])
 def rbac_objects(request) -> dict:
     """Every shipped form of the baseline RBAC objects, parsed and keyed."""

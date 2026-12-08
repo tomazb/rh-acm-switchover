@@ -12,13 +12,18 @@
         (item.kind | default('Unknown')) ~ '/' ~
         (item.metadata.name | default('unnamed') if item.metadata is defined else 'unnamed')
       }}
-  when: >-
-    (
-      ((item.get('metadata') or {}).get('labels') or {}).get('app.kubernetes.io/role', '')
-      in (_rbac_plan.role_targets | default([_rbac_plan.role]))
-    )
-    or (
-      ((item.get('metadata') or {}).get('labels') or {}).get('app.kubernetes.io/role', '') == 'common'
-      and ((item.get('metadata') or {}).get('labels') or {}).get('app.kubernetes.io/part-of', '')
-      == 'acm-switchover-rbac'
-    )
+  when:
+    - >-
+      (
+        ((item.get('metadata') or {}).get('labels') or {}).get('app.kubernetes.io/role', '')
+        in (_rbac_plan.role_targets | default([_rbac_plan.role]))
+      )
+      or (
+        ((item.get('metadata') or {}).get('labels') or {}).get('app.kubernetes.io/role', '') == 'common'
+        and ((item.get('metadata') or {}).get('labels') or {}).get('app.kubernetes.io/part-of', '')
+        == 'acm-switchover-rbac'
+      )
+    - >-
+      acm_switchover_rbac_observability_read.read_status != 'not_found'
+      or item.kind not in ['Role', 'RoleBinding']
+      or (item.get('metadata') or {}).get('namespace') != _rbac_plan.observability_namespace

@@ -670,6 +670,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     mutating auto-import annotations or waiting up to 10 minutes on Observability workloads
     before surfacing the failure (#465).
 
+- **RBAC bootstrap on hubs without Observability (#631).** The Bash script, Python
+  `--setup`, and the collection bootstrap omit the Observability Roles and RoleBindings and
+  skip Observability permission checks when the namespace is absent. Helm offers the same
+  omission through `role.createObservability=false`. The ACM policy evaluates Observability
+  RBAC in a separate template so it can enforce the rest of the RBAC independently.
+
 - **Per-hub asymmetric Observability RBAC preflight across Python CLI and Ansible Collection
   (#455).** Both form factors now evaluate Observability RBAC skip flags independently per hub
   (`secondary_skip_observability` in Python `lib/rbac_validator.py:validate_rbac_permissions`
