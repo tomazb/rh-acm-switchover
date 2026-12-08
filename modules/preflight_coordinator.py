@@ -3,14 +3,16 @@
 # Runbook: Step 0 (pre-flight validation)
 
 import logging
-from typing import List, Optional, Tuple, TypedDict
+import os
+from typing import Any, Dict, List, Optional, Tuple, TypedDict
 
 from kubernetes.client.rest import ApiException
 
 from lib import argocd as argocd_lib
 from lib.constants import OBSERVABILITY_NAMESPACE
-from lib.exceptions import MalformedResponseError, ValidationError
+from lib.exceptions import MalformedResponseError, SwitchoverError, ValidationError
 from lib.kube_client import KubeClient
+from lib.kubeconfig_merge import load_spoke_kubeconfig
 from lib.migration_child_evidence import activation_mutation_kind
 from lib.migration_evidence import MigrationEvidenceError
 from lib.migration_post_activation import expected_managed_cluster_names
@@ -25,6 +27,7 @@ from .preflight import (
     HubComponentValidator,
     KubeconfigValidator,
     ManagedClusterBackupValidator,
+    ManagedClusterRbacValidator,
     NamespaceValidator,
     ObservabilityDetector,
     ObservabilityPrereqValidator,
@@ -73,6 +76,7 @@ class PreflightValidator:
         self.skip_gitops_check = skip_gitops_check
         self.restore_only = restore_only
         self.activation_method = activation_method
+        self._managed_cluster_inventory: Optional[List[Dict[str, Any]]] = None
 
         self.reporter = ValidationReporter()
         self.kubeconfig_validator = KubeconfigValidator(self.reporter)
@@ -84,6 +88,7 @@ class PreflightValidator:
         self.backup_storage_location_validator = BackupStorageLocationValidator(self.reporter)
         self.cluster_deployment_validator = ClusterDeploymentValidator(self.reporter)
         self.managed_cluster_backup_validator = ManagedClusterBackupValidator(self.reporter)
+        self.managed_cluster_rbac_validator = ManagedClusterRbacValidator(self.reporter)
         self.passive_sync_validator = PassiveSyncValidator(self.reporter)
         self.observability_detector = ObservabilityDetector(self.reporter)
         self.observability_prereq_validator = ObservabilityPrereqValidator(self.reporter)
@@ -306,6 +311,7 @@ class PreflightValidator:
             self.observability_prereq_validator.run(self.secondary)
 
         expected_managed_cluster_names = self._validate_primary_managed_cluster_inventory()
+        self._validate_managed_cluster_rbac()
 
         self.reporter.print_summary()
 
@@ -328,6 +334,7 @@ class PreflightValidator:
         Only a positively complete strict read derives an expectation (#340 E1); any other
         outcome is a critical preflight failure, never an expectation of zero clusters.
         """
+        self._managed_cluster_inventory = None
         if self.restore_only:
             return []
         try:
@@ -359,5 +366,20 @@ class PreflightValidator:
             f"primary hub inventory expects {len(names)} non-local ManagedCluster(s)",
             critical=True,
         )
+        self._managed_cluster_inventory = outcome.items
         self.managed_cluster_backup_validator.run(self.primary, outcome.items)
         return names
+
+    def _validate_managed_cluster_rbac(self) -> None:
+        if self.restore_only:
+            self.managed_cluster_rbac_validator.record_restore_only()
+            return
+        if self.skip_rbac_validation or self._managed_cluster_inventory is None:
+            return
+        try:
+            merged, sources = load_spoke_kubeconfig(os.environ.get("KUBECONFIG"))
+        except SwitchoverError as exc:
+            self.reporter.add_result("Kubeconfig load", False, str(exc), critical=True)
+            return
+        self.reporter.add_result("Kubeconfig load", True, "validated the spoke kubeconfig merge", critical=True)
+        self.managed_cluster_rbac_validator.run(merged, sources, self._managed_cluster_inventory)

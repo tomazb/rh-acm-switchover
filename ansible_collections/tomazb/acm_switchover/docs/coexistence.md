@@ -328,6 +328,8 @@ differences, not parity gaps, and the capability stays `dual-supported`:
 | Concern | Python CLI | Collection |
 | --- | --- | --- |
 | Which clusters are inspected | every non-local ManagedCluster | the clusters mapped in `acm_switchover_managed_clusters`; unmapped clusters are skipped |
+| Preflight spoke RBAC when a selected cluster cannot be proven | Critical; the failed cluster and reason appear in `RBAC Permissions (managed clusters)`. Other selected clusters are still checked. | Critical; an unusable or unreachable mapped kubeconfig fails the probe as `preflight-runtime-error`. A review without a status counts as denied. |
+| Preflight spoke RBAC in restore-only | Passing `no_inventory` since Python has no primary inventory. | Checks mapped clusters. |
 | Where a spoke context comes from | discovered by URL from the validated `KUBECONFIG` merge | the mapped file and context, whose server must equal the ManagedCluster URL |
 | Duplicate entry names | whole-chain rule: a differing duplicate anywhere fails the step | within-file rule: a differing duplicate fails that cluster only |
 | `endpoint_unavailable` scope | every non-local cluster | mapped clusters |

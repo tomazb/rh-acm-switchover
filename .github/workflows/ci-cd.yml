@@ -271,9 +271,8 @@ jobs:
         retention-days: 7
 
   ansible-engine-parity:
-    # #371: root test jobs run without Ansible, so the two parity files that compare the Python
-    # CLI with the collection through the real Ansible engine (its templar and a real
-    # AnsibleModule) live in tests/ansible_engine/ and run here, on exactly the lanes of
+    # #371: root test jobs run without Ansible. Tests that use its templar, AnsibleModule or
+    # a playbook against a loopback API live in tests/ansible_engine/ and run on the lanes of
     # ansible-collection-foundation.yml. That directory's conftest errors without Ansible, so
     # this job cannot pass with nothing run. tests/test_ci_guardrails.py pins the matrix to the
     # foundation lanes and the pytest command to that one directory.
@@ -311,6 +310,9 @@ jobs:
         python -m pip install --upgrade pip
         pip install -r requirements.txt "ansible-core==${{ matrix.ansible_core }}" pytest
         pip check
+
+    - name: Install the Collection's Galaxy dependencies for playbook parity
+      run: ansible-galaxy collection install -r ansible_collections/tomazb/acm_switchover/requirements.yml
 
     - name: Run the Ansible engine parity tests
       run: |
