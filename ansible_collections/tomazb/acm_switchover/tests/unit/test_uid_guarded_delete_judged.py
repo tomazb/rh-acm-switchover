@@ -243,6 +243,29 @@ def test_a_conflict_whose_re_read_finds_it_gone_is_proved_absent():
     assert result["reason"] == "not_found"
 
 
+def test_a_conflict_whose_re_read_finds_it_gone_still_refuses_a_new_uid_at_the_absence_proof():
+    """The 404 on the re-read is not the proof: the proof read that finds a new UID refuses."""
+    resource = ServerResource(_mc(), race=_replace({1}, lambda _a: _mc(resource_version="4")))
+    original_get = resource.get
+    after_the_conflict = [None, _mc(resource_version="9", uid="uid-new")]
+
+    def get_after_the_conflict(name, namespace=None):
+        if resource.deletes:
+            resource.stored = after_the_conflict.pop(0) if len(after_the_conflict) > 1 else after_the_conflict[0]
+        return original_get(name, namespace)
+
+    resource.get = get_after_the_conflict  # type: ignore[method-assign]
+
+    with pytest.raises(GuardedDeleteError) as excinfo:
+        _run(resource)
+
+    assert resource.calls == ["get", "delete", "get", "get"], "no DELETE after the conflict"
+    assert excinfo.value.reason == REASON_UID_MISMATCH
+    assert excinfo.value.stage == STAGE_COMPLETED
+    assert excinfo.value.changed is False
+    assert resource.stored["metadata"]["uid"] == "uid-new", "the replacement is left intact"
+
+
 @pytest.mark.parametrize(
     "item, state",
     [

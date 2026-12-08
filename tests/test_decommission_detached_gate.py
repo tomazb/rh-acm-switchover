@@ -787,6 +787,49 @@ class TestTheDeleteIsBoundToTheJudgedObject:
         assert execution.refusal is None
         assert "ManagedCluster b is not the object recorded for teardown" in caplog.text
 
+    def _gone_after_the_conflict(self, tmp_path, *after):
+        """b conflicts once; each read of b after that stores the next of ``after`` (``None`` is gone)."""
+        objects = {"a": _mc("a"), "b": _mc("b"), "c": _mc("c")}
+        hub = _ServerHub(_items(*objects.values()), objects, race=_replace_on({1}, lambda _n: _rv(_mc("b"), "4")))
+        read = hub.get_custom_resource_strict
+        pending = list(after)
+
+        def read_after_the_conflict(group, version, plural, name, namespace=None):
+            if name == "b" and any(entry[0] == "b" for entry in hub.deletes):
+                stored = pending.pop(0) if len(pending) > 1 else pending[0]
+                if stored is None:
+                    hub.objects.pop("b", None)
+                else:
+                    hub.objects["b"] = copy.deepcopy(stored)
+            return read(group, version, plural, name, namespace=namespace)
+
+        hub.get_custom_resource_strict = read_after_the_conflict
+        return hub, _decommission(hub, tmp_path, has_observability=False)
+
+    def test_a_conflict_whose_re_read_finds_it_gone_is_proved_absent(self, tmp_path, no_sleep):
+        hub, decommission = self._gone_after_the_conflict(tmp_path, None)
+
+        execution = decommission.teardown_managed_clusters()
+
+        assert [entry for entry in hub.deletes if entry[0] == "b"] == [("b", "uid-b", "3")]
+        assert "b" not in hub.objects
+        assert execution.outcome is SubstepOutcome.COMPLETED
+        assert execution.refusal is None
+
+    def test_a_conflict_whose_re_read_finds_it_gone_still_refuses_a_new_uid_at_the_absence_proof(
+        self, tmp_path, no_sleep, caplog
+    ):
+        hub, decommission = self._gone_after_the_conflict(tmp_path, None, _rv(_mc("b"), "9", uid="uid-replacement"))
+
+        with caplog.at_level(logging.ERROR, logger="acm_switchover"):
+            execution = decommission.teardown_managed_clusters()
+
+        assert [entry for entry in hub.deletes if entry[0] == "b"] == [("b", "uid-b", "3")], "no DELETE after it"
+        assert hub.objects["b"]["metadata"]["uid"] == "uid-replacement", "the replacement is left intact"
+        assert execution.outcome is SubstepOutcome.FAILED
+        assert execution.refusal is None, "an ordinary per-target failure"
+        assert "ManagedCluster b was replaced; it was left intact" in caplog.text
+
     def test_a_read_without_a_resource_version_is_never_deleted(self, tmp_path, no_sleep):
         objects = {"b": _mc("b")}
         del objects["b"]["metadata"]["resourceVersion"]
@@ -935,3 +978,4 @@ class TestEntryPoints:
         )
         assert report["errors"] == ["REFUSAL TEXT"]
         assert report["summary"]["error_count"] == 1
+        assert report["hubs"] == {"primary": {"context": CONTEXT}}, "a refusal report keeps the hub it names"

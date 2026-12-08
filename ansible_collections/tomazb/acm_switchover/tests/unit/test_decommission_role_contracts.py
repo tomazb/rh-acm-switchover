@@ -637,8 +637,8 @@ class TestDetachedManagedClusterGate:
             "Require every ManagedCluster to be detached before any decommission delete",
             "Run the ManagedCluster decommission substep",
         ):
-            block = task_named(_flatten_tasks(top), block_name)
-            main_family += _flatten_tasks(block.get("block", []) + block.get("rescue", []) + block.get("always", []))
+            # The block itself too: a `vars` key declared on it is a family name like any other.
+            main_family += _flatten_tasks([task_named(_flatten_tasks(top), block_name)])
         sources = [("main.yml", main_family)] + [
             (path.name, _flatten_tasks(yaml.safe_load(path.read_text()) or []))
             for path in (DELETE_MANAGED_CLUSTERS, TEARDOWN_ONE_MANAGED_CLUSTER)
@@ -687,6 +687,24 @@ class TestDetachedManagedClusterGate:
             if re.search(rf"\b{name}\b", path.read_text())
         )
         assert clashes == []
+
+    def test_a_var_declared_on_a_family_block_is_a_family_name(self, monkeypatch, tmp_path):
+        """The two main.yml family blocks are scanned themselves, not only the tasks inside them."""
+        top = yaml.safe_load(DECOMMISSION_MAIN.read_text())
+        injected = {
+            "Require every ManagedCluster to be detached before any decommission delete": "unprefixed_gate_block_var",
+            "Run the ManagedCluster decommission substep": "unprefixed_substep_block_var",
+        }
+        for block_name, var_name in injected.items():
+            task_named(_flatten_tasks(top), block_name).setdefault("vars", {})[var_name] = True
+        main = tmp_path / "main.yml"
+        main.write_text(yaml.safe_dump(top, sort_keys=False))
+        monkeypatch.setitem(globals(), "DECOMMISSION_MAIN", main)
+
+        names = self._family_names()
+
+        for var_name in injected.values():
+            assert ("main.yml", "vars", var_name) in names
 
     def test_the_gate_checkpoint_read_runs_before_the_substep_block(self):
         """R2: its failure fails the play as itself, never as an unverifiable inventory."""
