@@ -1867,6 +1867,7 @@ def test_f7_an_ambiguous_create_that_landed_is_refused_on_the_next_run(state):
         ("passive_patch", False, RES_B, {"startTimestamp": "invalid"}),
         ("passive_restore", False, CRED_B, {"phase": "PartiallyFailed"}),
         ("full_restore", False, RES_B, {"phase": "PartiallyFailed"}),
+        ("full_restore", False, "acm-resources-generic-schedule-20240102120001", {"startTimestamp": "invalid"}),
         ("full_restore", True, RES_B, {"phase": "PartiallyFailed"}),
     ],
 )
@@ -1875,6 +1876,10 @@ def test_preflight_refuses_the_backup_activation_would_select(state, kind, resto
     from tests.test_preflight_coordinator import _build_validator
 
     inventory = copy.deepcopy(LEGACY_INVENTORY) + [backup(f"acm-unrelated-schedule-{STAMP}")]
+    if failing_name == "acm-resources-generic-schedule-20240102120001":
+        # With no exact-name match, full restore inspects this candidate's start time.
+        generic = next(item for item in inventory if item["metadata"]["name"] == GEN_B)
+        generic["metadata"]["name"] = failing_name
     for item in inventory:
         item["metadata"]["creationTimestamp"] = START
         if item["metadata"]["name"] == failing_name:

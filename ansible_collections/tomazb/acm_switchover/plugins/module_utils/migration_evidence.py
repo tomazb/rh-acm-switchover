@@ -291,7 +291,9 @@ def _backup_parts(raw: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         raise MigrationEvidenceError("malformed_backup", "a Backup must be an object with metadata")
     status = raw.get("status", {})
     if not isinstance(status, dict):
-        raise MigrationEvidenceError("malformed_backup", "Backup status must be an object")
+        raise MigrationEvidenceError(
+            "malformed_backup", f"Backup {raw['metadata'].get('name')!r} status must be an object"
+        )
     return raw["metadata"], status
 
 
@@ -353,7 +355,9 @@ def _within_window(item: Dict[str, Any], target: int) -> bool:
         return False
     start = rfc3339_ns(raw_start)
     if start is None:
-        raise MigrationEvidenceError("malformed_inventory", "a correlated candidate has a malformed startTimestamp")
+        raise MigrationEvidenceError(
+            "malformed_inventory", f"Backup {item['metadata']['name']} has a malformed startTimestamp"
+        )
     return abs(start - target) <= _CORRELATION_WINDOW_NS
 
 

@@ -194,6 +194,7 @@ def _preflight_with_real_version_validator(version):
         validator.namespace_validator.run = Mock()
         validator.hub_component_validator.run = Mock()
         validator.backup_validator.run = Mock()
+        validator.backup_validator.check_activation_eligibility = Mock()
         validator.backup_schedule_validator.run = Mock()
         validator.backup_storage_location_validator.run = Mock()
         validator.cluster_deployment_validator.run = Mock()
