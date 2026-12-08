@@ -568,6 +568,139 @@ class TestDetachedManagedClusterGate:
         expression = " ".join(str(classify["vars"]).split())
         assert "(_acm_mc_failed_reason != 'managed_cluster_no_longer_detached')" in expression
 
+    @staticmethod
+    def _classify(action: str, reason: Optional[str]) -> bool:
+        """Render the role's own survivor classification for one failed task and result."""
+        from jinja2 import Environment
+
+        tasks = _load_tasks(TEARDOWN_ONE_MANAGED_CLUSTER)
+        classify = task_named(tasks, "Classify whether this ManagedCluster failure is expected operational")
+        variables = classify["vars"]
+        environment = Environment()
+        environment.filters["bool"] = bool
+        environment.filters["to_json"] = json.dumps
+        context: Dict[str, Any] = {
+            "ansible_failed_task": {"action": action},
+            "ansible_failed_result": {} if reason is None else {"reason": reason},
+        }
+        for name in ("_acm_mc_failed_action", "_acm_mc_failed_reason"):
+            context[name] = environment.from_string(variables[name]).render(**context)
+        rendered = environment.from_string(variables["_acm_mc_expected_operational_failure_json"]).render(**context)
+        return json.loads(rendered.strip())
+
+    @pytest.mark.parametrize(
+        "action, reason, survivor",
+        [
+            ("ansible.builtin.fail", None, True),
+            ("tomazb.acm_switchover.acm_uid_guarded_delete", "precondition_failed", True),
+            ("tomazb.acm_switchover.acm_uid_guarded_delete", "uid_mismatch", True),
+            ("tomazb.acm_switchover.acm_uid_guarded_delete", "unverifiable", True),
+            ("tomazb.acm_switchover.acm_uid_guarded_delete", None, False),
+            ("tomazb.acm_switchover.acm_uid_guarded_delete", "managed_cluster_no_longer_detached", False),
+            ("tomazb.acm_switchover.acm_managed_cluster_detachment", "unverifiable", True),
+            ("tomazb.acm_switchover.acm_managed_cluster_detachment", "invalid_argument", False),
+            ("tomazb.acm_switchover.acm_managed_cluster_detachment", "managed_cluster_inventory_unverifiable", False),
+            ("tomazb.acm_switchover.acm_managed_cluster_detachment", "managed_clusters_not_detached", False),
+            ("tomazb.acm_switchover.acm_managed_cluster_detachment", "managed_cluster_no_longer_detached", False),
+            ("tomazb.acm_switchover.acm_managed_cluster_detachment", None, False),
+            ("tomazb.acm_switchover.checkpoint_phase", "unverifiable", False),
+            ("tomazb.acm_switchover.acm_k8s_read_outcome", "unverifiable", False),
+        ],
+    )
+    def test_only_the_expected_reasons_count_as_survivors(self, action, reason, survivor):
+        """R3: a detachment failure is a survivor only when its named read was unverifiable."""
+        assert self._classify(action, reason) is survivor
+
+    # R1: every name the ManagedCluster family registers or sets carries the reserved `_acm_`
+    # prefix, which #517 protects from -e. The exceptions are listed here with their reason.
+    _FAMILY_NAME_EXCEPTIONS = {
+        # The role-wide substep outcome map. The three substeps and finalization's
+        # Observability adapter all write it, and only the published result reads it, so it
+        # decides no delete and no refusal. Renaming it is outside the ManagedCluster family.
+        "acm_switchover_decommission_outcomes"
+    }
+    _RETIRED_FAMILY_NAMES = (
+        "acm_switchover_mc_read",
+        "acm_switchover_mc_target_read",
+        "acm_switchover_mc_record",
+        "acm_switchover_mc_delete",
+        "acm_switchover_cd_read",
+        "_clusterdeployment_delete_safety",
+        "_unsafe_clusterdeployments_for_managedcluster_delete",
+    )
+
+    def _family_names(self) -> List[tuple]:
+        """(source, kind, name) for every register, set_fact, task var and loop var."""
+        top = yaml.safe_load(DECOMMISSION_MAIN.read_text()) or []
+        main_family = [task for task in self.tasks if task.get("register") == "_acm_mc_gate_checkpoint"]
+        for block_name in (
+            "Require every ManagedCluster to be detached before any decommission delete",
+            "Run the ManagedCluster decommission substep",
+        ):
+            block = task_named(_flatten_tasks(top), block_name)
+            main_family += _flatten_tasks(block.get("block", []) + block.get("rescue", []) + block.get("always", []))
+        sources = [("main.yml", main_family)] + [
+            (path.name, _flatten_tasks(yaml.safe_load(path.read_text()) or []))
+            for path in (DELETE_MANAGED_CLUSTERS, TEARDOWN_ONE_MANAGED_CLUSTER)
+        ]
+        names = []
+        for source, tasks in sources:
+            for task in tasks:
+                if "register" in task:
+                    names.append((source, "register", task["register"]))
+                for module_name in ("ansible.builtin.set_fact", "set_fact"):
+                    if isinstance(task.get(module_name), dict):
+                        names += [(source, "set_fact", key) for key in task[module_name] if key != "cacheable"]
+                names += [(source, "vars", key) for key in (task.get("vars") or {})]
+                loop_var = (task.get("loop_control") or {}).get("loop_var")
+                if loop_var:
+                    names.append((source, "loop_var", loop_var))
+        return names
+
+    def test_every_managed_cluster_family_name_has_the_reserved_prefix(self):
+        names = self._family_names()
+        offenders = [
+            entry
+            for entry in names
+            if not entry[2].startswith("_acm_") and entry[2] not in self._FAMILY_NAME_EXCEPTIONS
+        ]
+        assert offenders == []
+        assert self._FAMILY_NAME_EXCEPTIONS <= {entry[2] for entry in names}, "an exception no longer needed"
+        registers = {entry[2] for entry in names if entry[1] == "register"}
+        assert {"_acm_mc_source_read", "_acm_mc_target_read", "_acm_mc_cd_read", "_acm_mc_delete"} <= registers
+        assert "_acm_mc_record" in {entry[2] for entry in names if entry[1] == "set_fact"}
+
+    def test_the_retired_family_names_are_gone(self):
+        for path in (DECOMMISSION_MAIN, DELETE_MANAGED_CLUSTERS, TEARDOWN_ONE_MANAGED_CLUSTER):
+            text = path.read_text()
+            for retired in self._RETIRED_FAMILY_NAMES:
+                assert not re.search(rf"\b{retired}\b", text), (path.name, retired)
+
+    def test_no_family_name_is_set_or_read_by_another_role(self):
+        """Host facts outlive a role: activation's `_acm_mc_read` is why the source read is not named that."""
+        family = {entry[2] for entry in self._family_names() if entry[2].startswith("_acm_mc_")}
+        others = [path for path in ROLES_DIR.rglob("*.yml") if "decommission" not in path.parts]
+        clashes = sorted(
+            (path.relative_to(ROLES_DIR).as_posix(), name)
+            for path in others
+            for name in family
+            if re.search(rf"\b{name}\b", path.read_text())
+        )
+        assert clashes == []
+
+    def test_the_gate_checkpoint_read_runs_before_the_substep_block(self):
+        """R2: its failure fails the play as itself, never as an unverifiable inventory."""
+        top = yaml.safe_load(DECOMMISSION_MAIN.read_text()) or []
+        names = [task.get("name") for task in top]
+        load = names.index("Load the durable ManagedCluster teardown records for the detached check")
+        block = names.index("Execute decommission substeps")
+        assert load < block
+        assert top[load]["register"] == "_acm_mc_gate_checkpoint"
+        for key in ("when", "ignore_errors", "failed_when"):
+            assert key not in top[load], key
+        inside = _flatten_tasks(top[block]["block"] + top[block].get("rescue", []) + top[block].get("always", []))
+        assert not [task for task in inside if "tomazb.acm_switchover.checkpoint_phase" in task]
+
 
 class TestDeleteObservability:
     """decommission/tasks/delete_observability.yml contract tests."""

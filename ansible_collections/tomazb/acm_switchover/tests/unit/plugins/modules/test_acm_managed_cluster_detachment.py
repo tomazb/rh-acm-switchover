@@ -343,6 +343,7 @@ def test_a_detached_named_cluster_passes(monkeypatch, item, state):
             "kind": "ManagedCluster",
             "resource_name": "managedclusters",
             "name": "spoke-a",
+            "request_timeout": None,
         }
     ]
 
@@ -577,6 +578,89 @@ def test_the_per_delete_refusal_fails_the_task_with_its_reason_and_state(monkeyp
 def test_the_module_has_no_credential_or_environment_options():
     import inspect
 
-    source = inspect.getsource(module.main)
-    assert "AUTH_ARG_SPEC" not in source
+    assert set(module._argument_spec()) == {
+        "kubeconfig",
+        "context",
+        "request_timeout",
+        "name",
+        "wait",
+        "poll_interval",
+        "teardown_records_present",
+    }
+    assert "AUTH_ARG_SPEC" not in inspect.getsource(module)
     assert "get_api_client" not in inspect.getsource(module)
+
+
+# ----------------------------------------------------------------------- R4: module hygiene
+
+
+def test_the_kubeconfig_argument_is_never_logged():
+    # A mapping passed by mistake is coerced to a string; no_log keeps it out of -vvv output.
+    assert module._argument_spec()["kubeconfig"]["no_log"] is True
+
+
+class _Boom(Exception):
+    pass
+
+
+def _main_with(monkeypatch, fake, error):
+    monkeypatch.setattr(module, "AnsibleModule", lambda **_kwargs: fake)
+
+    def explode(_module):
+        raise error
+
+    monkeypatch.setattr(module, "run_module", explode)
+    module.main()
+    return fake
+
+
+def test_an_unexpected_error_in_the_gate_fails_sanitized_as_an_unverifiable_inventory(monkeypatch):
+    fake = _main_with(monkeypatch, _Module(), _Boom("token=s3cret kubeconfig contents"))
+
+    assert fake.exited is None
+    assert fake.failed["changed"] is False
+    assert fake.failed["passed"] is False
+    assert fake.failed["reason"] == "managed_cluster_inventory_unverifiable"
+    assert fake.failed["clusters"] == []
+    assert "s3cret" not in repr(fake.failed)
+    assert "Nothing was deleted" in fake.failed["msg"]
+
+
+def test_an_unexpected_error_in_the_per_delete_check_fails_sanitized_as_unverifiable(monkeypatch):
+    fake = _main_with(monkeypatch, _Module(name="spoke-a"), _Boom("token=s3cret"))
+
+    assert fake.failed["reason"] == "unverifiable"
+    assert fake.failed["cluster"] == "spoke-a"
+    assert "s3cret" not in repr(fake.failed)
+    assert "It was not deleted" in fake.failed["msg"]
+
+
+def test_system_exit_from_the_module_is_not_swallowed(monkeypatch):
+    with pytest.raises(SystemExit):
+        _main_with(monkeypatch, _Module(), SystemExit(1))
+
+
+# ---------------------------------------------------------------- R5: the request timeout
+
+
+def test_the_per_delete_named_read_is_bounded_by_the_request_timeout(monkeypatch):
+    _patch_client(monkeypatch)
+    read = _reads_through_any_client(_ok(_mc("spoke-a")))
+    monkeypatch.setattr(module, "strict_read", read)
+
+    module.run_module(_Module(name="spoke-a", request_timeout=12))
+    module.run_module(_Module(name="spoke-a"))
+
+    assert [call["request_timeout"] for call in read.calls] == [12, 30]
+
+
+def test_the_whole_inventory_read_keeps_the_strict_read_timeout(monkeypatch):
+    built, _dynamic = _patch_client(monkeypatch)
+    read = _reads_through_any_client(_ok(_mc("spoke-a")))
+    monkeypatch.setattr(module, "strict_read", read)
+
+    module.run_module(_Module(request_timeout=12))
+
+    assert built[0][2] == 12, "the client and its discovery use the module's timeout"
+    assert read.calls[0]["read_mode"] == "list"
+    assert "request_timeout" not in read.calls[0], "the list pages keep the shared strict-read timeout"

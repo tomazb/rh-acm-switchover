@@ -343,19 +343,20 @@ def delete_judged_object(
     Each DELETE carries the UID and the judged resourceVersion. When the server reports
     a precondition conflict, the object is read again by name: a different UID is not
     the proved object, ``admit`` judges the fresh read (and raises to refuse it), and
-    the next attempt is bound to the new resourceVersion. After ``attempts`` conflicts
-    the delete fails closed: the object kept changing between the check and the delete.
+    the next attempt is bound to the new resourceVersion. The last conflict is read
+    again too, only to say why: it sends no further DELETE. After ``attempts`` conflicts
+    on the same, still-admitted object the delete fails closed: the object kept changing
+    between the check and the delete.
 
     Returns whether the server accepted a delete (False on a 404, which the caller
     proves) and the resourceVersion it was bound to.
     """
-    for attempt in range(1, attempts + 1):
+    for _attempt in range(attempts):
         resource_version = _judged_resource_version(judged, name)
         try:
             return delete_object(resource, name, namespace, expected_uid, resource_version), resource_version
         except _JudgedVersionConflict:
-            if attempt == attempts:
-                break
+            pass
         judged = read_object(resource, name, namespace, stage=STAGE_DELETING)
         if judged is None:
             return False, None

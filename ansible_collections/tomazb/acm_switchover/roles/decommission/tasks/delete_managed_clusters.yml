@@ -54,13 +54,13 @@
     resource_name: managedclusters
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_switchover_mc_read
+  register: _acm_mc_source_read
   no_log: true
 
 - name: Fail closed when the source ManagedCluster inventory is unverifiable
   ansible.builtin.fail:
     msg: Cannot verify ManagedCluster inventory. Nothing was deleted.
-  when: acm_switchover_mc_read.read_status not in ['ok', 'kind_not_served']
+  when: _acm_mc_source_read.read_status not in ['ok', 'kind_not_served']
 
 - name: Detect malformed ManagedCluster inventory items
   ansible.builtin.set_fact:
@@ -68,8 +68,8 @@
   vars:
     _acm_mc_inventory_malformed_json: >-
       {%- set bad = [] -%}
-      {%- if acm_switchover_mc_read.read_status == 'ok' -%}
-      {%- for mc in (acm_switchover_mc_read.resources | default([])) -%}
+      {%- if _acm_mc_source_read.read_status == 'ok' -%}
+      {%- for mc in (_acm_mc_source_read.resources | default([])) -%}
       {%- if mc is not mapping
             or mc.metadata is not defined
             or mc.metadata is not mapping
@@ -92,8 +92,8 @@
   vars:
     _acm_mc_live_names_json: >-
       {%- set names = [] -%}
-      {%- if acm_switchover_mc_read.read_status == 'ok' -%}
-      {%- for mc in (acm_switchover_mc_read.resources | default([])) -%}
+      {%- if _acm_mc_source_read.read_status == 'ok' -%}
+      {%- for mc in (_acm_mc_source_read.resources | default([])) -%}
       {%- set name = mc.metadata.name -%}
       {%- if name != 'local-cluster' -%}
       {%- set _ = names.append(name) -%}
@@ -110,7 +110,7 @@
   ansible.builtin.fail:
     msg: Cannot verify ManagedCluster inventory. Nothing was deleted.
   when:
-    - acm_switchover_mc_read.read_status == 'kind_not_served'
+    - _acm_mc_source_read.read_status == 'kind_not_served'
     - (_acm_mc_work_set | length) == 0
 
 - name: Record the ManagedCluster precondition_noop outcome
@@ -133,7 +133,7 @@
     resource_name: clusterdeployments
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
-  register: acm_switchover_cd_read
+  register: _acm_mc_cd_read
   no_log: true
   when:
     - (_acm_mc_live_names | default([]) | length) > 0
@@ -144,25 +144,25 @@
       Unable to verify ClusterDeployment preserveOnDelete safety before deleting ManagedClusters:
       {{
         'Hive ClusterDeployment API is not served'
-        if acm_switchover_cd_read.read_status == 'kind_not_served'
+        if _acm_mc_cd_read.read_status == 'kind_not_served'
         else (
-          acm_switchover_cd_read.msg | default('inventory unreadable')
-          if acm_switchover_cd_read.read_status != 'ok'
+          _acm_mc_cd_read.msg | default('inventory unreadable')
+          if _acm_mc_cd_read.read_status != 'ok'
           else 'inventory unreadable'
         )
       }}
   when:
     - (_acm_mc_live_names | default([]) | length) > 0
-    - acm_switchover_cd_read.read_status != 'ok'
+    - _acm_mc_cd_read.read_status != 'ok'
 
 - name: Classify matching ClusterDeployments before ManagedCluster deletion
   ansible.builtin.set_fact:
-    _clusterdeployment_delete_safety: "{{ _clusterdeployment_delete_safety_json | from_json }}"
+    _acm_mc_cd_delete_safety: "{{ _acm_mc_cd_delete_safety_json | from_json }}"
   vars:
-    _clusterdeployment_delete_safety_json: >-
+    _acm_mc_cd_delete_safety_json: >-
       {%- set safety = {'unsafe': [], 'unverified': []} -%}
       {%- set target_names = _acm_mc_live_names | default([]) -%}
-      {%- for cd in (acm_switchover_cd_read.resources | default([])) -%}
+      {%- for cd in (_acm_mc_cd_read.resources | default([])) -%}
       {%- set metadata = cd.get('metadata', {}) if cd is mapping else {} -%}
       {%- set spec = (cd.get('spec') or {}) if cd is mapping else {} -%}
       {%- set cluster_metadata = spec.get('clusterMetadata') or {} -%}
@@ -226,15 +226,15 @@
     msg: >-
       Cannot verify ManagedCluster relationship for Hive ClusterDeployments before deleting
       ManagedClusters: {{
-        (_clusterdeployment_delete_safety.unverified | default([])) | join(', ')
+        (_acm_mc_cd_delete_safety.unverified | default([])) | join(', ')
       }}. Review ClusterDeployment ownership and set explicit clusterName metadata before decommission.
   when:
     - (_acm_mc_live_names | default([]) | length) > 0
-    - ((_clusterdeployment_delete_safety.unverified | default([])) | length) > 0
+    - ((_acm_mc_cd_delete_safety.unverified | default([])) | length) > 0
 
 - name: Identify unsafe matching ClusterDeployments before ManagedCluster deletion
   ansible.builtin.set_fact:
-    _unsafe_clusterdeployments_for_managedcluster_delete: "{{ _clusterdeployment_delete_safety.unsafe | default([]) }}"
+    _acm_mc_unsafe_clusterdeployments: "{{ _acm_mc_cd_delete_safety.unsafe | default([]) }}"
   when:
     - (_acm_mc_live_names | default([]) | length) > 0
 
@@ -243,11 +243,11 @@
     msg: >-
       Cannot delete non-local ManagedClusters because matching Hive ClusterDeployments
       do not have spec.preserveOnDelete=true: {{
-        _unsafe_clusterdeployments_for_managedcluster_delete | default([]) | join(', ')
+        _acm_mc_unsafe_clusterdeployments | default([]) | join(', ')
       }}. Set preserveOnDelete=true before decommission.
   when:
     - (_acm_mc_live_names | default([]) | length) > 0
-    - ((_unsafe_clusterdeployments_for_managedcluster_delete | default([])) | length) > 0
+    - ((_acm_mc_unsafe_clusterdeployments | default([])) | length) > 0
 
 - name: Tear down each ManagedCluster in the work set
   ansible.builtin.include_tasks: teardown_one_managed_cluster.yml

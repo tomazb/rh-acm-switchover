@@ -24,7 +24,7 @@
 
     - name: Publish this ManagedCluster durable record
       ansible.builtin.set_fact:
-        acm_switchover_mc_record: >-
+        _acm_mc_record: >-
           {{ (_acm_mc_checkpoint.facts.teardown_records | default({})).get(_acm_mc_teardown_key) }}
 
     - name: Read this ManagedCluster for teardown
@@ -36,34 +36,34 @@
         name: "{{ _acm_mc_target_name }}"
         kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
         context: "{{ acm_switchover_hubs.primary.context }}"
-      register: acm_switchover_mc_target_read
+      register: _acm_mc_target_read
       no_log: true
 
     - name: Fail closed when this ManagedCluster inventory is unverifiable
       ansible.builtin.fail:
         msg: >-
           Cannot verify ManagedCluster {{ _acm_mc_target_name }}: inventory unreadable
-      when: acm_switchover_mc_target_read.read_status not in ['ok', 'not_found', 'kind_not_served']
+      when: _acm_mc_target_read.read_status not in ['ok', 'not_found', 'kind_not_served']
 
     - name: Publish whether this ManagedCluster target is present
       ansible.builtin.set_fact:
-        _acm_mc_target_present: "{{ acm_switchover_mc_target_read.read_status == 'ok' }}"
+        _acm_mc_target_present: "{{ _acm_mc_target_read.read_status == 'ok' }}"
 
     - name: Refuse a completed ManagedCluster that is present again
       ansible.builtin.fail:
         msg: >-
           ManagedCluster {{ _acm_mc_target_name }} is still present after its completed teardown
       when:
-        - acm_switchover_mc_record is mapping
-        - acm_switchover_mc_record.phase == 'completed'
+        - _acm_mc_record is mapping
+        - _acm_mc_record.phase == 'completed'
         - _acm_mc_target_present | bool
 
     - name: Publish completed-record reprove success
       ansible.builtin.set_fact:
         _acm_mc_target_clean_skip: true
       when:
-        - acm_switchover_mc_record is mapping
-        - acm_switchover_mc_record.phase == 'completed'
+        - _acm_mc_record is mapping
+        - _acm_mc_record.phase == 'completed'
         - not (_acm_mc_target_present | bool)
 
     - name: Publish no-record clean-skip for an already-absent ManagedCluster
@@ -71,7 +71,7 @@
         _acm_mc_target_clean_skip: true
       when:
         - not (_acm_mc_target_clean_skip | bool)
-        - acm_switchover_mc_record is not mapping
+        - _acm_mc_record is not mapping
         - not (_acm_mc_target_present | bool)
 
     - name: Fail closed when the fixed ManagedCluster identity is unreadable
@@ -81,19 +81,19 @@
       when:
         - not (_acm_mc_target_clean_skip | bool)
         - _acm_mc_target_present | bool
-        - (acm_switchover_mc_target_read.resources[0].metadata.uid | default('', true) | string | trim | length) == 0
+        - (_acm_mc_target_read.resources[0].metadata.uid | default('', true) | string | trim | length) == 0
 
     - name: Publish the expected ManagedCluster UID
       ansible.builtin.set_fact:
         _acm_mc_expected_uid: >-
           {{
-            acm_switchover_mc_record.expected_uid
-            if acm_switchover_mc_record is mapping
-            else acm_switchover_mc_target_read.resources[0].metadata.uid
+            _acm_mc_record.expected_uid
+            if _acm_mc_record is mapping
+            else _acm_mc_target_read.resources[0].metadata.uid
           }}
       when:
         - not (_acm_mc_target_clean_skip | bool)
-        - (_acm_mc_target_present | bool) or (acm_switchover_mc_record is mapping)
+        - (_acm_mc_target_present | bool) or (_acm_mc_record is mapping)
 
     - name: Refuse a replacement ManagedCluster
       ansible.builtin.fail:
@@ -103,8 +103,8 @@
       when:
         - not (_acm_mc_target_clean_skip | bool)
         - _acm_mc_target_present | bool
-        - acm_switchover_mc_record is mapping
-        - acm_switchover_mc_target_read.resources[0].metadata.uid != _acm_mc_expected_uid
+        - _acm_mc_record is mapping
+        - _acm_mc_target_read.resources[0].metadata.uid != _acm_mc_expected_uid
 
     - name: Refuse a post-delete ManagedCluster record whose target is present again
       ansible.builtin.fail:
@@ -114,15 +114,18 @@
       when:
         - not (_acm_mc_target_clean_skip | bool)
         - _acm_mc_target_present | bool
-        - acm_switchover_mc_record is mapping
-        - acm_switchover_mc_record.phase not in ['delete_started']
+        - _acm_mc_record is mapping
+        - _acm_mc_record.phase not in ['delete_started']
 
-    # #629 second check, before any durable write so a refused cluster gets no
+    # #629 second check, before the durable write, so a cluster refused here gets no
     # delete_started record: the gate judged the inventory before Observability; a
     # cluster that reconnected since then refuses this delete and stops the family. The
     # module judges its own named read and fails with reason
     # managed_cluster_no_longer_detached. The guarded delete below judges again on its
-    # own read and binds the DELETE to the version it judged.
+    # own read and binds the DELETE to the version it judged. A refusal there, including
+    # one from its re-read after a delete conflict, comes after the delete_started
+    # record; no DELETE of this cluster was accepted, and a later run resumes the record
+    # and judges the cluster again.
     - name: Require this ManagedCluster to still be detached before its delete
       tomazb.acm_switchover.acm_managed_cluster_detachment:
         name: "{{ _acm_mc_target_name }}"
@@ -132,7 +135,7 @@
       when:
         - not (_acm_mc_target_clean_skip | bool)
         - _acm_mc_target_present | bool
-        - acm_switchover_mc_record is not mapping or acm_switchover_mc_record.phase == 'delete_started'
+        - _acm_mc_record is not mapping or _acm_mc_record.phase == 'delete_started'
 
     - name: Record ManagedCluster delete_started
       tomazb.acm_switchover.checkpoint_phase:
@@ -146,7 +149,7 @@
         - not ansible_check_mode
         - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
         - _acm_mc_target_present | bool
-        - acm_switchover_mc_record is not mapping or acm_switchover_mc_record.phase == 'delete_started'
+        - _acm_mc_record is not mapping or _acm_mc_record.phase == 'delete_started'
 
     - name: Delete the recorded ManagedCluster
       tomazb.acm_switchover.acm_uid_guarded_delete:
@@ -161,31 +164,31 @@
         wait_timeout: 300
         wait_sleep: 10
         require_detached_managed_cluster: true
-      register: acm_switchover_mc_delete
+      register: _acm_mc_delete
       check_mode: >-
         {{ ansible_check_mode or (acm_switchover_execution.mode | default('dry_run')) != 'execute' }}
       no_log: true
       when:
         - not (_acm_mc_target_clean_skip | bool)
         - _acm_mc_target_present | bool
-        - acm_switchover_mc_record is not mapping or acm_switchover_mc_record.phase == 'delete_started'
+        - _acm_mc_record is not mapping or _acm_mc_record.phase == 'delete_started'
 
     - name: Accumulate ManagedCluster change signals from the guarded delete
       ansible.builtin.set_fact:
         _acm_mc_changed: >-
           {{
             (_acm_mc_changed | default(false) | bool)
-            or (acm_switchover_mc_delete.changed | default(false) | bool)
+            or (_acm_mc_delete.changed | default(false) | bool)
           }}
         _acm_mc_would_change: >-
           {{
             (_acm_mc_would_change | default(false) | bool)
-            or (acm_switchover_mc_delete.would_change | default(false) | bool)
+            or (_acm_mc_delete.would_change | default(false) | bool)
           }}
       when:
         - not (_acm_mc_target_clean_skip | bool)
-        - acm_switchover_mc_delete is defined
-        - acm_switchover_mc_delete is not skipped
+        - _acm_mc_delete is defined
+        - _acm_mc_delete is not skipped
 
     - name: Publish whether this run must prove ManagedCluster absence
       ansible.builtin.set_fact:
@@ -196,7 +199,7 @@
               ((not ansible_check_mode) and (acm_switchover_execution.mode | default('dry_run')) == 'execute')
               or (
                 (not (_acm_mc_target_present | bool))
-                and (acm_switchover_mc_record is mapping)
+                and (_acm_mc_record is mapping)
               )
             )
           }}
@@ -212,7 +215,7 @@
         - _acm_mc_target_prove | bool
         - not ansible_check_mode
         - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
-        - acm_switchover_mc_record is not mapping or acm_switchover_mc_record.phase in ['delete_started', 'cr_absent']
+        - _acm_mc_record is not mapping or _acm_mc_record.phase in ['delete_started', 'cr_absent']
 
     - name: Re-read this ManagedCluster for final absence proof
       tomazb.acm_switchover.acm_k8s_read_outcome:
@@ -259,7 +262,7 @@
         - _acm_mc_target_prove | bool
         - not ansible_check_mode
         - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
-        - acm_switchover_mc_record is not mapping or acm_switchover_mc_record.phase != 'completed'
+        - _acm_mc_record is not mapping or _acm_mc_record.phase != 'completed'
 
   rescue:
     # Reporting only. Whether or not these run, the refusal is excluded from the
@@ -289,13 +292,16 @@
         _acm_mc_expected_operational_failure: "{{ _acm_mc_expected_operational_failure_json | from_json }}"
       vars:
         # Expected operational failures are only:
-        # - intentional ansible.builtin.fail tasks in this file (UID/proof/inventory), or
-        # - acm_uid_guarded_delete or acm_managed_cluster_detachment failures that publish
-        #   a structured reason field other than the #629 refusal.
-        # Checkpoint/action/plugin/template/programming failures have neither signal and
-        # must propagate so later targets are not destroyed after an unclassified error.
-        # The #629 refusal (managed_cluster_no_longer_detached) is never a survivor: it
-        # propagates and stops the family.
+        # - intentional ansible.builtin.fail tasks in this file (UID/proof/inventory),
+        # - acm_uid_guarded_delete failures that publish a structured reason field other
+        #   than the #629 refusal, or
+        # - an acm_managed_cluster_detachment failure with reason `unverifiable`: the named
+        #   read could not be judged, so this cluster was not deleted.
+        # Checkpoint/action/plugin/template/programming failures have none of these
+        # signals and must propagate so later targets are not destroyed after an
+        # unclassified error; so does any other detachment reason (invalid_argument, for
+        # one). The #629 refusal (managed_cluster_no_longer_detached) is never a
+        # survivor: it propagates and stops the family.
         _acm_mc_failed_action: "{{ ansible_failed_task.action | default('', true) | string }}"
         _acm_mc_failed_reason: "{{ ansible_failed_result.reason | default('', true) | string | trim }}"
         _acm_mc_expected_operational_failure_json: >-
@@ -306,11 +312,12 @@
                 (_acm_mc_failed_action == 'ansible.builtin.fail')
                 or (_acm_mc_failed_action == 'fail')
                 or (
-                  (
-                    ('acm_uid_guarded_delete' in _acm_mc_failed_action)
-                    or ('acm_managed_cluster_detachment' in _acm_mc_failed_action)
-                  )
+                  ('acm_uid_guarded_delete' in _acm_mc_failed_action)
                   and ((_acm_mc_failed_reason | length) > 0)
+                )
+                or (
+                  ('acm_managed_cluster_detachment' in _acm_mc_failed_action)
+                  and (_acm_mc_failed_reason == 'unverifiable')
                 )
               )
             ) | bool | to_json

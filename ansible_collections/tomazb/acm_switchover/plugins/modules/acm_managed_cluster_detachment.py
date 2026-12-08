@@ -23,7 +23,8 @@ description:
   - With O(name) it judges that one ManagedCluster by a named read instead (the per-delete
     check), never waits, and refuses with reason C(managed_cluster_no_longer_detached).
   - Read-only; always reports C(changed=false) and runs unchanged in check mode. It reads no
-    Secret. The client is built from O(kubeconfig) and O(context) exactly as
+    Secret. An unexpected error fails the task with a sanitized message and the unverifiable
+    reason of the mode in use. The client is built from O(kubeconfig) and O(context) exactly as
     C(acm_uid_guarded_delete) builds its own, and the API server it names is that client's
     host, reduced to C(scheme://host[:port]).
 author:
@@ -40,7 +41,11 @@ options:
     type: str
     required: true
   request_timeout:
-    description: Per-request timeout in seconds. Must be a positive finite number.
+    description:
+      - Timeout in seconds for building the client, including its live discovery, and for
+        the named read with O(name). Must be a positive finite number; 30 when unset.
+      - The strict discovery checks and the list pages of a whole-inventory read keep the
+        shared strict-read timeout of 30 seconds, as every other strict read does.
     type: float
     required: false
   name:
@@ -141,13 +146,13 @@ cluster:
   returned: with O(name)
 """
 
-import math
-import time
+import math  # noqa: E402
+import time  # noqa: E402
 
-from ansible.module_utils.basic import AnsibleModule
+from ansible.module_utils.basic import AnsibleModule  # noqa: E402
 
-from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import strict_read
-from ansible_collections.tomazb.acm_switchover.plugins.module_utils.managed_cluster_detachment import (
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import strict_read  # noqa: E402
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.managed_cluster_detachment import (  # noqa: E402
     PASSING_STATES,
     REASON_INVENTORY_UNVERIFIABLE,
     REASON_NO_LONGER_DETACHED,
@@ -162,7 +167,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.managed_clus
     judge_managed_clusters,
     public_api_server,
 )
-from ansible_collections.tomazb.acm_switchover.plugins.module_utils.uid_guarded_delete import (
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.uid_guarded_delete import (  # noqa: E402
     DEFAULT_REQUEST_TIMEOUT,
     build_dynamic_client,
     normalize_timeout,
@@ -311,8 +316,11 @@ def evaluate(
     return result
 
 
-def evaluate_one(api_client, *, name, context, api_server):
-    """The per-delete check: judge one ManagedCluster by a named read."""
+def evaluate_one(api_client, *, name, context, api_server, request_timeout=None):
+    """The per-delete check: judge one ManagedCluster by a named read.
+
+    ``request_timeout`` bounds the named GET; ``None`` keeps the strict-read default.
+    """
     result = _base_result(context, api_server)
     result.update(cluster=name, state="")
     status, resources, _revision = (
@@ -323,6 +331,7 @@ def evaluate_one(api_client, *, name, context, api_server):
             kind=MANAGED_CLUSTER_KIND,
             resource_name=MANAGED_CLUSTER_RESOURCE,
             name=name,
+            request_timeout=request_timeout,
         )
         if api_client is not None
         else ("error", [], None)
@@ -386,7 +395,9 @@ def run_module(module):
     api_server = client_api_server(dynamic_client)
 
     if name is not None:
-        result = evaluate_one(api_client, name=name, context=context, api_server=api_server)
+        result = evaluate_one(
+            api_client, name=name, context=context, api_server=api_server, request_timeout=request_timeout
+        )
     else:
         result = evaluate(
             api_client,
@@ -402,9 +413,11 @@ def run_module(module):
     module.fail_json(changed=False, msg=result["message"], **result)
 
 
-def main():
-    spec = {
-        "kubeconfig": {"type": "str", "required": True},
+def _argument_spec() -> dict:
+    return {
+        # no_log: a mapping passed here by mistake is coerced to a string, which would
+        # otherwise be echoed in -vvv invocation output.
+        "kubeconfig": {"type": "str", "required": True, "no_log": True},
         "context": {"type": "str", "required": True},
         "request_timeout": {"type": "float", "required": False},
         "name": {"type": "str", "required": False},
@@ -412,7 +425,46 @@ def main():
         "poll_interval": {"type": "float", "default": 15},
         "teardown_records_present": {"type": "bool", "default": False},
     }
-    run_module(AnsibleModule(argument_spec=spec, supports_check_mode=True))
+
+
+def _fail_unexpected(module) -> None:
+    """Fail closed on a surprise, with a sanitized message and the mode's unverifiable reason."""
+    name = module.params.get("name")
+    if isinstance(name, str) and name.strip():
+        module.fail_json(
+            msg=(
+                f"The detachment check for ManagedCluster {name} failed before it could judge it, so it "
+                "cannot be proven detached. It was not deleted."
+            ),
+            changed=False,
+            passed=False,
+            reason=REASON_UNVERIFIABLE,
+            cluster=name,
+            state="",
+        )
+        return
+    module.fail_json(
+        msg=(
+            "The ManagedCluster detachment check failed before it could judge the inventory, so it "
+            "cannot be proven that every ManagedCluster is detached. Nothing was deleted."
+        ),
+        changed=False,
+        passed=False,
+        reason=REASON_INVENTORY_UNVERIFIABLE,
+        clusters=[],
+    )
+
+
+def main() -> None:
+    module = AnsibleModule(argument_spec=_argument_spec(), supports_check_mode=True)
+    try:
+        run_module(module)
+    except SystemExit:
+        raise
+    except Exception:
+        # Programmer and setup surprises stay inside the sanitized contract rather than
+        # surfacing a traceback that may carry request or credential material.
+        _fail_unexpected(module)
 
 
 if __name__ == "__main__":

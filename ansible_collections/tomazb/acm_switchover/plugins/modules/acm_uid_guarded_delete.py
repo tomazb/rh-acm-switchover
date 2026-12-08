@@ -92,14 +92,18 @@ options:
     description:
       - Valid only with C(kind=ManagedCluster). After the UID check, and also in check mode,
         judge this module's own read of the ManagedCluster by its
-        C(ManagedClusterConditionAvailable) condition (runbook Step 14.3). Anything other than
-        C(Unknown), or an accepted delete, fails with reason C(managed_cluster_no_longer_detached)
-        and deletes nothing.
+        C(ManagedClusterConditionAvailable) condition (runbook Step 14.3). Only C(Unknown) or
+        an object already being deleted passes; anything else fails with reason
+        C(managed_cluster_no_longer_detached), and this module sends no DELETE for it.
       - The DELETE then carries the judged C(resourceVersion) as well as the UID, so the API
         server deletes only the object version that was judged. On a precondition conflict
         the object is read again by name, its UID re-proved and its state re-judged before the
-        next attempt; after three attempts in total the delete fails closed with reason
-        C(precondition_failed).
+        next attempt. The third conflict is read again the same way, only to report why, and
+        sends no further DELETE. A replaced object fails with reason C(uid_mismatch), one that
+        is no longer detached with C(managed_cluster_no_longer_detached), and one that is the
+        same and still detached with C(precondition_failed).
+      - A refusal after a conflict comes after the caller's durable C(delete_started) record,
+        if it keeps one; no DELETE of the object was accepted.
     type: bool
     default: false
 notes:

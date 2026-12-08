@@ -161,6 +161,57 @@ def test_repeated_conflicts_fail_closed_after_three_attempts():
     assert excinfo.value.changed is False
     assert "changed between the check and the delete on each of 3 attempts" in excinfo.value.message
     assert resource.stored is not None, "left intact"
+    assert resource.calls[-2:] == ["delete", "get"], "the third conflict is read again before it is reported"
+
+
+# R6: the third conflict is read again once, only to say why, and sends no fourth DELETE.
+def _changed_twice_then(third):
+    def replacement(attempt):
+        return third if attempt == 3 else _mc(resource_version=str(3 + attempt))
+
+    return _replace({1, 2, 3}, replacement)
+
+
+def test_a_third_conflict_whose_re_read_has_a_new_uid_is_not_the_proved_object():
+    resource = ServerResource(_mc(), race=_changed_twice_then(_mc(resource_version="9", uid="uid-new")))
+
+    with pytest.raises(GuardedDeleteError) as excinfo:
+        _run(resource)
+
+    assert [body["resourceVersion"] for body in resource.deletes] == ["3", "4", "5"]
+    assert excinfo.value.reason == REASON_UID_MISMATCH
+    assert "not the one that was proved" in excinfo.value.message
+    assert resource.stored["metadata"]["uid"] == "uid-new", "left intact"
+
+
+def test_a_third_conflict_whose_re_read_shows_true_is_refused_as_no_longer_detached():
+    resource = ServerResource(_mc(), race=_changed_twice_then(_mc("True", resource_version="9")))
+
+    with pytest.raises(GuardedDeleteError) as excinfo:
+        _run(resource)
+
+    assert [body["resourceVersion"] for body in resource.deletes] == ["3", "4", "5"]
+    assert excinfo.value.reason == "managed_cluster_no_longer_detached"
+    assert excinfo.value.details["state"] == "connected_true"
+    assert resource.stored is not None, "left intact"
+
+
+def test_a_third_conflict_whose_re_read_finds_it_gone_is_proved_absent():
+    resource = ServerResource(_mc(), race=_replace({1, 2, 3}, lambda attempt: _mc(resource_version=str(3 + attempt))))
+    original_get = resource.get
+
+    def get_after_the_third_conflict_finds_nothing(name, namespace=None):
+        if len(resource.deletes) == 3:
+            resource.stored = None
+        return original_get(name, namespace)
+
+    resource.get = get_after_the_third_conflict_finds_nothing  # type: ignore[method-assign]
+
+    result = _run(resource)
+
+    assert len(resource.deletes) == 3
+    assert result["changed"] is False
+    assert result["reason"] == "not_found"
 
 
 def test_a_conflict_whose_re_read_has_a_new_uid_is_not_the_proved_object():
