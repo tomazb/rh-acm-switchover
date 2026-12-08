@@ -826,6 +826,10 @@ class TestPrimaryPreparation:
         with pytest.raises(SwitchoverError, match="no BackupSchedule spec.paused support"):
             prep._pause_backup_schedule()
 
+        # The refusal comes first: no BackupSchedule inventory is read (operator decision 4).
+        mock_primary_client.list_custom_resources.assert_not_called()
+        mock_primary_client.list_custom_resources_strict.assert_not_called()
+        mock_primary_client.get_custom_resource.assert_not_called()
         mock_primary_client.delete_custom_resource.assert_not_called()
         mock_primary_client.patch_custom_resource.assert_not_called()
         mock_state_manager._set_config.assert_not_called()

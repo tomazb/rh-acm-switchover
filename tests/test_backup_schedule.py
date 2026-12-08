@@ -125,13 +125,17 @@ class TestBackupScheduleManager:
     def test_a_version_without_spec_paused_refuses_before_any_backup_schedule_write(
         self, schedule_manager, mock_kube_client, mock_state_manager, acm_version, schedules
     ):
-        """#422: below 2.12 there is no pause or "handled via restore" path; refuse before any write."""
+        """#422: below 2.12 there is no pause or "handled via restore" path; refuse before any read or write."""
         mock_kube_client.list_custom_resources_strict.return_value = _strict(schedules)
         mock_state_manager._get_config.return_value = {"metadata": {"name": "saved"}, "spec": {}}
 
         with pytest.raises(SwitchoverError, match="no BackupSchedule spec.paused support"):
             schedule_manager.ensure_enabled(acm_version)
 
+        # The refusal comes first: no BackupSchedule inventory is read (operator decision 4).
+        mock_kube_client.list_custom_resources_strict.assert_not_called()
+        mock_kube_client.list_custom_resources.assert_not_called()
+        mock_kube_client.get_custom_resource.assert_not_called()
         mock_kube_client.patch_custom_resource.assert_not_called()
         mock_kube_client.create_custom_resource.assert_not_called()
 
