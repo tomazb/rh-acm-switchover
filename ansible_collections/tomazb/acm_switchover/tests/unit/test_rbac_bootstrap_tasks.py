@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 from jinja2 import Environment
 
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import OBSERVABILITY_NAMESPACE
 from ansible_collections.tomazb.acm_switchover.plugins.modules.acm_rbac_bootstrap import expand_rbac_role_targets
 
 ROLES_DIR = Path(__file__).resolve().parents[2] / "roles"
@@ -143,10 +144,17 @@ def test_manifest_filter_uses_positive_role_or_common_labels_only():
 def _manifest_filter_applies(item: dict, role: str) -> bool:
     tasks = _load_tasks("apply_manifest_file.yml")
     apply_task = next(task for task in tasks if task.get("name") == "Apply filtered RBAC resources from manifest file")
-    expression = Environment().compile_expression(apply_task["when"])
-
-    role_targets = expand_rbac_role_targets(role)
-    return bool(expression(item=item, _rbac_plan={"role": role, "role_targets": role_targets}))
+    env = Environment()
+    context = {
+        "item": item,
+        "_rbac_plan": {
+            "role": role,
+            "role_targets": expand_rbac_role_targets(role),
+            "observability_namespace": OBSERVABILITY_NAMESPACE,
+        },
+        "acm_switchover_rbac_observability_read": {"read_status": "ok"},
+    }
+    return all(env.compile_expression(condition)(**context) for condition in apply_task["when"])
 
 
 def test_manifest_filter_positive_matching_behavior():

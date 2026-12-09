@@ -219,6 +219,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build the image with `--build-arg OC_VERSION=<X.Y>`. Refs
   [#423](https://github.com/tomazb/rh-acm-switchover/issues/423).
 
+- **Decommission refuses while any ManagedCluster is still attached to the old hub (Python +
+  Collection).** Runbook Step 14.3 stops a decommission while a ManagedCluster still reports to the
+  old hub, because deleting it uninstalls the cluster's workloads. Before anything is deleted, both
+  form factors now check every ManagedCluster the teardown would delete (`local-cluster` excluded),
+  using the strict inventory rules. Each must be `ManagedClusterConditionAvailable=Unknown`.
+  `True`, `False`, a missing condition, and an unreadable or malformed inventory refuse. A missing
+  condition shows only that the hub cannot show the cluster detached; the refusal asks the operator
+  to confirm on the cluster that its klusterlet no longer reports to this hub before removing it by
+  hand. A cluster with an RFC 3339 `deletionTimestamp` does not block. An unserved ManagedCluster kind refuses
+  unless an earlier run recorded ManagedCluster teardown. There is no override. The check runs
+  before the MultiClusterObservability substep and before the first prompt, and on `--dry-run`,
+  collection `dry_run` and check mode too. The Python CLI reads once more, without waiting, after
+  the first requested substep's prompt and before that substep's first delete. Each ManagedCluster delete checks again on its own named read, sends that read's UID
+  and `resourceVersion` as preconditions, re-judges after every conflict (at most three DELETEs; the
+  third conflict is re-read without another DELETE: a cluster gone by then goes on to the absence
+  proof, and one still the same and detached fails closed), and stops the substep if the cluster
+  has reconnected; deletes before that stay done. An unexpected error in the collection's
+  per-delete check fails with `unexpected_error` and stops the substep, as an unexpected exception
+  does in the Python CLI. Decommission itself reads once and never waits. An integrated switchover
+  with `old_hub_action: decommission` first waits read-only, before its fresh old-hub
+  migration-evidence check so that check stays immediately before the decommission, only while
+  every blocking cluster is `True` or `False` and never in a preview, up to five times the largest
+  `leaseDurationSeconds` (60 when unset) plus 60 seconds, capped at 1800 seconds. That wait decides
+  nothing: decommission's own single read afterwards refuses or passes. A gate refusal publishes
+  `changed: false` even after an earlier decommission in the same play. Banners, prompts and refusals name the hub by context and API server
+  (scheme, host and port only), with counts. A refusal cites Step 14.3 and lists each blocking
+  cluster; one from the checks before the first delete also says nothing was deleted. A
+  per-delete refusal, including the one a Python `--dry-run` preview reports, names only the
+  cluster it judged. It is recorded in `DecommissionResult.refusal`, `decommission-report.json`
+  (when `--report-dir` is set) and `acm_switchover_decommission_result.refusal`. In the collection the modules decide every refusal,
+  and the ManagedCluster family's working variables use the reserved `_acm_` prefix (all but the
+  role-wide `acm_switchover_decommission_outcomes` map, which decides nothing).
+  New: `lib/managed_cluster_detachment.py` and its collection twin, the `acm_managed_cluster_detachment`
+  module (whole inventory or one named cluster, and a `report_only` wait that never fails the task,
+  for finalization's read-only wait), the `require_detached_managed_cluster` option of
+  `acm_uid_guarded_delete`, and `tests/test_managed_cluster_detachment_parity.py`. See
+  `docs/operations/usage.md` (Decommission Old Hub). Refs
+  [#629](https://github.com/tomazb/rh-acm-switchover/issues/629).
+
 - **Breaking: the ACM support set for 2.0 is 2.14, 2.15, 2.16, 2.17 and 5.0 (Python + Collection +
   Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: preflight refuses them with
   `unknown_acm_minor` before any change, as do the primary-preparation and activation entry gates.
@@ -496,6 +535,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   permission: the destination's `managedclusters` `patch` was already required for
   `immediate-import`. Refs [#600](https://github.com/tomazb/rh-acm-switchover/issues/600).
 
+- `scripts/postflight-check.sh` fails and prints the CLI error when an old-hub comparison
+  read or the new hub's disable-auto-import annotation read fails. An unpaused old-hub
+  BackupSchedule also fails verification. The script checks ManagedCluster conditions
+  for clusters waiting to join, attributes Restore cleanup to finalization, and checks
+  the latest Backup's age even when its phase is missing (#632).
+
 - `scripts/postflight-check.sh` no longer passes a BackupSchedule whose phase is unhealthy or
   cannot be read. For a schedule that is not paused, only phase `Enabled` passes. `FailedValidation`, `Failed`,
   `Unknown`, `Paused`, any phase the script does not know, and a failed read of the phase now fail
@@ -684,6 +729,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     verification/re-verification when ManagedCluster readiness still has not passed, instead of
     mutating auto-import annotations or waiting up to 10 minutes on Observability workloads
     before surfacing the failure (#465).
+
+- **RBAC bootstrap on hubs without Observability (#631).** The Bash script, Python
+  `--setup`, and the collection bootstrap omit the Observability Roles and RoleBindings and
+  skip Observability permission checks when the namespace is absent. Helm offers the same
+  omission through `role.createObservability=false`. The ACM policy evaluates Observability
+  RBAC in a separate template so it can enforce the rest of the RBAC independently.
 
 - **Per-hub asymmetric Observability RBAC preflight across Python CLI and Ansible Collection
   (#455).** Both form factors now evaluate Observability RBAC skip flags independently per hub
@@ -1318,6 +1369,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tightened Python and collection decommission safety checks to fail closed before non-local ManagedCluster deletion when the Hive ClusterDeployment API/CRD is missing.
 - Fixed collection passive activation waiting so a stale pre-activation Velero managed-clusters restore signal remains a retryable pending state instead of failing before the ACM controller publishes the new restore name.
 - Fixed collection full-restore activation parity so the ACM Restore terminal phase is followed by ManagedCluster presence checks instead of waiting for a Velero managed-clusters Restore.
+- Preflight now validates the synced Backups activation would select on the secondary hub in both form factors. It reports ineligible Backups before primary preparation, and activation explains how to recover if it refuses the Backup set (#634).
+
 - Tightened Python passive Restore parity so preflight and activation require a sync-enabled passive Restore (`spec.syncRestoreWithNewBackups=true`) and only exact `ManagedCluster <name> already available` `FinishedWithErrors` messages are treated as benign.
 - Fixed post-remediation klusterlet rechecks so Python and collection workflows wait for hub kubeconfig secret convergence before failing persistent wrong-hub results.
 - Replaced one-shot Thanos compactor scale-down checks with bounded polling, re-raised post-activation programming errors, and avoided global kubeconfig fallback/config mutation in Python client setup.

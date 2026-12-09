@@ -78,11 +78,16 @@ role_targets:
   type: list
   elements: str
   returned: always
+observability_namespace:
+  description: Namespace for optional Observability Roles and RoleBindings.
+  type: str
+  returned: always
 """
 
 from ansible.module_utils.basic import AnsibleModule
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import (
+    OBSERVABILITY_NAMESPACE,
     RBAC_BASE_ASSETS,
     RBAC_DECOMMISSION_ASSETS,
     RBAC_IMPORT_SECRET_READ_ASSETS,
@@ -139,6 +144,7 @@ def main() -> None:
         assets=assets,
         role=module.params["role"],
         role_targets=role_targets,
+        observability_namespace=OBSERVABILITY_NAMESPACE,
         generate_kubeconfigs=module.params["generate_kubeconfigs"],
     )
 

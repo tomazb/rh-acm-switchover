@@ -63,6 +63,15 @@ class TargetDisappeared(FatalError):
     """
 
 
+class DecommissionRefused(SwitchoverError):
+    """Standalone decommission refused before or at a delete (#629).
+
+    Raised by the CLI adapter, never by a phase handler, so the outcome layer can put
+    the refusal text into the decommission report without writing it into a state file
+    that standalone decommission does not own.
+    """
+
+
 class MalformedResponseError(Exception):
     """A Kubernetes API response body is not the shape the API defines.
 

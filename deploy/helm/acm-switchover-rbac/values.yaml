@@ -56,6 +56,10 @@ clusterRoleBinding:
 role:
   # Create namespace-scoped roles
   create: true
+
+  # Create Roles and RoleBindings in the Observability namespace.
+  # Set false on hubs where Observability is not installed.
+  createObservability: true
   
   # ACM namespaces where roles should be created
   # Adjust these if your ACM installation uses custom namespaces

@@ -1856,3 +1856,61 @@ def test_f7_an_ambiguous_create_that_landed_is_refused_on_the_next_run(state):
     with _no_wait(), pytest.raises(FatalError, match="never adopted"):
         _activation(hub, state, "passive_restore")._apply_migration_mutation()
     assert hub.mutations == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "restore_only", "failing_name", "problems"),
+    [
+        ("passive_patch", False, RES_B, {"phase": "PartiallyFailed"}),
+        ("passive_patch", False, RES_B, {"errors": 1}),
+        ("passive_patch", False, RES_B, {"completionTimestamp": "invalid"}),
+        ("passive_patch", False, RES_B, {"startTimestamp": "invalid"}),
+        ("passive_restore", False, CRED_B, {"phase": "PartiallyFailed"}),
+        ("full_restore", False, RES_B, {"phase": "PartiallyFailed"}),
+        ("full_restore", False, "acm-resources-generic-schedule-20240102120001", {"startTimestamp": "invalid"}),
+        ("full_restore", True, RES_B, {"phase": "PartiallyFailed"}),
+    ],
+)
+def test_preflight_refuses_the_backup_activation_would_select(state, kind, restore_only, failing_name, problems):
+    from modules.preflight import BackupValidator, ManagedClusterBackupValidator
+    from tests.test_preflight_coordinator import _build_validator
+
+    inventory = copy.deepcopy(LEGACY_INVENTORY) + [backup(f"acm-unrelated-schedule-{STAMP}")]
+    if failing_name == "acm-resources-generic-schedule-20240102120001":
+        # With no exact-name match, full restore inspects this candidate's start time.
+        generic = next(item for item in inventory if item["metadata"]["name"] == GEN_B)
+        generic["metadata"]["name"] = failing_name
+    for item in inventory:
+        item["metadata"]["creationTimestamp"] = START
+        if item["metadata"]["name"] == failing_name:
+            item["status"].update(problems)
+
+    hub = _hub(state, inventory=inventory, dry_run=True)
+    activation = _activation(hub, state, kind)
+    with pytest.raises(FatalError) as refusal:
+        activation._load_or_freeze_migration_journal(kind)
+    assert hub.mutations == [] and _journal_on_disk(state) is None
+
+    validator = _build_validator(restore_only=restore_only)
+    validator.skip_rbac_validation = True
+    validator.method = activation.method
+    validator.activation_method = activation.activation_method
+    validator.backup_validator = BackupValidator(validator.reporter)
+    validator.managed_cluster_backup_validator = ManagedClusterBackupValidator(validator.reporter)
+    validator.secondary.list_custom_resources_strict.side_effect = hub.list_custom_resources_strict
+    validator.secondary.list_custom_resources.return_value = copy.deepcopy(inventory)
+    validator.primary.list_custom_resources.return_value = copy.deepcopy(LEGACY_INVENTORY)
+    if restore_only:
+        validator.primary = None
+    with patch("modules.preflight_coordinator.AutoImportStrategyValidator"):
+        passed, _ = validator.validate_all()
+
+    results = {result["check"]: result for result in validator.reporter.results}
+    assert results["Backup status"]["passed"] is True
+    assert passed is False
+    check = results["Activation backup eligibility"]
+    assert check["critical"] and not check["passed"]
+    assert failing_name in check["message"]
+    assert failing_name in str(refusal.value)
+    assert "Unpause the BackupSchedule" in str(refusal.value)
+    assert "roll back" in str(refusal.value)

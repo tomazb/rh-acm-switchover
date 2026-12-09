@@ -29,6 +29,7 @@ options:
       - acm_minor
       - acm_minor_contract
       - activation_waiver
+      - check_activation_backups
       - cleanup_absence_poll
       - cleanup_delete_outcome
       - cleanup_final_absence
@@ -76,6 +77,8 @@ options:
         C(migration_post_activation) or C(migration_cleanup) function takes them. Read results are
         C(acm_k8s_read_outcome) results; C(journal) is the validated journal published by
         C(checkpoint_phase) or the last persisted C(candidate).
+      - C(check_activation_backups) takes C(method), C(activation_method), C(contract), and the strict secondary Backup C(read_status) and C(inventory).
+        It returns an eligibility decision for the preflight report without writing a journal.
       - C(freeze) generates its C(run_id) and C(resolved_at), and C(activation_waiver),
         C(completion_bundle), C(complete), C(post_activation_waiver),
         C(post_activation_names_evidence) and C(post_activation_completion) their timestamp,
@@ -198,6 +201,11 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils import migra
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils import (  # noqa: E402
     migration_post_activation as post_activation,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import BACKUP_NAMESPACE  # noqa: E402
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_child_evidence import (  # noqa: E402
+    activation_mutation_kind,
+    check_activation_backups,
+)
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_evidence import (  # noqa: E402
     MigrationEvidenceError,
 )
@@ -241,12 +249,25 @@ def _expected_managed_clusters(inputs: dict) -> dict:
     }
 
 
+def _check_activation_backups(inputs: dict) -> dict:
+    status = inputs["read_status"]
+    if status != "ok":
+        return {
+            "eligible": False,
+            "message": f"Secondary hub Velero Backup inventory read failed ({status})",
+            "backups": {},
+        }
+    kind = activation_mutation_kind(inputs["method"], inputs["activation_method"])
+    return check_activation_backups(kind, inputs["contract"], inputs["inventory"], BACKUP_NAMESPACE)
+
+
 _OPERATIONS: Dict[str, Callable[[dict], dict]] = {
     "acm_minor": lambda inputs: transaction.acm_minor(inputs["mch_read"]),
     "acm_minor_contract": lambda inputs: transaction.acm_minor_contract(inputs["mch_read"]),
     "status_subresource": lambda inputs: _checked(transaction.require_status_subresource, inputs["discovery_read"]),
     "passive_restore": lambda inputs: {"restore": transaction.find_passive_sync_restore(inputs["restores_read"])},
     "verify_passive_sync": lambda inputs: transaction.verify_passive_sync(inputs["restores_read"], inputs["live_read"]),
+    "check_activation_backups": _check_activation_backups,
     "freeze": lambda inputs: transaction.freeze(**_with_identity(inputs)),
     "journal_matches": lambda inputs: _checked(
         transaction.require_journal_matches_run, inputs["journal"], inputs["kind"], inputs["acm_minor"]

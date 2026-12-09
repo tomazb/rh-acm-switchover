@@ -644,15 +644,18 @@ flowchart TD
     Start[setup-rbac.sh] --> Args[Parse admin kubeconfig, context, role, options]
     Args --> Validate[Validate required inputs and manifest paths]
     Validate --> Sanitize[Sanitize context for output filenames]
-    Sanitize --> Apply[Apply deploy/rbac manifests]
+    Sanitize --> ReadObs{Read Observability namespace}
+    ReadObs -->|read failed| Stop[Stop before applying RBAC]
+    ReadObs -->|present or absent| Apply[Apply namespace, accounts and cluster RBAC]
     Apply --> OptionalDecom{include decommission?}
     OptionalDecom -->|yes| ApplyDecom[Apply decommission RBAC extension]
-    OptionalDecom -->|no| Kubeconfig
-    ApplyDecom --> Kubeconfig{skip kubeconfig?}
+    OptionalDecom -->|no| ApplyRoles
+    ApplyDecom --> ApplyRoles[Apply Roles and RoleBindings, omitting Observability if absent]
+    ApplyRoles --> Kubeconfig{skip kubeconfig?}
     Kubeconfig -->|no| Generate[Call generate-sa-kubeconfig.sh]
     Kubeconfig -->|yes| ValidateRBAC
     Generate --> ValidateRBAC{skip validation?}
-    ValidateRBAC -->|no| Check[Run check_rbac.py]
+    ValidateRBAC -->|no| Check[Run check_rbac.py with Observability skipped if absent]
     ValidateRBAC -->|yes| Done[Done]
     Check --> Done
 ```

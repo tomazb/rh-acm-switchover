@@ -16,7 +16,8 @@ This document describes the comprehensive input validation implemented in the AC
 - [ACM Minor Controller Contract](#8-acm-minor-controller-contract)
 - [Observability Object-Storage Secret](#9-observability-object-storage-secret)
 - [Managed-Cluster (Spoke) RBAC Preflight](#10-managed-cluster-spoke-rbac-preflight)
-- [Import Secret Read Preflight](#11-import-secret-read-preflight)
+- [Activation Backup eligibility](#11-activation-backup-eligibility)
+- [Import Secret Read Preflight](#12-import-secret-read-preflight)
 - [Error Handling](#error-handling)
 - [Security Considerations](#security-considerations)
 - [Testing Strategy](#testing-strategy)
@@ -361,7 +362,29 @@ removing its private credential directory and reporting the result.
 For the permissions and the upgrade procedure, see
 [Managed-Cluster (Spoke) RBAC](../deployment/rbac-requirements.md#managed-cluster-spoke-rbac).
 
-### 11. Import Secret Read Preflight
+### 11. Activation Backup eligibility
+
+Preflight uses a strict list of the synced Velero Backups on the secondary hub to predict
+which Backups activation would freeze.
+Both form factors use the destination ACM minor's controller contract and the same selection
+and eligibility rules that activation uses for passive patch, passive restore, and full restore
+(including restore-only). Preflight applies the check in validate and dry-run modes.
+
+The controller's direct `latest` prediction uses `status.startTimestamp`. If two candidates of
+the same type tie for newest, preflight and activation refuse the prediction. Selected Backups
+must have phase `Completed`, zero errors, and a valid `status.completionTimestamp`. Full restore
+also requires its three concrete Backup names to come from the same schedule run. Preflight
+reports ineligible selections by type, name, and reason before primary preparation.
+
+The critical result is `Activation backup eligibility` in Python and
+`preflight-activation-backup-eligibility` in the collection. The existing latest-Backup status
+check still covers the primary hub during switchover and the secondary hub during restore-only.
+An older failed generation does not block when the relevant predictions select a clean set.
+Activation reads the inventory again when it freezes a new journal. If it refuses the Backup
+set, unpause the BackupSchedule if paused and wait for a clean set to sync to the destination
+hub, or roll back.
+
+### 12. Import Secret Read Preflight
 
 Klusterlet verification after activation reads Secret `<cluster>-import` in namespace
 `<cluster>` on the new hub. The baseline operator role does not grant that read; the opt-in

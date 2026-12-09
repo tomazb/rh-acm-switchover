@@ -58,10 +58,12 @@ def _strict(status, items=None, resource=None, resource_version="1"):
 
 
 def _mc(name="spoke-a", uid="uid-1"):
+    # #629: Available=Unknown, so the per-delete detached check lets the delete through.
     return {
         "apiVersion": f"{MANAGED_CLUSTER_API_GROUP}/{MANAGED_CLUSTER_API_VERSION}",
         "kind": "ManagedCluster",
         "metadata": {"name": name, "uid": uid, "resourceVersion": "9"},
+        "status": {"conditions": [{"type": "ManagedClusterConditionAvailable", "status": "Unknown"}]},
     }
 
 
@@ -118,7 +120,7 @@ class TestManagedClusterTeardownRequestSurface:
             resource = present.get(name)
             return _strict("ITEMS", resource=resource) if resource else _strict("OBJECT_ABSENT")
 
-        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None):
+        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None, resource_version=None):
             present.pop(name, None)
 
         client.get_custom_resource_strict = Mock(side_effect=named_get)
@@ -158,6 +160,8 @@ class TestManagedClusterTeardownRequestSurface:
         assert delete.args[0] == MANAGED_CLUSTER_API_GROUP
         assert delete.args[2] == MANAGED_CLUSTER_PLURAL
         assert delete.kwargs.get("uid") == "uid-1" or (len(delete.args) > 4 and delete.args[4] == "uid-1")
+        # #629: bound to the resourceVersion of the read that judged it detached.
+        assert delete.kwargs.get("resource_version") == "9"
         client.get_namespace_strict.assert_not_called()
         client.list_pods_strict.assert_not_called()
 

@@ -38,6 +38,16 @@ helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
   --set namespace=my-custom-namespace
 ```
 
+### Install on a hub without Observability
+
+Set `role.createObservability=false` to omit the operator and validator Roles and
+RoleBindings in the Observability namespace.
+
+```bash
+helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
+  --set role.createObservability=false
+```
+
 ### Install with custom ACM namespaces
 
 If your ACM installation uses custom namespaces:
@@ -78,6 +88,7 @@ The following table lists the configurable parameters and their default values.
 | `clusterRole.importSecretRead.name` | Opt-in import Secret read cluster role and binding name | `acm-switchover-import-secret-read` |
 | `clusterRoleBinding.create` | Create cluster role bindings | `true` |
 | `role.create` | Create namespace-scoped roles | `true` |
+| `role.createObservability` | Include the Observability Roles and RoleBindings | `true` |
 | `role.namespaces.acm` | ACM namespace | `open-cluster-management` |
 | `role.namespaces.backup` | ACM backup namespace | `open-cluster-management-backup` |
 | `role.namespaces.observability` | ACM observability namespace | `open-cluster-management-observability` |
@@ -293,17 +304,11 @@ kubectl auth can-i <verb> <resource> \
 
 ### Missing Namespaces
 
-If ACM namespaces don't exist:
-
-```bash
-# Create namespaces manually
-kubectl create namespace open-cluster-management-backup
-kubectl create namespace open-cluster-management-observability
-kubectl create namespace multicluster-engine
-
-# Then install chart
-helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac
-```
+For a hub without Observability, leave its namespace absent and set
+`role.createObservability=false`. Both form factors use the namespace as an
+Observability signal during switchover, so manually creating an empty namespace
+triggers checks for components that are missing. If another ACM namespace is absent,
+verify that the corresponding component is installed and ready before installing the chart.
 
 ## License
 

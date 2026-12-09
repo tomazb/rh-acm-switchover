@@ -124,7 +124,7 @@ Users can choose from multiple deployment methods based on their requirements:
 - Compliance annotations for governance
 
 ### Edge Case Handling
-- Graceful handling of missing namespaces
+- Verified absence of the Observability namespace skips its Roles, RoleBindings and permission checks during bootstrap
 - Support for custom ACM namespace names
 - Optional observability checks
 - Separate decommission permissions

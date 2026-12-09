@@ -348,6 +348,7 @@ PREFLIGHT_PUBLIC_CHECK_CATEGORIES = (
     ("API Connectivity", "API connectivity"),
     ("Auto-Import Strategy", "Auto-import strategy"),
     ("Backup status", "Backup status"),
+    ("Activation backup eligibility", "Activation backup eligibility"),
     ("BackupSchedule configuration", "Backup schedule"),
     ("BackupStorageLocation", "Backup storage location"),
     ("Cluster CLI", "Cluster CLI"),

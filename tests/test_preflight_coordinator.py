@@ -7,10 +7,10 @@ import pytest
 from kubernetes.client.rest import ApiException
 
 from lib import argocd as argocd_lib
-from lib.constants import OBSERVABILITY_API_GROUP, OBSERVABILITY_NAMESPACE
+from lib.constants import BACKUP_NAMESPACE, OBSERVABILITY_API_GROUP, OBSERVABILITY_NAMESPACE
 from lib.exceptions import ValidationError
 from lib.strict_read import StrictReadOutcome
-from modules.preflight import ManagedClusterBackupValidator
+from modules.preflight import BackupValidator, ManagedClusterBackupValidator
 from modules.preflight_coordinator import PreflightValidator
 
 
@@ -54,6 +54,7 @@ def _build_validator(
     validator.version_validator.run = Mock(return_value=("2.14.0", "2.14.0"))
     validator.hub_component_validator.run = Mock()
     validator.backup_validator.run = Mock()
+    validator.backup_validator.check_activation_eligibility = Mock()
     validator.backup_schedule_validator.run = Mock()
     validator.backup_storage_location_validator.run = Mock()
     validator.cluster_deployment_validator.run = Mock()
@@ -91,6 +92,27 @@ def test_validate_all_restore_only_checks_backup_presence_on_secondary():
     validator.backup_schedule_validator.run.assert_not_called()
     validator.managed_cluster_backup_validator.run.assert_not_called()
     validator.primary.list_managed_clusters_strict.assert_not_called()
+
+
+@pytest.mark.unit
+def test_validate_all_blocks_on_an_unreadable_secondary_backup_inventory():
+    validator = _build_validator()
+    validator.skip_rbac_validation = True
+    validator.backup_validator = BackupValidator(validator.reporter)
+    validator.backup_validator.run = Mock()
+    validator.secondary.list_custom_resources_strict.return_value = StrictReadOutcome.error("list_denied")
+
+    with patch("modules.preflight_coordinator.AutoImportStrategyValidator"):
+        passed, _config = validator.validate_all()
+
+    (result,) = [item for item in validator.reporter.results if item["check"] == "Activation backup eligibility"]
+    assert result["passed"] is False
+    assert result["critical"] is True
+    assert passed is False
+    validator.secondary.list_custom_resources_strict.assert_called_once_with(
+        group="velero.io", version="v1", plural="backups", namespace=BACKUP_NAMESPACE
+    )
+    validator.primary.list_custom_resources_strict.assert_not_called()
 
 
 @pytest.mark.unit
@@ -475,6 +497,7 @@ def _build_restore_only_validator() -> PreflightValidator:
     validator.version_validator.run = Mock(return_value=("2.14.0", "2.14.0"))
     validator.hub_component_validator.run = Mock()
     validator.backup_validator.run = Mock()
+    validator.backup_validator.check_activation_eligibility = Mock()
     validator.backup_schedule_validator.run = Mock()
     validator.backup_storage_location_validator.run = Mock()
     validator.cluster_deployment_validator.run = Mock()

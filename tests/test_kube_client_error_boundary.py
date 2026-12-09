@@ -1430,6 +1430,8 @@ class _HubPool:
             "apiVersion": "cluster.open-cluster-management.io/v1",
             "kind": "ManagedCluster",
             "metadata": {"name": name, "uid": "uid-" + name, "resourceVersion": "9"},
+            # #629: detached from this hub, so decommission may delete it.
+            "status": {"conditions": [{"type": "ManagedClusterConditionAvailable", "status": "Unknown"}]},
         }
 
 

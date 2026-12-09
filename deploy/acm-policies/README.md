@@ -16,6 +16,10 @@ Main hub cluster RBAC policy that includes:
 - **PlacementBinding**: Binds the policy to the placement rule
 
 This policy deploys RBAC resources needed for switchover operations on hub clusters.
+The `policy-acm-switchover-observability-rbac` ConfigurationPolicy evaluates the
+Observability Roles and RoleBindings separately. On a hub without Observability, the
+optional template may report noncompliance for the absent namespace. With enforcement
+enabled, `policy-acm-switchover-baseline-rbac` can still apply the other RBAC resources.
 
 ### policy-managed-cluster-rbac.yaml
 

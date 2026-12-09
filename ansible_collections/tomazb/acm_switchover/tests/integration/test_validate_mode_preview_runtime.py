@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import OBSERVABILITY_NAMESPACE
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import (
     FakeArgoCDHub,
@@ -541,6 +542,59 @@ def test_rbac_bootstrap_execute_applies_manifests_and_keeps_its_result_keys(tmp_
     }
     assert summary["mode"] == "execute"
     assert summary["assets_applied"] and summary["generated_kubeconfig"] == ""
+    observability_objects = [
+        obj for obj in api.objects.values() if obj["metadata"].get("namespace") == OBSERVABILITY_NAMESPACE
+    ]
+    assert {obj["kind"] for obj in observability_objects} == {"Role", "RoleBinding"}
+
+
+def test_rbac_bootstrap_executes_and_validates_without_observability(tmp_path):
+    api = FakeRBACAPI(observability_status=404)
+    try:
+        variables = _rbac_variables(api, tmp_path, "execute", generate=False)
+        variables["acm_switchover_rbac_bootstrap"]["validate_permissions"] = True
+        completed = _run(tmp_path, f"{PLAYBOOKS}/rbac_bootstrap.yml", variables)
+    finally:
+        api.close()
+
+    assert completed.returncode == 0, _output(completed)
+    assert f"Skipping Observability Roles and RoleBindings because {OBSERVABILITY_NAMESPACE}" in _output(completed)
+    namespace_path = f"/api/v1/namespaces/{OBSERVABILITY_NAMESPACE}"
+    assert any(request["method"] == "GET" and request["path"] == namespace_path for request in api.requests)
+    assert not any(OBSERVABILITY_NAMESPACE in request["path"] for request in api.writes)
+    assert len(api.objects) == 10
+    assert {obj["kind"] for obj in api.objects.values()} == {
+        "Namespace",
+        "ServiceAccount",
+        "Role",
+        "RoleBinding",
+        "ClusterRole",
+        "ClusterRoleBinding",
+    }
+    assert api.reviews
+    assert all(
+        review.get("namespace") != OBSERVABILITY_NAMESPACE
+        and review.get("group") != "observability.open-cluster-management.io"
+        for review in api.reviews
+    )
+    summary = json.loads((tmp_path / "rbac-summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "pass"
+
+
+def test_rbac_bootstrap_forbidden_namespace_read_fails_before_applying(tmp_path):
+    api = FakeRBACAPI(observability_status=403)
+    try:
+        completed = _run(
+            tmp_path, f"{PLAYBOOKS}/rbac_bootstrap.yml", _rbac_variables(api, tmp_path, "execute", generate=False)
+        )
+    finally:
+        api.close()
+
+    assert completed.returncode != 0, _output(completed)
+    assert f"Cannot determine whether {OBSERVABILITY_NAMESPACE} exists" in _output(completed)
+    assert "Skipping Observability Roles and RoleBindings" not in _output(completed)
+    assert api.writes == []
+    assert not (tmp_path / "rbac-summary.json").exists()
 
 
 @pytest.mark.parametrize("include", [False, True], ids=["default", "import-secret-read"])
