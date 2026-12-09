@@ -384,8 +384,9 @@ def _observability_skip_drop_refusal(
         "Resume refused: this run started with --skip-observability-checks while Observability was detected on "
         f"the {where}, so the state records the Observability work as skipped and preflight did not validate the "
         "Observability permissions. This resume omits the flag. Resume with --skip-observability-checks to keep "
-        "the recorded decision, or start a new run (--reset-state, which discards this run's state) so preflight "
-        f"validates Observability. State file: {state.state_file}."
+        "the recorded decision. A new run (--reset-state) makes preflight validate Observability, but it discards "
+        "this run's state, including a recorded migration journal, so use it only before activation. "
+        f"State file: {state.state_file}."
     )
 
 

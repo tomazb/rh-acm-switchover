@@ -20,9 +20,10 @@
       {{ _acm_skipped_hubs | join(' and ') }} hub{{ 's' if (_acm_skipped_hubs | length) > 1 else '' }},
       so the checkpoint records the Observability work as skipped and preflight did not validate
       the Observability permissions. This resume does not set the flag. Set
-      acm_switchover_features.skip_observability_checks: true to keep the recorded decision, or start
-      a new run (acm_switchover_execution.checkpoint.reset: true, which discards this run's
-      checkpoint) so preflight validates Observability.
+      acm_switchover_features.skip_observability_checks: true to keep the recorded decision. A new
+      run (acm_switchover_execution.checkpoint.reset: true) makes preflight validate Observability,
+      but it discards this run's checkpoint, including a recorded migration journal, so use it only
+      before activation.
   vars:
     _acm_obs_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
     _acm_skipped_hubs: >-

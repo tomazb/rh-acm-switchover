@@ -220,7 +220,12 @@ def test_dropping_the_flag_on_a_resume_is_refused_before_the_first_phase(tmp_pat
     assert f"Observability was detected on the {hubs}" in message
     assert "preflight did not validate the Observability permissions" in message
     assert "Resume with --skip-observability-checks to keep the recorded decision" in message
-    assert "or start a new run (--reset-state" in message
+    # Past activation a reset would discard the migration transaction: the reset is offered as
+    # the pre-activation alternative only, with what it discards.
+    assert (
+        "A new run (--reset-state) makes preflight validate Observability, but it discards this run's state, "
+        "including a recorded migration journal, so use it only before activation." in message
+    )
     assert f"State file: {state.state_file}." in message
     # The recorded decision is kept for the resume that follows the guidance.
     assert RunRecord(state).hub_facts().primary_has_observability is False

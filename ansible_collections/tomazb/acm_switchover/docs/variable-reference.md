@@ -335,10 +335,11 @@ same as the Python CLI:
   reset or written. Direct `primary_prep`, `activation`, `post_activation` and
   `finalization` role entries refuse the same way before they restore the recorded
   facts. The message names the hubs and the next step: set
-  `skip_observability_checks: true` to keep the recorded decision, or start a new
-  run with `acm_switchover_execution.checkpoint.reset: true` (which discards this
-  run's checkpoint) so preflight validates Observability. `validate` mode is not
-  refused.
+  `skip_observability_checks: true` to keep the recorded decision, or, before
+  activation only, start a new run with
+  `acm_switchover_execution.checkpoint.reset: true` so preflight validates
+  Observability; that discards this run's checkpoint, including a recorded
+  migration journal. `validate` mode is not refused.
 - **A checkpoint without raw detection** (written before #635) cannot show
   whether the flag was dropped. It resumes with its recorded decision unchanged,
   and the run reports once that a dropped flag cannot be detected for it and

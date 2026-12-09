@@ -1102,9 +1102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   integrated decommission tears down on the old hub. Dropping the flag on a resume of a run that
   started with it while Observability was detected is now refused before the first phase runs,
   because preflight did not validate the Observability permissions for that run; the message names
-  the recorded decision and the next step (resume with the flag, or start a new run with
-  `--reset-state` / `checkpoint.reset: true`). A Python `--dry-run` logs the refusal and writes
-  nothing. Collection preflight now also records raw Observability detection in the checkpoint
+  the recorded decision and the next step (resume with the flag, or, before activation only, start
+  a new run with `--reset-state` / `checkpoint.reset: true`). A Python `--dry-run` logs the
+  refusal and writes nothing. Collection preflight now also records raw Observability detection in
+  the checkpoint
   (`operational_data.primary_observability_detected` and `secondary_observability_detected`). A
   checkpoint written before this change still resumes with its recorded decision, and the run says
   that a dropped flag cannot be detected for it.

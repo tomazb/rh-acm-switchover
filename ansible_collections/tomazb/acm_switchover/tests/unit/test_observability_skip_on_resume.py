@@ -123,7 +123,13 @@ def test_dropping_the_flag_on_a_resume_is_refused(primary, secondary, hubs, mode
     assert f"Observability was detected on the {hubs}," in message
     assert "preflight did not validate the Observability permissions" in message
     assert "Set acm_switchover_features.skip_observability_checks: true to keep the recorded decision" in message
-    assert "acm_switchover_execution.checkpoint.reset: true" in message
+    # Past activation a reset would discard the migration transaction: the reset is offered as
+    # the pre-activation alternative only, with what it discards.
+    assert (
+        "A new run (acm_switchover_execution.checkpoint.reset: true) makes preflight validate Observability, "
+        "but it discards this run's checkpoint, including a recorded migration journal, so use it only before "
+        "activation." in message
+    )
 
 
 @pytest.mark.parametrize(

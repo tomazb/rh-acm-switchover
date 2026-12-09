@@ -1307,9 +1307,10 @@ past preflight keeps it, with two rules for a flag that changes between runs:
   started with it while Observability was detected, stops before the first phase
   runs, because preflight did not validate the Observability permissions for
   that run. Resume with `--skip-observability-checks` to keep the recorded
-  decision, or start a new run with `--reset-state` (which discards this run's
-  state) so preflight validates Observability. A `--dry-run` resume logs the
-  refusal and writes nothing to the state file.
+  decision. Before activation, a new run with `--reset-state` makes preflight
+  validate Observability; it discards this run's state, so after activation,
+  when that includes the migration journal, resume with the flag instead. A
+  `--dry-run` resume logs the refusal and writes nothing to the state file.
 
 A run resumed while still in preflight decides afresh from the flag it is given.
 The collection applies the same rules to
