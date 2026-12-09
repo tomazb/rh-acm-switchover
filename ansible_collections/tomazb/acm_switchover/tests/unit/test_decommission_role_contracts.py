@@ -2837,6 +2837,8 @@ def run_decommission_role(
         raise ValueError("pass one mch_record or the mch_teardown_records mapping, not both")
     if not mch_kind_served and (mch_present or mch_inventory):
         raise ValueError("mch_kind_served=False serves no MultiClusterHub kind at all; it takes no inventory")
+    if not managed_cluster_kind_served and managed_cluster_objects:
+        raise ValueError("managed_cluster_kind_served=False serves no ManagedCluster kind; it takes no inventory")
     if acm_pods is not None and acm_pod_passes is not None:
         raise ValueError("pass a fixed acm_pods inventory or the acm_pod_passes sequence, not both")
 
@@ -2875,8 +2877,6 @@ def run_decommission_role(
             [],
         )
     if not managed_cluster_kind_served:
-        if managed_cluster_objects:
-            raise ValueError("managed_cluster_kind_served=False serves no ManagedCluster kind; it takes no inventory")
         managedcluster_store = []
         source_api_resources["cluster.open-cluster-management.io"] = (
             _GROUP_API_RESOURCES["cluster.open-cluster-management.io"][0],

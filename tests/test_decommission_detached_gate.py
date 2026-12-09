@@ -661,7 +661,10 @@ class TestThePerDeleteCheck:
             (_mc("b", "True"), "connected_true"),
             (_mc("b", "False"), "connected_false"),
             (_mc("b", None), "never_joined"),
-            ({"metadata": {"name": "b", "uid": "uid-b"}, "status": {"conditions": "bad"}}, "unverifiable"),
+            (
+                {"metadata": {"name": "b", "uid": "uid-b", "resourceVersion": "3"}, "status": {"conditions": "bad"}},
+                "unverifiable",
+            ),
         ],
         ids=["became-true", "became-false", "lost-its-condition", "malformed-status"],
     )
