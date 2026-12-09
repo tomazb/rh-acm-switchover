@@ -67,6 +67,9 @@ The ACM Switchover tool uses a **least-privilege RBAC model** with two distinct 
 
 ### Quick RBAC Setup
 
+Use the collection bootstrap described in the deployment guide for hubs without
+Observability. The raw manifests below include the Observability Roles and RoleBindings.
+
 ```bash
 # Deploy RBAC to both hubs (requires cluster-admin)
 kubectl --context primary-hub apply -f deploy/rbac/
@@ -377,7 +380,7 @@ flowchart LR
     style E fill:#c8e6c9
 ```
 
-1. **Preflight** — validates target hub only (ACM version, BSL credentials, namespaces)
+1. **Preflight** — validates the target hub only, including the synced Backups activation would select
 2. **Optional Argo CD pause** — with `--argocd-manage`, pauses ACM-touching Applications on the target hub before activation
 3. **Activation** — journals the concrete Backups it will restore, then creates a one-time full Restore naming them
 4. **Post-Activation** — waits for ManagedClusters to connect, verifies klusterlet agents, and requires at least one restored non-local ManagedCluster unless `--min-managed-clusters 0` is explicitly set (restore-only has no expected names)

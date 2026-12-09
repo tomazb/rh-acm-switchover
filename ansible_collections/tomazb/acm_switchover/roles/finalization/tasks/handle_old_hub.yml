@@ -75,7 +75,46 @@
       register: _old_hub_restore_applied
       when: acm_switchover_execution.mode | default('dry_run') == 'execute'
 
-# R4-04 (July design section 4): re-proven freshly before the integrated decommission.
+# #629: the old hub marks its ManagedClusters Unknown only after five missed lease periods,
+# which can still be running here. Wait for that first, read-only, so the migration evidence
+# below stays immediately before the decommission (R4-04). The wait decides nothing: it
+# stops when every cluster passes, at the lease-derived bound (never past 1800 s), when a
+# blocker cannot become Unknown by waiting, or on an unreadable read, and whatever it saw,
+# the decommission role's own detached check reads once afterwards, decides, and records
+# any refusal in acm_switchover_decommission_result. report_only makes the module exit
+# without failing on anything it read, so it never fails the play, and its result is read
+# only by the report below. Never in check mode, which issues no delete. Only with the
+# finalization migration context: without it the evidence include below refuses before
+# any old-hub request, so a direct `tasks_from` entry still reads nothing first.
+- name: Wait read-only for the old hub to mark its ManagedClusters Unknown
+  tomazb.acm_switchover.acm_managed_cluster_detachment:
+    wait: true
+    report_only: true
+    poll_interval: "{{ _acm_old_hub_detach_poll_interval | default(15) }}"
+    kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig | default('') }}"
+    context: "{{ acm_switchover_hubs.primary.context | default('') }}"
+  register: _acm_old_hub_detachment_wait
+  when:
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
+    - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
+    - not ansible_check_mode
+    - _acm_journal is defined
+    - _acm_has_journal is defined
+    - acm_switchover_journaled_restore_cleanup_result is defined
+
+- name: Report the read-only wait for ManagedCluster detachment
+  ansible.builtin.debug:
+    msg: >-
+      Before the old-hub evidence check, on
+      {{ _acm_old_hub_detachment_wait.hub_text | default('the old hub', true) }}:
+      {{ _acm_old_hub_detachment_wait.counts_text | default('the ManagedCluster inventory was not judged', true) }}
+      (waited: {{ _acm_old_hub_detachment_wait.waited | default(false) | bool }}, bound
+      {{ _acm_old_hub_detachment_wait.wait_bound_seconds | default(0) }} s).
+      This decides nothing; the decommission's detached check reads again and decides.
+  when: _acm_old_hub_detachment_wait is defined and _acm_old_hub_detachment_wait is not skipped
+
+# R4-04 (July design section 4): re-proven freshly before the integrated decommission, after
+# the read-only wait above.
 - name: Require the migration evidence before the integrated old hub decommission
   ansible.builtin.include_tasks: require_old_hub_evidence.yml
   when:

@@ -19,6 +19,11 @@ Release 1.7.10 keeps RBAC bootstrap parity under automated guardrails: Python
 RBAC validation, collection RBAC expansion, root manifests, collection-bundled
 manifests, and Helm templates must stay aligned when permissions change.
 
+The bootstrap administrator must be able to read the
+`open-cluster-management-observability` Namespace on the target hub. If a
+named read confirms it is absent, Bash and collection bootstrap omit that
+namespace's Roles and RoleBindings and skip Observability permission validation.
+
 ## User Roles
 
 ### 1. ACM Switchover Operator
@@ -470,7 +475,8 @@ not change, but it does not check that rule or restore it if it is removed.
 4. **Observability Optional**
    - Observability components may not be installed
    - RBAC includes observability permissions for when it's present
-   - Tool gracefully handles missing observability resources
+   - Leave the Observability namespace absent on hubs without the feature. Both
+     form factors treat an empty namespace created by hand as an Observability signal.
 
 5. **OADP Installation Variations**
    - OADP namespace might be customized

@@ -174,7 +174,14 @@ class _FixtureKubernetesHandler(BaseHTTPRequestHandler):
                 ],
             }
             if path == BACKUP_LIST_PATH and backup_lists:
-                self._write_json({"apiVersion": "velero.io/v1", "kind": "BackupList", "items": backup_lists.pop(0)})
+                self._write_json(
+                    {
+                        "apiVersion": "velero.io/v1",
+                        "kind": "BackupList",
+                        "metadata": {"resourceVersion": "1"},
+                        "items": backup_lists.pop(0),
+                    }
+                )
                 return
         payload = responses.get(path)
         if payload is None:
@@ -470,7 +477,7 @@ def _velero_backup(name: str, phase: str | None) -> dict:
                 [_velero_backup("discovered", "Queued")],
                 [_velero_backup("waited", "Queued"), _velero_backup("phaseless", None)],
                 [_velero_backup("waited", "Completed"), _velero_backup("phaseless", None)],
-                [_velero_backup("refreshed", "Completed"), _velero_backup("phaseless", None)],
+                [_velero_backup("phaseless", None), _velero_backup("refreshed", "Completed")],
             ],
             2,
             "phaseless",
@@ -537,8 +544,13 @@ def test_preflight_uses_active_velero_backup_inventory(
     assert completion["details"] == {"backup_name": expected_name, "phase": expected_phase}
     expected_status = "pass" if expected_phase == "Completed" else "fail"
     assert completion["status"] == expected_status
-    assert report["status"] == expected_status
-    assert (completed.returncode == 0) == (expected_status == "pass"), completed.stdout + completed.stderr
+    # These synthetic inventories exercise the legacy progress and latest-Backup checks.
+    # A restore-only run also needs a complete destination set for activation.
+    eligibility = results["preflight-activation-backup-eligibility"]
+    assert eligibility["status"] == ("fail" if restore_only else "pass")
+    overall_status = "fail" if restore_only else expected_status
+    assert report["status"] == overall_status
+    assert (completed.returncode == 0) == (overall_status == "pass"), completed.stdout + completed.stderr
     assert f"preflight-backup-latest{inactive_suffix}" not in results
 
     progress = results.get(f"preflight-backup-in-progress-after-wait{suffix}")
@@ -1516,3 +1528,73 @@ def test_spoke_rbac_validate_checks_only_mapped_clusters_with_kubeconfigs(
     assert (result["status"], result["severity"]) == ("pass", "info")
     assert len(spoke.ssar_requests) == 6
     assert spoke.requests.count({"method": "GET", "path": AGENT_NAMESPACE_PATH}) == 1
+
+
+@pytest.mark.parametrize(
+    ("playbook", "mode", "method", "backup_type", "problems", "reason"),
+    [
+        ("switchover", "validate", "passive", "resources", {"phase": "PartiallyFailed"}, "backup_not_completed"),
+        ("switchover", "dry_run", "passive", "resources", {"errors": 1}, "backup_has_errors"),
+        ("restore_only", "validate", "full", "resources", {"phase": "PartiallyFailed"}, "backup_not_completed"),
+    ],
+)
+def test_preflight_refuses_the_backup_activation_would_select(
+    run_preflight_fixture, fixture_kubernetes_api_server, playbook, mode, method, backup_type, problems, reason
+):
+    from copy import deepcopy
+
+    from ansible_collections.tomazb.acm_switchover.plugins.module_utils import migration_activation
+    from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import (
+        LEGACY_INVENTORY,
+        passive_restore,
+    )
+
+    inventory = deepcopy(LEGACY_INVENTORY)
+    failing = next(item for item in inventory if item["metadata"]["name"].startswith(f"acm-{backup_type}-schedule-"))
+    # Put the unrelated fifth Backup first and leave all creation timestamps tied.
+    unrelated = deepcopy(inventory[0])
+    unrelated["metadata"]["name"] = "unrelated-backup"
+    inventory.insert(0, unrelated)
+    for item in inventory:
+        item["metadata"]["creationTimestamp"] = "2024-01-02T12:00:00Z"
+    failing["status"].update(problems)
+    restore = passive_restore()
+    kind = "full_restore" if method == "full" else "passive_patch"
+    with pytest.raises(migration_activation.ActivationRefused, match=reason) as refusal:
+        migration_activation.freeze(
+            kind=kind,
+            acm_minor="2.14",
+            inventory_read={"read_status": "ok", "resources": inventory},
+            target_read={"read_status": "not_found"},
+            restores_read={"read_status": "ok", "resources": [restore]},
+            live_read={"read_status": "ok", "resources": [restore]},
+            run_id="0f8a1c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b",
+            resolved_at="2026-10-01T00:00:00+00:00",
+        )
+
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_hubs": {"primary": {"context": "", "kubeconfig": ""}} if playbook == "restore_only" else {},
+            "acm_switchover_execution": {"mode": mode},
+            "acm_switchover_operation": {"method": method, "old_hub_action": "none"},
+            "acm_secondary_backups_info": {"resources": inventory},
+            "acm_switchover_test_overrides": {"fixture_kubeconfig_server": fixture_kubernetes_api_server},
+        },
+        playbook=playbook,
+    )
+    results = {item["id"]: item for item in report["results"]}
+    suffix = "-restore-only" if playbook == "restore_only" else ""
+    assert results[f"preflight-backup-latest-completed{suffix}"]["status"] == "pass"
+    assert "preflight-activation-backup-eligibility" in results, [
+        (item["id"], item["message"]) for item in report["results"] if item["status"] in {"fail", "error"}
+    ]
+    check = results["preflight-activation-backup-eligibility"]
+    assert report["status"] == "fail"
+    assert completed.returncode != 0
+    assert check["status"] == "fail"
+    assert check["severity"] == "critical"
+    assert failing["metadata"]["name"] in check["message"]
+    assert reason in check["message"]
+    assert "Unpause the BackupSchedule" in str(refusal.value)
+    assert "roll back" in str(refusal.value)

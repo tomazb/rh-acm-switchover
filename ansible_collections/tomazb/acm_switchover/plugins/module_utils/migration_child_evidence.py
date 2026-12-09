@@ -31,8 +31,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_ev
     normalize_backup_evidence,
     predict_correlated_backup,
     predict_latest_backup,
-    select_correlated_evidence,
-    select_latest_evidence,
+    require_same_backup_generation,
     validate_backup_projection,
 )
 
@@ -293,6 +292,65 @@ def freeze_passive_patch_backups(controller_contract: Any, inventory: Any, names
     never calls this again (August section 4).
     """
     return _freeze(passive_patch_required_predictions(controller_contract), inventory, namespace, {})
+
+
+BACKUP_RECOVERY_GUIDANCE = (
+    "Unpause the BackupSchedule if paused, wait for a clean set to sync to the destination hub, or roll back."
+)
+
+
+def activation_mutation_kind(method: str, activation_method: str) -> str:
+    if method == "passive":
+        return "passive_restore" if activation_method == "restore" else "passive_patch"
+    return "full_restore"
+
+
+def freeze_activation_backups(kind: str, contract: str, inventory: Any, namespace: str) -> Dict[str, Dict[str, Any]]:
+    """Freeze a fresh activation's Backup choices, stopping at the first refusal."""
+    try:
+        return _activation_backups(kind, contract, inventory, namespace)
+    except MigrationEvidenceError as exc:
+        raise MigrationEvidenceError(exc.code, f"{exc.detail}. {BACKUP_RECOVERY_GUIDANCE}") from exc
+
+
+def check_activation_backups(kind: str, contract: str, inventory: Any, namespace: str) -> Dict[str, Any]:
+    """Evaluate the same choices without freezing them and report every independent refusal."""
+    failures: List[str] = []
+    backups = _activation_backups(kind, contract, inventory, namespace, failures)
+    if failures:
+        return {"eligible": False, "message": " | ".join(failures) + ". " + BACKUP_RECOVERY_GUIDANCE, "backups": {}}
+    names = {category: item["name"] for category, item in sorted(backups.items())}
+    selected = ", ".join(f"{category}={name}" for category, name in names.items())
+    return {
+        "eligible": True,
+        "message": f"Secondary hub Backups eligible for activation ({selected})",
+        "backups": names,
+    }
+
+
+def _activation_backups(
+    kind: str, contract: str, inventory: Any, namespace: str, failures: Optional[List[str]] = None
+) -> Dict[str, Dict[str, Any]]:
+    if kind == "passive_patch":
+        return _freeze(passive_patch_required_predictions(contract), inventory, namespace, {}, failures)
+
+    predictions = one_shot_required_predictions(kind, contract)
+    if kind == "passive_restore":
+        return _freeze(predictions, inventory, namespace, {}, failures)
+
+    # Full restore turns three direct selections into concrete Restore spec fields.
+    # Resolve them before the correlated selections, in the same generation.
+    direct = [dict(p, selection="latest") for p in predictions if p["selection"] == "concrete"]
+    names: Dict[str, str] = {}
+    frozen = _freeze(direct, inventory, namespace, {}, failures, names)
+    if len(names) == len(direct):
+        try:
+            require_same_backup_generation(list(names.values()))
+        except MigrationEvidenceError as exc:
+            if failures is None:
+                raise
+            failures.append(str(exc))
+    return _freeze(predictions, inventory, namespace, frozen, failures, names)
 
 
 def predict_one_shot_child_names(
@@ -576,38 +634,73 @@ def _prediction_dicts(predictions: Tuple[_Prediction, ...]) -> List[Dict[str, An
 
 
 def _freeze(
-    predictions: List[Dict[str, Any]], inventory: Any, namespace: str, frozen: Dict[str, Dict[str, Any]]
+    predictions: List[Dict[str, Any]],
+    inventory: Any,
+    namespace: str,
+    frozen: Dict[str, Dict[str, Any]],
+    failures: Optional[List[str]] = None,
+    names: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Evaluate the predictions in order onto the frozen categories, or raise."""
+    """Evaluate predictions in order, preserving selected names for dependent diagnostics."""
+    if names is None:
+        names = {category: item["name"] for category, item in frozen.items()}
     for prediction in predictions:
         if prediction["selection"] == "concrete":
             continue
-        resource_type = prediction["resource_type"]
-        source = frozen[prediction["source_category"]]["name"] if prediction["source_category"] else None
-        if prediction["selection"] == "latest":
-            decision, evidence = select_latest_evidence(inventory, resource_type, namespace)
-        elif prediction["decision"] == "none_required":
-            # Every selected candidate blocks, so the raw prediction suffices.
-            if predict_correlated_backup(inventory, source, resource_type)[0] != "none":
-                raise MigrationEvidenceError(
-                    "legacy_credential_variant_selected", f"a {resource_type} Backup correlates with {source}"
-                )
+        source_category = prediction["source_category"]
+        if source_category and source_category not in names:
+            # Preflight already reported the failed source selection.
             continue
-        else:
-            decision, evidence = select_correlated_evidence(inventory, source, resource_type, namespace)
-        if prediction["decision"] == "equals":
-            if evidence is None or evidence["name"] != frozen[prediction["freeze_as"]]["name"]:
-                raise MigrationEvidenceError(
-                    "active_prediction_mismatch",
-                    f"the {resource_type} prediction differs from backups.{prediction['freeze_as']}",
-                )
+        category = prediction["freeze_as"]
+        if prediction["decision"] == "equals" and category not in names:
             continue
-        if decision == "none":
-            if prediction["decision"] == "required":
-                raise MigrationEvidenceError("required_prediction_missing", f"no {resource_type} Backup is selected")
-            continue
-        frozen[prediction["freeze_as"]] = evidence
+        try:
+            _freeze_prediction(prediction, inventory, namespace, frozen, names)
+        except MigrationEvidenceError as exc:
+            refusal = MigrationEvidenceError(exc.code, f"{prediction['resource_type']}: {exc.detail}")
+            if failures is None:
+                raise refusal from exc
+            failures.append(str(refusal))
     return frozen
+
+
+def _freeze_prediction(
+    prediction: Dict[str, Any],
+    inventory: Any,
+    namespace: str,
+    frozen: Dict[str, Dict[str, Any]],
+    names: Dict[str, str],
+) -> None:
+    resource_type = prediction["resource_type"]
+    category = prediction["freeze_as"]
+    rule = prediction["decision"]
+    source = names.get(prediction["source_category"])
+    if prediction["selection"] == "latest":
+        _, raw = predict_latest_backup(inventory, resource_type)
+    else:
+        _, raw = predict_correlated_backup(inventory, source, resource_type)
+    if rule == "none_required":
+        if raw is not None:
+            raise MigrationEvidenceError(
+                "legacy_credential_variant_selected", f"Backup {raw['metadata']['name']} correlates with {source}"
+            )
+        return
+    if raw is not None:
+        if rule != "equals":
+            names[category] = raw["metadata"]["name"]
+        evidence = normalize_backup_evidence(raw, namespace)
+    else:
+        evidence = None
+    if rule == "equals":
+        if evidence is None or evidence["name"] != names[category]:
+            observed = evidence["name"] if evidence is not None else "no Backup"
+            raise MigrationEvidenceError(
+                "active_prediction_mismatch", f"prediction {observed} differs from Backup {names[category]}"
+            )
+    elif evidence is not None:
+        frozen[category] = evidence
+    elif rule == "required":
+        raise MigrationEvidenceError("required_prediction_missing", "no Backup is selected")
 
 
 def _concrete_backups(concrete_backups: Any, categories: List[str], namespace: str) -> Dict[str, Dict[str, Any]]:

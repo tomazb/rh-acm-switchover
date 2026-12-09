@@ -52,6 +52,27 @@ def mock_kube_client():
 class TestBackupValidator:
     """Tests for BackupValidator."""
 
+    @pytest.mark.parametrize(
+        ("outcome", "status"),
+        [
+            pytest.param(StrictReadOutcome.error("list_denied"), "error", id="read-error"),
+            pytest.param(StrictReadOutcome.crd_absent("kind_not_served"), "crd_absent", id="crd-absent"),
+            pytest.param({"items": []}, "error", id="unexpected-return-type"),
+        ],
+    )
+    def test_activation_backup_eligibility_fails_closed_for_unreadable_inventory(
+        self, reporter, mock_kube_client, outcome, status
+    ):
+        mock_kube_client.list_custom_resources_strict.return_value = outcome
+
+        BackupValidator(reporter).check_activation_eligibility(mock_kube_client, "2.14.0", "passive_patch")
+
+        (result,) = reporter.results
+        assert result["check"] == "Activation backup eligibility"
+        assert result["passed"] is False
+        assert result["critical"] is True
+        assert result["message"] == f"Secondary hub Velero Backup inventory read failed ({status})"
+
     def test_no_backups_found(self, reporter, mock_kube_client):
         """Test critical failure when no backups exist."""
         validator = BackupValidator(reporter)

@@ -34,13 +34,20 @@ else
     exit 1
 fi
 
-BS_ERR_FILE=""
+READ_ERR_FILE=""
 cleanup_temp_files() {
-    rm -f "${BS_ERR_FILE:-}"
+    rm -f "${READ_ERR_FILE:-}"
 }
 trap cleanup_temp_files EXIT
 trap 'cleanup_temp_files; trap - INT; kill -INT $$' INT
 trap 'cleanup_temp_files; trap - TERM; kill -TERM $$' TERM
+
+check_read_failure() {
+    check_fail "$1"
+    if [[ -s "$READ_ERR_FILE" ]]; then
+        cat "$READ_ERR_FILE"
+    fi
+}
 
 # Parse arguments
 NEW_HUB_CONTEXT=""
@@ -135,12 +142,10 @@ else
 fi
 
 # Check if BackupSchedule is active (spec must be an object and spec.paused must be false or omitted)
-BS_ERR_FILE=$(mktemp)
+READ_ERR_FILE=$(mktemp)
 BS_RC=0
-BS_JSON=$(oc --context="$NEW_HUB_CONTEXT" get $RES_BACKUP_SCHEDULE -n "$BACKUP_NAMESPACE" -o json 2>"$BS_ERR_FILE") || BS_RC=$?
-BACKUP_SCHEDULE_ERR=$(tr '\n' ' ' < "$BS_ERR_FILE" | sed 's/[[:space:]]*$//')
-rm -f "$BS_ERR_FILE"
-BS_ERR_FILE=""
+BS_JSON=$(oc --context="$NEW_HUB_CONTEXT" get "$RES_BACKUP_SCHEDULE" -n "$BACKUP_NAMESPACE" -o json 2>"$READ_ERR_FILE") || BS_RC=$?
+BACKUP_SCHEDULE_ERR=$(tr '\n' ' ' < "$READ_ERR_FILE" | sed 's/[[:space:]]*$//')
 
 BACKUP_SCHEDULE_CHECK_STATUS="error"
 if [[ $BS_RC -eq 0 ]]; then
@@ -201,10 +206,8 @@ if [[ -n "$RESTORE_NAME" ]]; then
         echo -e "${RED}       Unavailable BSL means restores cannot proceed${NC}"
     fi
 elif [[ "$BACKUP_SCHEDULE_CHECK_STATUS" == "active" ]]; then
-    # No restore objects but BackupSchedule is enabled - this is expected behavior
-    # When BackupSchedule is enabled, OADP cleans up Restore objects
-    check_pass "No restore objects found (expected: BackupSchedule is enabled and cleaned up Restore resources)"
-    echo -e "       ${YELLOW}Note: OADP deletes Restore objects when BackupSchedule is active${NC}"
+    check_pass "No restore objects found (expected: BackupSchedule is enabled)"
+    echo -e "       ${YELLOW}Note: Finalization removes switchover Restore objects before enabling BackupSchedule${NC}"
 elif [[ "$BACKUP_SCHEDULE_CHECK_STATUS" == "error" ]]; then
     check_fail "No restore resources found on new hub and failed to query BackupSchedule (${BACKUP_SCHEDULE_ERR:-API error})"
 elif [[ "$BACKUP_SCHEDULE_CHECK_STATUS" == "missing" ]]; then
@@ -223,10 +226,10 @@ if [[ $TOTAL_CLUSTERS -gt 0 ]]; then
     # Check Available status
     # Identify clusters that are NOT Available (single API call)
     # This correctly catches clusters with Available=False, Unknown, or missing status
-    UNAVAILABLE_LIST=$(oc --context="$NEW_HUB_CONTEXT" get $RES_MANAGED_CLUSTER -o json 2>/dev/null | \
-        jq -r --arg LOCAL "$LOCAL_CLUSTER_NAME" '.items[] | select(.metadata.name != $LOCAL) | select(
+    MANAGED_CLUSTERS=$(oc --context="$NEW_HUB_CONTEXT" get "$RES_MANAGED_CLUSTER" -o json 2>/dev/null)
+    UNAVAILABLE_LIST=$(jq -r --arg LOCAL "$LOCAL_CLUSTER_NAME" '.items[] | select(.metadata.name != $LOCAL) | select(
             ([.status.conditions[]? | select(.type=="ManagedClusterConditionAvailable" and .status=="True")] | length) == 0
-        ) | .metadata.name')
+        ) | .metadata.name' <<< "$MANAGED_CLUSTERS")
     
     if [[ -z "$UNAVAILABLE_LIST" ]]; then
         check_pass "All $TOTAL_CLUSTERS cluster(s) show Available=True"
@@ -249,12 +252,17 @@ if [[ $TOTAL_CLUSTERS -gt 0 ]]; then
         check_warn "$JOINED_CLUSTERS of $TOTAL_CLUSTERS cluster(s) are Joined (some may still be connecting)"
     fi
     
-    # Check for Pending Import
-    PENDING_IMPORT=$(oc --context="$NEW_HUB_CONTEXT" get $RES_MANAGED_CLUSTER 2>/dev/null | grep -c "Pending Import" || true)
-    if [[ $PENDING_IMPORT -eq 0 ]]; then
-        check_pass "No clusters stuck in Pending Import"
+    # The CLI table does not show the console's Pending Import status.
+    # Report what the ManagedCluster conditions can establish.
+    WAITING_TO_JOIN=$(jq -r --arg LOCAL "$LOCAL_CLUSTER_NAME" '
+        [.items[] | select(.metadata.name != $LOCAL and .metadata.deletionTimestamp == null)
+         | select(any(.status.conditions[]?; .type == "HubAcceptedManagedCluster" and .status == "True"))
+         | select(any(.status.conditions[]?; .type == "ManagedClusterJoined" and .status == "True") | not)]
+        | length' <<< "$MANAGED_CLUSTERS")
+    if [[ $WAITING_TO_JOIN -eq 0 ]]; then
+        check_pass "No clusters accepted by the hub are waiting to join"
     else
-        check_warn "$PENDING_IMPORT cluster(s) in Pending Import state (may need time to auto-import)"
+        check_warn "$WAITING_TO_JOIN cluster(s) accepted by the hub but waiting to join (check import status)"
     fi
 else
     check_fail "No managed clusters found on new hub"
@@ -428,14 +436,14 @@ if [[ $BACKUP_SCHEDULE -gt 0 ]]; then
     RECENT_BACKUPS=$(oc --context="$NEW_HUB_CONTEXT" get $RES_BACKUP -n "$BACKUP_NAMESPACE" --sort-by=.metadata.creationTimestamp --no-headers 2>/dev/null | tail -3 | wc -l || true)
     if [[ $RECENT_BACKUPS -gt 0 ]]; then
         # Get details of the latest backup in a single call
-        read -r LATEST_BACKUP LATEST_PHASE LATEST_TIME <<< "$(oc --context="$NEW_HUB_CONTEXT" get $RES_BACKUP -n "$BACKUP_NAMESPACE" --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].metadata.name} {.items[-1].status.phase} {.items[-1].metadata.creationTimestamp}' 2>/dev/null)"
+        IFS='|' read -r LATEST_BACKUP LATEST_PHASE LATEST_TIME <<< "$(oc --context="$NEW_HUB_CONTEXT" get "$RES_BACKUP" -n "$BACKUP_NAMESPACE" --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].metadata.name}{"|"}{.items[-1].status.phase}{"|"}{.items[-1].metadata.creationTimestamp}' 2>/dev/null)"
         
         if [[ "$LATEST_PHASE" == "Completed" ]] || [[ "$LATEST_PHASE" == "Finished" ]]; then
             check_pass "Latest backup: '$LATEST_BACKUP' (Phase: $LATEST_PHASE, Created: $LATEST_TIME)"
         elif velero_backup_phase_in_flight "$LATEST_PHASE"; then
             check_warn "Latest backup: '$LATEST_BACKUP' is $LATEST_PHASE (Created: $LATEST_TIME)"
         else
-            check_fail "Latest backup: '$LATEST_BACKUP' failed or in unexpected state: $LATEST_PHASE"
+            check_fail "Latest backup: '$LATEST_BACKUP' failed or in unexpected state: ${LATEST_PHASE:-(phase missing)}"
         fi
 
         # Check backup age relative to schedule frequency
@@ -544,81 +552,98 @@ fi
 if [[ -n "$OLD_HUB_CONTEXT" ]]; then
     section_header "7. Comparing with Old Hub"
     
-    # Check old hub cluster status
-    OLD_CLUSTERS=$(oc --context="$OLD_HUB_CONTEXT" get $RES_MANAGED_CLUSTER --no-headers 2>/dev/null | grep -c -v "$LOCAL_CLUSTER_NAME" || true)
-    if [[ $OLD_CLUSTERS -gt 0 ]]; then
-        OLD_UNKNOWN=$(oc --context="$OLD_HUB_CONTEXT" get $RES_MANAGED_CLUSTER -o json 2>/dev/null | \
-            jq -r --arg LOCAL "$LOCAL_CLUSTER_NAME" '.items[] | select(.metadata.name != $LOCAL) | select(.status.conditions[]? | select(.type=="ManagedClusterConditionAvailable" and .status!="True")) | .metadata.name' | wc -l)
-        
-        if [[ $OLD_UNKNOWN -eq $OLD_CLUSTERS ]]; then
-            check_pass "All $OLD_CLUSTERS cluster(s) on old hub show as Unknown/Unavailable (expected)"
-        else
-            check_warn "Some clusters on old hub still show as Available (may need time to disconnect)"
+    # Check old hub cluster status from one ManagedCluster list.
+    if ! OLD_MANAGED_CLUSTERS=$(oc --context="$OLD_HUB_CONTEXT" get "$RES_MANAGED_CLUSTER" -o json 2>"$READ_ERR_FILE"); then
+        check_read_failure "Old hub: Could not read ManagedClusters"
+    elif ! OLD_CLUSTER_COUNTS=$(jq -er --arg LOCAL "$LOCAL_CLUSTER_NAME" '
+        .items | arrays | map(select(.metadata.name != $LOCAL))
+        | [length, (map(select(any(.status.conditions[]?;
+            .type == "ManagedClusterConditionAvailable" and .status != "True"))) | length)]
+        | @tsv' <<< "$OLD_MANAGED_CLUSTERS" 2>"$READ_ERR_FILE") || [[ -z "$OLD_CLUSTER_COUNTS" ]]; then
+        check_read_failure "Old hub: Could not read ManagedClusters (invalid JSON response)"
+    else
+        read -r OLD_CLUSTERS OLD_UNKNOWN <<< "$OLD_CLUSTER_COUNTS"
+        if [[ $OLD_CLUSTERS -gt 0 ]]; then
+            if [[ $OLD_UNKNOWN -eq $OLD_CLUSTERS ]]; then
+                check_pass "All $OLD_CLUSTERS cluster(s) on old hub show as Unknown/Unavailable (expected)"
+            else
+                check_warn "Some clusters on old hub still show as Available (may need time to disconnect)"
+            fi
         fi
     fi
-    
-    # Check if old hub BackupSchedule is paused
-    OLD_SCHEDULE=$(oc --context="$OLD_HUB_CONTEXT" get $RES_BACKUP_SCHEDULE -n "$BACKUP_NAMESPACE" --no-headers 2>/dev/null | wc -l || true)
-    if [[ $OLD_SCHEDULE -gt 0 ]]; then
-        OLD_SCHEDULE_NAME=$(oc --context="$OLD_HUB_CONTEXT" get $RES_BACKUP_SCHEDULE -n "$BACKUP_NAMESPACE" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
-        OLD_PAUSED=$(oc --context="$OLD_HUB_CONTEXT" get $RES_BACKUP_SCHEDULE "$OLD_SCHEDULE_NAME" -n "$BACKUP_NAMESPACE" -o jsonpath='{.spec.paused}' 2>/dev/null)
-        
-        if [[ "$OLD_PAUSED" == "true" ]]; then
-            check_pass "Old hub BackupSchedule is paused (expected)"
-        else
-            check_warn "Old hub BackupSchedule is not paused (should be paused after switchover)"
-        fi
+
+    # A missing schedule is acceptable. Every schedule that exists must be paused.
+    if ! OLD_SCHEDULES=$(oc --context="$OLD_HUB_CONTEXT" get "$RES_BACKUP_SCHEDULE" -n "$BACKUP_NAMESPACE" -o json 2>"$READ_ERR_FILE"); then
+        check_read_failure "Old hub: Could not read BackupSchedules"
+    elif ! OLD_SCHEDULE_STATE=$(jq -er '
+        .items | arrays
+        | if length == 0 then "absent"
+          elif all(.[]; .spec.paused == true) then "paused"
+          else "unpaused" end' <<< "$OLD_SCHEDULES" 2>"$READ_ERR_FILE") || [[ -z "$OLD_SCHEDULE_STATE" ]]; then
+        check_read_failure "Old hub: Could not read BackupSchedules (invalid JSON response)"
+    elif [[ "$OLD_SCHEDULE_STATE" == "paused" ]]; then
+        check_pass "Old hub BackupSchedule is paused (expected)"
+    elif [[ "$OLD_SCHEDULE_STATE" == "unpaused" ]]; then
+        check_fail "Old hub BackupSchedule is not paused (should be paused after switchover)"
     fi
-    
-    # Old hub observability safety:
-    # The previous primary must either have no MCO, or (if MCO exists) have key components scaled down.
-    if oc --context="$OLD_HUB_CONTEXT" get namespace "$OBSERVABILITY_NAMESPACE" &> /dev/null; then
-        if oc --context="$OLD_HUB_CONTEXT" get $RES_MCO observability &> /dev/null; then
-            # Detect GitOps markers on old hub MCO (cluster-scoped, no namespace)
-            OLD_MCO_JSON=$(oc --context="$OLD_HUB_CONTEXT" get $RES_MCO observability -o json 2>/dev/null || echo "{}")
-            if [[ -n "$OLD_MCO_JSON" && "$OLD_MCO_JSON" != "{}" ]]; then
-                OLD_MCO_NAME=$(echo "$OLD_MCO_JSON" | jq -r '.metadata.name // "observability"')
-                GITOPS_MARKERS=$(detect_gitops_markers "$OLD_MCO_JSON")
-                if [[ -n "$GITOPS_MARKERS" ]]; then
-                    collect_gitops_markers "old-hub" "" "MultiClusterObservability" "$OLD_MCO_NAME" "$GITOPS_MARKERS"
+
+    # Ignore genuine absence of a named namespace or MCO. Report other read failures.
+    if ! OLD_OBS_NAMESPACE=$(oc --context="$OLD_HUB_CONTEXT" get namespace "$OBSERVABILITY_NAMESPACE" --ignore-not-found -o name 2>"$READ_ERR_FILE"); then
+        check_read_failure "Old hub: Could not read Observability namespace '$OBSERVABILITY_NAMESPACE'"
+    elif [[ -n "$OLD_OBS_NAMESPACE" ]]; then
+        if ! OLD_MCO_JSON=$(oc --context="$OLD_HUB_CONTEXT" get "$RES_MCO" observability --ignore-not-found -o json 2>"$READ_ERR_FILE"); then
+            check_read_failure "Old hub: Could not read MultiClusterObservability"
+        elif [[ -z "$OLD_MCO_JSON" ]]; then
+            check_pass "Old hub: MultiClusterObservability CR not present (expected)"
+        else
+            GITOPS_MARKERS=$(detect_gitops_markers "$OLD_MCO_JSON")
+            if [[ -n "$GITOPS_MARKERS" ]]; then
+                collect_gitops_markers "old-hub" "" "MultiClusterObservability" "observability" "$GITOPS_MARKERS"
+            fi
+
+            if ! OLD_COMPACTOR=$(get_pod_count "$OLD_HUB_CONTEXT" "$OBSERVABILITY_NAMESPACE" "app.kubernetes.io/name=thanos-compact" "$OBS_THANOS_COMPACT_POD" "$READ_ERR_FILE"); then
+                check_read_failure "Old hub: Could not read Thanos compactor pods"
+            fi
+            if ! OLD_OBSERVATORIUM_API_PODS=$(get_pod_count "$OLD_HUB_CONTEXT" "$OBSERVABILITY_NAMESPACE" "app.kubernetes.io/name=observatorium-api" "$OBS_API_POD" "$READ_ERR_FILE"); then
+                check_read_failure "Old hub: Could not read observatorium-api pods"
+            fi
+
+            if [[ -n "$OLD_COMPACTOR" && -n "$OLD_OBSERVATORIUM_API_PODS" ]]; then
+                if [[ $OLD_COMPACTOR -eq 0 && $OLD_OBSERVATORIUM_API_PODS -eq 0 ]]; then
+                    check_pass "Old hub: MultiClusterObservability present but Thanos compactor and observatorium-api are scaled to 0 (expected)"
+                else
+                    check_fail "Old hub: MultiClusterObservability is still active (thanos-compact=$OLD_COMPACTOR, observatorium-api=$OLD_OBSERVATORIUM_API_PODS). Scale both to 0 or remove MCO."
                 fi
             fi
-
-            OLD_COMPACTOR=$(get_pod_count "$OLD_HUB_CONTEXT" "$OBSERVABILITY_NAMESPACE" "app.kubernetes.io/name=thanos-compact" "$OBS_THANOS_COMPACT_POD")
-            OLD_OBSERVATORIUM_API_PODS=$(get_pod_count "$OLD_HUB_CONTEXT" "$OBSERVABILITY_NAMESPACE" "app.kubernetes.io/name=observatorium-api" "$OBS_API_POD")
-
-            if [[ $OLD_COMPACTOR -eq 0 ]] && [[ $OLD_OBSERVATORIUM_API_PODS -eq 0 ]]; then
-                check_pass "Old hub: MultiClusterObservability present but Thanos compactor and observatorium-api are scaled to 0 (expected)"
-            else
-                check_fail "Old hub: MultiClusterObservability is still active (thanos-compact=$OLD_COMPACTOR, observatorium-api=$OLD_OBSERVATORIUM_API_PODS). Scale both to 0 or remove MCO."
-            fi
-        else
-            check_pass "Old hub: MultiClusterObservability CR not present (expected)"
         fi
-
         check_warn "Do NOT re-enable Thanos compactor or Observatorium API on the old hub unless switching back"
     fi
-    
-    # Check if old hub has passive sync restore configured (for failback capability)
-    OLD_RESTORE=$(oc --context="$OLD_HUB_CONTEXT" get $RES_RESTORE -n "$BACKUP_NAMESPACE" --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].metadata.name}' 2>/dev/null || true)
-    if [[ -n "$OLD_RESTORE" ]]; then
-        OLD_RESTORE_PHASE=$(oc --context="$OLD_HUB_CONTEXT" get $RES_RESTORE "$OLD_RESTORE" -n "$BACKUP_NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null || echo "Unknown")
-        OLD_RESTORE_SYNC=$(oc --context="$OLD_HUB_CONTEXT" get $RES_RESTORE "$OLD_RESTORE" -n "$BACKUP_NAMESPACE" -o jsonpath='{.spec.syncRestoreWithNewBackups}' 2>/dev/null || echo "false")
-        
-        if [[ "$OLD_RESTORE_SYNC" == "true" ]] && [[ "$OLD_RESTORE_PHASE" == "Enabled" || "$OLD_RESTORE_PHASE" == "Finished" ]]; then
+
+    # Check the latest Restore for failback readiness.
+    if ! OLD_RESTORES=$(oc --context="$OLD_HUB_CONTEXT" get "$RES_RESTORE" -n "$BACKUP_NAMESPACE" -o json 2>"$READ_ERR_FILE"); then
+        check_read_failure "Old hub: Could not read Restores"
+    elif ! OLD_RESTORE_DETAILS=$(jq -er '
+        .items | arrays | sort_by(.metadata.creationTimestamp) | last // {}
+        | [.metadata.name // "", .status.phase // "Unknown", .spec.syncRestoreWithNewBackups == true]
+        | join("|")' <<< "$OLD_RESTORES" 2>"$READ_ERR_FILE") || [[ -z "$OLD_RESTORE_DETAILS" ]]; then
+        check_read_failure "Old hub: Could not read Restores (invalid JSON response)"
+    else
+        IFS='|' read -r OLD_RESTORE OLD_RESTORE_PHASE OLD_RESTORE_SYNC <<< "$OLD_RESTORE_DETAILS"
+        if [[ -z "$OLD_RESTORE" ]]; then
+            check_warn "Old hub has no restore configured (consider setting up passive sync for failback capability)"
+        elif [[ "$OLD_RESTORE_SYNC" == "true" ]] && [[ "$OLD_RESTORE_PHASE" == "Enabled" || "$OLD_RESTORE_PHASE" == "Finished" ]]; then
             check_pass "Old hub has passive sync restore '$OLD_RESTORE' (Phase: $OLD_RESTORE_PHASE) - ready for failback"
         elif [[ "$OLD_RESTORE_SYNC" == "true" ]]; then
             check_warn "Old hub has passive sync restore '$OLD_RESTORE' but phase is: $OLD_RESTORE_PHASE"
         else
             check_warn "Old hub restore '$OLD_RESTORE' is not configured for passive sync (failback not available)"
         fi
-    else
-        check_warn "Old hub has no restore configured (consider setting up passive sync for failback capability)"
     fi
-    
-    # Check if old hub ACM is still installed (for decommission status)
-    OLD_MCH=$(oc --context="$OLD_HUB_CONTEXT" get $RES_MCH -n "$ACM_NAMESPACE" --no-headers 2>/dev/null | wc -l || true)
-    if [[ $OLD_MCH -gt 0 ]]; then
+
+    # Check if old hub ACM is still installed (for decommission status).
+    if ! OLD_MCH=$(oc --context="$OLD_HUB_CONTEXT" get "$RES_MCH" -n "$ACM_NAMESPACE" -o name 2>"$READ_ERR_FILE"); then
+        check_read_failure "Old hub: Could not read MultiClusterHubs"
+    elif [[ -n "$OLD_MCH" ]]; then
         check_pass "Old hub: ACM still installed (expected if keeping as secondary)"
     else
         check_pass "Old hub: ACM has been decommissioned"
@@ -628,10 +653,14 @@ fi
 # Check 8: Verify no auto-import disabled annotations
 section_header "8. Checking Auto-Import Status"
 
-DISABLED_AUTO_IMPORT=$(oc --context="$NEW_HUB_CONTEXT" get $RES_MANAGED_CLUSTER -o json 2>/dev/null | \
-    jq -r --arg LOCAL "$LOCAL_CLUSTER_NAME" '.items[] | select(.metadata.name != $LOCAL) | select(.metadata.annotations["import.open-cluster-management.io/disable-auto-import"] != null) | .metadata.name' 2>/dev/null | wc -l || true)
-
-if [[ $DISABLED_AUTO_IMPORT -eq 0 ]]; then
+if ! ANNOTATION_CLUSTERS=$(oc --context="$NEW_HUB_CONTEXT" get "$RES_MANAGED_CLUSTER" -o json 2>"$READ_ERR_FILE"); then
+    check_read_failure "New hub: Could not read ManagedClusters for disable-auto-import annotations"
+elif ! DISABLED_AUTO_IMPORT=$(jq -er --arg LOCAL "$LOCAL_CLUSTER_NAME" '
+    .items | arrays | map(select(.metadata.name != $LOCAL and
+        .metadata.annotations["import.open-cluster-management.io/disable-auto-import"] != null))
+    | length' <<< "$ANNOTATION_CLUSTERS" 2>"$READ_ERR_FILE") || [[ -z "$DISABLED_AUTO_IMPORT" ]]; then
+    check_read_failure "New hub: Could not read ManagedClusters for disable-auto-import annotations (invalid JSON response)"
+elif [[ $DISABLED_AUTO_IMPORT -eq 0 ]]; then
     check_pass "No clusters have disable-auto-import annotation on new hub (expected)"
 else
     check_warn "$DISABLED_AUTO_IMPORT cluster(s) have disable-auto-import annotation (may be intentional)"

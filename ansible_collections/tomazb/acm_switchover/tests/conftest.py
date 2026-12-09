@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
+from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -218,6 +219,8 @@ def _ensure_fixture_connectivity_server(vars_payload: dict, server_url: str) -> 
 
 
 def _seed_fixture_defaults(vars_payload: dict) -> None:
+    from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import LEGACY_INVENTORY
+
     test_overrides = vars_payload.get("acm_switchover_test_overrides")
     if not isinstance(test_overrides, dict):
         test_overrides = {}
@@ -238,7 +241,7 @@ def _seed_fixture_defaults(vars_payload: dict) -> None:
         )
 
     vars_payload.setdefault("acm_switchover_features", {}).setdefault("token_expiry_warning_hours", 4)
-    vars_payload.setdefault("acm_secondary_backups_info", {"resources": []})
+    vars_payload.setdefault("acm_secondary_backups_info", {"resources": deepcopy(LEGACY_INVENTORY)})
     vars_payload.setdefault("acm_secondary_backup_schedules_info", {"resources": []})
     velero_pods = {"resources": [{"metadata": {"name": "velero"}}]}
     vars_payload.setdefault("acm_primary_velero_pods_info", velero_pods)

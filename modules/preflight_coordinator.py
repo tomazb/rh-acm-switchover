@@ -13,6 +13,7 @@ from lib.constants import OBSERVABILITY_NAMESPACE
 from lib.exceptions import MalformedResponseError, SwitchoverError, ValidationError
 from lib.kube_client import KubeClient
 from lib.kubeconfig_merge import load_spoke_kubeconfig
+from lib.migration_child_evidence import activation_mutation_kind
 from lib.migration_evidence import MigrationEvidenceError
 from lib.migration_post_activation import expected_managed_cluster_names
 from lib.rbac_validator import validate_rbac_permissions
@@ -63,6 +64,7 @@ class PreflightValidator:
         argocd_manage: bool = False,
         skip_gitops_check: bool = False,
         restore_only: bool = False,
+        activation_method: str = "patch",
     ) -> None:
         self.primary = primary_client
         self.secondary = secondary_client
@@ -73,6 +75,7 @@ class PreflightValidator:
         self.argocd_manage = argocd_manage
         self.skip_gitops_check = skip_gitops_check
         self.restore_only = restore_only
+        self.activation_method = activation_method
         self._managed_cluster_inventory: Optional[List[Dict[str, Any]]] = None
 
         self.reporter = ValidationReporter()
@@ -288,6 +291,10 @@ class PreflightValidator:
             self.backup_schedule_validator.run(self.primary)
             self.backup_storage_location_validator.run(self.primary, "primary")
             self.cluster_deployment_validator.run(self.primary)
+
+        self.backup_validator.check_activation_eligibility(
+            self.secondary, secondary_version, activation_mutation_kind(self.method, self.activation_method)
+        )
 
         # BSL on secondary is always checked (required for restore)
         self.backup_storage_location_validator.run(self.secondary, "secondary")

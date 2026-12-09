@@ -719,6 +719,11 @@ class KubeClient:
         #       transient network or server errors.
         configuration.retries = 0
         configuration.timeout = request_timeout
+        # The API server URL this context resolved to, for operator messages only (#629):
+        # never a token, a certificate or other kubeconfig content. Printers pass it
+        # through ``lib.managed_cluster_detachment.public_api_server``.
+        host = getattr(configuration, "host", None)
+        self.api_server: Optional[str] = host if isinstance(host, str) else None
 
         if disable_hostname_verification and hasattr(configuration, "assert_hostname"):
             configuration.assert_hostname = False

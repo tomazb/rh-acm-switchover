@@ -65,6 +65,16 @@ MCO_KEY = teardown_key(
     "observability",
 )
 
+#: #629: a ManagedCluster the old hub no longer hears from. Fixtures that expect a
+#: decommission to delete a cluster carry it; the detached-ManagedCluster rule refuses
+#: any other state.
+DETACHED_STATUS = {"conditions": [{"type": "ManagedClusterConditionAvailable", "status": "Unknown"}]}
+
+
+def _detached(item: dict) -> dict:
+    return {**item, "status": DETACHED_STATUS}
+
+
 # A string that only ever exists inside an injected HTTP response body or header, so
 # any assertion that finds it has found a raw response reaching a log or the state file.
 RESPONSE_CANARY = "RAW-RESPONSE-CANARY"
@@ -158,6 +168,12 @@ def primary_with_all_resources(mock_primary_client):
             return _mch_present(name)
         if plural == "clusterserviceversions":
             return _strict("ITEMS", resource=_csv(), resource_version="csv-1")
+        if plural == "managedclusters":
+            # #629: the preview judges the named read it would delete, as the live run does.
+            return _strict(
+                "ITEMS",
+                resource=_detached({"metadata": {"name": name, "uid": f"uid-{name}", "resourceVersion": "mc-rv-1"}}),
+            )
         return _strict("ITEMS", resource=_mco())
 
     mock_primary_client.list_custom_resources.side_effect = _list_custom_resources
@@ -165,7 +181,7 @@ def primary_with_all_resources(mock_primary_client):
     mock_primary_client.get_custom_resource_strict = Mock(side_effect=_get_custom_resource_strict)
     mock_primary_client.get_deployment_strict = Mock(return_value=_deployment())
     mc_items = [
-        {"metadata": {"name": "cluster1", "uid": "uid-c1"}},
+        _detached({"metadata": {"name": "cluster1", "uid": "uid-c1"}}),
         {"metadata": {"name": LOCAL_CLUSTER_NAME, "uid": "uid-local"}},
     ]
     mock_primary_client.list_managed_clusters.return_value = mc_items
@@ -1012,6 +1028,10 @@ class TestActualChangeTruth:
             namespace=None,
         )
         assert calls == [
+            # #629: the detached-ManagedCluster gate reads first, and once more, with no
+            # wait, immediately before the first destructive substep.
+            call.list_managed_clusters_strict(),
+            call.list_managed_clusters_strict(),
             mco_read,
             call.delete_custom_resource_preconditioned(
                 "observability.open-cluster-management.io",
@@ -1210,7 +1230,7 @@ class TestDeleteApiErrorsReachTheResult:
             resource = by_name.get(name)
             return _strict("ITEMS", resource=resource) if resource else _strict("OBJECT_ABSENT")
 
-        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None):
+        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None, resource_version=None):
             delete_side_effect(group, version, plural, name, uid, namespace, timeout_seconds)
             by_name.pop(name, None)
 
@@ -1285,7 +1305,9 @@ class TestDeleteApiErrorsReachTheResult:
                 return _strict("ITEMS", resource=mc)
             return _strict("OBJECT_ABSENT")
 
-        def delete_preconditioned(group, version, plural, name, uid=None, namespace=None, timeout_seconds=None):
+        def delete_preconditioned(
+            group, version, plural, name, uid=None, namespace=None, timeout_seconds=None, resource_version=None
+        ):
             if plural == "managedclusters":
                 raise self._api_error(409, "Conflict")
             return None
@@ -1463,7 +1485,9 @@ class TestDecommissionIntegration:
 
         named_get.mco_calls = 0
 
-        def delete_preconditioned(group, version, plural, name, uid=None, namespace=None, timeout_seconds=None):
+        def delete_preconditioned(
+            group, version, plural, name, uid=None, namespace=None, timeout_seconds=None, resource_version=None
+        ):
             if plural == "managedclusters":
                 by_name.pop(name, None)
             if plural == "multiclusterhubs":
@@ -2776,6 +2800,7 @@ class TestNoDrainTeardownPhaseMachine:
                 "uid": uid,
                 "resourceVersion": resource_version,
             },
+            "status": DETACHED_STATUS,
         }
 
     def _arrange_no_drain(self, dec, *, cr=None):
@@ -2869,6 +2894,7 @@ def _mc(name: str, uid: str = "uid-mc-1", resource_version: str = "3") -> dict:
         "apiVersion": MC_API_VERSION,
         "kind": "ManagedCluster",
         "metadata": {"name": name, "uid": uid, "resourceVersion": resource_version},
+        "status": DETACHED_STATUS,
     }
 
 
@@ -2933,7 +2959,7 @@ def _arrange_mc_family(
         # mock clears the name from by_name when accepted.
         return _strict("ITEMS", resource=resource)
 
-    def _delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None):
+    def _delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None, resource_version=None):
         by_name.pop(name, None)
         return None
 
@@ -3034,7 +3060,7 @@ class TestManagedClusterTeardownFamily:
             resource = by_name.get(name)
             return _strict("ITEMS", resource=resource) if resource else _strict("OBJECT_ABSENT")
 
-        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None):
+        def delete(group, version, plural, name, uid, namespace=None, timeout_seconds=None, resource_version=None):
             track_delete(group, version, plural, name, uid=uid)
             by_name.pop(name, None)
 
@@ -3352,13 +3378,18 @@ class TestManagedClusterPublicDryRunSafety:
         assert dec.run_record.all_teardown_records() == before
 
     def test_public_dry_run_unverifiable_mc_inventory_fails_closed(self, decommission_no_obs):
+        # #629: the detached-ManagedCluster gate reads the same inventory first and
+        # refuses on the result channel before any substep preview runs.
         dec = self._dry(decommission_no_obs)
         client = _arrange_mc_family(dec, inventory_status="ERROR")
         before = dict(dec.run_record.all_teardown_records())
 
-        with pytest.raises(SwitchoverError, match="ManagedCluster inventory"):
-            dec.decommission(interactive=False)
+        result = dec.decommission(interactive=False)
 
+        assert result.succeeded is False
+        assert result.refusal is not None
+        assert result.refusal.reason == "managed_cluster_inventory_unverifiable"
+        assert "ManagedCluster inventory" in result.refusal.message
         client.delete_custom_resource_preconditioned.assert_not_called()
         assert dec.run_record.all_teardown_records() == before
 
@@ -3378,11 +3409,11 @@ class TestManagedClusterPublicDryRunSafety:
         dec = self._dry(decommission_no_obs)
         client = _arrange_mc_family(
             dec,
-            inventory_items=[{"metadata": {"name": "spoke-a", "uid": ""}}],
+            inventory_items=[_detached({"metadata": {"name": "spoke-a", "uid": ""}})],
         )
         # Named GET must also present the empty UID (list path already validated the name).
         client.get_custom_resource_strict = Mock(
-            return_value=_strict("ITEMS", resource={"metadata": {"name": "spoke-a", "uid": ""}})
+            return_value=_strict("ITEMS", resource=_detached({"metadata": {"name": "spoke-a", "uid": ""}}))
         )
         before = dict(dec.run_record.all_teardown_records())
 
@@ -3683,6 +3714,11 @@ class _AcmHub:
         self._namespaces = _Script(namespaces or [_strict("NAMESPACE_ABSENT")])
         self._pods = _Script(pods or [_pods()])
         self._delete = delete
+
+    def list_managed_clusters_strict(self):
+        """#629: the detached-ManagedCluster gate's read; this hub has no ManagedClusters."""
+        self.requests.append(("LIST", "cluster.open-cluster-management.io", "managedclusters", None, None))
+        return _strict("ITEMS", items=[], resource_version="mc-1")
 
     def list_custom_resources_strict(self, group, version, plural, namespace=None, label_selector=None):
         self.requests.append(("LIST", group, plural, namespace, None))

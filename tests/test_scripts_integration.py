@@ -19,9 +19,174 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
+
+from lib.constants import OBSERVABILITY_NAMESPACE
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+
+@pytest.fixture
+def fake_bootstrap_client(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    applied = tmp_path / "applied.jsonl"
+    validation = tmp_path / "validation.jsonl"
+    client = mock_bin / "kubectl"
+    client.write_text(
+        f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+args = [arg for arg in sys.argv[1:] if not arg.startswith(("--kubeconfig=", "--context="))]
+namespace = "{OBSERVABILITY_NAMESPACE}"
+status = os.environ.get("FAKE_OBSERVABILITY_STATUS", "absent")
+if args[:3] == ["get", "namespace", namespace]:
+    if status == "forbidden":
+        sys.exit("Forbidden: cannot read the Observability namespace")
+    if status == "absent":
+        sys.exit(0 if "--ignore-not-found=true" in args else "NotFound")
+    print("namespace/" + namespace)
+elif args[0] == "apply":
+    with Path(args[args.index("-f") + 1]).open() as source:
+        objects = [obj for obj in yaml.safe_load_all(source) if obj]
+    with Path(os.environ["FAKE_APPLIED"]).open("a") as log:
+        for obj in objects:
+            if obj["kind"] == os.environ.get("FAKE_APPLY_ERROR"):
+                sys.exit("admission rejected the RBAC resource")
+            target = obj["metadata"].get("namespace", "")
+            if target == namespace and status == "absent":
+                sys.exit("NotFound: the Observability namespace is absent")
+            print(json.dumps([obj["kind"], target, obj["metadata"]["name"]]), file=log)
+elif args[:2] == ["config", "view"]:
+    expression = args[-1]
+    if "certificate-authority-data" in expression:
+        print("Zml4dHVyZQ==")
+    elif ".server" in expression:
+        print("https://127.0.0.1")
+    else:
+        print("fixture-hub")
+elif args[:2] == ["create", "token"]:
+    print("fixture-token")
+elif args[:1] == ["cluster-info"] or args[:2] == ["auth", "can-i"] or args[:2] == ["get", "serviceaccount"]:
+    pass
+else:
+    sys.exit("Unexpected kubectl request: " + repr(args))
+""",
+        encoding="utf-8",
+    )
+    client.chmod(0o700)
+    python = mock_bin / "python3"
+    python.write_text(
+        f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if Path(args[0]).name != "check_rbac.py":
+    os.execv(sys.executable, [sys.executable, *args])
+with Path(os.environ["FAKE_VALIDATION"]).open("a") as log:
+    print(json.dumps(args[1:]), file=log)
+assert Path(os.environ["KUBECONFIG"]).is_file()
+assert ("--skip-observability" in args) == (os.environ.get("FAKE_OBSERVABILITY_STATUS", "absent") == "absent")
+""",
+        encoding="utf-8",
+    )
+    python.chmod(0o700)
+    monkeypatch.setenv("PATH", str(mock_bin) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("FAKE_APPLIED", str(applied))
+    monkeypatch.setenv("FAKE_VALIDATION", str(validation))
+    return applied, validation
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "role", "status"),
+    [("bash", "both", "absent"), ("cli", "operator", "absent"), ("bash", "validator", "present")],
+)
+def test_rbac_bootstrap_applies_for_discovered_observability(
+    tmp_path, monkeypatch, fake_bootstrap_client, entrypoint, role, status
+):
+    monkeypatch.setenv("FAKE_OBSERVABILITY_STATUS", status)
+    config = tmp_path / "admin.yaml"
+    config.touch()
+    output_dir = tmp_path / "kubeconfigs"
+    context_arg = "--context" if entrypoint == "bash" else "--primary-context"
+    options = [
+        "--admin-kubeconfig",
+        str(config),
+        context_arg,
+        "fixture-hub",
+        "--output-dir",
+        str(output_dir),
+        "--role",
+        role,
+    ]
+    if entrypoint == "bash":
+        code, output = run_script("setup-rbac.sh", *options)
+    else:
+        result = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "acm_switchover.py"), "--setup", *options],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        code, output = result.returncode, result.stdout + result.stderr
+
+    assert code == 0, output
+    applied, validation = fake_bootstrap_client
+    selected = {"operator", "validator"} if role == "both" else {role}
+    expected = []
+    for path in (REPO_ROOT / "deploy/rbac").glob("*.yaml"):
+        for obj in yaml.safe_load_all(path.read_text(encoding="utf-8")):
+            if not obj:
+                continue
+            metadata = obj["metadata"]
+            namespace = metadata.get("namespace", "")
+            if metadata["labels"]["app.kubernetes.io/role"] in selected | {"common"} and (
+                namespace != OBSERVABILITY_NAMESPACE or status == "present"
+            ):
+                expected.append([obj["kind"], namespace, metadata["name"]])
+    assert sorted(map(json.loads, applied.read_text(encoding="utf-8").splitlines())) == sorted(expected)
+    assert len(list(output_dir.glob("*.yaml"))) == len(selected)
+    expected_checks = [["--role", target] for target in sorted(selected)]
+    if status == "absent":
+        for check in expected_checks:
+            check.append("--skip-observability")
+        assert output.count(f"Skipping Observability Roles and RoleBindings because {OBSERVABILITY_NAMESPACE}") == 1
+    assert sorted(map(json.loads, validation.read_text(encoding="utf-8").splitlines())) == expected_checks
+
+
+def test_rbac_bootstrap_forbidden_namespace_read_fails_before_applying(tmp_path, monkeypatch, fake_bootstrap_client):
+    monkeypatch.setenv("FAKE_OBSERVABILITY_STATUS", "forbidden")
+    config = tmp_path / "admin.yaml"
+    config.touch()
+    code, output = run_script("setup-rbac.sh", "--admin-kubeconfig", str(config), "--context", "fixture-hub")
+
+    assert code != 0, output
+    assert "Forbidden: cannot read the Observability namespace" in output
+    assert "Skipping Observability" not in output
+    assert not any(path.exists() for path in fake_bootstrap_client)
+
+
+@pytest.mark.parametrize("role", ["both", "operator"])
+def test_rbac_bootstrap_preserves_apply_error(tmp_path, monkeypatch, fake_bootstrap_client, role):
+    monkeypatch.setenv("FAKE_APPLY_ERROR", "Role")
+    config = tmp_path / "admin.yaml"
+    config.touch()
+    code, output = run_script(
+        "setup-rbac.sh", "--admin-kubeconfig", str(config), "--context", "fixture-hub", "--role", role
+    )
+
+    assert code != 0, output
+    assert "admission rejected the RBAC resource" in output
 
 
 def strip_ansi(text: str) -> str:
@@ -787,7 +952,7 @@ RESTORE_JSON
         exit 0
         ;;
     
-    # Postflight checks - Restore: empty (BackupSchedule enabled and OADP has cleaned up)
+    # Postflight checks - Restore: empty after finalization
     # jsonpath pattern MUST come before -o json (jsonpath contains "json" so would match both)
     *"--context=new-hub"*"get "*"restore"*"-n open-cluster-management-backup"*"jsonpath"*)
         # Fallback jsonpath query - return empty so RESTORE_NAME is empty
@@ -933,7 +1098,11 @@ NEWHUB_BS_JSON
         ;;
     *"--context=new-hub"*"get "*"backup"*"-n open-cluster-management-backup"*"--sort-by"*)
         NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-        echo "backup-3 ${MOCK_LATEST_BACKUP_PHASE:-Completed} ${MOCK_LATEST_BACKUP_TIME:-$NOW}"
+        separator=' '
+        if [[ "$*" == *'{"|"}'* ]]; then
+            separator='|'
+        fi
+        printf 'backup-3%s%s%s%s\n' "$separator" "${MOCK_LATEST_BACKUP_PHASE-Completed}" "$separator" "${MOCK_LATEST_BACKUP_TIME:-$NOW}"
         exit 0
         ;;
     *"--context=new-hub"*"logs"*"-n open-cluster-management-backup"*"deployment/velero"*)
@@ -1936,6 +2105,244 @@ exec "{orig_oc}" "$@"
     return env
 
 
+@pytest.fixture
+def mock_postflight_hubs(tmp_path, mock_oc_success):
+    """Healthy new hub and an old hub with a paused schedule and no active observability pods."""
+    env = _env_with_oc_override(
+        tmp_path,
+        mock_oc_success,
+        r"""    "--context=old-hub get "*)
+        resource=${3%%.*}
+        read_id=$resource
+        if [[ $resource == pods ]]; then
+            case "$*" in
+                *name=thanos-compact*) read_id=compactor ;;
+                *name=observatorium-api*) read_id=observatorium-api ;;
+                *)
+                    calls=$(cat "$MOCK_POD_CALLS" 2>/dev/null || echo 0)
+                    read_id=pod-fallback-$((calls + 1))
+                    echo "$((calls + 1))" > "$MOCK_POD_CALLS"
+                    ;;
+            esac
+        fi
+        if [[ "$read_id" == "${MOCK_OLD_READ_ERROR:-}" ]]; then
+            echo "Error from server (Forbidden): $read_id read denied" >&2
+            exit 1
+        fi
+        case "$resource $*" in
+            "managedcluster "*"-o json")
+                echo '{"items":[{"metadata":{"name":"cluster1"},"status":{"conditions":[{"type":"ManagedClusterConditionAvailable","status":"Unknown"}]}}]}'
+                ;;
+            "managedcluster "*) echo "cluster1 Unknown" ;;
+            "backupschedule "*"-o json")
+                printf '{"items":[{"metadata":{"name":"schedule-old"},"spec":{"paused":%s}}]}\n' "${MOCK_OLD_PAUSED:-true}"
+                ;;
+            "backupschedule "*"spec.paused"*) echo "${MOCK_OLD_PAUSED:-true}" ;;
+            "backupschedule "*) echo schedule-old ;;
+            "namespace "*"open-cluster-management-observability"*)
+                if [[ -z "${MOCK_OLD_NO_OBSERVABILITY:-}" ]]; then
+                    echo 'namespace/open-cluster-management-observability'
+                fi
+                ;;
+            "multiclusterobservability "*)
+                if [[ -z "${MOCK_OLD_NO_MCO:-}" ]]; then
+                    echo '{"metadata":{"name":"observability"}}'
+                elif [[ "$*" != *"--ignore-not-found"* ]]; then
+                    echo "Error from server (NotFound): observability not found" >&2
+                    exit 1
+                fi
+                ;;
+            "restore "*"-o json") echo '{"items":[]}' ;;
+            "multiclusterhub "*"-o name"|"multiclusterhub "*"--no-headers")
+                if [[ -z "${MOCK_OLD_DECOMMISSIONED:-}" ]]; then
+                    echo 'multiclusterhub.operator.open-cluster-management.io/multiclusterhub'
+                fi
+                ;;
+            "pods "*)
+                if [[ "$read_id" == compactor && -n "${MOCK_OLD_OBS_ACTIVE:-}" ]]; then
+                    echo 'thanos-compact-1 Pending'
+                fi
+                ;;
+        esac
+        exit 0
+        ;;""",
+    )
+    env["MOCK_POD_CALLS"] = str(tmp_path / "pod-calls")
+    return env
+
+
+def _postflight_compare(env, **overrides):
+    return run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        "--old-hub-context",
+        "old-hub",
+        env={**env, **overrides},
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "decommissioned,expected",
+    [("", "ACM still installed"), ("1", "ACM has been decommissioned")],
+    ids=["installed", "empty-multiclusterhub-list"],
+)
+def test_postflight_with_optional_old_hub(mock_postflight_hubs, decommissioned, expected):
+    """The old-hub comparison passes when the fixture proves the old hub is safe."""
+    code, out = _postflight_compare(mock_postflight_hubs, MOCK_OLD_DECOMMISSIONED=decommissioned)
+
+    assert code == 0, out
+    assert "7. Comparing with Old Hub" in out
+    assert "Old hub BackupSchedule is paused (expected)" in out
+    assert "scaled to 0 (expected)" in out
+    assert f"Old hub: {expected}" in out
+    assert "SWITCHOVER VERIFICATION PASSED" in out
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "read_id,resource,misleading_line",
+    [
+        ("managedcluster", "ManagedClusters", "on old hub show as Unknown/Unavailable"),
+        ("backupschedule", "BackupSchedules", "Old hub BackupSchedule is paused"),
+        ("namespace", "Observability namespace", "scaled to 0 (expected)"),
+        ("multiclusterobservability", "MultiClusterObservability", "CR not present (expected)"),
+        ("compactor", "Thanos compactor pods", "scaled to 0 (expected)"),
+        ("observatorium-api", "observatorium-api pods", "scaled to 0 (expected)"),
+        ("pod-fallback-1", "Thanos compactor pods", "scaled to 0 (expected)"),
+        ("pod-fallback-2", "observatorium-api pods", "scaled to 0 (expected)"),
+        ("restore", "Restores", "Old hub has no restore configured"),
+        ("multiclusterhub", "MultiClusterHubs", "ACM has been decommissioned"),
+    ],
+)
+def test_postflight_fails_each_unreadable_old_hub_resource(mock_postflight_hubs, read_id, resource, misleading_line):
+    """A single old-hub read error is enough to fail an otherwise passing comparison."""
+    code, out = _postflight_compare(mock_postflight_hubs, MOCK_OLD_READ_ERROR=read_id)
+
+    assert code == 1, out
+    assert f"✗ Old hub: Could not read {resource}" in out
+    assert f"Error from server (Forbidden): {read_id} read denied" in out
+    assert misleading_line not in out
+    assert "Failed:          1" in out
+    assert "✗ VERIFICATION FAILED" in out
+
+
+@pytest.mark.integration
+def test_postflight_fails_for_unpaused_old_hub_schedule(mock_postflight_hubs):
+    code, out = _postflight_compare(mock_postflight_hubs, MOCK_OLD_PAUSED="false")
+
+    assert code == 1, out
+    assert "✗ Old hub BackupSchedule" in out
+    assert "is not paused" in out
+    assert "Failed:          1" in out
+
+
+@pytest.mark.integration
+def test_postflight_fails_for_active_old_hub_observability(mock_postflight_hubs):
+    code, out = _postflight_compare(mock_postflight_hubs, MOCK_OLD_OBS_ACTIVE="1")
+
+    assert code == 1, out
+    assert "✗ Old hub: MultiClusterObservability is still active (thanos-compact=1, observatorium-api=0)" in out
+    assert "scaled to 0 (expected)" not in out
+    assert "Failed:          1" in out
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("missing", ["namespace", "MCO"])
+def test_postflight_passes_when_old_hub_observability_is_absent(mock_postflight_hubs, missing):
+    env = (
+        {"MOCK_OLD_NO_OBSERVABILITY": "1", "MOCK_OLD_READ_ERROR": "multiclusterobservability"}
+        if missing == "namespace"
+        else {"MOCK_OLD_NO_MCO": "1"}
+    )
+    code, out = _postflight_compare(mock_postflight_hubs, **env)
+
+    assert code == 0, out
+    if missing == "MCO":
+        assert "MultiClusterObservability CR not present (expected)" in out
+    assert "scaled to 0 (expected)" not in out
+
+
+@pytest.mark.integration
+def test_postflight_reports_failed_new_hub_annotation_read(tmp_path, mock_oc_success):
+    env = _env_with_oc_override(
+        tmp_path,
+        mock_oc_success,
+        r"""    "--context=new-hub get managedcluster.cluster.open-cluster-management.io -o json")
+        calls=$(cat "$MOCK_MC_CALLS" 2>/dev/null || echo 0)
+        echo "$((calls + 1))" > "$MOCK_MC_CALLS"
+        if [[ "$calls" -eq 2 ]]; then
+            echo "Error from server (Timeout): managedcluster annotation read timed out" >&2
+            exit 1
+        fi
+        ;;""",
+    )
+    env["MOCK_MC_CALLS"] = str(tmp_path / "mc-calls")
+    code, out = run_script("postflight-check.sh", "--new-hub-context", "new-hub", env=env)
+
+    assert code == 1, out
+    assert "✗ New hub: Could not read ManagedClusters for disable-auto-import annotations" in out
+    assert "Error from server (Timeout): managedcluster annotation read timed out" in out
+    assert "No clusters have disable-auto-import annotation" not in out
+    assert "Failed:          1" in out
+
+
+@pytest.mark.integration
+def test_postflight_flags_accepted_managedcluster_waiting_to_join(tmp_path, mock_oc_success):
+    pending = {
+        "metadata": {"name": "cluster1"},
+        "status": {"conditions": [{"type": "HubAcceptedManagedCluster", "status": "True"}]},
+    }
+    joined = {
+        "metadata": {"name": "cluster2"},
+        "status": {
+            "conditions": [
+                {"type": "HubAcceptedManagedCluster", "status": "True"},
+                {"type": "ManagedClusterJoined", "status": "True"},
+                {"type": "ManagedClusterConditionAvailable", "status": "True"},
+            ]
+        },
+    }
+    env = _env_with_oc_override(
+        tmp_path,
+        mock_oc_success,
+        f"""    "--context=new-hub get managedcluster.cluster.open-cluster-management.io -o json")
+        echo '{json.dumps({"items": [pending, joined]})}'
+        exit 0
+        ;;""",
+    )
+    code, out = run_script("postflight-check.sh", "--new-hub-context", "new-hub", env=env)
+
+    assert code == 1, out  # The same cluster also fails the availability check.
+    assert "⚠ 1 cluster(s) accepted by the hub but waiting to join" in out
+    assert "No clusters stuck in Pending Import" not in out
+
+
+@pytest.mark.integration
+def test_postflight_attributes_restore_cleanup_to_finalization(mock_oc_success):
+    code, out = run_script("postflight-check.sh", "--new-hub-context", "new-hub", env=mock_oc_success)
+
+    assert code == 0, out
+    assert "Finalization removes switchover Restore objects before enabling BackupSchedule" in out
+    assert "OADP deletes Restore objects" not in out
+
+
+@pytest.mark.integration
+def test_postflight_checks_backup_age_when_phase_is_empty(mock_oc_success):
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_LATEST_BACKUP_PHASE": "", "MOCK_LATEST_BACKUP_TIME": "2024-11-24T10:00:00Z"},
+    )
+
+    assert code == 1, out
+    assert "✗ Latest backup: 'backup-3' failed or in unexpected state: (phase missing)" in out
+    assert "✗ Latest backup is older than 10 minutes" in out
+    assert "Failed:          2" in out
+
+
 @pytest.mark.integration
 class TestValidationFailClosedAndMergedContexts:
     """Regression tests for #472 (fail-closed script checks) and #473 (:6443 contexts)."""
@@ -2163,7 +2570,7 @@ printf '%s' "$INPUT" | "{inner_jq}" "$@"
         )
         assert code == 1, f"Expected postflight failure on empty BackupSchedule stdout, got {code}. Output:\n{out}"
         assert "invalid JSON response" in out
-        assert "BackupSchedule is enabled and cleaned up Restore resources" not in out
+        assert "No restore objects found (expected:" not in out
 
     @pytest.mark.parametrize(
         ("bs_branch", "expected_msg"),
@@ -2243,7 +2650,7 @@ printf '%s' "$INPUT" | "{inner_jq}" "$@"
         )
         assert code == 1, f"Expected postflight failure ({expected_msg}), got {code}. Output:\n{out}"
         assert expected_msg in out
-        assert "BackupSchedule is enabled and cleaned up Restore resources" not in out
+        assert "No restore objects found (expected:" not in out
 
     @pytest.mark.parametrize(
         "bs_json",

@@ -23,6 +23,8 @@ def _teardown(tmp_path, token, *, preview=False):
         "apiVersion": "cluster.open-cluster-management.io/v1",
         "kind": "ManagedCluster",
         "metadata": {"name": "spoke", "uid": "uid-spoke", "resourceVersion": "10"},
+        # #629: detached from this hub, so the per-delete check lets the delete through.
+        "status": {"conditions": [{"type": "ManagedClusterConditionAvailable", "status": "Unknown"}]},
     }
     store = {"spoke": spoke, "local-cluster": {"metadata": {"name": "local-cluster"}}}
     hive_page = {

@@ -18,6 +18,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api
     application,
     write_kubeconfig,
 )
+from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import LEGACY_INVENTORY
 
 PLAYBOOK_PATH = "ansible_collections/tomazb/acm_switchover/playbooks/restore_only.yml"
 
@@ -436,7 +437,7 @@ def _seed_two_hub_preflight_inventories(primary: FakeArgoCDHub, secondary: FakeA
         "namespace": common_namespaces,
         "velero_pods": common_pods,
         "dpa": common_dpa,
-        "backups": common_backups,
+        "backups": LEGACY_INVENTORY,
         "bsl": common_bsl,
         "restore": [
             {

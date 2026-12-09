@@ -236,6 +236,7 @@ def run_distinct_hub_playbook(tmp_path):
         secondary_identity_body: dict | None = None,
         primary_applications: list[dict] | None = None,
         secondary_applications: list[dict] | None = None,
+        secondary_denied_get_paths: tuple[str, ...] = (),
         mode: str = "execute",
         omit_execution_mode: bool = False,
         checkpoint_enabled: bool = True,
@@ -264,6 +265,7 @@ def run_distinct_hub_playbook(tmp_path):
             patch_failure_status=secondary_patch_failure_status,
         )
         try:
+            secondary.preflight_denials.update(secondary_denied_get_paths)
             primary_kubeconfig = tmp_path / primary_kubeconfig_name
             secondary_kubeconfig = tmp_path / secondary_kubeconfig_name
             kubeconfig_credentials = {

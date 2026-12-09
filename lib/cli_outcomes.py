@@ -17,7 +17,7 @@ from lib.constants import (
     REPORT_TYPE_RESTORE,
     REPORT_TYPE_SWITCHOVER,
 )
-from lib.exceptions import SwitchoverError
+from lib.exceptions import DecommissionRefused, SwitchoverError
 from lib.report_artifacts import SOURCE as PYTHON_REPORT_SOURCE
 from lib.report_artifacts import build_operation_report, write_json_report_artifact
 from lib.run_record import MigrationJournalResetRefused, RunSummary
@@ -266,6 +266,7 @@ def run_operation_outcome(
     exit_code = exit_failure
     completed_assessment = completed_backup_assessment(args, state)
     refusal_report_message: Optional[str] = None
+    redact_refusal_identity = False
     try:
         if getattr(args, "validate_only", False) and isinstance(state, StateManager):
             state.clear_ephemeral_preflight_results()
@@ -296,6 +297,13 @@ def run_operation_outcome(
         logger.error("\n✗ %s", exc)
         if getattr(exc, "sanitize_refusal_report", False):
             refusal_report_message = str(exc)
+            redact_refusal_identity = True
+        exit_code = exit_failure
+    except DecommissionRefused as exc:
+        # #629: the refusal reaches the decommission report, which names the hub. It is
+        # never recorded into the state file: standalone decommission records no errors.
+        logger.error("\n✗ %s", exc)
+        refusal_report_message = str(exc)
         exit_code = exit_failure
     except SwitchoverError as exc:
         logger.error("\n✗ %s", exc)
@@ -331,7 +339,7 @@ def run_operation_outcome(
                 report_status,
                 logger,
                 refusal_message=refusal_report_message,
-                redact_identity_inputs=True,
+                redact_identity_inputs=redact_refusal_identity,
             )
         hooks.gitops_reporter_factory().print_report()
 

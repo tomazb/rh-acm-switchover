@@ -34,6 +34,7 @@ For `--setup`, `--include-decommission` is only valid with `--role operator` or 
 - ✓ OADP operator installed on both hubs
 - ✓ DataProtectionApplication configured correctly
 - ✓ Latest backup completed successfully
+- ✓ Secondary hub Backups eligible for activation
 - ✓ **CRITICAL**: All ClusterDeployments have `preserveOnDelete=true`
 - ✓ Passive sync restore is current (Method 1 only)
 - ✓ ACM Observability detected (if present)
@@ -753,6 +754,11 @@ and Velero child Restore that activation accepts as evidence is concrete and jou
 completion re-reads each frozen Backup and fails if it was replaced or its status drifted.
 A resume never refreezes: it reuses the journaled Backups even if newer ones exist.
 
+Preflight predicts this Backup selection on the secondary hub and checks the selected Backups
+before primary preparation, including in `--validate-only` and `--dry-run`. It reports each
+ineligible selection it can identify. If activation refuses the Backup set, unpause the
+BackupSchedule if paused and wait for a clean set to sync to the destination hub, or roll back.
+
 On ACM 2.14–2.16 a patched passive sync Restore may also request `CredentialsHive` and
 `CredentialsCluster` Velero Restores. Activation predicts both before the patch: reuse of the
 frozen credentials Backup (the selector shortcut of the supported Backup schedules) or a
@@ -1058,8 +1064,9 @@ accepted outcome. A selected or recorded Backup in a phase that is neither pendi
 selection skips a Backup in any other phase, including a status without a phase, so
 finalization can instead end at the verification timeout; it refuses an ACM-owned Backup with
 no status at once with `invalid_backup_status`. Preflight waits only for the pending phases;
-Bash postflight warns about them and also accepts the legacy `Finished` as complete. This does
-not claim that an old checkpoint recorded the current object's UID.
+Bash postflight warns about them and also accepts the legacy `Finished` as complete. A missing
+Backup phase fails the Bash status check, and the script still evaluates the Backup's age using
+its creation timestamp. None of these phase checks establish the UID recorded by an old checkpoint.
 
 Python reads `config.backup_schedule_enabled_at` without converting falsey values to
 absence. Only an absent key may use exactly one valid historical
@@ -1422,7 +1429,7 @@ python acm_switchover.py \
 ```
 
 **What happens:**
-1. **Preflight** — validates the target hub only (ACM version, BSL credentials, namespaces)
+1. **Preflight** — validates the target hub only, including the synced Backups activation would select
 2. **Activation** — journals the latest credentials, resources, and managed-clusters Backups
    by name, then creates a one-time full Restore with those concrete names (see
    [Migration evidence](#migration-evidence))
@@ -1457,15 +1464,104 @@ python acm_switchover.py \
 **Interactive prompts:**
 ```
 DECOMMISSION MODE - This will remove ACM from the old hub!
+Target: hub context 'old-primary-hub' (API server https://api.old.example.com:6443)
 
-Are you sure you want to proceed with decommissioning the old hub? [y/N]: y
+Are you sure you want to proceed with decommissioning the old hub, hub context 'old-primary-hub' (API server https://api.old.example.com:6443)? 3 ManagedCluster(s) judged (local-cluster excluded): 3 Available=Unknown. [y/N]: y
 
-Delete MultiClusterObservability resource? [y/N]: y
+Delete MultiClusterObservability resource? [hub context 'old-primary-hub' (API server https://api.old.example.com:6443)] [y/N]: y
 
-Delete ManagedCluster resources (excluding local-cluster)? [y/N]: y
+Delete ManagedCluster resources (excluding local-cluster)? [hub context 'old-primary-hub' (API server https://api.old.example.com:6443)] 3 ManagedCluster(s) judged (local-cluster excluded): 3 Available=Unknown. [y/N]: y
 
-Delete MultiClusterHub resource? (This will remove all ACM components) [y/N]: y
+Delete MultiClusterHub resource? (This will remove all ACM components) [hub context 'old-primary-hub' (API server https://api.old.example.com:6443)] [y/N]: y
 ```
+
+**Every ManagedCluster must be detached first (runbook Step 14.3).** Deleting a
+ManagedCluster that still reports to this hub uninstalls its workloads. Before
+decommission deletes anything, it reads the hub's ManagedClusters and checks every
+one it would delete. `local-cluster` is never checked. Each must have
+`ManagedClusterConditionAvailable=Unknown`. That is how the hub marks a cluster
+whose agent stopped reporting, after five missed lease periods. Otherwise
+decommission refuses:
+
+- `True`, `False` and a missing condition all refuse. `False` still means the
+  cluster's agent reports to this hub. A cluster with no
+  `ManagedClusterConditionAvailable` condition shows only that this hub cannot
+  report it as available, so this hub cannot show it detached. Before removing such
+  a cluster by hand, confirm on the cluster itself that its klusterlet no longer
+  reports to this hub.
+- An unreadable or malformed ManagedCluster inventory refuses.
+- A ManagedCluster already being deleted does not block. It is listed as "already
+  deleting". Its `deletionTimestamp` must be an RFC 3339 timestamp; any other value
+  makes the inventory malformed, and that refuses.
+- A hub where the ManagedCluster kind is positively not served passes only when an
+  earlier run already recorded ManagedCluster teardown, as when a resumed run finds
+  the CRD gone. Without such a record it refuses as unverifiable: a missing kind is
+  no proof that this hub's clusters were removed.
+- There is no override. Move the clusters to the new hub, wait until this hub shows
+  them `Unknown`, then retry.
+
+The check runs after the banner and before the first prompt, so
+`--non-interactive` does not skip it. The confirmation prompts and the destructive
+substeps are interleaved: each substep has its own prompt just before it runs. The
+check runs once more after the opening confirmation and the first requested
+substep's prompt (normally MultiClusterObservability), immediately before that
+substep's first delete, with one read and no wait, because a cluster can reconnect
+while a prompt waits for an answer. The later substeps' prompts come after earlier
+substeps have run, and those substeps rely on their own checks: the ManagedCluster
+substep judges each cluster again at its delete, as described below. With
+`--non-interactive` there are no prompts, and the recheck still runs at the same
+point. A refusal from the check or the recheck names the hub (kube context and API
+server), cites Step 14.3, says nothing was deleted and lists each blocking cluster
+by state. The run exits non-zero, and when `--report-dir` is set the refusal is
+recorded in `decommission-report.json`.
+
+`--dry-run` runs the check before the first prompt but not the recheck. After the
+opening confirmation it previews instead, and the preview judges each ManagedCluster
+it would delete, read-only, as the delete would. That judgement is the per-delete
+check described below: it stops at the first cluster that is not detached and names
+only that cluster. If clusters reconnect while the opening prompt waits, a dry run
+can therefore report one of them where the live recheck would list them all.
+
+The check runs again immediately before each ManagedCluster delete, on the same
+read that proves the object's UID. The delete carries that read's UID and
+`resourceVersion`, so the API server rejects it if the cluster changed after it was
+judged. On that conflict decommission reads the cluster again, proves its UID again
+and judges it again, for at most three delete attempts in all. The third conflict is
+read again too, and that read decides the outcome without another delete. A
+replaced cluster is reported as not the recorded object and a reconnected one as no
+longer detached, and either is left intact. A cluster that is gone by then goes on
+to the absence proof, as one that is gone after any conflict does, and its delete
+can complete; if a cluster with a different UID has taken its name, the proof
+refuses and leaves that cluster intact. Only a cluster that is still the same and
+still detached after three conflicts fails the substep with "changed between the
+check and the delete", and it is left intact. A cluster that has reconnected
+since the first check is not deleted, and the ManagedCluster substep stops: no
+later ManagedCluster is deleted and the MultiClusterHub substep does not run. This
+refusal does not undo earlier work. MultiClusterObservability and the
+ManagedClusters deleted before it stay deleted, and the run reports `changed`. Only
+the checks before the first destructive substep guarantee that nothing was deleted.
+
+Decommission itself never waits: standalone `--decommission` reads once and
+refuses at once. A switchover with `--old-hub-action decommission` waits first,
+read-only, because the old hub may not yet have marked the clusters `Unknown` when
+finalization reaches the old hub. That wait runs before finalization's fresh
+migration-evidence check (the journaled Restore locator must still be absent on the
+new hub), so the evidence check stays immediately before the decommission. The wait
+decides nothing and deletes nothing. It re-reads every 15 seconds while every
+blocking cluster reports `True` or `False`, for up to five times the largest
+`spec.leaseDurationSeconds`, plus 60 seconds. A missing, zero or non-integer lease
+counts as 60 seconds, so the default bound is 360 seconds. The bound is fixed by the
+first read and never exceeds 1800 seconds. The wait stops when every cluster passes,
+at the bound, when a read finds a cluster with no condition (waiting cannot give it
+one), or on an unreadable read. The last sleep is shortened to end at the bound,
+and one more read follows it. That read, or a read still running when the bound
+passes, is the last one: it counts, its latency can extend the wait past the bound,
+and no read follows it. Then the evidence check runs, and then
+decommission's own check reads once and decides as described above: a cluster that
+is still not `Unknown` refuses with the usual message, finalization fails with it,
+and the refusal is recorded in the decommission result and, when `--report-dir` is
+set, in the report. `--dry-run` never waits, and a switchover dry run does not reach
+the decommission step.
 
 **Timeline:**
 - Delete Observability: 3-5 minutes
@@ -1534,6 +1630,66 @@ unambiguously, decommission fails closed instead of proceeding with a guess.
 In the Ansible collection, decommission additionally requires an **explicit**
 primary hub input (`acm_switchover_hubs.primary`) — it will not infer the
 old-hub target from defaults or secondary-only configuration.
+
+The collection applies the same detached-ManagedCluster requirement, through the
+read-only `tomazb.acm_switchover.acm_managed_cluster_detachment` module. It runs
+before the MultiClusterObservability substep in `execute` and `dry_run` modes and
+under native check mode. It builds its client from the kubeconfig file, context and
+request timeout, and the API server it names comes from that client's
+configuration, reduced to scheme, host and port, never from a credential. Each
+detached-ManagedCluster refusal and each ManagedCluster delete is decided by a
+module on its own read of the hub, and that module fails its own task; the role
+does not re-derive either from a variable. The role's other working variables,
+such as the inventory reads that choose which ManagedClusters to tear down, carry the
+reserved `_acm_` prefix. Refusing those names as `-e` input comes with #517.
+
+A refusal is published as `acm_switchover_decommission_result.status: fail` with
+`refusal.reason`, `refusal.message` and `refusal.clusters`, and it fails the play.
+The reasons are:
+
+- `managed_clusters_not_detached` and `managed_cluster_inventory_unverifiable`, from
+  the check before the MultiClusterObservability substep. Only these guarantee that
+  nothing was deleted. A ManagedCluster kind that is not served refuses with
+  `managed_cluster_inventory_unverifiable` unless the role's checkpoint already
+  holds a ManagedCluster teardown record.
+- `managed_cluster_no_longer_detached`, from the check at each ManagedCluster delete.
+  The same module judges that cluster by name before its delete, and
+  `acm_uid_guarded_delete` with `require_detached_managed_cluster: true` judges the
+  cluster again on the read that proves its UID. The delete is bound to that
+  read's `resourceVersion`, with the same three-attempt retry as the Python CLI. This
+  refusal stops the ManagedCluster substep: no later ManagedCluster is deleted and
+  the MultiClusterHub substep does not run. MultiClusterObservability and the
+  ManagedClusters deleted before it stay deleted. `refusal.message` holds only the
+  refusal. The task failure message that fails the play also names any
+  ManagedCluster that failed earlier in the substep and is still on the hub, as the
+  Python CLI logs them on a line of their own.
+
+At a ManagedCluster delete, a named read that cannot be read is not a refusal. The
+task fails with reason `unverifiable`, the cluster is recorded as left on the hub,
+and the substep goes on to the next cluster; the step then fails with
+`status: fail` and `refusal: {}`. An unexpected error in the per-delete check itself
+fails with reason `unexpected_error`, which is never counted as a cluster left
+behind: it stops the ManagedCluster substep, as an unexpected exception stops it in
+the Python CLI.
+
+The decommission role reads once and never waits, in the standalone playbook and in
+finalization. Finalization with `old_hub_action: decommission` waits first, in
+`handle_old_hub.yml`, with the same rules and bound as the Python CLI and with the
+same order: the read-only wait, then the migration-evidence check, then the
+decommission role. That wait runs only in `execute` mode and never under native
+check mode. Its outcome never fails the play and decides nothing: the role's own
+check reads once afterwards and decides. Finalization runs the decommission role
+only in `execute` mode.
+
+A `playbooks/switchover.yml --check` run with `old_hub_action: decommission` and
+`mode: execute` can fail before it reaches the integrated decommission, for
+example at post-activation readiness. If it does reach it, the check there reads
+the old hub once and does not wait. A check run moves no clusters, so the old hub
+normally still reports them `Available=True`, and the run fails at that step with
+`managed_clusters_not_detached`, before the decommission role sends any delete
+request, even a server-side dry run. To preview decommission itself, run
+`playbooks/decommission.yml` with `mode: dry_run` or `--check` after the clusters
+have moved and this hub shows them `Unknown`.
 
 The Collection's `decommission` and `argocd_manage` roles reject unknown
 `acm_switchover_execution.mode` values at direct entry, before any API request,
@@ -1678,6 +1834,10 @@ oc get backup -n open-cluster-management-backup
 
 **After activation, some clusters not connecting:**
 
+The Bash postflight check uses ManagedCluster conditions to report clusters the hub has accepted
+that are still waiting to join. Use the console or the ManagedCluster's conditions and events
+to diagnose why import has stalled.
+
 **Check:**
 1. Wait 10-15 minutes (auto-import can be slow)
 2. Verify import secrets exist:
@@ -1688,6 +1848,16 @@ oc get backup -n open-cluster-management-backup
    ```bash
    oc describe managedcluster <cluster-name>
    ```
+
+### Issue: Bash postflight cannot verify the old hub
+
+When `scripts/postflight-check.sh` receives `--old-hub-context`, a failed read in the old-hub
+comparison exits with code 1 and prints the CLI error for that resource. Check the context,
+credentials, access and connectivity before rerunning. The annotation check on the new hub
+also fails if it cannot read ManagedClusters.
+
+An unpaused old-hub BackupSchedule fails verification because the two hubs could both write
+backups. Check that the old hub's schedules are paused before treating the switchover as verified.
 
 ### Issue: No Metrics in Grafana After Switchover
 

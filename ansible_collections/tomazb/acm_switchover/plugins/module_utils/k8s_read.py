@@ -407,12 +407,14 @@ def strict_read(
     namespace: str | None = None,
     name: str | None = None,
     label_selectors: list[str] | None = None,
-    request_timeout: float | None = None,
+    request_timeout: float | tuple[float, float] | None = None,
 ) -> tuple[str, list[dict], str | None]:
     """One strict GET or complete LIST through an already-constructed client.
 
     ``request_timeout`` bounds a named GET instead of STRICT_READ_REQUEST_TIMEOUT (a
-    caller's remaining deadline).
+    caller's remaining deadline). It is passed to the client as given, so a caller with a
+    fractional value sends a ``(connect, read)`` pair: the oldest supported kubernetes
+    client bounds only an int or a pair.
 
     Returns ``(read_status, resources, resource_version)`` with ``read_status`` one of
     ``ok``, ``not_found`` (named GET 404 while live discovery serves the kind),
