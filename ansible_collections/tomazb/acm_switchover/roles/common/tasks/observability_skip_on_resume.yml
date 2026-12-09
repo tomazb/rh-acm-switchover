@@ -39,6 +39,10 @@
   when:
     - (acm_switchover_execution.mode | default('dry_run')) != 'validate'
     - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
+    # Preflight ran in this play (checkpoint.reset_from: preflight), so this is no resume past
+    # it: its fresh decision counts. A dry run does not write that preflight to the checkpoint,
+    # so the checkpoint facts read here are still the old run's.
+    - _acm_primary_observability_detected is not defined
     - (_acm_skipped_hubs | length) > 0
 
 # A checkpoint written before #635 records only the effective values. Nothing proves the

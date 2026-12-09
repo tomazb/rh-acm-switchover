@@ -343,6 +343,15 @@ same as the Python CLI:
   whether the flag was dropped. It resumes with its recorded decision unchanged,
   and the run reports once that a dropped flag cannot be detected for it and
   which Observability work runs or stays skipped on each hub.
+- **A run that re-runs preflight** (`checkpoint.reset_from: preflight`, or a
+  new checkpoint) decides afresh from the flag it is given and is not refused,
+  in `dry_run` too, where the old checkpoint facts are not overwritten.
+- **Restore-only after an Argo CD failure rescue:** the Python CLI's journal-free
+  restore-only rescue sets the retry to re-run preflight, which then decides
+  afresh; the collection keeps preflight complete, so a retry without the flag is
+  refused there. Which side re-runs preflight on a resume is #587; until it is
+  decided, set the flag again or rerun preflight with
+  `checkpoint.reset_from: preflight`.
 
 ## Phase 6 Non-Core Input Variables
 

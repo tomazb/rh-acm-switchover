@@ -92,7 +92,13 @@ Python state files have recorded raw detection since 1.3.0; an older in-progress
 without it is not refused either, but Python does not say so. An added flag does
 not change what an integrated decommission tears down: Python keeps the preflight
 decision, and the collection's teardown never read the flag (it follows
-`acm_switchover_decommission.has_observability`).
+`acm_switchover_decommission.has_observability`). A run that re-runs preflight decides
+afresh on both sides and is not refused (collection `checkpoint.reset_from: preflight`,
+also in `dry_run`). One case still differs, through the resume point (#587) rather than
+this rule: after a journal-free restore-only Argo CD failure rescue, Python retries at
+preflight and decides afresh, while the collection keeps preflight complete and refuses a
+retry without the flag; setting the flag again or `checkpoint.reset_from: preflight`
+resolves it there.
 
 Dry-run, validate, and native Ansible check-mode collection runs do not write
 pass/fail/reset checkpoint transitions, so they cannot make a later live run

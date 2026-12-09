@@ -142,6 +142,21 @@ def test_a_resume_that_does_not_drop_the_flag_is_not_refused(facts, flag, mode):
     assert _render_gate(facts, flag=flag, mode=mode)["refused"] is None
 
 
+@pytest.mark.parametrize("mode", ["execute", "dry_run"])
+def test_a_run_whose_preflight_ran_in_this_play_is_not_refused(mode):
+    """A rerun of preflight (checkpoint.reset_from: preflight) decides afresh, as Python does.
+
+    A dry run does not write that preflight to the checkpoint, so the later role entries still
+    read the old run's facts there; the decision this play's preflight made is the one that
+    counts. Preflight publishes the raw detection only when it ran.
+    """
+    preflight_ran = {"_acm_primary_observability_detected": True, "_acm_secondary_observability_detected": True}
+
+    outcome = _render_gate(_facts((True, False), (True, False)), flag=False, mode=mode, defined=preflight_ran)
+
+    assert outcome == {"refused": None, "notes": []}
+
+
 # --- a checkpoint written before the raw detection was recorded -----------------------------
 
 LEGACY_FACTS = {
@@ -313,8 +328,9 @@ def test_each_phase_honours_a_flag_added_on_a_resume_and_says_so(role, target, f
 
 @pytest.mark.parametrize(("role", "target", "fact", "says"), PHASES)
 def test_each_phase_says_it_before_the_work_it_skips(role, target, fact, says):
-    tasks = _flatten_tasks(_load(ROLES / role / "tasks" / "main.yml"))
-    assert tasks.index(_message_task(tasks)) < tasks.index(_gated_task(tasks, target))
+    tasks = _load(ROLES / role / "tasks" / "main.yml")
+    order = _flatten_tasks(tasks)
+    assert order.index(_message_task(tasks)) < order.index(_gated_task(tasks, target))
 
 
 # --- the integrated decommission ------------------------------------------------------------
