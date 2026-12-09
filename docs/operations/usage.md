@@ -1477,11 +1477,17 @@ while a prompt waits for an answer. The later substeps' prompts come after earli
 substeps have run, and those substeps rely on their own checks: the ManagedCluster
 substep judges each cluster again at its delete, as described below. With
 `--non-interactive` there are no prompts, and the recheck still runs at the same
-point. It also runs on `--dry-run`, and the
-preview judges each ManagedCluster it would delete, read-only, as the delete would.
-A refusal from these checks names the hub (kube context and API server), cites
-Step 14.3, says nothing was deleted and lists each blocking cluster by state. The
-run exits non-zero, and the refusal is recorded in `decommission-report.json`.
+point. A refusal from the check or the recheck names the hub (kube context and API
+server), cites Step 14.3, says nothing was deleted and lists each blocking cluster
+by state. The run exits non-zero, and when `--report-dir` is set the refusal is
+recorded in `decommission-report.json`.
+
+`--dry-run` runs the check before the first prompt but not the recheck. After the
+opening confirmation it previews instead, and the preview judges each ManagedCluster
+it would delete, read-only, as the delete would. That judgement is the per-delete
+check described below: it stops at the first cluster that is not detached and names
+only that cluster. If clusters reconnect while the opening prompt waits, a dry run
+can therefore report one of them where the live recheck would list them all.
 
 The check runs again immediately before each ManagedCluster delete, on the same
 read that proves the object's UID. The delete carries that read's UID and
@@ -1514,11 +1520,13 @@ blocking cluster reports `True` or `False`, for up to five times the largest
 counts as 60 seconds, so the default bound is 360 seconds. The bound is fixed by the
 first read and never exceeds 1800 seconds. The wait stops when every cluster passes,
 at the bound, when a read finds a cluster with no condition (waiting cannot give it
-one), or on an unreadable read. Then the evidence check runs, and then decommission's
-own check reads once and decides as described above: a cluster that is still not
-`Unknown` refuses with the usual message, finalization fails with it, and the
-refusal is recorded in the decommission result and in the report. `--dry-run` never
-waits, and a switchover dry run does not reach the decommission step.
+one), or on an unreadable read. A read already running at the bound finishes and
+counts, but no read starts after the bound. Then the evidence check runs, and then
+decommission's own check reads once and decides as described above: a cluster that
+is still not `Unknown` refuses with the usual message, finalization fails with it,
+and the refusal is recorded in the decommission result and, when `--report-dir` is
+set, in the report. `--dry-run` never waits, and a switchover dry run does not reach
+the decommission step.
 
 **Timeline:**
 - Delete Observability: 3-5 minutes

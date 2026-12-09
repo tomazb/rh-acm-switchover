@@ -245,9 +245,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing: decommission's own single read afterwards refuses or passes. A gate refusal publishes
   `changed: false` even after an earlier decommission in the same play. Banners, prompts and refusals name the hub by context and API server
   (scheme, host and port only), with counts. A refusal cites Step 14.3 and lists each blocking
-  cluster; one from the checks before the first delete also says nothing was deleted. It is
-  recorded in `DecommissionResult.refusal`, `decommission-report.json` and
-  `acm_switchover_decommission_result.refusal`. In the collection the modules decide every refusal,
+  cluster; one from the checks before the first delete also says nothing was deleted. A
+  per-delete refusal, including the one a Python `--dry-run` preview reports, names only the
+  cluster it judged. It is recorded in `DecommissionResult.refusal`, `decommission-report.json`
+  (when `--report-dir` is set) and `acm_switchover_decommission_result.refusal`. In the collection the modules decide every refusal,
   and the ManagedCluster family's working variables use the reserved `_acm_` prefix (all but the
   role-wide `acm_switchover_decommission_outcomes` map, which decides nothing).
   New: `lib/managed_cluster_detachment.py` and its collection twin, the `acm_managed_cluster_detachment`
