@@ -92,7 +92,7 @@ class _GateHub:
 
 
 class _Clock:
-    """``lib.waiter`` time, advanced only by its own sleeps."""
+    """``lib.waiter`` time and the pre-wait's monotonic clock, advanced only by their sleeps."""
 
     def __init__(self):
         self.now = 0.0
@@ -111,6 +111,8 @@ def clock(monkeypatch):
     fake = _Clock()
     monkeypatch.setattr("lib.waiter.time.time", fake.time)
     monkeypatch.setattr("lib.waiter.time.sleep", fake.sleep)
+    # The pre-wait keeps its own monotonic deadline, as the collection's module does.
+    monkeypatch.setattr("modules.decommission.time", SimpleNamespace(monotonic=fake.time, sleep=fake.sleep))
     return fake
 
 
@@ -370,13 +372,15 @@ class TestTheIntegratedPreWait:
 
         decommission.wait_for_detached_managed_clusters()
 
-        assert clock.now == 30
-        assert set(clock.sleeps) == {15}
+        # As the collection's wait: the first read is the first observation, and every
+        # re-read follows one poll interval.
+        assert clock.sleeps == [15, 15, 15]
+        assert clock.now == 45
         assert _substep_calls(decommission) == [], "the pre-wait deletes nothing"
         result = decommission.decommission(interactive=False)
         assert result.succeeded is True
         assert _substep_calls(decommission)[0] == "teardown_observability"
-        assert clock.now == 30, "decommission() itself never waits"
+        assert clock.now == 45, "decommission() itself never waits"
 
     def test_a_pre_wait_that_reaches_its_bound_ends_in_the_gates_ordinary_refusal(self, tmp_path, clock, caplog):
         hub = _GateHub(_items(_mc("spoke-a", "True", lease=30), _mc("spoke-b", "False", lease=90)))
@@ -398,8 +402,8 @@ class TestTheIntegratedPreWait:
 
     def test_a_read_that_ends_past_the_bound_still_counts_when_every_cluster_is_unknown(self, tmp_path, clock):
         class _SlowHub(_GateHub):
-            # The third read takes 200 s, as on a slow API server: it ends 215 s in, past
-            # the 210 s bound (5 * 30 + 60), and reports every blocker Unknown.
+            # The third read takes 200 s, as on a slow API server: it starts 30 s in, ends
+            # 230 s in, past the 210 s bound (5 * 30 + 60), and reports every blocker Unknown.
             def list_managed_clusters_strict(self):
                 if self.list_calls == 2:
                     clock.now += 200
@@ -414,14 +418,38 @@ class TestTheIntegratedPreWait:
 
         result = _pre_wait_then_decommission(decommission)
 
-        assert clock.now == pytest.approx(215)
-        assert clock.sleeps == [15]
+        assert clock.now == pytest.approx(230)
+        assert clock.sleeps == [15, 15]
         assert result.succeeded is True
         assert _substep_calls(decommission) == [
             "teardown_observability",
             "teardown_managed_clusters",
             "teardown_multiclusterhub",
         ]
+
+    def test_a_read_that_ends_past_the_bound_still_pending_is_the_last_one(self, tmp_path, clock, caplog):
+        class _SlowHub(_GateHub):
+            # The third read takes 200 s: it starts 30 s in and ends 230 s in, past the
+            # 210 s bound, with the cluster still connected. No read starts after it.
+            def list_managed_clusters_strict(self):
+                if self.list_calls == 2:
+                    clock.now += 200
+                return super().list_managed_clusters_strict()
+
+        hub = _SlowHub(_items(_mc("spoke-a", "True", lease=30)))
+        decommission = _stub_substeps(_decommission(hub, tmp_path))
+
+        with caplog.at_level(logging.WARNING, logger="acm_switchover"):
+            decommission.wait_for_detached_managed_clusters()
+
+        assert hub.list_calls == 3
+        assert clock.now == pytest.approx(230)
+        assert clock.sleeps == [15, 15]
+        assert "did not all become Available=Unknown within 210 s. The detached check decides." in caplog.text
+        result = decommission.decommission(interactive=False)
+        assert hub.list_calls == 4, "the gate's one fresh read"
+        assert result.refusal.reason == "managed_clusters_not_detached"
+        assert _substep_calls(decommission) == []
 
     def test_a_missing_or_zero_lease_counts_as_sixty_seconds(self, tmp_path, clock):
         hub = _GateHub(_items(_mc("spoke-a", "True", lease=0), _mc("spoke-b", "False")))
@@ -440,7 +468,7 @@ class TestTheIntegratedPreWait:
 
         decommission.wait_for_detached_managed_clusters()
 
-        assert clock.now == 0
+        assert clock.sleeps == [15], "stopped at the first re-read, which could not be read"
         assert hub.list_calls == 2
         result = decommission.decommission(interactive=False)
         if refused is None:
@@ -476,7 +504,7 @@ class TestTheIntegratedPreWait:
 
         decommission.wait_for_detached_managed_clusters()
 
-        assert clock.now == 0, "stopped at the re-read that found it, with no sleep"
+        assert clock.sleeps == [15], "stopped at the re-read that found it, one poll interval in"
         assert hub.list_calls == 2
         result = decommission.decommission(interactive=False)
         assert result.refusal.clusters == (("spoke-a", "connected_true"), ("spoke-new", "never_joined"))
@@ -566,7 +594,7 @@ class TestTheRecheckBeforeTheFirstDelete:
 
         result = _pre_wait_then_decommission(decommission)
 
-        assert clock.now == 15, "only the integrated pre-wait slept"
+        assert clock.sleeps == [15, 15], "only the integrated pre-wait slept"
         assert hub.list_calls == 5
         assert result.refusal.reason == "managed_clusters_not_detached"
         assert "within" not in result.refusal.message

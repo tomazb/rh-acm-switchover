@@ -5,6 +5,7 @@ Decommission module for old primary hub.
 # Runbook: Step 14 (decommission) and Rollback references where applicable
 
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, NamedTuple, Optional, Sequence
@@ -264,14 +265,6 @@ class ManagedClusterNotDetached(SwitchoverError):
         self.refusal = refusal
 
 
-class _DetachmentUnverifiable(Exception):
-    """Private: a read during the pre-wait was unreadable, so waiting stops at once."""
-
-
-class _DetachmentNotWaitable(Exception):
-    """Private: a re-read during the pre-wait found a blocker that waiting cannot clear."""
-
-
 #: #629: total resourceVersion-bound DELETE attempts for one ManagedCluster. Each
 #: conflict re-reads it by name, re-proves its UID and re-judges it before the next.
 MANAGED_CLUSTER_DELETE_ATTEMPTS = 3
@@ -506,6 +499,10 @@ class Decommission:
         ``decommission()`` then reads once and refuses or passes. The caller runs this
         before the migration evidence check, so that check stays immediately before the
         decommission. A dry run never waits.
+
+        The loop is the collection's (``acm_managed_cluster_detachment.evaluate``): the
+        first read is the first observation, every re-read follows a sleep of at most
+        ``POLL_INTERVAL_SECONDS``, and a re-read that ends past the bound is the last one.
         """
         if self.dry_run:
             return
@@ -520,42 +517,33 @@ class Decommission:
             bound,
         )
 
-        def all_detached() -> WaitConditionResult:
+        deadline = time.monotonic() + bound
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning(
+                    "The ManagedClusters did not all become Available=Unknown within %s s. "
+                    "The detached check decides.",
+                    bound,
+                )
+                return
+            time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
             current = self._judge_detachment()
             if current is None:
-                raise _DetachmentUnverifiable()
+                logger.warning(
+                    "Stopped waiting: the ManagedCluster inventory could not be read. The detached check decides."
+                )
+                return
             self._log_detachment(current)
             if current.passed:
-                return WaitConditionResult.complete(format_counts(current))
+                logger.info("Every ManagedCluster on the old hub passes: %s", format_counts(current))
+                return
             if not current.waitable:
-                raise _DetachmentNotWaitable()
-            return WaitConditionResult.pending(format_counts(current))
-
-        try:
-            detached = wait_for_condition(
-                "ManagedClusters to become Available=Unknown on the old hub",
-                all_detached,
-                timeout=bound,
-                interval=POLL_INTERVAL_SECONDS,
-                allow_success_after_timeout=True,
-                logger=logger,
-            )
-        except _DetachmentUnverifiable:
-            logger.warning(
-                "Stopped waiting: the ManagedCluster inventory could not be read. The detached check decides."
-            )
-            return
-        except _DetachmentNotWaitable:
-            logger.warning(
-                "Stopped waiting: a ManagedCluster cannot become Available=Unknown by waiting. "
-                "The detached check decides."
-            )
-            return
-        if not detached:
-            logger.warning(
-                "The ManagedClusters did not all become Available=Unknown within %s s. The detached check decides.",
-                bound,
-            )
+                logger.warning(
+                    "Stopped waiting: a ManagedCluster cannot become Available=Unknown by waiting. "
+                    "The detached check decides."
+                )
+                return
 
     def _require_detached_managed_clusters(self) -> Optional[DecommissionRefusal]:
         """#629: every ManagedCluster the teardown would delete must be Available=Unknown.

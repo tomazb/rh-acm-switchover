@@ -250,6 +250,28 @@ def test_a_read_that_ends_past_the_bound_still_counts_when_every_cluster_is_unkn
     assert len(reads.calls) == 3
 
 
+def test_a_read_that_ends_past_the_bound_still_pending_is_the_last_one(monkeypatch):
+    clock = _Clock()
+    start = clock.now
+    reads = _Reads(_ok(_mc("spoke-a", "True", lease=30)))
+
+    def slow_third_read(client, **kwargs):
+        # The bound is 5 * 30 + 60 = 210 s. The third read starts 30 s in and takes 200 s,
+        # so it ends 230 s in, past the bound, still connected. No read starts after it.
+        if len(reads.calls) == 2:
+            clock.now += 200
+        return reads(client, **kwargs)
+
+    result = _evaluate(monkeypatch, slow_third_read, wait=True, clock=clock)
+
+    assert result["passed"] is False
+    assert result["reason"] == "managed_clusters_not_detached"
+    assert clock.sleeps == [15, 15]
+    assert clock.now - start == pytest.approx(230)
+    assert len(reads.calls) == 3
+    assert "They did not all become Available=Unknown within 210 s." in result["message"]
+
+
 def test_one_that_never_does_is_refused_at_the_lease_bound(monkeypatch):
     clock = _Clock()
     reads = _Reads(_ok(_mc("spoke-a", "True", lease=30), _mc("spoke-b", "False", lease=90)))

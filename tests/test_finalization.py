@@ -3713,7 +3713,7 @@ def _managed_cluster(name, available="Unknown", lease=None):
 
 
 class _WaiterClock:
-    """``lib.waiter`` time, advanced only by its own sleeps."""
+    """``lib.waiter`` time and the pre-wait's monotonic clock, advanced only by their sleeps."""
 
     def __init__(self):
         self.now = 0.0
@@ -3769,6 +3769,9 @@ def waiter_clock(monkeypatch):
     clock = _WaiterClock()
     monkeypatch.setattr("lib.waiter.time.time", clock.time)
     monkeypatch.setattr("lib.waiter.time.sleep", clock.sleep)
+    # The pre-wait keeps its own monotonic deadline. Faking its sleep without its clock
+    # would leave the deadline in real time while every sleep returns at once.
+    monkeypatch.setattr(decommission_module, "time", SimpleNamespace(monotonic=clock.time, sleep=clock.sleep))
     return clock
 
 
@@ -3804,7 +3807,7 @@ class TestTheIntegratedPreWait:
             "managed_clusters",
             "multiclusterhub",
         ]
-        assert evidence_at == [15], "the evidence was proven after the wait, not before it"
+        assert evidence_at == [30], "the evidence was proven after the wait, not before it"
 
     def test_a_restore_that_appears_at_the_locator_during_the_wait_stops_the_run_before_any_delete(
         self, tmp_path, cleanup_secondary, waiter_clock
