@@ -570,6 +570,10 @@ def probe_one_cluster(
                     request_timeout,
                 )
             except _Refusal as refusal:
+                if refusal.reason == KLUSTERLET_REASON_IMPORT_SECRET_FORBIDDEN:
+                    # #628: an authorization failure is not a target proof. Leave it uncached so
+                    # the next pass reads the import Secret again, as any other read error does.
+                    raise
                 proofs[cluster_name] = refusal
         proof = proofs[cluster_name]
         if isinstance(proof, _Refusal):

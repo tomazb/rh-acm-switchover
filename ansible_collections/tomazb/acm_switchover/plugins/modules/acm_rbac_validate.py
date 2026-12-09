@@ -413,6 +413,9 @@ def expand_rbac_requirements(
     if decommission_only:
         if role != "operator":
             raise ValueError("decommission_only is only valid for the operator role")
+        if include_import_secret_read:
+            # The standalone decommission matrix would otherwise drop the requested read silently.
+            raise ValueError("include_import_secret_read is not valid with decommission_only")
 
         decommission_permissions: list[tuple[str, str, str, str | None]] = []
         filtered_cluster = [

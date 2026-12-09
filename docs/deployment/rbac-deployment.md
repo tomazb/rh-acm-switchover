@@ -165,7 +165,8 @@ helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/ \
 
 # On the hub that becomes active, with managed clusters mapped for klusterlet
 # verification: add the opt-in import Secret read ClusterRole/ClusterRoleBinding
-helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/ \
+# to the existing release (use helm install with the same --set for a new release)
+helm upgrade acm-switchover-rbac deploy/helm/acm-switchover-rbac/ --reuse-values \
   --set rbac.includeImportSecretReadClusterRole=true
 
 # Verify

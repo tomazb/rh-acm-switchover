@@ -23,6 +23,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants im
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.klusterlet import (
     normalize_workers,
     probe_klusterlet_connections,
+    probe_one_cluster,
     remediate_klusterlets,
 )
 
@@ -408,6 +409,34 @@ def test_a_forbidden_import_secret_read_names_the_secret_and_the_403(mapped):
     remediation = _remediate(fleet, {"a": {"kubeconfig": path}})
     assert _status(remediation) == ("failed", "import_secret_forbidden")
     assert fleet.writes() == []
+
+
+def test_a_forbidden_import_secret_read_is_read_again_on_the_next_pass(mapped, tmp_path):
+    """#628: a 403 is not cached as the target proof; the wait loop's next pass reads again."""
+    path = mapped()
+    hub = Hub(imports={"a": _ApiError(403, "Forbidden")})
+    fleet = Fleet(hub, {path: Spoke(hub_server=NEW_HUB)})
+    proofs: dict = {}
+
+    def one_pass():
+        return probe_one_cluster(
+            "a",
+            fleet.hub,  # the fake hub, passed untyped as the other helpers here pass it
+            {"a": {"kubeconfig": path}},
+            fleet.spoke_core,
+            managed_cluster_reader=fleet.hub.reader_factory("hub", None, None),
+            material_dir=str(tmp_path),
+            proofs=proofs,
+        )
+
+    first = one_pass()
+    assert (first["status"], first["reason"]) == ("failed", "import_secret_forbidden")
+    assert "a" not in proofs
+
+    del hub.imports["a"]  # the extension is applied between passes
+    second = one_pass()
+    assert second["status"] == "verified"
+    assert "a" in proofs
 
 
 def test_another_import_secret_read_failure_keeps_its_status_summary(mapped):

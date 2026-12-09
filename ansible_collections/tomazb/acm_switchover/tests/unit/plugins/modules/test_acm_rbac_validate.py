@@ -1212,6 +1212,14 @@ def test_validator_role_rejects_import_secret_read():
         expand_rbac_requirements(**_hub_options(role="validator", include_import_secret_read=True))
 
 
+def test_decommission_only_refuses_import_secret_read_instead_of_dropping_it():
+    """The standalone decommission matrix has no place for the read; refuse rather than omit it."""
+    with pytest.raises(ValueError, match="include_import_secret_read is not valid with decommission_only"):
+        expand_rbac_requirements(
+            **_hub_options(include_decommission=True, decommission_only=True, include_import_secret_read=True)
+        )
+
+
 @pytest.mark.parametrize("namespaces", [[], ["spoke-a", "spoke-b"]])
 def test_import_secret_read_scope_expands_one_get_per_managed_cluster_namespace(namespaces):
     permissions = expand_rbac_requirements(

@@ -158,12 +158,14 @@ helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
 Klusterlet verification after activation reads Secret `<cluster>-import` in each mapped
 managed cluster's namespace on the new hub. The baseline operator role does not grant that
 read. On the hub that becomes active, when managed clusters are mapped for klusterlet
-verification, add the extension:
+verification, add the extension to the existing release:
 
 ```bash
-helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
+helm upgrade acm-switchover-rbac ./deploy/helm/acm-switchover-rbac --reuse-values \
   --set rbac.includeImportSecretReadClusterRole=true
 ```
+
+For a new release, pass the same `--set` to `helm install`.
 
 It renders one ClusterRole and one ClusterRoleBinding named
 `acm-switchover-import-secret-read`, bound to the operator service account only. The rule is

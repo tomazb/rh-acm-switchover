@@ -376,8 +376,9 @@ _IMPORT_SECRET_READ_REVIEW = ("", "secrets", "get", None)
 
 
 def test_import_secret_read_tables_match():
-    collection_module = sys.modules[expand_rbac_requirements.__module__]
-    assert collection_module.IMPORT_SECRET_READ_PERMISSIONS == RBACValidator.IMPORT_SECRET_READ_PERMISSIONS
+    # Without ansible-core the loader removes the module from sys.modules again; its globals stay.
+    collection_table = expand_rbac_requirements.__globals__["IMPORT_SECRET_READ_PERMISSIONS"]
+    assert collection_table == RBACValidator.IMPORT_SECRET_READ_PERMISSIONS
     assert RBACValidator.IMPORT_SECRET_READ_PERMISSIONS == [("", "secrets", ["get"])]
 
 
