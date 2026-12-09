@@ -1455,6 +1455,14 @@ class TestImportSecretReadExtension:
         assert _IMPORT_SECRET_READ_CLUSTERROLEBINDING in rendered
         assert _DECOMMISSION_CLUSTERROLE not in rendered
 
+    def test_switch_does_not_depend_on_the_observability_value(self):
+        """With #631's role.createObservability=false, only the Observability Roles go; the extension stays."""
+        with_observability = _render_chart("rbac.includeImportSecretReadClusterRole=true")
+        without = _render_chart("rbac.includeImportSecretReadClusterRole=true", "role.createObservability=false")
+        assert without == {key: obj for key, obj in with_observability.items() if key[1] != OBSERVABILITY_NAMESPACE}
+        assert _IMPORT_SECRET_READ_CLUSTERROLE in without
+        assert _IMPORT_SECRET_READ_CLUSTERROLEBINDING in without
+
     def test_switch_is_off_in_chart_values(self):
         values = yaml.safe_load((_HELM_CHART_DIR / "values.yaml").read_text(encoding="utf-8"))
         assert values["rbac"]["includeImportSecretReadClusterRole"] is False

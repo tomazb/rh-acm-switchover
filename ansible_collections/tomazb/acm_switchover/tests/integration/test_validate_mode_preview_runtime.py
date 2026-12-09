@@ -622,6 +622,39 @@ def test_rbac_bootstrap_execute_applies_the_import_secret_read_extension_only_wh
     assert len(applied) == (2 if include else 0)
 
 
+def test_rbac_bootstrap_applies_and_validates_the_import_secret_read_extension_without_observability(tmp_path):
+    """#628 with #631: a hub without Observability skips only its Roles; the extension still applies and validates."""
+    api = FakeRBACAPI(observability_status=404)
+    try:
+        variables = _rbac_variables(api, tmp_path, "execute", generate=False)
+        variables["acm_switchover_rbac_bootstrap"]["include_import_secret_read"] = True
+        variables["acm_switchover_rbac_bootstrap"]["validate_permissions"] = True
+        completed = _run(tmp_path, f"{PLAYBOOKS}/rbac_bootstrap.yml", variables)
+    finally:
+        api.close()
+
+    assert completed.returncode == 0, _output(completed)
+    assert f"Skipping Observability Roles and RoleBindings because {OBSERVABILITY_NAMESPACE}" in _output(completed)
+    assert not any(OBSERVABILITY_NAMESPACE in request["path"] for request in api.writes)
+    assert {
+        "/apis/rbac.authorization.k8s.io/v1/clusterroles/acm-switchover-import-secret-read",
+        "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/acm-switchover-import-secret-read",
+    } <= set(api.objects)
+    # Validation reviews the cluster-wide Secret read and skips every Observability permission.
+    assert any(
+        (review.get("verb"), review.get("group") or "", review.get("resource"), review.get("namespace"))
+        == ("get", "", "secrets", None)
+        for review in api.reviews
+    )
+    assert all(
+        review.get("namespace") != OBSERVABILITY_NAMESPACE
+        and review.get("group") != "observability.open-cluster-management.io"
+        for review in api.reviews
+    )
+    summary = json.loads((tmp_path / "rbac-summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "pass"
+
+
 # --- decision 5: native --check on the execute branch ------------------------------------------
 
 

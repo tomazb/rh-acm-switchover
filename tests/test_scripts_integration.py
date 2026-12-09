@@ -2945,3 +2945,38 @@ class TestSetupRbacImportSecretReadExtension:
         assert code == 1
         assert "--include-import-secret-read requires --role operator or --role both" in output
         assert applied == ""
+
+    @pytest.mark.parametrize("status", ["absent", "present"])
+    def test_extension_and_its_validation_do_not_depend_on_observability(
+        self, tmp_path, monkeypatch, fake_bootstrap_client, status
+    ):
+        """With #631, a hub without Observability skips only its Roles; the extension still applies."""
+        monkeypatch.setenv("FAKE_OBSERVABILITY_STATUS", status)
+        config = tmp_path / "admin.yaml"
+        config.touch()
+        code, output = run_script(
+            "setup-rbac.sh",
+            "--admin-kubeconfig",
+            str(config),
+            "--context",
+            "fixture-hub",
+            "--output-dir",
+            str(tmp_path / "kubeconfigs"),
+            "--role",
+            "operator",
+            "--include-import-secret-read",
+        )
+
+        assert code == 0, output
+        applied_log, validation_log = fake_bootstrap_client
+        applied = [tuple(json.loads(line)) for line in applied_log.read_text(encoding="utf-8").splitlines()]
+        assert [obj for obj in applied if obj[2] == "acm-switchover-import-secret-read"] == [
+            ("ClusterRole", "", "acm-switchover-import-secret-read"),
+            ("ClusterRoleBinding", "", "acm-switchover-import-secret-read"),
+        ]
+        assert any(obj[1] == OBSERVABILITY_NAMESPACE for obj in applied) is (status == "present")
+        expected_check = ["--role", "operator", "--include-import-secret-read"]
+        if status == "absent":
+            expected_check.append("--skip-observability")
+        checks = [json.loads(line) for line in validation_log.read_text(encoding="utf-8").splitlines()]
+        assert checks == [expected_check]
