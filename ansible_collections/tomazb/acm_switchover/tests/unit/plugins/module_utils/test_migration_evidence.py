@@ -11,6 +11,9 @@ import pytest
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_child_evidence import (
     acm_phase_accepts,
+    activation_mutation_kind,
+    check_activation_backups,
+    freeze_activation_backups,
     freeze_one_shot_backups,
     freeze_passive_patch_backups,
     generated_child_name,
@@ -92,6 +95,9 @@ FUNCTIONS: Dict[str, Callable[..., Any]] = {
     "select_latest_evidence": select_latest_evidence,
     "select_correlated_evidence": select_correlated_evidence,
     "acm_phase_accepts": acm_phase_accepts,
+    "activation_mutation_kind": activation_mutation_kind,
+    "check_activation_backups": check_activation_backups,
+    "freeze_activation_backups": freeze_activation_backups,
     "freeze_one_shot_backups": freeze_one_shot_backups,
     "generated_child_name": generated_child_name,
     "is_owned_by": is_owned_by,

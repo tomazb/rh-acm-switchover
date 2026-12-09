@@ -3454,6 +3454,7 @@ class TestPreflightPhase:
     def test_run_phase_preflight_passes_argocd_flags_to_preflight_validator(self):
         args = SimpleNamespace(
             method="passive",
+            activation_method="restore",
             old_hub_action="secondary",
             skip_rbac_validation=False,
             argocd_manage=True,
@@ -3490,6 +3491,7 @@ class TestPreflightPhase:
             argocd_manage=True,
             skip_gitops_check=False,
             restore_only=False,
+            activation_method="restore",
         )
         report_argocd_impact.assert_called_once_with(primary, secondary, logger, argocd_manage=True)
 
@@ -3534,6 +3536,7 @@ class TestPreflightPhase:
             argocd_manage=False,
             skip_gitops_check=False,
             restore_only=False,
+            activation_method="patch",
         )
 
     def test_run_phase_preflight_passes_decommission_intent_to_preflight_validator(
@@ -3577,6 +3580,7 @@ class TestPreflightPhase:
             argocd_manage=False,
             skip_gitops_check=False,
             restore_only=False,
+            activation_method="patch",
         )
 
     def test_report_argocd_impact_warns_instead_of_raising_on_list_failure(self):

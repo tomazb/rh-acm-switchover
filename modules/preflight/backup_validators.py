@@ -26,7 +26,10 @@ from lib.constants import (
 )
 from lib.gitops_detector import safe_record_gitops_markers
 from lib.kube_client import KubeClient
-from lib.migration_evidence import MigrationEvidenceError
+from lib.migration_child_evidence import check_activation_backups
+from lib.migration_evidence import ACM_MINOR_CONTRACTS, MigrationEvidenceError
+from lib.strict_read import StrictReadOutcome
+from lib.utils import parse_acm_version
 from lib.validation import InputValidator, ValidationError
 
 from ..restore_discovery import find_passive_sync_restore, restore_messages_are_benign_already_available
@@ -189,6 +192,24 @@ class BackupValidator(BaseValidator):
         except (ValueError, AttributeError):
             logger.debug("Unable to parse a backup timestamp.")
             return ""
+
+    def check_activation_eligibility(self, secondary: KubeClient, version: str, kind: str) -> None:
+        """Predict the fresh activation's Backup choices from the destination inventory."""
+        parsed = parse_acm_version(version)
+        contract = ACM_MINOR_CONTRACTS.get(f"{parsed[0]}.{parsed[1]}") if parsed else None
+        if contract is None:
+            # VersionValidator already reports an unsupported destination controller.
+            return
+        check = "Activation backup eligibility"
+        outcome = secondary.list_custom_resources_strict(
+            group="velero.io", version="v1", plural="backups", namespace=BACKUP_NAMESPACE
+        )
+        if not isinstance(outcome, StrictReadOutcome) or not outcome.is_success:
+            detail = outcome.status.value if isinstance(outcome, StrictReadOutcome) else "error"
+            self.add_result(check, False, f"Secondary hub Velero Backup inventory read failed ({detail})")
+            return
+        decision = check_activation_backups(kind, contract, outcome.items, BACKUP_NAMESPACE)
+        self.add_result(check, decision["eligible"], decision["message"])
 
     def run(self, primary: KubeClient) -> None:  # noqa: C901
         """Run validation with primary client.

@@ -622,10 +622,6 @@ def _restore_only_vars(*, resume_on_failure=False, minor="2.14.3", run_id=True):
     variables = _variables(resume_on_failure=resume_on_failure)
     if not run_id:
         del variables["acm_switchover_argocd"]["run_id"]
-    # Preflight of a first run reads the Backups; a run past preflight reads only the MultiClusterHub.
-    variables["acm_secondary_backups_info"] = {
-        "resources": [{"metadata": {"name": "backups"}, "status": {"phase": "Completed"}}]
-    }
     variables["acm_secondary_mch_info"] = {
         "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": minor}}]
     }
@@ -666,9 +662,15 @@ def test_a_journal_free_restore_only_run_pauses_before_activation(run_distinct_h
     checkpoint = None if state == "first-run" else _restore_only_checkpoint()
     if state == "failed-preflight":
         checkpoint.update(phase_status="fail", completed_phases=[])
+    denied_get_paths: tuple[str, ...] = ()
+    if state != "stopped-before-activation":
+        # Activation's strict target read refuses before writing the journal. Restore-only
+        # preflight never reads this target, so the deny leaves the earlier pause in place.
+        denied_get_paths = (f"{RESTORE_API_PREFIX}/restores/restore-acm-full",)
     run = run_distinct_hub_playbook(
         restore_only=True,
         secondary_applications=[_running("secondary-owned")],
+        secondary_denied_get_paths=denied_get_paths,
         checkpoint_record=checkpoint,
         variables=_restore_only_vars(),
     )

@@ -53,9 +53,9 @@
       {%- set primary_backups = _acm_preflight_discovery.primary_backups.resources | default([]) -%}
       {%- set primary_backups_with_timestamps = primary_backups | selectattr('metadata.creationTimestamp', 'defined') | list -%}
       {{
-        (primary_backups_with_timestamps | sort(attribute='metadata.creationTimestamp') | last)
+        (primary_backups_with_timestamps | sort(reverse=true, attribute='metadata.creationTimestamp') | first)
         if (primary_backups_with_timestamps | length) > 0
-        else (primary_backups | last | default({}))
+        else (primary_backups | first | default({}))
       }}
   when: not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
 
@@ -101,9 +101,9 @@
       {%- set secondary_backups = _acm_preflight_discovery.secondary_backups.resources | default([]) -%}
       {%- set secondary_backups_with_timestamps = secondary_backups | selectattr('metadata.creationTimestamp', 'defined') | list -%}
       {{
-        (secondary_backups_with_timestamps | sort(attribute='metadata.creationTimestamp') | last)
+        (secondary_backups_with_timestamps | sort(reverse=true, attribute='metadata.creationTimestamp') | first)
         if (secondary_backups_with_timestamps | length) > 0
-        else (secondary_backups | last | default({}))
+        else (secondary_backups | first | default({}))
       }}
   when: (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
 
@@ -142,3 +142,38 @@
         ]
       }}
   when: (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
+
+- name: Predict the destination Backups activation would freeze
+  tomazb.acm_switchover.acm_migration_evidence:
+    operation: check_activation_backups
+    inputs:
+      method: "{{ _acm_backup_operation.method }}"
+      activation_method: "{{ _acm_backup_operation.activation_method | default('patch') }}"
+      contract: "{{ _acm_backup_contract.controller_contract }}"
+      read_status: >-
+        {{ _acm_preflight_discovery.secondary_backups.read_status
+           | default('ok' if (_acm_preflight_preview | bool) else 'error') }}
+      inventory: "{{ _acm_preflight_discovery.secondary_backups.resources | default([]) }}"
+  vars:
+    _acm_backup_operation: "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}"
+    _acm_backup_contract: >-
+      {{ _acm_preflight_acm_minor.results | selectattr('item.hub', 'equalto', 'secondary') | first }}
+  register: _acm_preflight_activation_backups
+  when: _acm_backup_contract.supported | bool
+
+- name: Record destination Backup eligibility for activation
+  ansible.builtin.set_fact:
+    acm_switchover_validation_results: >-
+      {{
+        acm_switchover_validation_results
+        + [
+          {
+            "id": "preflight-activation-backup-eligibility",
+            "severity": "critical",
+            "status": "pass" if _acm_preflight_activation_backups.eligible else "fail",
+            "message": _acm_preflight_activation_backups.message,
+            "details": {"backups": _acm_preflight_activation_backups.backups}
+          }
+        ]
+      }}
+  when: _acm_preflight_activation_backups is not skipped

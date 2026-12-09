@@ -92,7 +92,7 @@ One constant name is defined in both `lib/constants.py` and `plugins/module_util
 | ACM version validation | implemented | dual-supported | 2 | Collection preflight enforces exact ACM version equality like Python, and both refuse an ACM minor with no pinned controller contract (`unknown_acm_minor`) or a hub without exactly one MultiClusterHub, at preflight and again at the primary-preparation entry (#418) |
 | Namespace validation | implemented | dual-supported | 2 | Backup namespaces validated on both hubs |
 | Observability detection | implemented | dual-supported | 2 | Collection preflight records observability presence or skip state |
-| Backup validation | implemented | dual-supported | 2 | Backup, BackupSchedule, BSL, latest Completed backup, and in-progress wait checks are aligned |
+| Backup validation | implemented | dual-supported | 2 | Backup, BackupSchedule, BSL, latest Completed backup, and in-progress wait checks are aligned. Both use activation's selection and eligibility rules for synced secondary Backups in the critical `Activation backup eligibility` (Python) / `preflight-activation-backup-eligibility` (collection) result (#634) |
 | ManagedCluster backup validation | implemented | dual-supported | 2 | Both use the strict primary ManagedCluster inventory for backup coverage and import timing. Unreadable or malformed inventory fails the checks. Restore-only skips them |
 | ClusterDeployment validation | implemented | dual-supported | 2 | Collection preflight requires Hive ClusterDeployment resources |
 | Passive sync validation | implemented | dual-supported | 2 | Secondary passive restore required for passive method |

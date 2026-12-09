@@ -34,8 +34,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_ch
     STATUS_NAME_FIELDS,
     VELERO_RESTORE_LISTS,
     acm_phase_accepts,
-    freeze_one_shot_backups,
-    freeze_passive_patch_backups,
+    freeze_activation_backups,
     is_owned_by,
     one_shot_completion,
     passive_patch_cohort,
@@ -50,9 +49,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_ev
     controller_contract_for_acm_minor,
     go_normalize,
     normalize_backup_evidence,
-    require_same_backup_generation,
     rfc3339_ns,
-    select_latest_evidence,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.migration_journal import (
     restore_spec_fingerprint,
@@ -69,13 +66,12 @@ _RESOURCES_FIELD = "veleroResourcesBackupName"
 # upstream-normalized values it requires.
 _PATCH_FIELDS = (_MC_FIELD, _CREDENTIALS_FIELD, _RESOURCES_FIELD)
 _PATCH_NORMALIZED = dict(zip(_PATCH_FIELDS, (VELERO_BACKUP_SKIP, VELERO_BACKUP_LATEST, VELERO_BACKUP_LATEST)))
-# July section 1: a full_restore names the controller's direct `latest` choice for
-# each concrete field, as (resource type, frozen category, Restore spec field).
-_FULL_RESTORE_SELECTIONS = (
-    ("ManagedClusters", "managed_clusters", _MC_FIELD),
-    ("Credentials", "credentials", _CREDENTIALS_FIELD),
-    ("Resources", "resources", _RESOURCES_FIELD),
-)
+# July section 1: a full restore writes three selected Backups into concrete Restore spec fields.
+_FULL_RESTORE_FIELDS = {
+    "managed_clusters": _MC_FIELD,
+    "credentials": _CREDENTIALS_FIELD,
+    "resources": _RESOURCES_FIELD,
+}
 _READY_PHASES = ("Enabled", "Finished", "Completed", "Running")
 _BENIGN_MESSAGE = re.compile(BENIGN_ALREADY_AVAILABLE_MESSAGE_PATTERN)
 # Python parse_acm_version (lib/utils.py _ACM_VERSION_RE).
@@ -425,18 +421,10 @@ def freeze(
         raise ActivationRefused(f"Unknown mutation kind {kind!r}")
 
     inventory = strict_list(inventory_read, "Velero Backup inventory")
-    if kind == "passive_patch":
-        backups = _evidence(freeze_passive_patch_backups, contract, inventory, BACKUP_NAMESPACE)
-        backup_fields = {_MC_FIELD: VELERO_BACKUP_LATEST}
-    elif kind == "passive_restore":
-        backups = _evidence(freeze_one_shot_backups, kind, contract, inventory, BACKUP_NAMESPACE)
-        backup_fields = {_MC_FIELD: VELERO_BACKUP_LATEST}
-    else:
-        concrete = _select_full_restore_backups(inventory)
-        backups = _evidence(freeze_one_shot_backups, kind, contract, inventory, BACKUP_NAMESPACE, concrete)
-        backup_fields = {
-            field: concrete[category]["name"] for _resource_type, category, field in _FULL_RESTORE_SELECTIONS
-        }
+    backups = _evidence(freeze_activation_backups, kind, contract, inventory, BACKUP_NAMESPACE)
+    backup_fields = {_MC_FIELD: VELERO_BACKUP_LATEST}
+    if kind == "full_restore":
+        backup_fields = {field: backups[category]["name"] for category, field in _FULL_RESTORE_FIELDS.items()}
     if kind == "passive_patch":
         _evidence(predict_passive_patch_child_names, contract, restore_name, backups)
     else:
@@ -475,18 +463,6 @@ def freeze(
     _evidence(validate_journal_transition, None, journal)
     frozen = ", ".join(f"{category}={backup['name']}" for category, backup in sorted(backups.items()))
     return {"candidate": journal, "frozen": frozen}
-
-
-def _select_full_restore_backups(inventory: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """The controller's direct `latest` choice for the three concrete full_restore fields, one generation."""
-    concrete = {}
-    for resource_type, category, _field in _FULL_RESTORE_SELECTIONS:
-        decision, evidence = _evidence(select_latest_evidence, inventory, resource_type, BACKUP_NAMESPACE)
-        if decision != "selected" or evidence is None:
-            raise ActivationRefused(f"No {resource_type} Backup can be selected for the full restore")
-        concrete[category] = evidence
-    _evidence(require_same_backup_generation, [backup["name"] for backup in concrete.values()])
-    return concrete
 
 
 def frozen_backup_names(journal: Dict[str, Any]) -> List[Dict[str, str]]:

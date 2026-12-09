@@ -53,8 +53,8 @@ from lib.migration_child_evidence import (
     STATUS_NAME_FIELDS,
     VELERO_RESTORE_LISTS,
     acm_phase_accepts,
-    freeze_one_shot_backups,
-    freeze_passive_patch_backups,
+    activation_mutation_kind,
+    freeze_activation_backups,
     is_owned_by,
     one_shot_completion,
     passive_patch_cohort,
@@ -68,8 +68,6 @@ from lib.migration_evidence import (
     controller_contract_for_acm_minor,
     go_normalize,
     normalize_backup_evidence,
-    require_same_backup_generation,
-    select_latest_evidence,
 )
 from lib.migration_journal import restore_spec_fingerprint, validate_journal_transition, validate_waiver
 from lib.run_record import RunRecord, StateStructureError
@@ -109,13 +107,12 @@ _RESOURCES_FIELD = "veleroResourcesBackupName"
 # upstream-normalized values it requires.
 _PATCH_FIELDS = (SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME, _CREDENTIALS_FIELD, _RESOURCES_FIELD)
 _PATCH_NORMALIZED = dict(zip(_PATCH_FIELDS, (VELERO_BACKUP_SKIP, VELERO_BACKUP_LATEST, VELERO_BACKUP_LATEST)))
-# July section 1: a full_restore names the controller's direct `latest` choice for
-# each concrete field, as (resource type, frozen category, Restore spec field).
-_FULL_RESTORE_SELECTIONS = (
-    ("ManagedClusters", "managed_clusters", SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME),
-    ("Credentials", "credentials", _CREDENTIALS_FIELD),
-    ("Resources", "resources", _RESOURCES_FIELD),
-)
+# July section 1: a full restore writes three selected Backups into concrete Restore spec fields.
+_FULL_RESTORE_FIELDS = {
+    "managed_clusters": SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME,
+    "credentials": _CREDENTIALS_FIELD,
+    "resources": _RESOURCES_FIELD,
+}
 # ACM Restore phases that precede completion, and Velero Restore phases that are not
 # terminal yet: both keep the completion wait polling (August section 5).
 _ACM_PENDING_PHASES = (None, "", "New", "Started", "Running")
@@ -357,9 +354,7 @@ class SecondaryActivation:
     # never refreezes. Dry-run performs the same reads and predictions and writes nothing.
 
     def _mutation_kind(self) -> str:
-        if self.method == "passive":
-            return "passive_restore" if self.activation_method == "restore" else "passive_patch"
-        return "full_restore"
+        return activation_mutation_kind(self.method, self.activation_method)
 
     def _apply_migration_mutation(self) -> None:
         """Freeze or reload the journal, then perform the kind's guarded Restore mutation."""
@@ -418,16 +413,10 @@ class SecondaryActivation:
             self._require_unowned_restore_absent(restore_name)
 
         inventory = self._strict_backup_inventory()
-        if kind == "passive_patch":
-            backups = self._evidence(freeze_passive_patch_backups, contract, inventory, BACKUP_NAMESPACE)
-            backup_fields = {SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME: VELERO_BACKUP_LATEST}
-        elif kind == "passive_restore":
-            backups = self._evidence(freeze_one_shot_backups, kind, contract, inventory, BACKUP_NAMESPACE)
-            backup_fields = {SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME: VELERO_BACKUP_LATEST}
-        else:
-            concrete = self._select_full_restore_backups(inventory)
-            backups = self._evidence(freeze_one_shot_backups, kind, contract, inventory, BACKUP_NAMESPACE, concrete)
-            backup_fields = {field: concrete[category]["name"] for _, category, field in _FULL_RESTORE_SELECTIONS}
+        backups = self._evidence(freeze_activation_backups, kind, contract, inventory, BACKUP_NAMESPACE)
+        backup_fields = {SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME: VELERO_BACKUP_LATEST}
+        if kind == "full_restore":
+            backup_fields = {field: backups[category]["name"] for category, field in _FULL_RESTORE_FIELDS.items()}
         if kind == "passive_patch":
             self._evidence(predict_passive_patch_child_names, contract, restore_name, backups)
         else:
@@ -694,17 +683,6 @@ class SecondaryActivation:
             "backup_fields_normalized": normalized,
             "status_restore_names": names,
         }
-
-    def _select_full_restore_backups(self, inventory: List[Dict]) -> Dict[str, Dict]:
-        """The controller's direct `latest` choice for the three concrete full_restore fields, one generation."""
-        concrete = {}
-        for resource_type, category, _ in _FULL_RESTORE_SELECTIONS:
-            decision, evidence = self._evidence(select_latest_evidence, inventory, resource_type, BACKUP_NAMESPACE)
-            if decision != "selected" or evidence is None:
-                raise FatalError(f"No {resource_type} Backup can be selected for the full restore")
-            concrete[category] = evidence
-        self._evidence(require_same_backup_generation, [backup["name"] for backup in concrete.values()])
-        return concrete
 
     def _revalidate_frozen_backups(self, journal: Dict) -> None:
         """Strictly re-read every frozen Backup and require its complete seven-field projection."""

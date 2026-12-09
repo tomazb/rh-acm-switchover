@@ -104,6 +104,32 @@ def test_preview_reads_only_the_unspecified_discovery_input(run_preflight_fixtur
     assert check["details"]["backup_count"] == 2
 
 
+@pytest.mark.parametrize(
+    ("playbook", "hub", "check_id"),
+    [
+        ("preflight", "primary", "preflight-backup-latest-completed"),
+        ("restore_only", "secondary", "preflight-backup-latest-completed-restore-only"),
+    ],
+)
+def test_latest_backup_creation_time_tie_selects_the_first_inventory_entry(
+    run_preflight_fixture, preflight_hubs, playbook, hub, check_id
+):
+    backups = preflight_hubs["secondary"].preflight_inventory["backups"]
+    for backup in backups:
+        backup["metadata"]["creationTimestamp"] = "2024-01-02T12:00:00Z"
+    overrides = _overrides(preflight_hubs, "validate")
+    overrides[f"acm_{hub}_backups_info"] = {"resources": backups}
+    if playbook == "restore_only":
+        overrides["acm_switchover_hubs"] = {"primary": {"context": "", "kubeconfig": ""}}
+
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, playbook=playbook)
+
+    assert report["status"] == "pass", completed.stdout + completed.stderr
+    (check,) = [item for item in report["results"] if item["id"] == check_id]
+    assert check["status"] == "pass"
+    assert check["details"]["backup_name"] == backups[0]["metadata"]["name"]
+
+
 def test_execute_read_failure_stops_before_the_next_discovery_request(run_preflight_fixture, preflight_hubs):
     primary = preflight_hubs["primary"]
     primary.preflight_failures.add(_PATHS["namespace"])
@@ -212,6 +238,7 @@ def test_execute_preflight_reports_backup_checks_from_the_strict_inventory(
 def test_restore_only_execute_reads_secondary_and_reports_empty_backup_list(
     run_preflight_fixture, preflight_hubs, tmp_path
 ):
+    preflight_hubs["secondary"].preflight_inventory["backups"].clear()
     overrides = _overrides(preflight_hubs, "execute")
     overrides["acm_switchover_hubs"] = {"primary": {"context": "", "kubeconfig": ""}}
     overrides["acm_switchover_execution"]["checkpoint"] = {
@@ -494,3 +521,58 @@ def test_preview_fixture_secret_content_is_withheld(run_preflight_fixture, prefl
     assert _secret_requests(preflight_hubs["secondary"]) == []
     for text in (completed.stdout, completed.stderr, json.dumps(report)):
         assert SECRET_CANARY not in text
+
+
+def test_execute_refuses_the_destination_backup_before_primary_preparation(
+    run_preflight_fixture, preflight_hubs, tmp_path
+):
+    secondary = preflight_hubs["secondary"]
+    failing = next(
+        item
+        for item in secondary.preflight_inventory["backups"]
+        if item["metadata"]["name"].startswith("acm-resources-schedule-")
+    )
+    failing["status"]["phase"] = "PartiallyFailed"
+    overrides = _overrides(preflight_hubs, "execute")
+    overrides["acm_switchover_execution"]["checkpoint"] = {
+        "enabled": True,
+        "backend": "file",
+        "path": str(tmp_path / "switchover-checkpoint.json"),
+    }
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, playbook="switchover")
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    results = {item["id"]: item for item in report["results"]}
+    assert results["preflight-backup-latest-completed"]["status"] == "pass"
+    check = results["preflight-activation-backup-eligibility"]
+    assert check["status"] == "fail"
+    assert failing["metadata"]["name"] in check["message"]
+    assert "backup_not_completed" in check["message"]
+    assert not preflight_hubs["primary"].writes
+    assert not secondary.writes
+
+
+def test_execute_refuses_a_denied_secondary_backup_list_before_primary_preparation(
+    run_preflight_fixture, preflight_hubs, tmp_path
+):
+    primary = preflight_hubs["primary"]
+    secondary = preflight_hubs["secondary"]
+    secondary.preflight_denials.add(_PATHS["backups"])
+    overrides = _overrides(preflight_hubs, "execute")
+    overrides["acm_switchover_execution"]["checkpoint"] = {
+        "enabled": True,
+        "backend": "file",
+        "path": str(tmp_path / "switchover-checkpoint.json"),
+    }
+
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, playbook="switchover")
+
+    results = {item["id"]: item for item in report["results"]}
+    assert results["preflight-backup-latest-completed"]["status"] == "pass"
+    check = results["preflight-activation-backup-eligibility"]
+    assert (check["status"], check["severity"]) == ("fail", "critical")
+    assert check["message"] == "Secondary hub Velero Backup inventory read failed (error)"
+    assert report["status"] == "fail"
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert {"method": "GET", "path": _PATHS["backups"]} in secondary.requests
+    assert not primary.writes
+    assert not secondary.writes

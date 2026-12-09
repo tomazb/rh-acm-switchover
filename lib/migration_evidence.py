@@ -27,6 +27,7 @@ class MigrationEvidenceError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
+        self.detail = message
 
 
 # The immutable upstream contract matrix (2026-12-01 amendment section 3, which
@@ -114,9 +115,9 @@ def normalize_backup_evidence(raw: Any, namespace: str) -> Dict[str, Any]:
     name = metadata.get("name")
     uid = metadata.get("uid")
     if not _non_empty_str(name) or not _non_empty_str(uid):
-        raise MigrationEvidenceError("malformed_backup", "Backup metadata.name and metadata.uid must be non-empty")
-    errors = _counter(status, "errors")
-    warnings = _counter(status, "warnings")
+        raise MigrationEvidenceError("malformed_backup", f"Backup {name!r} must have a non-empty name and UID")
+    errors = _counter(status, "errors", name)
+    warnings = _counter(status, "warnings", name)
     if not _non_empty_str(namespace) or metadata.get("namespace") != namespace:
         raise MigrationEvidenceError("backup_namespace_mismatch", f"Backup {name} is not in namespace {namespace!r}")
     if status.get("phase") != "Completed":
@@ -208,14 +209,16 @@ def predict_latest_backup(inventory: Any, resource_type: str) -> Tuple[str, Opti
     if not candidates:
         return ("none", None)
     starts = [rfc3339_ns(_status(item).get("startTimestamp")) for item in candidates]
-    if any(start is None for start in starts):
+    invalid = sorted(item["metadata"]["name"] for item, start in zip(candidates, starts) if start is None)
+    if invalid:
         raise MigrationEvidenceError(
-            "latest_start_timestamp_invalid", f"a {token} candidate has a missing or malformed startTimestamp"
+            "latest_start_timestamp_invalid", f"missing or malformed startTimestamp on {', '.join(invalid)}"
         )
     newest = max(starts)
     winners = [item for item, start in zip(candidates, starts) if start == newest]
     if len(winners) > 1:
-        raise MigrationEvidenceError("latest_ambiguous", f"{len(winners)} {token} candidates share the newest start")
+        names = ", ".join(sorted(item["metadata"]["name"] for item in winners))
+        raise MigrationEvidenceError("latest_ambiguous", f"Backups share the newest startTimestamp: {names}")
     return ("selected", winners[0])
 
 
@@ -246,7 +249,9 @@ def predict_correlated_backup(
     matches = [item for name, item in entries if token in name and _within_window(item, target)]
     if len(matches) > 1:
         raise MigrationEvidenceError(
-            "correlated_ambiguous", f"{len(matches)} {token} Backups start within 30s of {source_name}"
+            "correlated_ambiguous",
+            f"Backups start within 30s of {source_name}: "
+            + ", ".join(sorted(item["metadata"]["name"] for item in matches)),
         )
     return ("selected", matches[0]) if matches else ("none", None)
 
@@ -285,17 +290,21 @@ def _backup_parts(raw: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         raise MigrationEvidenceError("malformed_backup", "a Backup must be an object with metadata")
     status = raw.get("status", {})
     if not isinstance(status, dict):
-        raise MigrationEvidenceError("malformed_backup", "Backup status must be an object")
+        raise MigrationEvidenceError(
+            "malformed_backup", f"Backup {raw['metadata'].get('name')!r} status must be an object"
+        )
     return raw["metadata"], status
 
 
-def _counter(status: Dict[str, Any], key: str) -> int:
+def _counter(status: Dict[str, Any], key: str, name: str) -> int:
     # Velero omits a zero counter; bool is an int subclass and is rejected.
     if key not in status:
         return 0
     value = status[key]
     if type(value) is not int or value < 0:
-        raise MigrationEvidenceError("malformed_backup_counter", f"Backup status.{key} must be a non-negative integer")
+        raise MigrationEvidenceError(
+            "malformed_backup_counter", f"Backup {name} status.{key} must be a non-negative integer"
+        )
     return value
 
 
@@ -344,7 +353,9 @@ def _within_window(item: Dict[str, Any], target: int) -> bool:
         return False
     start = rfc3339_ns(raw_start)
     if start is None:
-        raise MigrationEvidenceError("malformed_inventory", "a correlated candidate has a malformed startTimestamp")
+        raise MigrationEvidenceError(
+            "malformed_inventory", f"Backup {item['metadata']['name']} has a malformed startTimestamp"
+        )
     return abs(start - target) <= _CORRELATION_WINDOW_NS
 
 
