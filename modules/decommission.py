@@ -478,7 +478,10 @@ class Decommission:
         """
         inventory = self.primary.list_managed_clusters_strict()
         if inventory.status is StrictReadStatus.CRD_ABSENT:
-            return judge_managed_clusters([]) if self._managed_cluster_record_names() else None
+            # Only a cluster-scoped key is a real ManagedCluster teardown record, as in the
+            # collection's pattern (roles/decommission/tasks/main.yml).
+            records = self._managed_cluster_record_names(cluster_scoped_only=True)
+            return judge_managed_clusters([]) if records else None
         if inventory.status is not StrictReadStatus.ITEMS:
             return None
         try:
@@ -1435,14 +1438,20 @@ class Decommission:
             cr_absent_interval=MANAGED_CLUSTER_DELETE_INTERVAL,
         )
 
-    def _managed_cluster_record_names(self) -> set[str]:
-        """Durable ManagedCluster teardown-record names, excluding local-cluster."""
+    def _managed_cluster_record_names(self, *, cluster_scoped_only: bool = False) -> set[str]:
+        """Durable ManagedCluster teardown-record names, excluding local-cluster.
+
+        ``cluster_scoped_only`` skips a key with a namespace segment. Decommission writes
+        ManagedCluster keys with an empty one, so only an edited state file holds another.
+        """
         names: set[str] = set()
         for key in self.run_record.all_teardown_records():
             parts = key.rsplit("/", 3)
             if len(parts) != 4:
                 continue
-            api_version, kind, _namespace, name = parts
+            api_version, kind, namespace, name = parts
+            if cluster_scoped_only and namespace:
+                continue
             if kind != "ManagedCluster":
                 continue
             if api_version != f"{MANAGED_CLUSTER_API_GROUP}/{MANAGED_CLUSTER_API_VERSION}":

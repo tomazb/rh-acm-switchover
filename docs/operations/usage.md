@@ -1520,8 +1520,10 @@ blocking cluster reports `True` or `False`, for up to five times the largest
 counts as 60 seconds, so the default bound is 360 seconds. The bound is fixed by the
 first read and never exceeds 1800 seconds. The wait stops when every cluster passes,
 at the bound, when a read finds a cluster with no condition (waiting cannot give it
-one), or on an unreadable read. A read already running at the bound finishes and
-counts, but no read starts after the bound. Then the evidence check runs, and then
+one), or on an unreadable read. The last sleep is shortened to end at the bound,
+and one more read follows it. That read, or a read still running when the bound
+passes, is the last one: it counts, its latency can extend the wait past the bound,
+and no read follows it. Then the evidence check runs, and then
 decommission's own check reads once and decides as described above: a cluster that
 is still not `Unknown` refuses with the usual message, finalization fails with it,
 and the refusal is recorded in the decommission result and, when `--report-dir` is

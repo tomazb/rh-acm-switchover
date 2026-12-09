@@ -303,12 +303,22 @@ class TestTheGatePasses:
 
         assert decommission.decommission(interactive=False).refusal is None
 
-    @pytest.mark.parametrize("record_name", [None, "local-cluster"], ids=["no-record", "only-local-cluster"])
-    def test_a_proven_absent_crd_without_records_refuses_before_any_delete(self, tmp_path, no_sleep, record_name):
+    @pytest.mark.parametrize(
+        "record_key",
+        [
+            None,
+            "cluster.open-cluster-management.io/v1/ManagedCluster//local-cluster",
+            # Decommission never writes a namespaced ManagedCluster key; only an edited state
+            # file can. The collection's pattern requires the empty segment too.
+            "cluster.open-cluster-management.io/v1/ManagedCluster/default/spoke-a",
+        ],
+        ids=["no-record", "only-local-cluster", "namespaced-key"],
+    )
+    def test_a_proven_absent_crd_without_records_refuses_before_any_delete(self, tmp_path, no_sleep, record_key):
         decommission = _stub_substeps(_decommission(_GateHub(CRD_ABSENT), tmp_path))
-        if record_name is not None:
+        if record_key is not None:
             decommission.run_record.record_teardown_phase(
-                TeardownRecord(key=_mc_key(record_name), expected_uid="uid-x", phase=TeardownPhase.DELETE_STARTED)
+                TeardownRecord(key=record_key, expected_uid="uid-x", phase=TeardownPhase.DELETE_STARTED)
             )
 
         result = decommission.decommission(interactive=False)
