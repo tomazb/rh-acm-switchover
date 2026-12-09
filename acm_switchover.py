@@ -56,7 +56,7 @@ from lib.constants import (
     STEP_PAUSE_ARGOCD_APPS,
     TOKEN_DURATION_DEFAULT,
 )
-from lib.exceptions import StateLoadError, StateLockError, SwitchoverError
+from lib.exceptions import DecommissionRefused, StateLoadError, StateLockError, SwitchoverError
 from lib.gitops_detector import GitOpsCollector
 from lib.report_artifacts import validate_report_artifact_directory
 from lib.run_record import HubFacts, MigrationJournalResetRefused, RunRecord
@@ -1175,6 +1175,11 @@ def run_decommission(
     result = decom.decommission(interactive=not args.non_interactive)
     for line in result.summary_lines():
         logger.info("Decommission summary - %s", line)
+
+    if result.refusal is not None:
+        # #629: the outcome layer records this text in decommission-report.json and
+        # exits non-zero; a dry run takes this path too.
+        raise DecommissionRefused(result.refusal.message)
 
     # Explicit .succeeded, never dataclass truthiness. The existing CLI exit path
     # turns False into a non-zero exit, so a refusal now fails the run.

@@ -39,6 +39,20 @@ UNSUCCESSFUL_OUTCOMES = (SubstepOutcome.REFUSED, SubstepOutcome.FAILED)
 
 
 @dataclass(frozen=True)
+class DecommissionRefusal:
+    """Why decommission refused to delete, recorded on the result (#629).
+
+    ``reason`` is a stable code from ``lib/managed_cluster_detachment.py``; ``message``
+    is the operator text; ``clusters`` is every ManagedCluster the refusal judged, as
+    ``(name, state)`` pairs. Never persisted: it ends the run.
+    """
+
+    reason: str
+    message: str
+    clusters: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class SubstepExecution:
     """The result of executing one substep in this invocation.
 
@@ -57,6 +71,9 @@ class SubstepExecution:
 
     outcome: SubstepOutcome
     changed: bool = False
+    #: Set only when the ManagedCluster step refused a delete because the cluster is no
+    #: longer detached; the outcome is then FAILED.
+    refusal: Optional[DecommissionRefusal] = None
 
 
 class ObservabilityGateDecision(Enum):
@@ -99,11 +116,13 @@ class DecommissionResult:
     cancelled: bool = False  # top-level banner cancellation only
     changed: bool = False  # actual live mutation, never prediction
     would_change: bool = False  # fresh read-only prediction, never authority
+    #: The detached-ManagedCluster rule refused a delete (#629); never succeeded.
+    refusal: Optional[DecommissionRefusal] = None
 
     @property
     def succeeded(self) -> bool:
         """True only when nothing was cancelled, refused, or failed."""
-        if self.cancelled:
+        if self.cancelled or self.refusal is not None:
             return False
         return not any(outcome in UNSUCCESSFUL_OUTCOMES for outcome in self.substeps.values())
 
@@ -116,6 +135,9 @@ class DecommissionResult:
         lines = []
         if self.cancelled:
             lines.append("decommission cancelled before any substep ran")
+        if self.refusal is not None:
+            clusters = ", ".join(f"{name} ({state})" for name, state in self.refusal.clusters) or "none"
+            lines.append(f"refused ({self.refusal.reason}); judged ManagedClusters: {clusters}")
         for substep, outcome in self.substeps.items():
             lines.append(f"{substep}: {outcome.value}")
         for substep in self.not_attempted:

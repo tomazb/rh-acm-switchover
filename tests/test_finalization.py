@@ -3694,6 +3694,175 @@ class TestOldHubEvidenceGate:
             assert name not in source
 
 
+# -- #629 P1: the integrated pre-wait runs before the evidence check, and decides nothing ----------
+
+_OLD_HUB_CONTEXT = "old-hub"
+_OLD_HUB_SERVER = "https://api.old.example:6443"
+
+
+def _managed_cluster(name, available="Unknown", lease=None):
+    item = {
+        "apiVersion": "cluster.open-cluster-management.io/v1",
+        "kind": "ManagedCluster",
+        "metadata": {"name": name, "uid": f"uid-{name}", "resourceVersion": "3"},
+        "status": {"conditions": [{"type": "ManagedClusterConditionAvailable", "status": available}]},
+    }
+    if lease is not None:
+        item["spec"] = {"leaseDurationSeconds": lease}
+    return item
+
+
+class _WaiterClock:
+    """``lib.waiter`` time and the pre-wait's monotonic clock, advanced only by their sleeps."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@contextmanager
+def _integrated_decommission(fin, order, *inventories, during_wait=None):
+    """The REAL pre-wait, evidence check and decommission gate on a scripted old hub.
+
+    Each ManagedCluster LIST on the old hub records ``list`` and takes the next inventory
+    (the last one repeats); ``during_wait`` runs at the first one, inside the pre-wait.
+    The three destructive substeps record their names instead of deleting, and every other
+    finalization step after the cleanup is inert.
+    """
+    remaining = [StrictReadOutcome.from_items(items) for items in inventories]
+
+    def list_managed_clusters():
+        order.append("list")
+        if during_wait is not None and order.count("list") == 1:
+            during_wait()
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+    fin.primary.context = _OLD_HUB_CONTEXT
+    fin.primary.api_server = _OLD_HUB_SERVER
+    fin.primary.list_managed_clusters_strict.side_effect = list_managed_clusters
+
+    def substep(name):
+        return lambda *_args, **_kwargs: order.append(name) or SubstepExecution(SubstepOutcome.COMPLETED, changed=True)
+
+    with (
+        patch.object(fin, "_get_backup_verify_timeout", return_value=1),
+        patch.object(fin, "_enable_backup_schedule", side_effect=lambda journal: order.append("enable")),
+        patch.object(decommission_module.Decommission, "teardown_observability", substep("observability")),
+        patch.object(decommission_module.Decommission, "teardown_managed_clusters", substep("managed_clusters")),
+        patch.object(decommission_module.Decommission, "teardown_multiclusterhub", substep("multiclusterhub")),
+    ):
+        for name in _LATER_STEPS:
+            patch.object(fin, name).start()
+        try:
+            yield
+        finally:
+            patch.stopall()
+
+
+@pytest.fixture
+def waiter_clock(monkeypatch):
+    clock = _WaiterClock()
+    monkeypatch.setattr("lib.waiter.time.time", clock.time)
+    monkeypatch.setattr("lib.waiter.time.sleep", clock.sleep)
+    # The pre-wait keeps its own monotonic deadline. Faking its sleep without its clock
+    # would leave the deadline in real time while every sleep returns at once.
+    monkeypatch.setattr(decommission_module, "time", SimpleNamespace(monotonic=clock.time, sleep=clock.sleep))
+    return clock
+
+
+@pytest.mark.unit
+class TestTheIntegratedPreWait:
+    """#629 P1, Python form factor: wait, then the fresh evidence check, then the gate."""
+
+    def test_the_evidence_check_runs_after_the_wait_and_before_the_first_destructive_substep(
+        self, tmp_path, cleanup_secondary, waiter_clock
+    ):
+        order: list[str] = []
+        evidence_at: list[float] = []
+        cleanup_secondary.get_custom_resource_strict.side_effect = lambda **_: (
+            order.append("evidence") or evidence_at.append(waiter_clock.now) or ABSENT
+        )
+        fin = _old_hub_fin(tmp_path, cleanup_secondary, CLEANUP_DONE, old_hub_action="decommission")
+        connected, detached = [_managed_cluster("spoke-a", "True")], [_managed_cluster("spoke-a")]
+
+        with _integrated_decommission(fin, order, connected, connected, detached):
+            assert fin.finalize() is True
+
+        # Three reads while waiting, the evidence check, the gate's read and its recheck,
+        # then the first destructive substep.
+        assert order == [
+            "enable",
+            "list",
+            "list",
+            "list",
+            "evidence",
+            "list",
+            "list",
+            "observability",
+            "managed_clusters",
+            "multiclusterhub",
+        ]
+        assert evidence_at == [30], "the evidence was proven after the wait, not before it"
+
+    def test_a_restore_that_appears_at_the_locator_during_the_wait_stops_the_run_before_any_delete(
+        self, tmp_path, cleanup_secondary, waiter_clock
+    ):
+        order: list[str] = []
+        cleanup_secondary.get_custom_resource_strict.return_value = ABSENT
+
+        def a_restore_appears():
+            cleanup_secondary.get_custom_resource_strict.return_value = _live(uid="uid-new", rv="3003")
+
+        fin = _old_hub_fin(tmp_path, cleanup_secondary, CLEANUP_DONE, old_hub_action="decommission")
+
+        with _integrated_decommission(
+            fin,
+            order,
+            [_managed_cluster("spoke-a", "True")],
+            [_managed_cluster("spoke-a")],
+            during_wait=a_restore_appears,
+        ):
+            assert fin.finalize() is False
+
+        assert order == ["enable", "list", "list"], "no gate read and no substep after the refused evidence"
+        assert "locator_occupied" in fin.state.state["errors"][-1]["error"]
+        cleanup_secondary.delete_restore_guarded.assert_not_called()
+
+    def test_a_pre_wait_that_reaches_its_bound_still_ends_in_the_gates_recorded_refusal(
+        self, tmp_path, cleanup_secondary, waiter_clock
+    ):
+        order: list[str] = []
+        cleanup_secondary.get_custom_resource_strict.return_value = ABSENT
+        fin = _old_hub_fin(tmp_path, cleanup_secondary, CLEANUP_DONE, old_hub_action="decommission")
+
+        with _integrated_decommission(fin, order, [_managed_cluster("spoke-a", "True", lease=30)]):
+            assert fin.finalize() is False
+
+        assert waiter_clock.now == pytest.approx(5 * 30 + 60)
+        assert not {"observability", "managed_clusters", "multiclusterhub"} & set(order)
+        error = fin.state.state["errors"][-1]["error"]
+        assert (
+            f"Old hub decommission refused: Decommission refused on hub context '{_OLD_HUB_CONTEXT}' "
+            f"(API server {_OLD_HUB_SERVER}). Nothing was deleted."
+        ) in error
+        assert "Available=True, still connected to this hub: spoke-a" in error
+        assert "within" not in error, "the gate read once; the pre-wait decided nothing"
+
+    def test_a_dry_run_skips_the_pre_wait(self, tmp_path, cleanup_secondary):
+        fin = _old_hub_fin(tmp_path, cleanup_secondary, CLEANUP_DONE, old_hub_action="decommission", dry_run=True)
+
+        with patch("modules.finalization.Decommission") as decommission_class:
+            fin._wait_for_old_hub_detachment()
+
+        decommission_class.assert_not_called()
+        fin.primary.list_managed_clusters_strict.assert_not_called()
+
+
 # -- Task 10 review round 2: the polling deadline holds at classification ---------------------------
 
 
