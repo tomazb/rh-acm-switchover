@@ -662,7 +662,7 @@ def test_a_journal_free_restore_only_run_pauses_before_activation(run_distinct_h
     checkpoint = None if state == "first-run" else _restore_only_checkpoint()
     if state == "failed-preflight":
         checkpoint.update(phase_status="fail", completed_phases=[])
-    denied_get_paths = ()
+    denied_get_paths: tuple[str, ...] = ()
     if state != "stopped-before-activation":
         # Activation's strict target read refuses before writing the journal. Restore-only
         # preflight never reads this target, so the deny leaves the earlier pause in place.
