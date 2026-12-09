@@ -38,6 +38,9 @@ applies the same least-privilege manifest set as `deploy/rbac/`, can generate a
 service-account kubeconfig, and can validate the applied permissions through the
 collection RBAC validator.
 
+On a hub without Observability, the playbook reports the missing namespace, skips its
+Roles and RoleBindings, and validates the remaining permissions when validation is enabled.
+
 ```bash
 # Clone repository
 git clone https://github.com/tomazb/rh-acm-switchover.git
@@ -78,6 +81,8 @@ accounts that must run old-hub teardown; it is valid with `role: operator` or
 
 The legacy `scripts/setup-rbac.sh` wrapper remains for Python CLI compatibility,
 but active operator guidance should prefer `playbooks/rbac_bootstrap.yml`.
+The wrapper and Python `--setup` use the same namespace check and skip. Manifest
+filtering uses Mike Farah's `yq` or Python 3 with PyYAML.
 
 ```bash
 ./scripts/setup-rbac.sh \
@@ -122,6 +127,9 @@ python acm_switchover.py \
 ```
 
 ### Option 1: Direct kubectl/oc Apply
+
+The raw manifests include the Observability Roles and RoleBindings. Use collection
+bootstrap or the Helm option below on hubs without Observability.
 
 ```bash
 # Clone repository
@@ -244,6 +252,9 @@ helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/ \
 
 #### Custom Values
 
+On a hub without Observability, set `role.createObservability=false` to omit the
+Observability Roles and RoleBindings.
+
 Create a `values.yaml` file:
 
 ```yaml
@@ -324,7 +335,11 @@ kubectl --context <governing-hub> apply -f deploy/acm-policies/policy-managed-cl
 
 For detailed ACM Policy usage, see [deploy/acm-policies/README.md](../../deploy/acm-policies/README.md).
 
-The ACM Policy manifest embeds the same baseline least-privilege resources as `deploy/rbac/`. It does not grant the optional cluster-scoped decommission extension; apply the extension separately when the same operator service account must run old-hub teardown.
+The ACM Policy embeds the same baseline resources as `deploy/rbac/` and evaluates
+Observability Roles and RoleBindings in a separate ConfigurationPolicy. With enforcement
+enabled, the baseline template can apply its resources even if the Observability
+template reports noncompliance for a missing namespace. Apply the cluster-scoped
+decommission extension separately when the operator service account must run old-hub teardown.
 
 ## Validation
 
@@ -355,6 +370,10 @@ python check_rbac.py \
 # validates the operator decommission extension plus the validator profile.
 python check_rbac.py --include-decommission --role operator
 ```
+
+For a hub without Observability, run the checker for that context with
+`--skip-observability`. On mixed deployments, check each hub separately so the
+Observability permissions are still verified where they are needed.
 
 ### Manual Verification
 
@@ -587,22 +606,17 @@ kubectl apply -f deploy/rbac/role.yaml
 kubectl apply -f deploy/rbac/rolebinding.yaml
 ```
 
-### Issue: ACM Namespaces Don't Exist
+### Issue: An ACM Namespace Is Missing
 
-```bash
-# Create ACM namespaces manually
-kubectl create namespace open-cluster-management-backup
-kubectl create namespace open-cluster-management-observability
-kubectl create namespace multicluster-engine
+On a hub without Observability, leave `open-cluster-management-observability` absent.
+The collection bootstrap, the Bash script and Python `--setup` skip its Roles,
+RoleBindings and permission checks after confirming absence. A forbidden or failed read
+stops bootstrap before applying RBAC. Both form factors use the namespace as an
+Observability signal during switchover, so manually creating an empty namespace triggers
+checks for components that are missing.
 
-# Then apply baseline RBAC
-kubectl apply -f deploy/rbac/namespace.yaml
-kubectl apply -f deploy/rbac/serviceaccount.yaml
-kubectl apply -f deploy/rbac/clusterrole.yaml
-kubectl apply -f deploy/rbac/clusterrolebinding.yaml
-kubectl apply -f deploy/rbac/role.yaml
-kubectl apply -f deploy/rbac/rolebinding.yaml
-```
+If another ACM namespace is missing, verify that the corresponding component is
+installed and ready before applying RBAC.
 
 ### Issue: Permission Denied
 

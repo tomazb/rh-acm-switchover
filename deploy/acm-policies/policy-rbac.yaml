@@ -232,36 +232,6 @@ spec:
                 kind: Role
                 metadata:
                   name: acm-switchover-operator
-                  namespace: open-cluster-management-observability
-                  labels:
-                    app.kubernetes.io/name: acm-switchover
-                    app.kubernetes.io/component: operator
-                    app.kubernetes.io/role: operator
-                rules:
-                  - apiGroups: [""]
-                    resources: ["pods"]
-                    verbs: ["get", "list"]
-                  - apiGroups: [""]
-                    resources: ["secrets"]
-                    verbs: ["get"]
-                  - apiGroups: ["apps"]
-                    resources: ["deployments"]
-                    verbs: ["get", "patch"]
-                  - apiGroups: ["apps"]
-                    resources: ["statefulsets"]
-                    verbs: ["get", "patch"]
-                  - apiGroups: ["apps"]
-                    resources: ["statefulsets/scale"]
-                    verbs: ["get", "patch"]
-                  - apiGroups: ["route.openshift.io"]
-                    resources: ["routes"]
-                    verbs: ["get"]
-            - complianceType: musthave
-              objectDefinition:
-                apiVersion: rbac.authorization.k8s.io/v1
-                kind: Role
-                metadata:
-                  name: acm-switchover-operator
                   namespace: open-cluster-management
                   labels:
                     app.kubernetes.io/name: acm-switchover
@@ -343,33 +313,6 @@ spec:
                 kind: Role
                 metadata:
                   name: acm-switchover-validator
-                  namespace: open-cluster-management-observability
-                  labels:
-                    app.kubernetes.io/name: acm-switchover
-                    app.kubernetes.io/component: validator
-                    app.kubernetes.io/role: validator
-                rules:
-                  - apiGroups: [""]
-                    resources: ["pods"]
-                    verbs: ["get", "list"]
-                  - apiGroups: [""]
-                    resources: ["secrets"]
-                    verbs: ["get"]
-                  - apiGroups: ["apps"]
-                    resources: ["deployments"]
-                    verbs: ["get", "list"]
-                  - apiGroups: ["apps"]
-                    resources: ["statefulsets"]
-                    verbs: ["get", "list"]
-                  - apiGroups: ["route.openshift.io"]
-                    resources: ["routes"]
-                    verbs: ["get"]
-            - complianceType: musthave
-              objectDefinition:
-                apiVersion: rbac.authorization.k8s.io/v1
-                kind: Role
-                metadata:
-                  name: acm-switchover-validator
                   namespace: open-cluster-management
                   labels:
                     app.kubernetes.io/name: acm-switchover
@@ -419,25 +362,6 @@ spec:
                 kind: RoleBinding
                 metadata:
                   name: acm-switchover-operator
-                  namespace: open-cluster-management-observability
-                  labels:
-                    app.kubernetes.io/name: acm-switchover
-                    app.kubernetes.io/component: operator
-                    app.kubernetes.io/role: operator
-                roleRef:
-                  apiGroup: rbac.authorization.k8s.io
-                  kind: Role
-                  name: acm-switchover-operator
-                subjects:
-                  - kind: ServiceAccount
-                    name: acm-switchover-operator
-                    namespace: acm-switchover
-            - complianceType: musthave
-              objectDefinition:
-                apiVersion: rbac.authorization.k8s.io/v1
-                kind: RoleBinding
-                metadata:
-                  name: acm-switchover-operator
                   namespace: multicluster-engine
                   labels:
                     app.kubernetes.io/name: acm-switchover
@@ -495,25 +419,6 @@ spec:
                 kind: RoleBinding
                 metadata:
                   name: acm-switchover-validator
-                  namespace: open-cluster-management-observability
-                  labels:
-                    app.kubernetes.io/name: acm-switchover
-                    app.kubernetes.io/component: validator
-                    app.kubernetes.io/role: validator
-                roleRef:
-                  apiGroup: rbac.authorization.k8s.io
-                  kind: Role
-                  name: acm-switchover-validator
-                subjects:
-                  - kind: ServiceAccount
-                    name: acm-switchover-validator
-                    namespace: acm-switchover
-            - complianceType: musthave
-              objectDefinition:
-                apiVersion: rbac.authorization.k8s.io/v1
-                kind: RoleBinding
-                metadata:
-                  name: acm-switchover-validator
                   namespace: multicluster-engine
                   labels:
                     app.kubernetes.io/name: acm-switchover
@@ -534,6 +439,112 @@ spec:
                 metadata:
                   name: acm-switchover-validator
                   namespace: open-cluster-management
+                  labels:
+                    app.kubernetes.io/name: acm-switchover
+                    app.kubernetes.io/component: validator
+                    app.kubernetes.io/role: validator
+                roleRef:
+                  apiGroup: rbac.authorization.k8s.io
+                  kind: Role
+                  name: acm-switchover-validator
+                subjects:
+                  - kind: ServiceAccount
+                    name: acm-switchover-validator
+                    namespace: acm-switchover
+
+    # Keep optional objects separate so a missing namespace cannot block baseline enforcement.
+    - objectDefinition:
+        apiVersion: policy.open-cluster-management.io/v1
+        kind: ConfigurationPolicy
+        metadata:
+          name: policy-acm-switchover-observability-rbac
+        spec:
+          remediationAction: inform
+          severity: high
+          object-templates:
+            - complianceType: musthave
+              objectDefinition:
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: Role
+                metadata:
+                  name: acm-switchover-operator
+                  namespace: open-cluster-management-observability
+                  labels:
+                    app.kubernetes.io/name: acm-switchover
+                    app.kubernetes.io/component: operator
+                    app.kubernetes.io/role: operator
+                rules:
+                  - apiGroups: [""]
+                    resources: ["pods"]
+                    verbs: ["get", "list"]
+                  - apiGroups: [""]
+                    resources: ["secrets"]
+                    verbs: ["get"]
+                  - apiGroups: ["apps"]
+                    resources: ["deployments"]
+                    verbs: ["get", "patch"]
+                  - apiGroups: ["apps"]
+                    resources: ["statefulsets"]
+                    verbs: ["get", "patch"]
+                  - apiGroups: ["apps"]
+                    resources: ["statefulsets/scale"]
+                    verbs: ["get", "patch"]
+                  - apiGroups: ["route.openshift.io"]
+                    resources: ["routes"]
+                    verbs: ["get"]
+            - complianceType: musthave
+              objectDefinition:
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: Role
+                metadata:
+                  name: acm-switchover-validator
+                  namespace: open-cluster-management-observability
+                  labels:
+                    app.kubernetes.io/name: acm-switchover
+                    app.kubernetes.io/component: validator
+                    app.kubernetes.io/role: validator
+                rules:
+                  - apiGroups: [""]
+                    resources: ["pods"]
+                    verbs: ["get", "list"]
+                  - apiGroups: [""]
+                    resources: ["secrets"]
+                    verbs: ["get"]
+                  - apiGroups: ["apps"]
+                    resources: ["deployments"]
+                    verbs: ["get", "list"]
+                  - apiGroups: ["apps"]
+                    resources: ["statefulsets"]
+                    verbs: ["get", "list"]
+                  - apiGroups: ["route.openshift.io"]
+                    resources: ["routes"]
+                    verbs: ["get"]
+            - complianceType: musthave
+              objectDefinition:
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: RoleBinding
+                metadata:
+                  name: acm-switchover-operator
+                  namespace: open-cluster-management-observability
+                  labels:
+                    app.kubernetes.io/name: acm-switchover
+                    app.kubernetes.io/component: operator
+                    app.kubernetes.io/role: operator
+                roleRef:
+                  apiGroup: rbac.authorization.k8s.io
+                  kind: Role
+                  name: acm-switchover-operator
+                subjects:
+                  - kind: ServiceAccount
+                    name: acm-switchover-operator
+                    namespace: acm-switchover
+            - complianceType: musthave
+              objectDefinition:
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: RoleBinding
+                metadata:
+                  name: acm-switchover-validator
+                  namespace: open-cluster-management-observability
                   labels:
                     app.kubernetes.io/name: acm-switchover
                     app.kubernetes.io/component: validator

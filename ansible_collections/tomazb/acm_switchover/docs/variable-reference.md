@@ -356,6 +356,12 @@ the role — in execute mode an inconsistent identity is first written as
 | `token_duration` | str | `24h` | Token validity duration for generated service account kubeconfigs |
 | `output_dir` | str | `./kubeconfigs` | Directory for generated service account kubeconfigs |
 
+In execute mode, `rbac_bootstrap` checks the Observability namespace before applying
+RBAC. When the namespace is absent, the role reports the skip and omits the
+Observability Roles and RoleBindings. If enabled, permission validation skips the
+Observability checks. A failed read stops bootstrap. On a hub without Observability,
+leave the namespace absent so switchover can correctly detect that topology.
+
 ### `acm_switchover_discovery` / input facts
 
 | Variable | Type | Default | Description |
