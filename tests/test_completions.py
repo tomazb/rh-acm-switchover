@@ -69,7 +69,7 @@ def test_check_rbac_completion_tracks_role_and_managed_cluster_flags():
     """RBAC completion should cover newer mode and role flags."""
     content = _completion_text("check_rbac.py")
 
-    for token in ("--role", "--managed-cluster"):
+    for token in ("--role", "--managed-cluster", "--include-import-secret-read"):
         assert token in content, f"Missing {token} from check_rbac.py completion"
 
     assert "operator validator" in content
