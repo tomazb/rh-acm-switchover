@@ -214,6 +214,31 @@ def test_a_third_conflict_whose_re_read_finds_it_gone_is_proved_absent():
     assert result["reason"] == "not_found"
 
 
+def test_a_third_conflict_whose_re_read_finds_it_gone_still_refuses_a_new_uid_at_the_absence_proof():
+    """The third conflict's 404 is not the proof either: the independent proof read decides."""
+    resource = ServerResource(_mc(), race=_replace({1, 2, 3}, lambda attempt: _mc(resource_version=str(3 + attempt))))
+    original_get = resource.get
+    # After the third conflict: the re-read finds nothing, then the proof read finds a new UID.
+    after_the_third_conflict = iter([None, _mc(resource_version="9", uid="uid-new")])
+
+    def get_after_the_third_conflict(name, namespace=None):
+        if len(resource.deletes) == 3:
+            resource.stored = next(after_the_third_conflict)
+        return original_get(name, namespace)
+
+    resource.get = get_after_the_third_conflict  # type: ignore[method-assign]
+
+    with pytest.raises(GuardedDeleteError) as excinfo:
+        _run(resource)
+
+    assert [body["resourceVersion"] for body in resource.deletes] == ["3", "4", "5"]
+    assert resource.calls == ["get", "delete", "get", "delete", "get", "delete", "get", "get"], "no fourth DELETE"
+    assert excinfo.value.reason == REASON_UID_MISMATCH
+    assert excinfo.value.stage == STAGE_COMPLETED
+    assert excinfo.value.changed is False
+    assert resource.stored["metadata"]["uid"] == "uid-new", "the replacement is left intact"
+
+
 def test_a_conflict_whose_re_read_has_a_new_uid_is_not_the_proved_object():
     resource = ServerResource(_mc(), race=_replace({1}, lambda _a: _mc(resource_version="9", uid="uid-new")))
 

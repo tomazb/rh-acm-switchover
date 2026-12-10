@@ -564,16 +564,23 @@ class TestTheIntegratedPreWait:
 
 @pytest.mark.unit
 class TestTheRecheckBeforeTheFirstDelete:
-    @patch("modules.decommission.confirm_action", return_value=True)
-    def test_a_cluster_that_reconnects_during_the_prompts_is_refused_before_any_delete(
-        self, confirm, tmp_path, no_sleep
-    ):
-        hub = _GateHub(_items(_mc("spoke-a")), _items(_mc("spoke-a", "True")))
+    def test_a_cluster_that_reconnects_during_the_prompts_is_refused_before_any_delete(self, tmp_path, no_sleep):
+        hub = _GateHub(_items(_mc("spoke-a")))
         decommission = _stub_substeps(_decommission(hub, tmp_path))
+        prompts = []
 
-        result = decommission.decommission(interactive=True)
+        def answer(prompt, default=False):
+            prompts.append(prompt)
+            if len(prompts) == 2:
+                # spoke-a reconnects while the first substep's prompt waits for an answer.
+                hub._inventories = [_items(_mc("spoke-a", "True"))]
+            return True
 
-        assert confirm.call_count == 2, "the overall prompt and the first substep prompt"
+        with patch("modules.decommission.confirm_action", side_effect=answer):
+            result = decommission.decommission(interactive=True)
+
+        assert len(prompts) == 2, "the overall prompt and the first substep prompt"
+        assert "MultiClusterObservability" in prompts[1]
         assert hub.list_calls == 2
         assert _substep_calls(decommission) == []
         assert result.substeps == {}
@@ -661,7 +668,10 @@ class TestThePerDeleteCheck:
             (_mc("b", "True"), "connected_true"),
             (_mc("b", "False"), "connected_false"),
             (_mc("b", None), "never_joined"),
-            ({"metadata": {"name": "b", "uid": "uid-b"}, "status": {"conditions": "bad"}}, "unverifiable"),
+            (
+                {"metadata": {"name": "b", "uid": "uid-b", "resourceVersion": "3"}, "status": {"conditions": "bad"}},
+                "unverifiable",
+            ),
         ],
         ids=["became-true", "became-false", "lost-its-condition", "malformed-status"],
     )
