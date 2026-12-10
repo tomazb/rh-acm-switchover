@@ -6,6 +6,7 @@ import yaml
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import (
     RBAC_BASE_ASSETS,
     RBAC_DECOMMISSION_ASSETS,
+    RBAC_IMPORT_SECRET_READ_ASSETS,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
@@ -104,7 +105,7 @@ def test_rbac_bootstrap_asset_constants_cover_all_packaged_manifests():
     packaged_files = sorted(
         str(path.relative_to(PACKAGED_RBAC_ROOT.parent.parent)) for path in PACKAGED_RBAC_ROOT.rglob("*.yaml")
     )
-    selected_assets = sorted(RBAC_BASE_ASSETS + RBAC_DECOMMISSION_ASSETS)
+    selected_assets = sorted(RBAC_BASE_ASSETS + RBAC_DECOMMISSION_ASSETS + RBAC_IMPORT_SECRET_READ_ASSETS)
 
     assert selected_assets == packaged_files
 
