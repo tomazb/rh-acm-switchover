@@ -1515,9 +1515,11 @@ refusal does not undo earlier work. MultiClusterObservability and the
 ManagedClusters deleted before it stay deleted, and the run reports `changed`. Only
 the checks before the first destructive substep guarantee that nothing was deleted.
 
-Decommission itself never waits: standalone `--decommission` reads once and
-refuses at once. A switchover with `--old-hub-action decommission` waits first,
-read-only, because the old hub may not yet have marked the clusters `Unknown` when
+Decommission itself never waits. When the check refuses, standalone
+`--decommission` stops after that one read. When the check passes, the recheck
+described above reads once more before the first requested substep, also with
+`--non-interactive`, and neither read waits. A switchover with
+`--old-hub-action decommission` waits first, read-only, because the old hub may not yet have marked the clusters `Unknown` when
 finalization reaches the old hub. That wait runs before finalization's fresh
 migration-evidence check (the journaled Restore locator must still be absent on the
 new hub), so the evidence check stays immediately before the decommission. The wait
@@ -1530,9 +1532,9 @@ at the bound, when a read finds a cluster with no condition (waiting cannot give
 one), or on an unreadable read. The last sleep is shortened to end at the bound,
 and one more read follows it. That read, or a read still running when the bound
 passes, is the last one: it counts, its latency can extend the wait past the bound,
-and no read follows it. Then the evidence check runs, and then
-decommission's own check reads once and decides as described above: a cluster that
-is still not `Unknown` refuses with the usual message, finalization fails with it,
+and no read follows it. Then the evidence check runs, and then decommission's own
+check and recheck decide, without waiting, as described above: a cluster that is
+still not `Unknown` refuses with the usual message, finalization fails with it,
 and the refusal is recorded in the decommission result and, when `--report-dir` is
 set, in the report. `--dry-run` never waits, and a switchover dry run does not reach
 the decommission step.

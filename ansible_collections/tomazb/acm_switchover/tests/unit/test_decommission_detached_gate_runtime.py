@@ -255,10 +255,20 @@ def test_the_integrated_path_waits_then_proves_the_evidence_then_decides():
     assert any(call["path"].endswith("/managedclusters/spoke-a") for call in result["delete_calls"])
 
 
-def test_a_restore_that_appears_at_the_locator_during_the_wait_stops_before_any_delete():
+@pytest.mark.parametrize(
+    "restore",
+    [
+        {"destination_restore_at_locator": True},
+        # The locator is empty when the wait starts; the Restore appears while the old hub
+        # serves the wait's second read, so only an evidence read after the wait sees it.
+        {"destination_restore_appears_on_managed_cluster_list": 2},
+    ],
+    ids=["present-before-the-wait", "appears-during-the-wait"],
+)
+def test_a_restore_at_the_locator_after_the_cleanup_stops_before_any_delete(restore):
     result = run_decommission_role(
         integrated_finalization=True,
-        destination_restore_at_locator=True,
+        **restore,
         managed_cluster_list_sequence=[
             [_mc("local-cluster"), _mc("spoke-a", "True", lease_duration_seconds=1)],
             [_mc("local-cluster"), _mc("spoke-a", lease_duration_seconds=1)],
@@ -601,8 +611,26 @@ def test_the_integrated_path_under_check_mode_skips_the_pre_wait_and_reads_once(
 # ---------------------------------------------------------- an unserved kind (M5)
 
 
-def test_an_unserved_kind_without_records_refuses_before_observability():
-    result = run_decommission_role(managed_cluster_kind_served=False, managed_cluster_objects=[], **_EVERYTHING_PRESENT)
+@pytest.mark.parametrize(
+    "record_key",
+    [
+        None,
+        _MC_KEY.format(name="local-cluster"),
+        # Decommission never writes a namespaced ManagedCluster key; only an edited
+        # checkpoint can. The gate requires the empty namespace segment, as Python does.
+        "cluster.open-cluster-management.io/v1/ManagedCluster/default/spoke-a",
+    ],
+    ids=["no-record", "only-local-cluster", "namespaced-key"],
+)
+def test_an_unserved_kind_without_a_cluster_scoped_record_refuses_before_observability(record_key):
+    result = run_decommission_role(
+        managed_cluster_kind_served=False,
+        managed_cluster_objects=[],
+        managed_cluster_teardown_records=(
+            None if record_key is None else {record_key: {"expected_uid": "mc-uid-x", "phase": "delete_started"}}
+        ),
+        **_EVERYTHING_PRESENT,
+    )
 
     refusal = _assert_refused_before_any_delete(result, "managed_cluster_inventory_unverifiable")
     assert refusal["clusters"] == []
