@@ -563,7 +563,10 @@ flowchart TD
     I --> J[Generic cleanup of other switchover<br/>Restores, fresh locator-absence gate]
     J --> K[Enable BackupSchedule,<br/>strict Backup baseline and bounded polls,<br/>verify clean completion and MCH]
     K --> L{old hub action}
-    L -->|secondary / decommission| M[Old-hub evidence gate,<br/>then old-hub action]
+    L -->|secondary| M[Old-hub evidence gate,<br/>then passive sync Restore]
+    L -->|decommission| W[Read-only wait for the ManagedClusters<br/>to show Available Unknown, decides nothing]
+    W --> V[Old-hub evidence gate]
+    V --> T[Decommission: detached check,<br/>then teardown]
     L -->|none| N[Leave old hub unchanged]
 ```
 
@@ -574,7 +577,9 @@ journal and an operator repair included (#422). A refused lane check comes befor
 The old-hub evidence gate requires `post_activation.completed_at`, a `completed` or `repaired`
 cleanup, the activation name check or a waiver covering it, and a fresh strict read proving the
 journaled locator empty. A dry-run previews each step and is not gated: it reads no
-MultiClusterHub and makes no lane check.
+MultiClusterHub and makes no lane check. On the `decommission` branch the read-only wait for
+ManagedCluster detachment runs first, so the evidence gate still comes immediately before the
+decommission, whose own detached check decides.
 
 The old-hub dispositions are not equivalent in blast radius. `secondary` sets up passive sync
 for failback. `none` leaves the hub untouched. `decommission` is **destructive**: finalization
