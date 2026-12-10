@@ -20,7 +20,7 @@ import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -1837,6 +1837,11 @@ class FakeDecommissionAPI:
         self.list_revision_sequences_by_plural = {
             plural: list(revisions) for plural, revisions in (list_revision_sequences_by_plural or {}).items()
         }
+        #: Per-plural callbacks, each called with the 1-based count of served LISTs of that
+        #: plural, before that LIST's response is written, so a test can change another
+        #: fake (another hub) at an exact point of this hub's reads.
+        self.list_read_hooks: Dict[str, Callable[[int], None]] = {}
+        self._list_read_counts: Dict[str, int] = {}
         self._requests: List[dict] = []
         self._lock = threading.Lock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -1994,6 +1999,10 @@ class FakeDecommissionAPI:
                         status=read_status,
                     )
                     return
+                if name is None and plural in api.list_read_hooks:
+                    with api._lock:
+                        count = api._list_read_counts[plural] = api._list_read_counts.get(plural, 0) + 1
+                    api.list_read_hooks[plural](count)
                 if name is None and api.list_inventory_sequences_by_plural.get(plural):
                     with api._lock:
                         api.store[plural] = api.list_inventory_sequences_by_plural[plural].pop(0)
@@ -2681,6 +2690,7 @@ def run_decommission_role(
     extra_vars_overrides: Optional[dict] = None,
     earlier_invocation_facts: Optional[dict] = None,
     destination_restore_at_locator: bool = False,
+    destination_restore_appears_on_managed_cluster_list: Optional[int] = None,
 ) -> dict:
     """Run the decommission role against declared fakes and return one canonical result.
 
@@ -2701,6 +2711,19 @@ def run_decommission_role(
     entry_points = [standalone_playbook, integrated_finalization, integrated_finalization_secondary]
     if destination_restore_at_locator and not integrated_finalization:
         raise ValueError("destination_restore_at_locator only means something on the integrated decommission path")
+    if destination_restore_appears_on_managed_cluster_list is not None:
+        if not integrated_finalization:
+            raise ValueError(
+                "destination_restore_appears_on_managed_cluster_list only means something on the "
+                "integrated decommission path"
+            )
+        if destination_restore_at_locator:
+            raise ValueError(
+                "destination_restore_at_locator serves the Restore from the start; "
+                "destination_restore_appears_on_managed_cluster_list adds it later; pick one"
+            )
+        if destination_restore_appears_on_managed_cluster_list < 1:
+            raise ValueError("destination_restore_appears_on_managed_cluster_list counts LISTs from 1")
     if earlier_invocation_facts and any(entry_points):
         # Set by a play task before the role, as an earlier decommission in the same play
         # would leave them; extra vars would outrank set_fact and prove nothing.
@@ -2952,23 +2975,32 @@ def run_decommission_role(
         },
     )
     destination_api = _destination_api(destination_mco, destination_namespace) if with_destination else None
-    if destination_restore_at_locator:
+    if destination_restore_at_locator or destination_restore_appears_on_managed_cluster_list is not None:
         # A Restore at the journaled locator on the destination: one that appeared after the
-        # cleanup, for example while the integrated path waited for the clusters to detach.
+        # cleanup, served from the start or only from the source hub's Nth ManagedCluster
+        # LIST, that is, while the integrated path waits for the clusters to detach.
         locator = _completed_migration_journal()["restore"]
-        destination_api.store["restores"] = [
-            {
-                "apiVersion": "cluster.open-cluster-management.io/v1beta1",
-                "kind": "Restore",
-                "metadata": {
-                    "name": locator["name"],
-                    "namespace": locator["namespace"],
-                    "uid": "harness-restore-appeared-uid",
-                    "resourceVersion": "9",
-                },
-                "spec": {},
-            }
-        ]
+        appeared_restore = {
+            "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+            "kind": "Restore",
+            "metadata": {
+                "name": locator["name"],
+                "namespace": locator["namespace"],
+                "uid": "harness-restore-appeared-uid",
+                "resourceVersion": "9",
+            },
+            "spec": {},
+        }
+
+        def _restore_appears(list_count: int) -> None:
+            if list_count == destination_restore_appears_on_managed_cluster_list:
+                with destination_api._lock:
+                    destination_api.store["restores"] = [copy.deepcopy(appeared_restore)]
+
+        if destination_restore_at_locator:
+            destination_api.store["restores"] = [appeared_restore]
+        else:
+            api.list_read_hooks["managedclusters"] = _restore_appears
     try:
         kubeconfig = workspace / "primary.kubeconfig"
         _write_fixture_kubeconfig(kubeconfig, "primary-hub", api.url)
