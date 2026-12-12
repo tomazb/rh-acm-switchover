@@ -1513,6 +1513,15 @@ def _helm_template(chart_dir: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+@pytest.fixture(scope="module")
+def chart_without_schema(tmp_path_factory) -> Path:
+    """The chart as it was before values.schema.json, to show valid values render unchanged."""
+    copy = tmp_path_factory.mktemp("chart") / _HELM_CHART_DIR.name
+    shutil.copytree(_HELM_CHART_DIR, copy)
+    (copy / "values.schema.json").unlink(missing_ok=True)
+    return copy
+
+
 class TestHelmValuesSchema:
     """#628 round 2: every boolean toggle is typed, so a string cannot switch a grant on.
 
@@ -1520,14 +1529,6 @@ class TestHelmValuesSchema:
     ``--set-string rbac.includeImportSecretReadClusterRole=false`` renders the cluster-wide Secret
     read it means to leave out, and the decommission toggle has the same flaw.
     """
-
-    @pytest.fixture(scope="class")
-    def chart_without_schema(self, tmp_path_factory) -> Path:
-        """The chart as it was before values.schema.json, to show valid values render unchanged."""
-        copy = tmp_path_factory.mktemp("chart") / _HELM_CHART_DIR.name
-        shutil.copytree(_HELM_CHART_DIR, copy)
-        (copy / "values.schema.json").unlink(missing_ok=True)
-        return copy
 
     def test_values_declare_exactly_the_known_toggles(self):
         """A new boolean in values.yaml must be added to the schema and to this list together."""
