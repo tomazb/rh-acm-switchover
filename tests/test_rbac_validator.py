@@ -2174,6 +2174,11 @@ class TestImportSecretReadExtension:
         with pytest.raises(ValueError, match="operator role"):
             validator.validate_import_secret_read_permissions(["spoke-a"])
 
+    def test_the_checks_and_the_parity_name_share_one_table(self):
+        # The checks read the table under a name CodeQL does not class as sensitive; the
+        # collection parity test compares the other name. Both must stay the same list.
+        assert RBACValidator.IMPORT_SECRET_READ_PERMISSIONS is RBACValidator.IMPORT_READ_EXTENSION_PERMISSIONS
+
 
 @pytest.mark.parametrize(
     ("namespace_status", "review", "expected", "review_count"),
