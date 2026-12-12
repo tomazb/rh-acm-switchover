@@ -1050,7 +1050,20 @@ may retry within the existing bound without replacing the validated baseline.
 
 A qualifying ACM-owned Backup has an aware `metadata.creationTimestamp` at or after
 the retained enable boundary and no later than the current observation. Start and
-completion timestamps cannot establish creation after enablement. Each attempt binds
+completion timestamps cannot establish creation after enablement. Creation alone does not
+prove that the Backup ran after enablement either: with shared object storage, Velero's
+BackupStorageLocation sync recreates Backups taken elsewhere with a new creation time but
+keeps their stored `status`. A Backup's `status.startTimestamp`, when present, must therefore
+also be at or after the boundary (#682). Selection skips a Backup that started earlier; a
+recorded or selected Backup that started earlier refuses with `backup_predates_enable`. A
+`Completed` Backup must have a start time (`invalid_backup_start` otherwise); a pending Backup
+that has not started yet has none. Like the creation check, the start check compares cluster
+time with the enable boundary recorded on the workstation, with no tolerance. A Backup produced
+by the new hub starts after it is created, so the start check refuses nothing the creation check
+accepted unless the Velero node's clock is behind the API server's (see #640 for clock skew).
+The producing hub's `cluster.open-cluster-management.io/backup-cluster` label is not checked.
+Python also refuses a `Completed` Backup that finished longer ago than its cadence-derived age
+limit allows (`backup_too_old`); the Collection has no age limit (#375). Each attempt binds
 the selected name and UID and rechecks the terminal object for clean `Completed`
 status. Pending objects may complete within the existing wait; failure, errors,
 disappearance, replacement or unprovable creation refuses. Pending means one of the Velero
@@ -1064,9 +1077,11 @@ accepted outcome. A selected or recorded Backup in a phase that is neither pendi
 selection skips a Backup in any other phase, including a status without a phase, so
 finalization can instead end at the verification timeout; it refuses an ACM-owned Backup with
 no status at once with `invalid_backup_status`. Preflight waits only for the pending phases;
-Bash postflight warns about them and also accepts the legacy `Finished` as complete. A missing
-Backup phase fails the Bash status check, and the script still evaluates the Backup's age using
-its creation timestamp. None of these phase checks establish the UID recorded by an old checkpoint.
+Bash postflight warns about them and also accepts the legacy `Finished` as complete. Postflight
+treats as latest the Backup with the newest `status.startTimestamp`, using the creation timestamp
+for a Backup that has not started, and measures its age from that same time, so a freshly synced
+old Backup is too old rather than fresh. A missing Backup phase fails the Bash status check, and
+the script still evaluates the Backup's age. None of these phase checks establish the UID recorded by an old checkpoint.
 
 Python reads `config.backup_schedule_enabled_at` without converting falsey values to
 absence. Only an absent key may use exactly one valid historical

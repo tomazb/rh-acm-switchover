@@ -421,7 +421,7 @@ Verifies that the ACM switchover completed successfully by validating all critic
 4. **Metrics Collection** - Validates Grafana route and observatorium-api status
 5. **Backup Configuration** - Ensures BackupSchedule is enabled and creating backups
    - For a BackupSchedule that is not paused, reads `status.phase`: `Enabled` passes; `New` and an empty phase (both occur briefly after creation) warn as not verified; `BackupCollision`, `FailedValidation`, `Failed`, `Unknown`, `Paused`, any other value and a failed read fail, so the script exits non-zero. Failures name the phase and the controller's `status.lastMessage` when present
-   - Validates latest backup status and age and scans recent Velero logs for errors. An in-flight Backup (for example `Queued`) warns. A missing phase fails the status check, and the script still checks the Backup's age.
+   - Validates latest backup status and age and scans recent Velero logs for errors. The latest Backup is the one with the newest `status.startTimestamp` (creation time for a Backup that has not started), and its age is measured from that time, so an old Backup that Velero synced from storage recently is not reported as fresh. An in-flight Backup (for example `Queued`) warns. A missing phase fails the status check, and the script still checks the Backup's age.
 5b. **BackupStorageLocation** - Verifies BSL is in "Available" phase (storage accessible for backups)
 6. **ACM Hub Components** - Verifies MultiClusterHub and ACM pods are healthy
 7. **Old Hub Comparison** (if `--old-hub-context` provided)

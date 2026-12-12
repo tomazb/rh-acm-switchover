@@ -435,13 +435,17 @@ if [[ $BACKUP_SCHEDULE -gt 0 ]]; then
     # Check for recent backups
     RECENT_BACKUPS=$(oc --context="$NEW_HUB_CONTEXT" get $RES_BACKUP -n "$BACKUP_NAMESPACE" --sort-by=.metadata.creationTimestamp --no-headers 2>/dev/null | tail -3 | wc -l || true)
     if [[ $RECENT_BACKUPS -gt 0 ]]; then
-        # Get details of the latest backup in a single call
-        IFS='|' read -r LATEST_BACKUP LATEST_PHASE LATEST_TIME <<< "$(oc --context="$NEW_HUB_CONTEXT" get "$RES_BACKUP" -n "$BACKUP_NAMESPACE" --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].metadata.name}{"|"}{.items[-1].status.phase}{"|"}{.items[-1].metadata.creationTimestamp}' 2>/dev/null)"
-        
+        # Pick the latest backup by when it ran: status.startTimestamp, or creationTimestamp while
+        # it has not started. Velero's storage-location sync recreates Backups taken elsewhere with
+        # a new creationTimestamp but keeps their stored startTimestamp, so creation time alone
+        # would report an old synced Backup as fresh (#682). RFC 3339 UTC times sort as text.
+        BACKUP_ROWS=$(oc --context="$NEW_HUB_CONTEXT" get "$RES_BACKUP" -n "$BACKUP_NAMESPACE" -o jsonpath='{range .items[*]}{.status.startTimestamp}{"|"}{.metadata.creationTimestamp}{"|"}{.metadata.name}{"|"}{.status.phase}{"\n"}{end}' 2>/dev/null || true)
+        IFS='|' read -r LATEST_TIME LATEST_TIME_KIND LATEST_BACKUP LATEST_PHASE <<< "$(awk -F'|' 'NF >= 4 && $3 != "" { if ($1 != "") print $1 "|Started|" $3 "|" $4; else print $2 "|Created|" $3 "|" $4 }' <<< "$BACKUP_ROWS" | LC_ALL=C sort | tail -1)"
+
         if [[ "$LATEST_PHASE" == "Completed" ]] || [[ "$LATEST_PHASE" == "Finished" ]]; then
-            check_pass "Latest backup: '$LATEST_BACKUP' (Phase: $LATEST_PHASE, Created: $LATEST_TIME)"
+            check_pass "Latest backup: '$LATEST_BACKUP' (Phase: $LATEST_PHASE, $LATEST_TIME_KIND: $LATEST_TIME)"
         elif velero_backup_phase_in_flight "$LATEST_PHASE"; then
-            check_warn "Latest backup: '$LATEST_BACKUP' is $LATEST_PHASE (Created: $LATEST_TIME)"
+            check_warn "Latest backup: '$LATEST_BACKUP' is $LATEST_PHASE ($LATEST_TIME_KIND: $LATEST_TIME)"
         else
             check_fail "Latest backup: '$LATEST_BACKUP' failed or in unexpected state: ${LATEST_PHASE:-(phase missing)}"
         fi

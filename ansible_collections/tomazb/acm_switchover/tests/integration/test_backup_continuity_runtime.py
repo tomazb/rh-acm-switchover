@@ -63,7 +63,7 @@ class BackupLifecycleHub(FakeMigrationHub):
                     "resourceVersion": "501",
                     "creationTimestamp": datetime.now(timezone.utc).isoformat(),
                 },
-                "status": {"phase": "Completed", "errors": 0},
+                "status": {"phase": "Completed", "errors": 0, "startTimestamp": datetime.now(timezone.utc).isoformat()},
             }
             self.complete_backup_after_enable = False
         if path == "/api/v1/namespaces/open-cluster-management/pods":
@@ -175,7 +175,7 @@ def run_backup_entry(tmp_path):
                 "resourceVersion": "12",
                 "creationTimestamp": created,
             },
-            "status": {"phase": "Completed", "errors": 0},
+            "status": {"phase": "Completed", "errors": 0, "startTimestamp": created},
         }
         if not good:
             backup["metadata"].pop("creationTimestamp")
@@ -398,6 +398,8 @@ def test_completed_raw_boundary_refusal_survives_native_templating(run_backup_en
         "disappearance",
         "older_failed_latest_healthy",
         "older_healthy_latest_failed",
+        "synced_old_latest",
+        "synced_old_only",
     ],
 )
 def test_real_module_transport_and_creation_health_contract(tmp_path, case):
@@ -412,7 +414,7 @@ def test_real_module_transport_and_creation_health_contract(tmp_path, case):
             "resourceVersion": "12",
             "creationTimestamp": (now - timedelta(minutes=1)).isoformat(),
         },
-        "status": {"phase": "Completed", "errors": 0},
+        "status": {"phase": "Completed", "errors": 0, "startTimestamp": (now - timedelta(minutes=1)).isoformat()},
     }
     if case == "old":
         backup["metadata"]["creationTimestamp"] = (now - timedelta(days=1)).isoformat()
@@ -429,6 +431,17 @@ def test_real_module_transport_and_creation_health_contract(tmp_path, case):
         latest["metadata"].update(creationTimestamp=(now - timedelta(seconds=30)).isoformat())
         latest["status"]["phase"] = "Completed" if case == "older_failed_latest_healthy" else "Failed"
         hub.backups = {b["metadata"]["name"]: b for b in (older, latest)}
+    if case in ("synced_old_latest", "synced_old_only"):
+        # #682: BackupStorageLocation sync gives a Backup taken before the enable a new
+        # creationTimestamp but keeps its stored startTimestamp; it is the newest by creation.
+        synced = copy.deepcopy(backup)
+        synced["metadata"].update(
+            name="acm-managed-clusters-synced",
+            uid="uid-synced",
+            creationTimestamp=(now - timedelta(seconds=10)).isoformat(),
+        )
+        synced["status"]["startTimestamp"] = (now - timedelta(days=1)).isoformat()
+        hub.backups = {b["metadata"]["name"]: b for b in ((synced,) if case == "synced_old_only" else (backup, synced))}
     listed = copy.deepcopy(backup)
     if case == "replacement":
         hub.backups[backup["metadata"]["name"]]["metadata"]["uid"] = "replacement"
@@ -484,10 +497,14 @@ def test_real_module_transport_and_creation_health_contract(tmp_path, case):
     finally:
         hub.close()
     output = result.stdout + result.stderr
-    assert (result.returncode == 0) == (case in ("good", "older_failed_latest_healthy")), output
+    proved = ("good", "older_failed_latest_healthy", "synced_old_latest")
+    assert (result.returncode == 0) == (case in proved), output
     assert not hub.writes
-    if case not in ("good", "older_failed_latest_healthy"):
+    if case not in proved:
         assert "Backup continuity refused" in output, output
+    if case in ("synced_old_latest", "synced_old_only"):
+        named = [r["path"] for r in hub.requests if r["method"] == "GET" and r["path"].startswith(BACKUPS + "/")]
+        assert named == ([BACKUPS + "/acm-managed-clusters-proof"] if case == "synced_old_latest" else []), named
     if case not in ("discovery",):
         assert any(r["path"] == BACKUPS for r in hub.requests), hub.requests
 
@@ -501,6 +518,9 @@ class BackupPhaseSequenceHub(FakeMigrationHub):
         for phase in phases:
             item = copy.deepcopy(backup)
             item["status"]["phase"] = phase
+            if phase not in ("New", "Queued", "ReadyToStart"):
+                # Velero records the start time when it moves the Backup to InProgress.
+                item["status"]["startTimestamp"] = item["metadata"]["creationTimestamp"]
             self.observations.append(item)
         self.named = f"{BACKUPS}/{backup['metadata']['name']}"
 

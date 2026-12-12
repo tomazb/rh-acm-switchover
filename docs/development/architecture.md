@@ -491,8 +491,10 @@ for continuity and integrity; the CLI wires the same proof into workflow-owned a
 and completed entry guards. `RunRecord.backup_continuity_inputs()` exposes raw boundary
 presence, name and step facts without changing the persisted format. Complete strict
 inventory precedes recorded-name reuse, and bounded failed polls retain the good
-baseline. Creation must fall between the trustworthy enable boundary and observation;
-terminal GETs must retain name/UID, ownership and clean `Completed` status.
+baseline. Creation must fall between the trustworthy enable boundary and observation, and a
+present `status.startTimestamp` must not precede the boundary, since Velero's storage sync gives
+Backups taken elsewhere a new creation time (#682); terminal GETs must retain name/UID,
+ownership and clean `Completed` status with a start time.
 
 The Collection independently implements the rule in
 `plugins/module_utils/backup_continuity.py`, behind `acm_backup_continuity`.
