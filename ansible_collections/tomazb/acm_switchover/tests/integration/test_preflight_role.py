@@ -1357,10 +1357,12 @@ def _run_spoke_rbac_preflight(
     return completed, report, spoke
 
 
-def run_spoke_rbac_preflight(run_preflight_fixture, connectivity_api_factory, spoke_kubeconfig, *, extra_clusters=None):
+def run_spoke_rbac_preflight(
+    run_preflight_fixture, connectivity_api_factory, spoke_kubeconfig, *, extra_clusters=None, secondary=None
+):
     """Run the shipped preflight playbook in validate mode with fake hubs and spoke credentials."""
     primary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
-    secondary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
+    secondary = secondary or connectivity_api_factory(ssar_handler=_allow_all_ssar)
     return run_preflight_fixture(
         "passive_success.yml",
         overrides={
@@ -1598,3 +1600,83 @@ def test_preflight_refuses_the_backup_activation_would_select(
     assert reason in check["message"]
     assert "Unpause the BackupSchedule" in str(refusal.value)
     assert "roll back" in str(refusal.value)
+
+
+IMPORT_SECRET_READ_ID = "preflight-rbac-import-secret-read"
+
+
+def _deny_import_secret_reads(attrs: dict) -> tuple[bool, str | None]:
+    if (attrs.get("verb"), attrs.get("resource"), attrs.get("namespace")) == ("get", "secrets", SPOKE_NAME):
+        return (False, "import Secret read denied")
+    return (True, None)
+
+
+def _secret_reviews(server, namespace: str) -> list[tuple]:
+    return [
+        (attrs.get("verb"), attrs.get("group") or "", attrs.get("resource"), attrs.get("namespace"))
+        for attrs in server.ssar_requests
+        if attrs.get("resource") == "secrets" and attrs.get("namespace") == namespace
+    ]
+
+
+@pytest.mark.parametrize("granted", [True, False], ids=["granted", "denied"])
+def test_import_secret_read_is_reviewed_on_the_secondary_hub_for_mapped_clusters(
+    run_preflight_fixture, connectivity_api_factory, tmp_path, granted
+):
+    """#628: post-activation reads <cluster>-import there; the baseline role does not grant it."""
+    spoke = connectivity_api_factory(ssar_handler=_allow_all_ssar, agent_namespace_status=200)
+    kubeconfig = tmp_path / f"{SPOKE_NAME}.kubeconfig"
+    _write_spoke_kubeconfig(kubeconfig, spoke.url)
+    secondary = connectivity_api_factory(ssar_handler=_allow_all_ssar if granted else _deny_import_secret_reads)
+
+    completed, report = run_spoke_rbac_preflight(
+        run_preflight_fixture,
+        connectivity_api_factory,
+        kubeconfig,
+        extra_clusters={"without-kubeconfig": {"context": SPOKE_NAME}},
+        secondary=secondary,
+    )
+
+    result = _results_by_id(report)[IMPORT_SECRET_READ_ID]
+    assert _secret_reviews(secondary, SPOKE_NAME) == [("get", "", "secrets", SPOKE_NAME)]
+    assert _secret_reviews(secondary, "without-kubeconfig") == []
+    # The spoke reviews its own agent-namespace Secrets; the import Secret is never reviewed there.
+    assert _secret_reviews(spoke, SPOKE_NAME) == []
+    if granted:
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        assert (result["status"], result["severity"]) == ("pass", "info")
+        return
+    assert completed.returncode != 0
+    assert (result["status"], result["severity"]) == ("fail", "critical")
+    assert SPOKE_NAME in result["message"]
+    assert "acm-switchover-import-secret-read" in result["message"]
+    assert "include_import_secret_read true" in result["recommended_action"]
+    assert [
+        (entry["namespace"], entry["verb"], entry["resource"]) for entry in result["details"]["denied_permissions"]
+    ] == [(SPOKE_NAME, "get", "secrets")]
+
+
+def test_import_secret_read_is_not_reviewed_without_a_mapped_cluster(run_preflight_fixture, connectivity_api_factory):
+    """No managed cluster with a kubeconfig: no review, no result, no change."""
+    primary = connectivity_api_factory(ssar_handler=_allow_all_ssar)
+    secondary = connectivity_api_factory(ssar_handler=_deny_import_secret_reads)
+
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_execution": {"mode": "validate"},
+            "acm_switchover_features": {
+                "skip_rbac_validation": False,
+                "skip_observability_checks": True,
+                "skip_gitops_check": True,
+            },
+            "acm_switchover_managed_clusters": {SPOKE_NAME: {"context": SPOKE_NAME}},
+            "acm_switchover_test_overrides": {
+                "fixture_kubeconfig_servers": {"primary": primary.url, "secondary": secondary.url},
+            },
+        },
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert IMPORT_SECRET_READ_ID not in _results_by_id(report)
+    assert _secret_reviews(secondary, SPOKE_NAME) == []

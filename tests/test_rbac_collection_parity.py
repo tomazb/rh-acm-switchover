@@ -368,3 +368,73 @@ def test_collection_managed_cluster_rbac_expansion_matches_python(role):
     )
 
     assert collection_permissions == _python_managed_cluster_permissions(role)
+
+
+# #628: the opt-in import Secret read extension. One table per side, expanded cluster-wide
+# when the extension itself is validated, and per managed-cluster namespace for preflight.
+_IMPORT_SECRET_READ_REVIEW = ("", "secrets", "get", None)
+
+
+def test_import_secret_read_tables_match():
+    # Without ansible-core the loader removes the module from sys.modules again; its globals stay.
+    collection_table = expand_rbac_requirements.__globals__["IMPORT_SECRET_READ_PERMISSIONS"]
+    assert collection_table == RBACValidator.IMPORT_SECRET_READ_PERMISSIONS
+    assert RBACValidator.IMPORT_SECRET_READ_PERMISSIONS == [("", "secrets", ["get"])]
+
+
+@pytest.mark.parametrize("include_import_secret_read", [False, True])
+@pytest.mark.parametrize("include_decommission", [False, True])
+def test_collection_import_secret_read_hub_expansion_matches_python(
+    hub_reviews, include_import_secret_read, include_decommission
+):
+    options = dict(
+        include_decommission=include_decommission,
+        include_import_secret_read=include_import_secret_read,
+        skip_observability=False,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+    )
+
+    _validate_hub_permissions("operator", **options)
+    collection = expand_rbac_requirements(role="operator", **options)
+    assert Counter(collection) == Counter(hub_reviews)
+    assert (_IMPORT_SECRET_READ_REVIEW in collection) is include_import_secret_read
+
+
+def test_validator_role_refuses_import_secret_read_on_both_sides(hub_reviews):
+    options = dict(
+        include_decommission=False,
+        include_import_secret_read=True,
+        skip_observability=False,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+    )
+
+    with pytest.raises(ValueError, match="include_import_secret_read"):
+        _validate_hub_permissions("validator", **options)
+    assert _IMPORT_SECRET_READ_REVIEW not in hub_reviews
+    with pytest.raises(ValueError, match="include_import_secret_read"):
+        expand_rbac_requirements(role="validator", **options)
+
+
+@pytest.mark.parametrize("namespaces", [[], ["spoke-a"], ["spoke-a", "spoke-b"]])
+def test_collection_import_secret_read_namespace_expansion_matches_python(hub_reviews, namespaces):
+    client = Mock()
+    valid, errors = RBACValidator(client).validate_import_secret_read_permissions(namespaces)
+    assert valid and errors == []
+    # An access review needs no namespace to exist: the managed-cluster namespaces appear
+    # on the new hub only with the restore, after preflight.
+    client.namespace_exists.assert_not_called()
+
+    collection = expand_rbac_requirements(
+        role="operator",
+        include_decommission=False,
+        skip_observability=False,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+        scope="import_secret_read",
+        managed_cluster_namespaces=namespaces,
+    )
+    expected = [("", "secrets", "get", namespace) for namespace in namespaces]
+    assert collection == expected
+    assert hub_reviews == expected

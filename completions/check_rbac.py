@@ -47,7 +47,7 @@ _check_rbac_complete() {
     fi
 
     if [[ "$cur" == -* ]]; then
-        local opts="--context --primary-context --secondary-context --include-decommission --skip-observability --managed-cluster --role --verbose -v --help -h"
+        local opts="--context --primary-context --secondary-context --include-decommission --include-import-secret-read --skip-observability --managed-cluster --role --verbose -v --help -h"
         _acm_complete_from_list "$opts" "" "$cur"
         return
     fi

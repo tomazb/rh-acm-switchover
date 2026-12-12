@@ -47,6 +47,7 @@ rh-acm-switchover/
 │   │   ├── backup_validators.py
 │   │   ├── base_validator.py
 │   │   ├── cluster_validators.py
+│   │   ├── import_secret_read.py  # Import Secret read preflight on the new hub (#628)
 │   │   ├── managed_cluster_rbac.py  # Spoke RBAC preflight
 │   │   ├── namespace_validators.py
 │   │   ├── reporter.py
@@ -375,7 +376,8 @@ Checks include:
 - backup readiness and passive restore readiness
 - ClusterDeployment protection
 - Hub RBAC validation, then after the strict primary inventory read, the validated kubeconfig
-  load and the spoke RBAC check for selected managed clusters
+  load, the spoke RBAC check for selected managed clusters and, for the same clusters, the review
+  of the opt-in import Secret read on the secondary hub
 - optional GitOps and Argo CD impact reporting
 
 The deprecated `modules/preflight_validators.py` compatibility shim has been removed; import validators from `modules.preflight` directly.

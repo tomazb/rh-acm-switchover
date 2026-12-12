@@ -25,6 +25,7 @@ from .preflight import (
     BackupValidator,
     ClusterDeploymentValidator,
     HubComponentValidator,
+    ImportSecretReadValidator,
     KubeconfigValidator,
     ManagedClusterBackupValidator,
     ManagedClusterRbacValidator,
@@ -89,6 +90,7 @@ class PreflightValidator:
         self.cluster_deployment_validator = ClusterDeploymentValidator(self.reporter)
         self.managed_cluster_backup_validator = ManagedClusterBackupValidator(self.reporter)
         self.managed_cluster_rbac_validator = ManagedClusterRbacValidator(self.reporter)
+        self.import_secret_read_validator = ImportSecretReadValidator(self.reporter)
         self.passive_sync_validator = PassiveSyncValidator(self.reporter)
         self.observability_detector = ObservabilityDetector(self.reporter)
         self.observability_prereq_validator = ObservabilityPrereqValidator(self.reporter)
@@ -383,3 +385,5 @@ class PreflightValidator:
             return
         self.reporter.add_result("Kubeconfig load", True, "validated the spoke kubeconfig merge", critical=True)
         self.managed_cluster_rbac_validator.run(merged, sources, self._managed_cluster_inventory)
+        # #628: post-activation reads <cluster>-import on the new hub for each mapped cluster.
+        self.import_secret_read_validator.run(self.secondary, merged, self._managed_cluster_inventory)

@@ -9,6 +9,7 @@ from .backup_validators import (
 )
 from .base_validator import BaseValidator
 from .cluster_validators import ClusterDeploymentValidator
+from .import_secret_read import ImportSecretReadValidator
 from .managed_cluster_rbac import ManagedClusterRbacValidator
 from .namespace_validators import (
     NamespaceValidator,
@@ -32,6 +33,7 @@ __all__ = [
     "BackupScheduleValidator",
     "ManagedClusterBackupValidator",
     "ManagedClusterRbacValidator",
+    "ImportSecretReadValidator",
     "PassiveSyncValidator",
     "ClusterDeploymentValidator",
     "NamespaceValidator",

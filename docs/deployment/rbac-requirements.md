@@ -78,6 +78,7 @@ namespace's Roles and RoleBindings and skip Observability permission validation.
 - **Verbs**: `get`
 - **Scope**: Namespace-scoped (`open-cluster-management-backup`, `open-cluster-management-observability`)
 - **Purpose**: Verify Thanos object storage configuration
+- **Opt-in, operator only**: `get` cluster-wide through the [import Secret read extension](#optional-import-secret-read-extension), for the `<cluster>-import` read in klusterlet verification after activation
 
 #### ConfigMaps
 - **Resources**: `configmaps`
@@ -298,10 +299,26 @@ The base deployment binds the baseline operator ClusterRole to the same service 
 The baseline operator Role in `open-cluster-management` includes `list` on namespaced `multiclusterhubs`, plus the three read-only rules the decommission teardown needs there: `get`, `list` on `clusterserviceversions`, `get` on `deployments` and `get` on `replicasets`. The ClusterServiceVersion and Deployment reads capture the ACM operator identity; the ReplicaSet read classifies Pod ownership during the drain. None of the three is granted by any ClusterRole, and the validator/read-only Role in that namespace carries none of them.
 ManagedCluster and MultiClusterHub delete access remains in the opt-in decommission extension so ordinary switchover operators do not receive hub teardown privileges.
 
-Grant this extension only to service accounts that are allowed to run `--decommission`. The baseline operator role is sufficient for validation, switchover, and post-activation/finalization work.
+Grant this extension only to service accounts that are allowed to run `--decommission`. The baseline operator role covers validation, switchover and finalization without it. Klusterlet verification after activation needs a different opt-in grant when managed clusters are mapped: the [import Secret read extension](#optional-import-secret-read-extension).
 Validator/read-only roles must not request this extension.
 
 **Decommission RBAC bootstrap is label-positive:** when applying the decommission extension manifests, the tool selects resources by an explicit decommission-extension label rather than by name pattern. Manifests living alongside the extension that do not carry the label are skipped, so unrelated cluster-scoped Roles or Bindings cannot be applied unintentionally during decommission bootstrap.
+
+### Optional Import Secret Read Extension
+
+Klusterlet verification after activation reads Secret `<cluster>-import` in namespace `<cluster>` on the new hub for every mapped managed cluster. The Python tool maps a cluster when its API URL selects a kubeconfig context; the collection maps the `acm_switchover_managed_clusters` entries that have a `kubeconfig`. The expected hub endpoint comes from that Secret, and a wrong-hub repair applies the manifest it carries. The baseline operator role does not grant this read: its Secret access stops at `open-cluster-management-backup` and `open-cluster-management-observability`. The namespaces appear on the new hub only with the restore, so no namespaced Role can be created there in advance. A ClusterRole could list each `<cluster>-import` name in `resourceNames`, but that list would have to follow the fleet as clusters are added or removed, and the preflight review asks about `get` on Secrets without naming one, so it would report such a narrowed grant as missing. The grant is a separate, opt-in ClusterRole instead:
+
+- **ClusterRole**: `acm-switchover-import-secret-read`
+- **ClusterRoleBinding**: `acm-switchover-import-secret-read`, bound to the operator service account only
+- **Verbs**: `get` on `secrets`, cluster-wide, without `resourceNames`; no `list` or `watch`
+- **Manifests**: `deploy/rbac/extensions/import-secret-read/`, also bundled with the collection's `rbac_bootstrap` role
+- **Switches, all off by default**: `setup-rbac.sh --include-import-secret-read`, Helm `rbac.includeImportSecretReadClusterRole=true`, and the collection's `acm_switchover_rbac_bootstrap.include_import_secret_read: true`. `check_rbac.py --include-import-secret-read` checks the cluster-wide grant, on the secondary hub only in dual-hub mode
+
+> **Security:** this extension lets the operator service account read any Secret in any namespace of the hub it is applied to, including service-account tokens and other credentials. Without `list` or `watch` it cannot enumerate Secrets; it can read a Secret only by name. Apply it only on the hub that becomes active, only when managed clusters are mapped for klusterlet verification, and consider removing the binding once the switchover is finished.
+
+When managed clusters are mapped, preflight reviews `get` on `secrets` in each mapped cluster's namespace on the secondary hub; an access review answers before that namespace exists. A missing grant is a critical preflight failure that names this extension and how to apply it. With no mapped clusters there is no review and no change. In post-activation, a 403 on the read names the Secret (`<cluster>/<cluster>-import`) and the extension.
+
+The validator role never makes this read and refuses the extension. The ACM policy in `deploy/acm-policies/` carries only the baseline roles and does not include this extension, as it does not include the decommission extension.
 
 RBAC validators construct access reviews using Kubernetes API semantics: resources with subresources, such as `statefulsets/scale`, are checked as `resource=statefulsets` and `subresource=scale`.
 
@@ -440,8 +457,9 @@ not change, but it does not check that rule or restore it if it is removed.
 4. **Secret Access**
    - **Risk**: Unauthorized access to sensitive credentials
    - **Mitigation**: 
-     - Secret access limited to specific namespaces
+     - Baseline secret access limited to specific namespaces
      - Hub-side secret access is read-only (`get`) for backup and observability validation
+     - The cluster-wide Secret `get` needed by klusterlet verification is isolated in the opt-in import Secret read extension, off by default and never granted to the validator role
      - Managed-cluster operator remediation requires `get`, `create`, and `patch` only for the klusterlet bootstrap secret workflow
      - Secrets not logged or exposed in output
      - Read-only validator role has no secret write access; managed-cluster validator checks use `get` only

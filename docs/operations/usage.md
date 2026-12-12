@@ -589,6 +589,15 @@ Recovery:
   tool, then re-run.
 - `expected_endpoint_unavailable`: the new hub has no usable import secret for
   the cluster yet. Wait for the import controller to create it, then re-run.
+- `import_secret_forbidden`: the new hub refused the read of Secret
+  `<cluster>/<cluster>-import` (HTTP 403). The baseline operator role does not grant
+  it; apply the opt-in import Secret read extension on the new hub
+  (`setup-rbac.sh --include-import-secret-read`, Helm
+  `rbac.includeImportSecretReadClusterRole=true`, or `rbac_bootstrap` with
+  `include_import_secret_read: true`; see
+  [RBAC requirements](../deployment/rbac-requirements.md#optional-import-secret-read-extension)),
+  then re-run. Preflight reports the missing grant before the switchover when
+  managed clusters are mapped.
 - A credential reason (`exec_credential_unsupported`, `tls_verification_unproven`, and
   so on): give the tool a kubeconfig context for that cluster with a static credential
   (a token, or a client certificate and key) and verifiable TLS, then re-run.

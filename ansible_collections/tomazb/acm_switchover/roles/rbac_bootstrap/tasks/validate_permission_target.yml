@@ -22,12 +22,19 @@
         if _rbac_bootstrap_role_target == 'operator'
         else false
       }}
+    _rbac_bootstrap_target_include_import_secret_read: >-
+      {{
+        (acm_switchover_rbac_bootstrap | default({})).get('include_import_secret_read') | default(false) | bool
+        if _rbac_bootstrap_role_target == 'operator'
+        else false
+      }}
 
 - name: Expand expected RBAC permissions via collection module
   tomazb.acm_switchover.acm_rbac_validate:
     hub: primary
     role: "{{ _rbac_bootstrap_role_target }}"
     include_decommission: "{{ _rbac_bootstrap_target_include_decommission }}"
+    include_import_secret_read: "{{ _rbac_bootstrap_target_include_import_secret_read }}"
     skip_observability: "{{ acm_switchover_rbac_observability_read.read_status | default('') == 'not_found' }}"
     argocd_mode: "{{ 'manage' if _rbac_bootstrap_role_target == 'operator' else 'check' }}"
     argocd_install_type: operator
@@ -87,6 +94,7 @@
     hub: primary
     role: "{{ _rbac_bootstrap_role_target }}"
     include_decommission: "{{ _rbac_bootstrap_target_include_decommission }}"
+    include_import_secret_read: "{{ _rbac_bootstrap_target_include_import_secret_read }}"
     skip_observability: "{{ acm_switchover_rbac_observability_read.read_status | default('') == 'not_found' }}"
     argocd_mode: "{{ 'manage' if _rbac_bootstrap_role_target == 'operator' else 'check' }}"
     argocd_install_type: operator

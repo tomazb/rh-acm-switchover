@@ -104,6 +104,18 @@ The secondary hub uses the same profile-driven role and extension flags. Baselin
 
 In addition to required `allowed` checks, live certification verifies a small deny matrix for dangerous unrelated permissions such as ClusterRoleBinding writes and unrelated namespace secret listing. If those permissions are allowed, certification fails because the service account is over-permissioned.
 
+### Import Secret Read Extension (Not in the Profile)
+
+The opt-in import Secret read extension (`acm-switchover-import-secret-read`, cluster-wide `get`
+on `secrets`; see [RBAC requirements](rbac-requirements.md#optional-import-secret-read-extension))
+has no release-profile flag yet, so live certification neither requires nor certifies it. A hub
+that carries it still passes the deny matrix above: the extension grants `get` only, and the
+matrix checks `list` on Secrets in `kube-system`. Until the profile gains a flag, check the grant
+on the hub that becomes active with
+`python check_rbac.py --include-import-secret-read --role operator --context <secondary-hub>`;
+switchover preflight also reviews it there for every mapped managed cluster. Nothing in this
+section records a live run.
+
 ## Execution Flow
 
 1. Check if `ACM_ENABLE_LIVE_RBAC_CERTIFICATION` is set

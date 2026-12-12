@@ -726,6 +726,7 @@ Automates the complete RBAC setup for the ACM switchover tool. This script deplo
 | `--context <context>` | **Required.** Kubernetes context to deploy RBAC to | - |
 | `--role <role>` | Role to deploy: `operator`, `validator`, `both` | `both` |
 | `--include-decommission` | Also deploy and validate the opt-in decommission RBAC extension (operator or both only) | - |
+| `--include-import-secret-read` | Also deploy and validate the opt-in import Secret read extension, cluster-wide `get` on Secrets for klusterlet verification (operator or both only) | - |
 | `--token-duration <dur>` | Token validity duration | `24h` |
 | `--output-dir <dir>` | Output directory for kubeconfigs | `./kubeconfigs` |
 | `--skip-kubeconfig` | Skip kubeconfig generation | - |
@@ -756,6 +757,8 @@ Automates the complete RBAC setup for the ACM switchover tool. This script deplo
 ```
 
 Use `--include-decommission` only when the generated operator kubeconfig must support `--decommission` or `--old-hub-action decommission`. It is rejected with `--role validator`.
+
+Use `--include-import-secret-read` on the hub that becomes active when managed clusters are mapped for klusterlet verification: post-activation reads Secret `<cluster>-import` there, and the baseline role does not grant that read. The extension grants `get` on Secrets in every namespace; see `docs/deployment/rbac-requirements.md#optional-import-secret-read-extension`. It is rejected with `--role validator`.
 
 ### What It Does
 

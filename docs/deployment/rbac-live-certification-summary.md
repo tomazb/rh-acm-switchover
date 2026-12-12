@@ -168,6 +168,8 @@ Targeted release framework tests cover the new certification path; run `python -
 
 4. **ArgoCD permissions**: Extend to validate application management permissions for GitOps workflows.
 
+5. **Import Secret read extension**: Add a profile flag to certify the opt-in `acm-switchover-import-secret-read` extension (cluster-wide `get` on `secrets`, #628) on the hub that becomes active. Until then it is checked by `check_rbac.py --include-import-secret-read` and by switchover preflight, not by live certification.
+
 ## Related
 
 - PR #56: 1.7.10 production resilience hardening

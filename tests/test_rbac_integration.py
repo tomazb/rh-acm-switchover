@@ -7,7 +7,9 @@ These tests verify that:
 3. check_rbac.py argument parsing handles all context combinations
 """
 
+import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -24,6 +26,7 @@ from lib.constants import (
     OBSERVABILITY_NAMESPACE,
 )
 from lib.rbac_validator import RBACValidator
+from tests.markdown_code import code_blocks, code_spans
 
 # Hosted CI sets this so a missing helm fails the render tests instead of skipping them (#268).
 REQUIRE_HELM_ENV = "ACM_SWITCHOVER_REQUIRE_HELM"
@@ -963,13 +966,19 @@ _HELM_CHART_DIR = _REPO_ROOT / "deploy" / "helm" / "acm-switchover-rbac"
 _POLICY_PATH = _REPO_ROOT / "deploy" / "acm-policies" / "policy-rbac.yaml"
 _MANAGED_CLUSTER_POLICY_PATH = _REPO_ROOT / "deploy" / "acm-policies" / "policy-managed-cluster-rbac.yaml"
 
-_DECOMMISSION_EXTENSION_SUBDIR = Path("extensions") / "decommission"
+_EXTENSIONS_SUBDIR = Path("extensions")
+_DECOMMISSION_EXTENSION_SUBDIR = _EXTENSIONS_SUBDIR / "decommission"
+_IMPORT_SECRET_READ_EXTENSION_SUBDIR = _EXTENSIONS_SUBDIR / "import-secret-read"
 
 _ACM_OPERATOR_ROLE = ("Role", "open-cluster-management", "acm-switchover-operator")
 _ACM_VALIDATOR_ROLE = ("Role", "open-cluster-management", "acm-switchover-validator")
 _OPERATOR_CLUSTERROLE = ("ClusterRole", "", "acm-switchover-operator")
 _VALIDATOR_CLUSTERROLE = ("ClusterRole", "", "acm-switchover-validator")
 _DECOMMISSION_CLUSTERROLE = ("ClusterRole", "", "acm-switchover-decommission")
+_IMPORT_SECRET_READ_CLUSTERROLE = ("ClusterRole", "", "acm-switchover-import-secret-read")
+_IMPORT_SECRET_READ_CLUSTERROLEBINDING = ("ClusterRoleBinding", "", "acm-switchover-import-secret-read")
+# #628: the whole grant of the opt-in import Secret read extension.
+_IMPORT_SECRET_READ_PERMISSIONS = frozenset({("", "secrets", "get")})
 
 # The complete, exact permission surface of the operator Role in the ACM namespace
 # after E7. Equality (not membership) is the point: an accidental extra grant fails.
@@ -1055,6 +1064,15 @@ _DECOMMISSION_BINDING = (
     "acm-switchover-decommission",
     _OPERATOR_SUBJECTS,
 )
+_IMPORT_SECRET_READ_BINDING = (
+    "ClusterRoleBinding",
+    "",
+    "acm-switchover-import-secret-read",
+    "ClusterRole",
+    _RBAC_API_GROUP,
+    "acm-switchover-import-secret-read",
+    _OPERATOR_SUBJECTS,
+)
 
 
 def _binding_tuples(objects) -> frozenset:
@@ -1118,9 +1136,12 @@ def _load_manifest_dir(directory: Path, include_extension: bool) -> dict:
     paths = sorted(directory.glob("*.yaml"))
     assert paths, f"No baseline RBAC manifests found in {directory}"
     if include_extension:
-        extension_paths = sorted((directory / _DECOMMISSION_EXTENSION_SUBDIR).glob("*.yaml"))
-        assert extension_paths, f"No decommission extension manifests found under {directory}"
-        paths += extension_paths
+        for subdir in (_DECOMMISSION_EXTENSION_SUBDIR, _IMPORT_SECRET_READ_EXTENSION_SUBDIR):
+            extension_paths = sorted((directory / subdir).glob("*.yaml"))
+            assert extension_paths, f"No {subdir.name} extension manifests found under {directory}"
+            paths += extension_paths
+        shipped = {path.parent.name for path in (directory / _EXTENSIONS_SUBDIR).glob("*/*.yaml")}
+        assert shipped == {_DECOMMISSION_EXTENSION_SUBDIR.name, _IMPORT_SECRET_READ_EXTENSION_SUBDIR.name}
     docs = []
     for path in paths:
         docs.extend(yaml.safe_load_all(path.read_text(encoding="utf-8")))
@@ -1148,8 +1169,8 @@ def _render_chart(*set_values: str) -> dict:
 
 @pytest.fixture(scope="module")
 def helm_objects() -> dict:
-    """Chart rendered with the optional decommission ClusterRole enabled."""
-    return _render_chart("rbac.includeDecommissionClusterRole=true")
+    """Chart rendered with both optional extensions enabled."""
+    return _render_chart("rbac.includeDecommissionClusterRole=true", "rbac.includeImportSecretReadClusterRole=true")
 
 
 @pytest.fixture(scope="module")
@@ -1243,7 +1264,7 @@ class TestMeasuredDecommissionReadSurface:
         """The delta grants permissions; it must not add or retarget any binding."""
         expected = _BASELINE_BINDINGS
         if request.node.callspec.params["rbac_objects"] != "policy":
-            expected = expected | {_DECOMMISSION_BINDING}
+            expected = expected | {_DECOMMISSION_BINDING, _IMPORT_SECRET_READ_BINDING}
         assert _binding_tuples(rbac_objects) == expected
 
 
@@ -1380,3 +1401,334 @@ class TestManagedClusterPolicyMatchesMatrix:
             )
             for role, subjects in (("operator", _OPERATOR_SUBJECTS), ("validator", _VALIDATOR_SUBJECTS))
         }
+
+
+class TestImportSecretReadExtension:
+    """#628: the opt-in extension grants the operator cluster-wide get on Secrets, and nothing else.
+
+    Post-activation reads ``<cluster>-import`` in each managed cluster's namespace on the new
+    hub. Those namespaces do not exist before the restore, so the grant cannot be a Role there;
+    it is a separate ClusterRole, off by default, on the decommission extension's pattern.
+    """
+
+    @pytest.fixture(params=["raw", "bundled", "helm"])
+    def extension_objects(self, request) -> dict:
+        if request.param == "helm":
+            return _render_chart("rbac.includeImportSecretReadClusterRole=true")
+        directory = _RBAC_DIR if request.param == "raw" else _BUNDLED_RBAC_DIR
+        return _load_manifest_dir(directory, include_extension=True)
+
+    def test_extension_grants_exactly_get_on_secrets(self, extension_objects):
+        clusterrole = extension_objects[_IMPORT_SECRET_READ_CLUSTERROLE]
+        assert _permission_tuples(clusterrole["rules"]) == _IMPORT_SECRET_READ_PERMISSIONS
+        # The import Secret names follow the clusters; a name list would deny new clusters.
+        assert [rule for rule in clusterrole["rules"] if "resourceNames" in rule] == []
+
+    def test_extension_binds_only_the_operator_service_account(self, extension_objects):
+        bindings = {
+            binding for binding in _binding_tuples(extension_objects) if binding[2] == _IMPORT_SECRET_READ_BINDING[2]
+        }
+        assert bindings == {_IMPORT_SECRET_READ_BINDING}
+
+    @pytest.mark.parametrize("key", [_IMPORT_SECRET_READ_CLUSTERROLE, _IMPORT_SECRET_READ_CLUSTERROLEBINDING])
+    def test_extension_is_labelled_for_operator_bootstrap(self, extension_objects, key):
+        """The collection applies only documents labelled for a selected role (apply_manifest_file.yml)."""
+        labels = extension_objects[key]["metadata"]["labels"]
+        assert labels["app.kubernetes.io/name"] == "acm-switchover"
+        assert labels["app.kubernetes.io/component"] == "import-secret-read"
+        assert labels["app.kubernetes.io/role"] == "operator"
+
+    def test_static_files_match_the_shipped_names(self):
+        directory = _RBAC_DIR / _IMPORT_SECRET_READ_EXTENSION_SUBDIR
+        assert sorted(path.name for path in directory.glob("*.yaml")) == ["clusterrole.yaml", "clusterrolebinding.yaml"]
+        for name in ("clusterrole.yaml", "clusterrolebinding.yaml"):
+            bundled = _BUNDLED_RBAC_DIR / _IMPORT_SECRET_READ_EXTENSION_SUBDIR / name
+            assert bundled.read_text(encoding="utf-8") == (directory / name).read_text(encoding="utf-8")
+
+    def test_default_render_omits_the_extension(self, helm_default_objects):
+        assert _IMPORT_SECRET_READ_CLUSTERROLE not in helm_default_objects
+        assert _IMPORT_SECRET_READ_CLUSTERROLEBINDING not in helm_default_objects
+        for key, obj in helm_default_objects.items():
+            if key[0] == "ClusterRole":
+                assert not {perm for perm in _permission_tuples(obj["rules"]) if perm[:2] == ("", "secrets")}, key
+
+    def test_switch_renders_only_this_extension(self):
+        rendered = _render_chart("rbac.includeImportSecretReadClusterRole=true")
+        assert _IMPORT_SECRET_READ_CLUSTERROLE in rendered
+        assert _IMPORT_SECRET_READ_CLUSTERROLEBINDING in rendered
+        assert _DECOMMISSION_CLUSTERROLE not in rendered
+
+    def test_switch_does_not_depend_on_the_observability_value(self):
+        """With #631's role.createObservability=false, only the Observability Roles go; the extension stays."""
+        with_observability = _render_chart("rbac.includeImportSecretReadClusterRole=true")
+        without = _render_chart("rbac.includeImportSecretReadClusterRole=true", "role.createObservability=false")
+        assert without == {key: obj for key, obj in with_observability.items() if key[1] != OBSERVABILITY_NAMESPACE}
+        assert _IMPORT_SECRET_READ_CLUSTERROLE in without
+        assert _IMPORT_SECRET_READ_CLUSTERROLEBINDING in without
+
+    def test_switch_is_off_in_chart_values(self):
+        values = yaml.safe_load((_HELM_CHART_DIR / "values.yaml").read_text(encoding="utf-8"))
+        assert values["rbac"]["includeImportSecretReadClusterRole"] is False
+        assert values["clusterRole"]["importSecretRead"]["name"] == "acm-switchover-import-secret-read"
+
+    @pytest.mark.parametrize("clusterrole_key", [_OPERATOR_CLUSTERROLE, _VALIDATOR_CLUSTERROLE])
+    def test_baseline_clusterroles_grant_no_secret_read(self, rbac_objects, clusterrole_key):
+        """The base roles do not change: cluster-wide Secret reads stay in the extension."""
+        granted = _permission_tuples(rbac_objects[clusterrole_key]["rules"])
+        assert not {perm for perm in granted if perm[:2] == ("", "secrets")}
+
+    def test_acm_policy_leaves_the_extension_out(self):
+        """Like the decommission extension, the opt-in grant is not part of the enforced baseline."""
+        objects = _load_policy_objects()
+        assert _IMPORT_SECRET_READ_CLUSTERROLE not in objects
+        assert _IMPORT_SECRET_READ_CLUSTERROLEBINDING not in objects
+        for key, obj in objects.items():
+            if key[0] == "ClusterRole":
+                assert not {perm for perm in _permission_tuples(obj["rules"]) if perm[:2] == ("", "secrets")}, key
+        header = _POLICY_PATH.read_text(encoding="utf-8").split("apiVersion:", 1)[0]
+        assert "import Secret read extension" in header
+
+
+def _boolean_leaves(values: dict, prefix: tuple = ()) -> list:
+    """Dotted paths of every boolean value in a Helm values tree."""
+    leaves = []
+    for key, value in values.items():
+        path = prefix + (key,)
+        if isinstance(value, bool):
+            leaves.append(".".join(path))
+        elif isinstance(value, dict):
+            leaves.extend(_boolean_leaves(value, path))
+    return leaves
+
+
+_HELM_BOOLEAN_TOGGLES = sorted(
+    _boolean_leaves(yaml.safe_load((_HELM_CHART_DIR / "values.yaml").read_text(encoding="utf-8")))
+)
+
+
+def _helm_template(chart_dir: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [_helm_binary(), "template", "acm-switchover-rbac", str(chart_dir), *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.fixture(scope="module")
+def chart_without_schema(tmp_path_factory) -> Path:
+    """The chart as it was before values.schema.json, to show valid values render unchanged."""
+    copy = tmp_path_factory.mktemp("chart") / _HELM_CHART_DIR.name
+    shutil.copytree(_HELM_CHART_DIR, copy)
+    (copy / "values.schema.json").unlink(missing_ok=True)
+    return copy
+
+
+class TestHelmValuesSchema:
+    """#628 round 2: every boolean toggle is typed, so a string cannot switch a grant on.
+
+    The templates test toggles with ``if``, where any non-empty string is true. Without a schema,
+    ``--set-string rbac.includeImportSecretReadClusterRole=false`` renders the cluster-wide Secret
+    read it means to leave out, and the decommission toggle has the same flaw.
+    """
+
+    def test_values_declare_exactly_the_known_toggles(self):
+        """A new boolean in values.yaml must be added to the schema and to this list together."""
+        assert _HELM_BOOLEAN_TOGGLES == [
+            "clusterRole.create",
+            "clusterRoleBinding.create",
+            "rbac.enabled",
+            "rbac.includeDecommissionClusterRole",
+            "rbac.includeImportSecretReadClusterRole",
+            "role.create",
+            "role.createObservability",
+            "roleBinding.create",
+            "serviceAccount.create",
+        ]
+
+    @pytest.mark.parametrize("toggle", _HELM_BOOLEAN_TOGGLES)
+    def test_schema_types_the_toggle_as_boolean(self, toggle):
+        node = json.loads((_HELM_CHART_DIR / "values.schema.json").read_text(encoding="utf-8"))
+        for part in toggle.split("."):
+            assert node["type"] == "object", toggle
+            node = node["properties"][part]
+        assert node == {"type": "boolean"}
+
+    @pytest.mark.parametrize("toggle", _HELM_BOOLEAN_TOGGLES)
+    def test_string_false_is_refused(self, toggle):
+        result = _helm_template(_HELM_CHART_DIR, "--set-string", f"{toggle}=false")
+        assert result.returncode != 0
+        assert result.stdout == ""
+        assert "schema" in result.stderr
+        assert toggle.split(".")[-1] in result.stderr
+
+    @pytest.mark.parametrize(
+        "args",
+        [()] + [("--set", f"{toggle}={value}") for toggle in _HELM_BOOLEAN_TOGGLES for value in ("true", "false")],
+        ids=lambda args: " ".join(args) or "defaults",
+    )
+    def test_valid_values_render_exactly_as_without_the_schema(self, chart_without_schema, args):
+        with_schema = _helm_template(_HELM_CHART_DIR, *args)
+        without_schema = _helm_template(chart_without_schema, *args)
+        assert with_schema.returncode == 0, with_schema.stderr
+        assert without_schema.returncode == 0, without_schema.stderr
+        assert with_schema.stdout == without_schema.stdout
+
+    @pytest.mark.parametrize(
+        ("toggle", "clusterrole_name"),
+        [
+            ("rbac.includeImportSecretReadClusterRole", "acm-switchover-import-secret-read"),
+            ("rbac.includeDecommissionClusterRole", "acm-switchover-decommission"),
+        ],
+    )
+    def test_without_the_schema_string_false_would_grant_the_extension(
+        self, chart_without_schema, toggle, clusterrole_name
+    ):
+        """The flaw the schema closes: the string reads as true and the grant renders."""
+        rendered = _helm_template(chart_without_schema, "--set-string", f"{toggle}=false")
+        assert rendered.returncode == 0, rendered.stderr
+        assert ("ClusterRole", "", clusterrole_name) in _index_objects(yaml.safe_load_all(rendered.stdout))
+
+    def test_chart_lints_clean(self):
+        result = subprocess.run(
+            [_helm_binary(), "lint", str(_HELM_CHART_DIR)], capture_output=True, text=True, timeout=60
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "0 chart(s) failed" in result.stdout
+
+
+# The chart's values.yaml before #628: what a release installed from that chart stores.
+_RELEASED_VALUES = _REPO_ROOT / "tests" / "fixtures" / "helm_rbac_values_before_import_read.yaml"
+_HELM_README = _HELM_CHART_DIR / "README.md"
+_IMPORT_READ_UPGRADE_DOCS = (_HELM_README, _REPO_ROOT / "docs" / "deployment" / "rbac-deployment.md")
+_IMPORT_READ_TOGGLE = "rbac.includeImportSecretReadClusterRole=true"
+_IMPORT_READ_OBJECTS = {_IMPORT_SECRET_READ_CLUSTERROLE, _IMPORT_SECRET_READ_CLUSTERROLEBINDING}
+_REUSE_FLAGS = ("--reuse-values", "--reset-then-reuse-values")
+
+
+def _block_commands(lines) -> list:
+    """The commands of a shell code block: comment lines dropped, backslash continuations joined."""
+    commands, pending = [], ""
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.endswith("\\"):
+            pending += stripped[:-1] + " "
+            continue
+        commands.append(pending + stripped)
+        pending = ""
+    assert not pending, f"a continuation is still open at the end of its code block: {pending}"
+    return commands
+
+
+def _documented_import_read_upgrades(doc: Path) -> list:
+    """The argv of each `helm upgrade` in a doc's code blocks that switches the import Secret read on."""
+    return [
+        shlex.split(command)
+        for block in code_blocks(doc.read_text(encoding="utf-8"))
+        for command in _block_commands(block.lines)
+        if command.startswith("helm upgrade ") and _IMPORT_READ_TOGGLE in command
+    ]
+
+
+def _older_helm_override() -> list:
+    """The `--set` the chart README gives a Helm older than 3.14, for the name the stored values lack."""
+    spans = [span.text for span in code_spans(_HELM_README.read_text(encoding="utf-8"))]
+    overrides = [span for span in spans if span.startswith("--set clusterRole.importSecretRead.name=")]
+    assert len(overrides) == 1, overrides
+    return shlex.split(overrides[0])
+
+
+def _model_upgrade(work_dir: Path, argv: list) -> subprocess.CompletedProcess:
+    """Render `helm upgrade` of a release installed from the chart before #628, offline.
+
+    `helm template` has no reuse flags, so the flag picks the values the render starts from, as
+    Helm's upgrade action does: `--reuse-values` puts the stored values in place of the new chart's
+    defaults; `--reset-then-reuse-values` keeps the new defaults and lays the stored values over
+    them. The `--set` overrides go on top either way. The stored values are the old chart's
+    defaults, as for a release installed without overrides. This models the values a real
+    upgrade renders with; it does not run `helm upgrade`.
+    """
+    assert argv[:3] == ["helm", "upgrade", "acm-switchover-rbac"], argv
+    assert (_REPO_ROOT / argv[3]).resolve() == _HELM_CHART_DIR, argv
+    flags = argv[4:]
+    reuse = [flag for flag in flags if flag in _REUSE_FLAGS]
+    assert len(reuse) == 1, f"exactly one of {_REUSE_FLAGS} expected: {argv}"
+    overrides = [flag for flag in flags if flag not in _REUSE_FLAGS]
+    assert len(overrides) % 2 == 0 and set(overrides[::2]) <= {"--set"}, f"only --set overrides are modelled: {argv}"
+    if reuse[0] == "--reuse-values":
+        chart = work_dir / _HELM_CHART_DIR.name
+        shutil.copytree(_HELM_CHART_DIR, chart)
+        shutil.copyfile(_RELEASED_VALUES, chart / "values.yaml")
+        return _helm_template(chart, *overrides)
+    return _helm_template(_HELM_CHART_DIR, "-f", str(_RELEASED_VALUES), *overrides)
+
+
+class TestDocumentedImportReadUpgrade:
+    """#628 round 3: the documented upgrade that adds the extension to an existing release renders.
+
+    A release installed from the chart before #628 stores no ``clusterRole.importSecretRead``.
+    ``helm upgrade --reuse-values`` renders with those stored values in place of the new chart's
+    defaults, so the extension's templates read a nil name and the upgrade fails. The docs use
+    ``--reset-then-reuse-values`` (Helm 3.14 or later), and the chart README gives older Helm the
+    name to set.
+    """
+
+    @pytest.mark.parametrize("doc", _IMPORT_READ_UPGRADE_DOCS, ids=lambda doc: doc.name)
+    def test_docs_upgrade_with_reset_then_reuse_values(self, doc):
+        upgrades = _documented_import_read_upgrades(doc)
+        assert upgrades, f"{doc} documents no helm upgrade with {_IMPORT_READ_TOGGLE}"
+        for argv in upgrades:
+            assert "--reset-then-reuse-values" in argv, argv
+            assert "--reuse-values" not in argv, argv
+        assert "Helm 3.14 or later" in doc.read_text(encoding="utf-8")
+
+    def test_readme_gives_older_helm_the_missing_name(self):
+        assert _older_helm_override() == [
+            "--set",
+            "clusterRole.importSecretRead.name=acm-switchover-import-secret-read",
+        ]
+
+    @pytest.mark.parametrize("flag", _REUSE_FLAGS)
+    def test_the_stored_release_renders_without_the_extension(self, tmp_path, flag):
+        """No override: the stored values pass the schema and the extension stays off."""
+        rendered = _model_upgrade(tmp_path, ["helm", "upgrade", "acm-switchover-rbac", str(_HELM_CHART_DIR), flag])
+        assert rendered.returncode == 0, rendered.stderr
+        assert not _IMPORT_READ_OBJECTS & _index_objects(yaml.safe_load_all(rendered.stdout)).keys()
+
+    def test_reuse_values_alone_fails_on_the_missing_name(self, tmp_path):
+        """The failure the docs avoid, which also shows the model tells the two flags apart."""
+        argv = ["helm", "upgrade", "acm-switchover-rbac", str(_HELM_CHART_DIR), "--reuse-values"]
+        rendered = _model_upgrade(tmp_path, [*argv, "--set", _IMPORT_READ_TOGGLE])
+        assert rendered.returncode != 0
+        assert ".Values.clusterRole.importSecretRead.name" in rendered.stderr
+        assert "nil pointer" in rendered.stderr
+
+    @staticmethod
+    def _assert_adds_exactly_the_extension(work_dir: Path, argv: list) -> None:
+        flag = next(flag for flag in argv if flag in _REUSE_FLAGS)
+        stored = _model_upgrade(work_dir / "stored", [*argv[:4], flag])
+        upgraded = _model_upgrade(work_dir / "upgraded", argv)
+        assert stored.returncode == 0, stored.stderr
+        assert upgraded.returncode == 0, upgraded.stderr
+        before = _index_objects(yaml.safe_load_all(stored.stdout))
+        after = _index_objects(yaml.safe_load_all(upgraded.stdout))
+        assert after.keys() - before.keys() == _IMPORT_READ_OBJECTS
+        assert {key: after[key] for key in before} == before
+        assert _permission_tuples(after[_IMPORT_SECRET_READ_CLUSTERROLE]["rules"]) == _IMPORT_SECRET_READ_PERMISSIONS
+        binding = {_IMPORT_SECRET_READ_CLUSTERROLEBINDING: after[_IMPORT_SECRET_READ_CLUSTERROLEBINDING]}
+        assert _binding_tuples(binding) == {_IMPORT_SECRET_READ_BINDING}
+
+    @pytest.mark.parametrize("doc", _IMPORT_READ_UPGRADE_DOCS, ids=lambda doc: doc.name)
+    def test_documented_upgrade_adds_exactly_the_extension(self, tmp_path, doc):
+        upgrades = _documented_import_read_upgrades(doc)
+        assert upgrades, f"{doc} documents no helm upgrade with {_IMPORT_READ_TOGGLE}"
+        for index, argv in enumerate(upgrades):
+            self._assert_adds_exactly_the_extension(tmp_path / str(index), argv)
+
+    def test_older_helm_form_adds_exactly_the_extension(self, tmp_path):
+        argv = ["helm", "upgrade", "acm-switchover-rbac", str(_HELM_CHART_DIR), "--reuse-values"]
+        self._assert_adds_exactly_the_extension(
+            tmp_path, [*argv, "--set", _IMPORT_READ_TOGGLE, *_older_helm_override()]
+        )

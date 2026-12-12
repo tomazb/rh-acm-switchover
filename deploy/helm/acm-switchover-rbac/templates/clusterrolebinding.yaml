@@ -39,6 +39,27 @@ subjects:
     namespace: {{ .Values.namespace }}
 {{- end }}
 
+{{- if .Values.rbac.includeImportSecretReadClusterRole }}
+---
+# ClusterRoleBinding for ACM Switchover import Secret read
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.clusterRole.importSecretRead.name }}
+  labels:
+    {{- include "acm-switchover-rbac.labels" . | nindent 4 }}
+    app.kubernetes.io/component: import-secret-read
+    app.kubernetes.io/role: operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.clusterRole.importSecretRead.name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.operator.name }}
+    namespace: {{ .Values.namespace }}
+{{- end }}
+
 ---
 # ClusterRoleBinding for ACM Switchover Validator (Read-Only)
 apiVersion: rbac.authorization.k8s.io/v1

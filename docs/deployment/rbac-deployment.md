@@ -75,7 +75,12 @@ finalization when observability is present; it does not include `ManagedCluster`
 or `MultiClusterHub` delete permissions for decommission. Set
 `acm_switchover_rbac_bootstrap.include_decommission=true` only for service
 accounts that must run old-hub teardown; it is valid with `role: operator` or
-`role: both`.
+`role: both`. Set `acm_switchover_rbac_bootstrap.include_import_secret_read=true`
+on the hub that becomes active when managed clusters are mapped for klusterlet
+verification: it applies the opt-in import Secret read extension (cluster-wide
+`get` on Secrets, see
+[RBAC requirements](rbac-requirements.md#optional-import-secret-read-extension)).
+It is valid with `role: operator` or `role: both`.
 
 ### Deprecated Bash Bootstrap
 
@@ -158,6 +163,14 @@ helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/
 helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/ \
   --set rbac.includeDecommissionClusterRole=true
 
+# On the hub that becomes active, with managed clusters mapped for klusterlet
+# verification: add the opt-in import Secret read ClusterRole/ClusterRoleBinding
+# to the existing release (use helm install with the same --set for a new release).
+# --reset-then-reuse-values (Helm 3.14 or later) takes the chart defaults for values
+# added since the release was installed; for an older Helm, see the chart README.
+helm upgrade acm-switchover-rbac deploy/helm/acm-switchover-rbac/ --reset-then-reuse-values \
+  --set rbac.includeImportSecretReadClusterRole=true
+
 # Verify
 helm status acm-switchover-rbac
 kubectl get sa -n acm-switchover
@@ -227,6 +240,18 @@ ClusterRole reaches it there without naming the namespace; `list` stays on the b
 operator role. The baseline operator ClusterRole is bound to the same
 service account and also grants those reads; the extension lists them so a validator or
 certification run that inspects the extension alone still sees them.
+
+On the hub that becomes active, when managed clusters are mapped for klusterlet
+verification, apply the optional import Secret read extension too. Klusterlet verification
+after activation reads Secret `<cluster>-import` in each mapped cluster's namespace there,
+and the baseline role does not grant that read. The extension grants `get` on `secrets`
+cluster-wide to the operator service account, so read
+[its security note](rbac-requirements.md#optional-import-secret-read-extension) first:
+
+```bash
+kubectl apply -f deploy/rbac/extensions/import-secret-read/clusterrole.yaml
+kubectl apply -f deploy/rbac/extensions/import-secret-read/clusterrolebinding.yaml
+```
 
 #### Step 4: Verify
 
@@ -340,6 +365,9 @@ Observability Roles and RoleBindings in a separate ConfigurationPolicy. With enf
 enabled, the baseline template can apply its resources even if the Observability
 template reports noncompliance for a missing namespace. Apply the cluster-scoped
 decommission extension separately when the operator service account must run old-hub teardown.
+The policy does not grant the optional import Secret read extension either; apply that
+separately on the hub that becomes active when managed clusters are mapped for klusterlet
+verification.
 
 ## Validation
 
@@ -369,6 +397,12 @@ python check_rbac.py \
 # valid with --role operator here. During setup/bootstrap, role=both applies and
 # validates the operator decommission extension plus the validator profile.
 python check_rbac.py --include-decommission --role operator
+
+# Include the opt-in import Secret read extension (cluster-wide get on Secrets)
+# that klusterlet verification needs on the new hub. Operator role only; in
+# dual-hub mode it is checked on the secondary hub only.
+python check_rbac.py --include-import-secret-read --role operator \
+  --primary-context primary-hub --secondary-context secondary-hub
 ```
 
 For a hub without Observability, run the checker for that context with
@@ -548,6 +582,7 @@ automation.
 | `--context <context>` | **Required.** Kubernetes context to deploy RBAC to | - |
 | `--role <role>` | Role to deploy: `operator`, `validator`, `both` | `both` |
 | `--include-decommission` | Also deploy and validate the opt-in decommission RBAC extension (operator or both only) | - |
+| `--include-import-secret-read` | Also deploy and validate the opt-in import Secret read extension, cluster-wide `get` on Secrets for klusterlet verification (operator or both only) | - |
 | `--token-duration <dur>` | Token validity duration | `24h` |
 | `--output-dir <dir>` | Output directory for kubeconfigs | `./kubeconfigs` |
 | `--skip-kubeconfig` | Skip kubeconfig generation | - |
@@ -566,7 +601,7 @@ automation.
   --output-dir ~/prod-kubeconfigs
 ```
 
-The generated operator kubeconfig is least-privilege by default. Add `--include-decommission` during setup, or apply `deploy/rbac/extensions/decommission/clusterrole.yaml` and `deploy/rbac/extensions/decommission/clusterrolebinding.yaml` separately, if that same service account must run `--decommission`.
+The generated operator kubeconfig is least-privilege by default. Add `--include-decommission` during setup, or apply `deploy/rbac/extensions/decommission/clusterrole.yaml` and `deploy/rbac/extensions/decommission/clusterrolebinding.yaml` separately, if that same service account must run `--decommission`. Add `--include-import-secret-read` on the hub that becomes active, or apply `deploy/rbac/extensions/import-secret-read/`, when managed clusters are mapped for klusterlet verification.
 
 ### generate-merged-kubeconfig.sh
 
@@ -656,8 +691,8 @@ helm lint deploy/helm/acm-switchover-rbac/
 ### Remove All RBAC Resources
 
 ```bash
-# With kubectl
-kubectl delete -f deploy/rbac/
+# With kubectl: -R also deletes the opt-in extensions under deploy/rbac/extensions/
+kubectl delete -R -f deploy/rbac/ --ignore-not-found
 
 # With Helm
 helm uninstall acm-switchover-rbac
@@ -666,10 +701,30 @@ helm uninstall acm-switchover-rbac
 kubectl delete -f deploy/acm-policies/policy-rbac.yaml
 ```
 
+The opt-in decommission and import Secret read extensions bind to the operator service account
+by name. Whichever method installed the baseline, remove the extensions explicitly as well:
+`setup-rbac.sh` and the collection's `rbac_bootstrap` apply them separately, and the ACM policy
+does not contain them. Otherwise a service account re-created later with the same name gets
+cluster-wide `get` on Secrets, or the decommission deletes, back without opting in.
+
+```bash
+kubectl delete clusterrolebinding acm-switchover-import-secret-read acm-switchover-decommission --ignore-not-found
+kubectl delete clusterrole acm-switchover-import-secret-read acm-switchover-decommission --ignore-not-found
+```
+
+Then check that the grants are gone. RBAC evaluates the service account's user name, so the
+check works after the account is deleted. Each command must answer `no`:
+
+```bash
+oc auth can-i get secrets -A --as=system:serviceaccount:acm-switchover:acm-switchover-operator
+oc auth can-i delete managedclusters --as=system:serviceaccount:acm-switchover:acm-switchover-operator
+```
+
 ### Remove Specific Resources
 
 ```bash
-# Remove just service accounts
+# Remove just service accounts. Their ClusterRoleBindings stay and apply again to an account
+# re-created with the same name; remove the extensions as shown above when that is not intended.
 kubectl delete sa -n acm-switchover acm-switchover-operator acm-switchover-validator
 
 # Remove just cluster roles

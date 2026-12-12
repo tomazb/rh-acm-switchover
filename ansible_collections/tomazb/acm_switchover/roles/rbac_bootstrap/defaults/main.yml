@@ -2,6 +2,7 @@
 acm_switchover_rbac_bootstrap:
   role: operator
   include_decommission: false
+  include_import_secret_read: false
   generate_kubeconfigs: false
   validate_permissions: false
   token_duration: 24h

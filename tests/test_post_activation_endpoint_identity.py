@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import yaml
+from kubernetes.client.rest import ApiException
 
 from lib.exceptions import SwitchoverError
 from lib.kubeconfig_snapshot import build_snapshot
@@ -351,6 +352,38 @@ def test_an_unusable_expected_endpoint_is_decided_before_any_spoke_client(run, i
         _verify(pav, fleet)
 
     assert fleet.constructions == [] and fleet.total_reads() == 0
+
+
+def test_a_forbidden_import_secret_read_names_the_secret_and_the_403(run):
+    """#628: the read needs the opt-in import Secret read extension; the blocking error says so."""
+    pav, state = run(
+        _kubeconfig([("ctx-a", "ka", "https://api.a:6443")]), [_managed_cluster("a", "https://api.a:6443")]
+    )
+    pav.secondary.get_secret.side_effect = ApiException(status=403, reason="Forbidden")
+    fleet = Fleet({"ctx-a": FakeSpoke(OLD_HUB)})
+
+    with pytest.raises(SwitchoverError) as excinfo:
+        _verify(pav, fleet)
+
+    message = str(excinfo.value)
+    assert "Klusterlet verification failed for cluster(s): a (import_secret_forbidden: Secret a/a-import" in message
+    assert "HTTP 403" in message
+    assert message.count("acm-switchover-import-secret-read") == 1
+    assert fleet.constructions == [] and fleet.total_reads() == 0
+
+
+def test_another_import_secret_read_failure_keeps_the_name_only_report(run):
+    """Only the forbidden import Secret read changes; general failure reporting is #648."""
+    pav, state = run(
+        _kubeconfig([("ctx-a", "ka", "https://api.a:6443")]), [_managed_cluster("a", "https://api.a:6443")]
+    )
+    pav.secondary.get_secret.side_effect = ApiException(status=500, reason="Internal Server Error")
+    fleet = Fleet({"ctx-a": FakeSpoke(OLD_HUB)})
+
+    with pytest.raises(SwitchoverError) as excinfo:
+        _verify(pav, fleet)
+
+    assert str(excinfo.value) == "Klusterlet verification failed for cluster(s): a"
 
 
 # ---------------------------------------------------------------- acceptance 8 and 9
