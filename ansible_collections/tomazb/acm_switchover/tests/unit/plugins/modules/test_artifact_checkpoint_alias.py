@@ -240,7 +240,7 @@ def test_every_shipped_writer_task_passes_the_checkpoint():
     files = sorted((COLLECTION_ROOT / "playbooks").glob("*.yml")) + sorted(
         (COLLECTION_ROOT / "roles").glob("*/tasks/**/*.yml")
     )
-    found = {}
+    found: dict[str, list] = {}
     for path in files:
         for task in _tasks(yaml.safe_load(path.read_text(encoding="utf-8"))):
             writer = next(writer for writer in _WRITERS if writer in task)
