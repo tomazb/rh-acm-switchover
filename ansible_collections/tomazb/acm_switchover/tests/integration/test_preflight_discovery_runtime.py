@@ -1,5 +1,6 @@
 """Preflight request and result selection contracts against two loopback hubs."""
 
+import copy
 import json
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ import yaml
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, _seed_fixture_defaults
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub, write_kubeconfig
+from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import backup as migration_backup
 from ansible_collections.tomazb.acm_switchover.tests.integration.preflight_fake_api import (
     OBJECT_STORAGE_SECRET,
     OBJECT_STORAGE_SECRET_PATH,
@@ -576,3 +578,106 @@ def test_execute_refuses_a_denied_secondary_backup_list_before_primary_preparati
     assert {"method": "GET", "path": _PATHS["backups"]} in secondary.requests
     assert not primary.writes
     assert not secondary.writes
+
+
+_LATER_STAMP = "20240102130000"
+_LATER_START = "2024-01-02T13:00:00Z"
+
+
+def _later_backup(token: str, phase: str = "Completed") -> dict:
+    return migration_backup(f"{token}-{_LATER_STAMP}", start=_LATER_START, phase=phase)
+
+
+def _switchover_execute_overrides(hubs, tmp_path, **operation):
+    overrides = _overrides(hubs, "execute")
+    overrides["acm_switchover_execution"]["checkpoint"] = {
+        "enabled": True,
+        "backend": "file",
+        "path": str(tmp_path / "switchover-checkpoint.json"),
+    }
+    if operation:
+        overrides["acm_switchover_operation"] = operation
+    return overrides
+
+
+def _assert_refused_before_primary_prep(completed, report, primary, secondary, *message_parts):
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert report["status"] == "fail"
+    failed = [item["id"] for item in report["results"] if item["status"] in {"fail", "error"}]
+    assert failed == ["preflight-activation-backup-eligibility"], report["results"]
+    check = {item["id"]: item for item in report["results"]}["preflight-activation-backup-eligibility"]
+    assert check["severity"] == "critical"
+    for part in message_parts:
+        assert part in check["message"]
+    assert "TASK [Run primary prep]" not in completed.stdout
+    assert not primary.writes
+    assert not secondary.writes
+
+
+def test_execute_judges_the_secondary_backups_synced_during_the_primary_wait(
+    run_preflight_fixture, preflight_hubs, tmp_path
+):
+    """#680: a generation the secondary receives while preflight waits for the primary is judged."""
+    primary = preflight_hubs["primary"]
+    secondary = preflight_hubs["secondary"]
+    running = {
+        "metadata": {"name": f"acm-managed-clusters-schedule-{_LATER_STAMP}", "creationTimestamp": _LATER_START},
+        "status": {"phase": "InProgress"},
+    }
+    primary.preflight_inventory["backups"].append(running)
+    # The later generation syncs with its resources Backup PartiallyFailed, beside the clean one.
+    synced = [
+        _later_backup("acm-managed-clusters-schedule"),
+        _later_backup("acm-credentials-schedule"),
+        _later_backup("acm-resources-schedule", phase="PartiallyFailed"),
+        _later_backup("acm-resources-generic-schedule"),
+    ]
+    primary_backup_gets = []
+
+    def finish_primary_backup_and_sync(path):
+        if path != _PATHS["backups"]:
+            return
+        primary_backup_gets.append(path)
+        if len(primary_backup_gets) == 2:  # the first poll of the in-progress wait
+            running["status"]["phase"] = "Completed"
+            secondary.preflight_inventory["backups"].extend(copy.deepcopy(synced))
+
+    primary.on_get = finish_primary_backup_and_sync
+    overrides = _switchover_execute_overrides(preflight_hubs, tmp_path)
+    overrides["acm_switchover_backup_wait_retries"] = 1
+    overrides["acm_switchover_backup_wait_delay"] = 0
+
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, playbook="switchover")
+
+    # Discovery, the wait poll that finished the Backup, and the refresh after the wait.
+    assert _inventory_requests(primary, ("backups",)) == [_PATHS["backups"]] * 3
+    # Discovery before the wait, and the read after it that sees the synced generation.
+    assert _inventory_requests(secondary, ("backups",)) == [_PATHS["backups"]] * 2
+    results = {item["id"]: item for item in report["results"]}
+    assert results["preflight-backup-latest-completed"]["details"] == {
+        "backup_name": running["metadata"]["name"],
+        "phase": "Completed",
+    }
+    assert "preflight-backup-in-progress-after-wait" not in results
+    _assert_refused_before_primary_prep(
+        completed, report, primary, secondary, "backup_not_completed", f"acm-resources-schedule-{_LATER_STAMP}"
+    )
+
+
+def test_execute_refuses_a_mixed_full_restore_generation_before_primary_preparation(
+    run_preflight_fixture, preflight_hubs, tmp_path
+):
+    """#680: the full-restore same-generation rule refuses in preflight, not after primary_prep."""
+    primary = preflight_hubs["primary"]
+    secondary = preflight_hubs["secondary"]
+    backups = secondary.preflight_inventory["backups"]
+    backups[:] = [item for item in backups if not item["metadata"]["name"].startswith("acm-credentials-schedule-")]
+    backups.append(_later_backup("acm-credentials-schedule"))
+    overrides = _switchover_execute_overrides(preflight_hubs, tmp_path, method="full", old_hub_action="none")
+
+    completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, playbook="switchover")
+
+    _assert_refused_before_primary_prep(
+        completed, report, primary, secondary, "mixed_backup_generation: the Backups come from different schedule runs"
+    )
