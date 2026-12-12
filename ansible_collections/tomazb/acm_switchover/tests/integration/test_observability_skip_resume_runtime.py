@@ -360,13 +360,18 @@ def test_a_refused_direct_entry_records_no_failure_and_no_repause_marker(tmp_pat
     assert _writes(run) == []
 
 
-def test_a_direct_finalization_entry_re_pauses_argo_cd_before_it_refuses(tmp_path):
-    """A pending re-pause runs first, after finalization's identity proof, as in the playbooks and Python."""
-    marker = {"failed_phase": "finalization", "recorded_at": "2026-12-01T00:00:00+00:00"}
+@pytest.mark.parametrize("role", ["activation", "post_activation", "finalization"])
+def test_a_direct_entry_re_pauses_argo_cd_before_it_refuses(tmp_path, role):
+    """A pending re-pause runs first (finalization: after its identity proof), as in the playbooks
+    and Python: a refusal ahead of the recovery would leave Argo CD unpaused and the marker set."""
+    marker = {"failed_phase": role, "recorded_at": "2026-12-01T00:00:00+00:00"}
+    # A failure rescue records the marker only under a migration journal, so the activation and
+    # post_activation entries carry the journal of their phase.
+    journal = {"migration_backups": JOURNAL_AT[role]()} if role in JOURNAL_AT else {}
     run = _run_plays(
         tmp_path,
-        [_enter("finalization")],
-        record=_resumed_at("finalization", argocd_repause_required=marker),
+        [_enter(role)],
+        record=_resumed_at(role, argocd_repause_required=marker, **journal),
         primary_applications=[application("argocd", "primary-owned", automated=True)],
         secondary_applications=[application("argocd", "secondary-owned", automated=True)],
     )
@@ -378,7 +383,7 @@ def test_a_direct_finalization_entry_re_pauses_argo_cd_before_it_refuses(tmp_pat
     assert [patch["name"] for patch in run.secondary_patches] == ["secondary-owned"], output
     assert [r["method"] for r in _writes(run)] == ["PATCH", "PATCH"]
     assert "argocd_repause_required" not in run.after["operational_data"]
-    _assert_only_the_enter_wrote(run, "finalization", cleared=("argocd_repause_required",))
+    _assert_only_the_enter_wrote(run, role, cleared=("argocd_repause_required",))
 
 
 @pytest.mark.parametrize("entry", ["direct", "playbook"])
