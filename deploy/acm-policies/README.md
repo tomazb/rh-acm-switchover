@@ -52,6 +52,13 @@ The policy checks for the presence and correct configuration of:
 5. **Roles**: Namespace-scoped roles in ACM namespaces
 6. **RoleBindings**: Binds namespace-scoped roles to ServiceAccounts
 
+The policy carries the baseline only. The two opt-in operator extensions under
+`deploy/rbac/extensions/` are not in it: `decommission` (hub teardown) and
+`import-secret-read` (cluster-wide `get` on Secrets, which klusterlet verification needs on
+the new hub when managed-cluster contexts are given). Apply them where they are needed,
+with `scripts/setup-rbac.sh`, the Helm chart or the collection's `rbac_bootstrap` role; see
+`docs/deployment/rbac-requirements.md`.
+
 ### Managed Cluster Policy (policy-managed-cluster-rbac.yaml)
 
 The policy deploys RBAC for klusterlet management:

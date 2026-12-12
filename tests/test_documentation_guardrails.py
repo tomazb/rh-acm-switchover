@@ -484,6 +484,25 @@ def test_rbac_requirements_document_current_namespace_permissions():
     assert "- `configmaps` (get, list, create, patch, delete)" in namespace_section
 
 
+def test_rbac_requirements_document_the_import_secret_read_extension():
+    """#628: post-activation needs the opt-in import Secret read; the docs must not deny it."""
+    content = _read("docs/deployment/rbac-requirements.md")
+
+    assert "sufficient for validation, switchover, and post-activation" not in content
+    section = content.split("### Optional Import Secret Read Extension", 1)[1].split("\n### ", 1)[0]
+    assert "`acm-switchover-import-secret-read`" in section
+    assert "`<cluster>-import`" in section
+    assert "deploy/rbac/extensions/import-secret-read/" in section
+    for switch in (
+        "setup-rbac.sh --include-import-secret-read",
+        "rbac.includeImportSecretReadClusterRole=true",
+        "include_import_secret_read: true",
+        "check_rbac.py --include-import-secret-read",
+    ):
+        assert switch in section, switch
+    assert "**Security:**" in section
+
+
 def test_rbac_requirements_document_managed_cluster_namespace_read():
     """The spoke RBAC section must list the agent Namespace read and the policy re-apply (#433)."""
     content = _read("docs/deployment/rbac-requirements.md")
@@ -565,6 +584,40 @@ def test_rbac_deployment_recommends_collection_bootstrap_before_deprecated_scrip
     assert "scripts/setup-rbac.sh" in quick_start
     assert quick_start.index("playbooks/rbac_bootstrap.yml") < quick_start.index("scripts/setup-rbac.sh")
     assert "deprecated" in quick_start.lower()
+
+
+def test_rbac_cleanup_removes_every_opt_in_extension_and_checks_revocation():
+    """#628 round 2: a plain `kubectl delete -f deploy/rbac/` skips deploy/rbac/extensions/.
+
+    The extension bindings name the operator service account, so leftovers grant cluster-wide Secret `get`
+    (or the decommission deletes) to an account re-created later with the same name.
+    """
+    content = _read("docs/deployment/rbac-deployment.md")
+    cleanup = content.split("## Cleanup", 1)[1].split("\n## ", 1)[0]
+    commands = [" ".join(line.split()) for block in code_blocks(cleanup) for line in block.lines]
+
+    manifest_deletes = [c for c in commands if c.startswith("kubectl delete") and "-f deploy/rbac/" in c]
+    assert manifest_deletes, "the cleanup must still show the manifest delete"
+    for command in manifest_deletes:
+        assert " -R " in f" {command} " or "--recursive" in command, command
+
+    extensions = {}
+    for path in sorted((REPO_ROOT / "deploy" / "rbac" / "extensions").glob("*/*.yaml")):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        extensions.setdefault(document["kind"], set()).add(document["metadata"]["name"])
+    assert set(extensions) == {"ClusterRole", "ClusterRoleBinding"}
+    for kind, names in extensions.items():
+        resource = kind.lower()
+        explicit = [c for c in commands if c.startswith(f"kubectl delete {resource} ") and names & set(c.split())]
+        assert explicit, f"no explicit {resource} delete of the extensions in the cleanup"
+        assert all("--ignore-not-found" in c for c in explicit)
+        deleted = {word for c in explicit for word in c.split()}
+        assert names <= deleted, f"{kind} left behind: {sorted(names - deleted)}"
+
+    operator = "--as=system:serviceaccount:acm-switchover:acm-switchover-operator"
+    assert f"oc auth can-i get secrets -A {operator}" in commands
+    assert f"oc auth can-i delete managedclusters {operator}" in commands
+    assert "answer `no`" in cleanup
 
 
 def test_rbac_token_duration_docs_use_24h_default():

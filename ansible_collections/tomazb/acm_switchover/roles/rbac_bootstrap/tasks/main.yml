@@ -17,6 +17,8 @@
   tomazb.acm_switchover.acm_rbac_bootstrap:
     role: "{{ acm_switchover_rbac_bootstrap.role }}"
     include_decommission: "{{ acm_switchover_rbac_bootstrap.include_decommission }}"
+    # A settings dictionary written before #628 has no such key: the extension stays off.
+    include_import_secret_read: "{{ acm_switchover_rbac_bootstrap.include_import_secret_read | default(false) }}"
     generate_kubeconfigs: "{{ acm_switchover_rbac_bootstrap.generate_kubeconfigs }}"
   register: _rbac_plan
 

@@ -104,6 +104,26 @@ rules:
     verbs: ["get", "delete"]
 {{- end }}
 
+{{- if .Values.rbac.includeImportSecretReadClusterRole }}
+---
+# ClusterRole for ACM Switchover import Secret read
+# Klusterlet verification reads `<cluster>-import` in each managed cluster's namespace on
+# the new hub. Those namespaces appear only with the restore, so the read is cluster-wide.
+# It grants `get` and nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.clusterRole.importSecretRead.name }}
+  labels:
+    {{- include "acm-switchover-rbac.labels" . | nindent 4 }}
+    app.kubernetes.io/component: import-secret-read
+    app.kubernetes.io/role: operator
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+{{- end }}
+
 ---
 # ClusterRole for ACM Switchover Validator (Read-Only)
 apiVersion: rbac.authorization.k8s.io/v1

@@ -83,3 +83,59 @@ def test_main_maps_invalid_role_combination_to_fail_json(monkeypatch):
     main()
 
     assert captured["fail"] == {"msg": "include_decommission is only valid for the operator role or both."}
+
+
+# #628: the opt-in import Secret read extension, on the decommission extension's pattern.
+IMPORT_SECRET_READ_ASSETS = [
+    "deploy/rbac/extensions/import-secret-read/clusterrole.yaml",
+    "deploy/rbac/extensions/import-secret-read/clusterrolebinding.yaml",
+]
+
+
+@pytest.mark.parametrize("role", ["operator", "both"])
+def test_import_secret_read_assets_follow_the_base_assets(role):
+    assets = select_rbac_assets(role=role, include_decommission=False, include_import_secret_read=True)
+
+    assert assets[:6] == select_rbac_assets(role=role, include_decommission=False)
+    assert assets[6:] == IMPORT_SECRET_READ_ASSETS
+
+
+def test_import_secret_read_assets_are_off_by_default():
+    assets = select_rbac_assets(role="operator", include_decommission=True)
+
+    assert all("import-secret-read" not in path for path in assets)
+
+
+def test_validator_role_rejects_import_secret_read_assets():
+    with pytest.raises(ValueError, match="include_import_secret_read"):
+        select_rbac_assets(role="validator", include_decommission=False, include_import_secret_read=True)
+
+
+def test_main_plans_import_secret_read_assets(monkeypatch):
+    captured = {}
+
+    class FakeModule:
+        def __init__(self, *args, **kwargs):
+            captured["argument_spec"] = kwargs["argument_spec"]
+            self.params = {
+                "role": "operator",
+                "include_decommission": False,
+                "include_import_secret_read": True,
+                "generate_kubeconfigs": False,
+            }
+
+        def exit_json(self, **kwargs):
+            captured["exit"] = kwargs
+
+        def fail_json(self, **kwargs):
+            raise AssertionError(f"unexpected fail_json: {kwargs}")
+
+    monkeypatch.setattr(
+        "ansible_collections.tomazb.acm_switchover.plugins.modules.acm_rbac_bootstrap.AnsibleModule",
+        FakeModule,
+    )
+
+    main()
+
+    assert captured["argument_spec"]["include_import_secret_read"] == {"type": "bool", "default": False}
+    assert captured["exit"]["assets"][-2:] == IMPORT_SECRET_READ_ASSETS

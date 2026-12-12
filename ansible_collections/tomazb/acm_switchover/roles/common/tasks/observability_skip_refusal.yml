@@ -1,0 +1,49 @@
+---
+# #635 (owner decision 2026-12-08): skip_observability_checks on a resume past preflight.
+# A run that started with the flag while Observability was detected never had its
+# Observability permissions validated by preflight, so a resume may keep that bypass but
+# not drop it. The Python CLI refuses the same resume before its first phase, after its
+# Argo CD re-pause (lib/workflow.py).
+#
+# Evaluated from the checkpoint's preflight facts: the raw detection next to the effective
+# value. Where it runs:
+# * the playbooks, through observability_skip_on_resume.yml, after the identity barrier and
+#   the Argo CD re-pause, outside the phase rescue, and only when preflight is skipped
+#   (a preflight that runs in this play decides afresh);
+# * each phase role, between its checkpoint enter (and, where the role has one, its Argo CD
+#   re-pause recovery) and its phase block, so a refusal never runs the phase rescue and
+#   records no fail transition or re-pause obligation. The playbooks have already applied
+#   the rule there and say so with _acm_observability_resume_rules_applied, a variable of
+#   their phase block (never a fact: a fact would outlive the play into a later one).
+# A validate run re-runs no phase here, as Python's --validate-only, so it is never refused.
+#
+# Input: _checkpoint_enter (its facts).
+- name: Refuse dropping skip_observability_checks on a resume
+  ansible.builtin.fail:
+    msg: >-
+      Resume refused: this run started with acm_switchover_features.skip_observability_checks: true
+      while Observability was detected on the
+      {{ _acm_skipped_hubs | join(' and ') }} hub{{ 's' if (_acm_skipped_hubs | length) > 1 else '' }},
+      so the checkpoint records the Observability work as skipped and preflight did not validate
+      the Observability permissions. This resume does not set the flag. Set
+      acm_switchover_features.skip_observability_checks: true to keep the recorded decision. A new
+      run (acm_switchover_execution.checkpoint.reset: true) makes preflight validate Observability,
+      but it discards this run's checkpoint, including a recorded migration journal, so use it only
+      before activation.
+  vars:
+    _acm_obs_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
+    _acm_skipped_hubs: >-
+      {{
+        (['primary'] if (_acm_obs_facts.get('primary_observability_detected') is not none
+                         and (_acm_obs_facts.get('primary_observability_detected') | bool)
+                         and _acm_obs_facts.get('primary_has_observability') is not none
+                         and not (_acm_obs_facts.get('primary_has_observability') | bool)) else [])
+        + (['secondary'] if (_acm_obs_facts.get('secondary_observability_detected') is not none
+                             and (_acm_obs_facts.get('secondary_observability_detected') | bool)
+                             and _acm_obs_facts.get('secondary_has_observability') is not none
+                             and not (_acm_obs_facts.get('secondary_has_observability') | bool)) else [])
+      }}
+  when:
+    - (acm_switchover_execution.mode | default('dry_run')) != 'validate'
+    - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
+    - (_acm_skipped_hubs | length) > 0

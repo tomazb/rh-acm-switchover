@@ -66,7 +66,9 @@ helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
 helm uninstall acm-switchover-rbac
 ```
 
-This removes all Kubernetes resources associated with the chart.
+This removes all Kubernetes resources associated with the chart. It does not remove an opt-in
+extension applied outside the chart, by `setup-rbac.sh` or the collection's `rbac_bootstrap`; see
+[Cleanup](../../../docs/deployment/rbac-deployment.md#cleanup).
 
 ## Configuration
 
@@ -85,6 +87,7 @@ The following table lists the configurable parameters and their default values.
 | `clusterRole.create` | Create cluster roles | `true` |
 | `clusterRole.operator.name` | Operator cluster role name | `acm-switchover-operator` |
 | `clusterRole.validator.name` | Validator cluster role name | `acm-switchover-validator` |
+| `clusterRole.importSecretRead.name` | Opt-in import Secret read cluster role and binding name | `acm-switchover-import-secret-read` |
 | `clusterRoleBinding.create` | Create cluster role bindings | `true` |
 | `role.create` | Create namespace-scoped roles | `true` |
 | `role.createObservability` | Include the Observability Roles and RoleBindings | `true` |
@@ -99,6 +102,15 @@ The following table lists the configurable parameters and their default values.
 | `rbac.enabled` | Enable RBAC resource creation | `true` |
 | `rbac.customOperatorRules` | Additional operator ClusterRole rules | `[]` |
 | `rbac.customValidatorRules` | Additional read-only validator ClusterRole rules; verbs are limited to `get`, `list`, and `watch` | `[]` |
+| `rbac.includeImportSecretReadClusterRole` | Add the opt-in import Secret read ClusterRole and ClusterRoleBinding: cluster-wide `get` on `secrets` for the operator service account | `false` |
+
+The on/off parameters (every `*.create`, `role.createObservability`, `rbac.enabled` and both
+`rbac.include*ClusterRole` switches) must be booleans. The templates read any non-empty string,
+`"false"` included, as true, so `values.schema.json` refuses a string such as
+`--set-string rbac.includeImportSecretReadClusterRole=false`. Pass them with `--set` or as YAML
+`true`/`false`. A release whose stored values already hold such a string now fails an upgrade
+that keeps them (`--reset-then-reuse-values` or `--reuse-values`); set the toggle again with
+`--set <toggle>=false` (or `true`) in that upgrade.
 
 ## Examples
 
@@ -150,6 +162,34 @@ Install with custom values:
 helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
   -f custom-values.yaml
 ```
+
+### Opt-in Import Secret Read Extension
+
+Klusterlet verification after activation reads Secret `<cluster>-import` in each mapped
+managed cluster's namespace on the new hub. The baseline operator role does not grant that
+read. On the hub that becomes active, when managed clusters are mapped for klusterlet
+verification, add the extension to the existing release:
+
+```bash
+helm upgrade acm-switchover-rbac ./deploy/helm/acm-switchover-rbac --reset-then-reuse-values \
+  --set rbac.includeImportSecretReadClusterRole=true
+```
+
+`--reset-then-reuse-values` (Helm 3.14 or later) keeps the release's settings and takes the
+chart defaults for values added since, such as `clusterRole.importSecretRead.name`.
+`--reuse-values` alone keeps the defaults of the chart the release was installed from, so the
+render fails on that missing name. With a Helm older than 3.14, use `--reuse-values` and add
+`--set clusterRole.importSecretRead.name=acm-switchover-import-secret-read`.
+
+For a new release, pass the same `--set` to `helm install`.
+
+It renders one ClusterRole and one ClusterRoleBinding named
+`acm-switchover-import-secret-read`, bound to the operator service account only. The rule is
+`get` on `secrets` in every namespace, without `resourceNames`, `list` or `watch`: the
+service account can read any Secret it names on that hub, including credentials. See
+[RBAC requirements](../../../docs/deployment/rbac-requirements.md#optional-import-secret-read-extension)
+before enabling it, and consider removing it once the switchover is finished. The validator
+role never receives it, and the ACM policy in `deploy/acm-policies/` does not include it.
 
 ### Disable Certain Resources
 

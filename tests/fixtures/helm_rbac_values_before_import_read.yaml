@@ -1,0 +1,110 @@
+# values.yaml of deploy/helm/acm-switchover-rbac before #628 added clusterRole.importSecretRead
+# (unchanged since b88d2176, as at b34c0c90): what a release installed from that chart stores.
+# The Helm upgrade tests in tests/test_rbac_integration.py render the documented upgrades over it.
+# Default values for acm-switchover-rbac Helm chart
+# This is a YAML-formatted file.
+# Declare variables to be passed into your templates.
+
+# Namespace where service accounts will be created
+namespace: acm-switchover
+
+# ServiceAccount configuration
+serviceAccount:
+  # Create service accounts
+  create: true
+  
+  operator:
+    # Name of the operator service account
+    name: acm-switchover-operator
+    # Annotations for operator service account
+    annotations: {}
+    # Labels for operator service account
+    labels: {}
+  
+  validator:
+    # Name of the validator service account
+    name: acm-switchover-validator
+    # Annotations for validator service account
+    annotations: {}
+    # Labels for validator service account
+    labels: {}
+
+# ClusterRole configuration
+clusterRole:
+  # Create cluster roles
+  create: true
+  
+  operator:
+    # Name of the operator cluster role
+    name: acm-switchover-operator
+
+  decommission:
+    # Name of the optional decommission cluster role
+    name: acm-switchover-decommission
+  
+  validator:
+    # Name of the validator cluster role
+    name: acm-switchover-validator
+
+# ClusterRoleBinding configuration
+clusterRoleBinding:
+  # Create cluster role bindings
+  create: true
+
+# Namespace-scoped Role configuration
+role:
+  # Create namespace-scoped roles
+  create: true
+
+  # Create Roles and RoleBindings in the Observability namespace.
+  # Set false on hubs where Observability is not installed.
+  createObservability: true
+  
+  # ACM namespaces where roles should be created
+  # Adjust these if your ACM installation uses custom namespaces
+  namespaces:
+    acm: open-cluster-management
+    backup: open-cluster-management-backup
+    observability: open-cluster-management-observability
+    mce: multicluster-engine
+
+# RoleBinding configuration
+roleBinding:
+  # Create role bindings
+  create: true
+
+# Common labels applied to all resources
+commonLabels:
+  app.kubernetes.io/name: acm-switchover
+  app.kubernetes.io/part-of: acm-switchover
+  app.kubernetes.io/managed-by: helm
+
+# Common annotations applied to all resources
+commonAnnotations: {}
+
+# Environment-specific settings
+environment: production
+
+# RBAC security settings
+rbac:
+  # Whether to create RBAC resources
+  enabled: true
+
+  # Create an extra ClusterRole/ClusterRoleBinding that grants delete access
+  # for explicit old-hub decommission operations. Disabled by default so the
+  # baseline operator service account stays least-privilege.
+  includeDecommissionClusterRole: false
+  
+  # Additional custom rules for operator ClusterRole
+  # Example:
+  # customOperatorRules:
+  #   - apiGroups: ["custom.api.group"]
+  #     resources: ["customresources"]
+  #     verbs: ["get", "list"]
+  customOperatorRules: []
+  
+  # Additional custom rules for validator ClusterRole.
+  # Validator custom rules are restricted to read-only verbs: get, list, watch.
+  # Helm rendering fails if any validator custom rule includes mutating verbs
+  # such as create, update, patch, delete, or wildcard '*'.
+  customValidatorRules: []

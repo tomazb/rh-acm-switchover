@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "acm-switchover-rbac values",
+  "description": "Types every boolean toggle. The templates test toggles with `if`, where any non-empty string, including \"false\", counts as true; a string such as --set-string rbac.includeImportSecretReadClusterRole=false would otherwise render the extension it means to leave out.",
+  "type": "object",
+  "properties": {
+    "serviceAccount": {
+      "type": "object",
+      "properties": {
+        "create": { "type": "boolean" }
+      }
+    },
+    "clusterRole": {
+      "type": "object",
+      "properties": {
+        "create": { "type": "boolean" }
+      }
+    },
+    "clusterRoleBinding": {
+      "type": "object",
+      "properties": {
+        "create": { "type": "boolean" }
+      }
+    },
+    "role": {
+      "type": "object",
+      "properties": {
+        "create": { "type": "boolean" },
+        "createObservability": { "type": "boolean" }
+      }
+    },
+    "roleBinding": {
+      "type": "object",
+      "properties": {
+        "create": { "type": "boolean" }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "includeDecommissionClusterRole": { "type": "boolean" },
+        "includeImportSecretReadClusterRole": { "type": "boolean" }
+      }
+    }
+  }
+}

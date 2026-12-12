@@ -150,6 +150,11 @@ KEY_EXPECTED_MANAGED_CLUSTER_NAMES = "expected_managed_cluster_names"
 KEY_EXPECTED_MANAGED_CLUSTER_COUNT = "expected_managed_cluster_count"
 KEY_PRIMARY_HAS_OBSERVABILITY = "primary_has_observability"
 KEY_SECONDARY_HAS_OBSERVABILITY = "secondary_has_observability"
+# #635: the raw preflight detection, recorded next to the effective value above so a
+# resume can tell a run that started with skip_observability_checks from one that found
+# no Observability. Python records the same keys (lib/run_record.py HubFacts).
+KEY_PRIMARY_OBSERVABILITY_DETECTED = "primary_observability_detected"
+KEY_SECONDARY_OBSERVABILITY_DETECTED = "secondary_observability_detected"
 KEY_SAVED_BACKUP_SCHEDULE = "saved_backup_schedule"
 KEY_BACKUP_SCHEDULE_ENABLED_AT = "backup_schedule_enabled_at"
 KEY_RESUME_SUMMARY = "resume_summary"
@@ -325,6 +330,10 @@ def checkpoint_facts(checkpoint) -> dict:
         KEY_EXPECTED_MANAGED_CLUSTER_COUNT: _coerce_count(count),
         KEY_PRIMARY_HAS_OBSERVABILITY: coerce_bool(primary_obs),
         KEY_SECONDARY_HAS_OBSERVABILITY: coerce_bool(secondary_obs),
+        # None means never recorded: a checkpoint written before #635 resumes on the
+        # effective values alone, and nothing it cannot prove is refused.
+        KEY_PRIMARY_OBSERVABILITY_DETECTED: coerce_bool(data.get(KEY_PRIMARY_OBSERVABILITY_DETECTED)),
+        KEY_SECONDARY_OBSERVABILITY_DETECTED: coerce_bool(data.get(KEY_SECONDARY_OBSERVABILITY_DETECTED)),
         KEY_SAVED_BACKUP_SCHEDULE: (saved_schedule if isinstance(saved_schedule, dict) else None),
         KEY_BACKUP_SCHEDULE_ENABLED_AT: data.get(KEY_BACKUP_SCHEDULE_ENABLED_AT) or "",
         KEY_RESUME_START_PHASE: resume_summary.get(KEY_RESUME_START_PHASE) or "",

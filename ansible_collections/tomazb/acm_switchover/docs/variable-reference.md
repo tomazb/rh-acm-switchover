@@ -96,7 +96,7 @@ managed-cluster client is built. See `docs/operations/usage.md`
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `manage_auto_import_strategy` | bool | `false` | Temporarily set ACM 2.14+ auto-import strategy for activation |
-| `skip_observability_checks` | bool | `false` | Explicitly bypass Observability preflight, primary prep, post-activation, and old-hub finalization checks, except the critical preflight `thanos-object-storage` Secret check, which runs whenever preflight runs and the secondary hub has the observability namespace. Observability failures are blocking by default when this is `false` |
+| `skip_observability_checks` | bool | `false` | Explicitly bypass Observability preflight, primary prep, post-activation, and old-hub finalization checks, except the critical preflight `thanos-object-storage` Secret check, which runs whenever preflight runs and the secondary hub has the observability namespace. Observability failures are blocking by default when this is `false`. On a resume past preflight, adding it is honoured from the resumed phase on and dropping it is refused when the run started with it while Observability was detected (see [Observability on a resume](#observability-on-a-resume)) |
 | `skip_gitops_check` | bool | `false` | Skip read-only GitOps marker checks |
 | `skip_rbac_validation` | bool | `false` | Skip RBAC self-validation in preflight |
 | `disable_observability_on_secondary` | bool | `false` | Deprecated compatibility setting; old-hub MCO deletion is now automatic when keeping the old hub as secondary |
@@ -310,6 +310,61 @@ verification, and old-hub Observability termination in `finalization` must
 succeed. Set `skip_observability_checks: true` only as an explicit bypass when
 Observability will be handled separately.
 
+### Observability on a resume
+
+Preflight checkpoints both the raw Observability detection for each hub
+(`primary_observability_detected`, `secondary_observability_detected`) and the
+effective decision after `skip_observability_checks` (`primary_has_observability`,
+`secondary_has_observability`) in `operational_data`. A run that resumes past a completed
+preflight keeps that decision, with two rules for a flag that changed (#635), the
+same as the Python CLI:
+
+- **Adding the flag is honoured from the resumed phase on.** `primary_prep` skips
+  the Thanos compactor scale-down, `post_activation` skips the Observability
+  verification, and `finalization` with `old_hub_action: secondary` skips the old
+  hub's MultiClusterObservability deletion. Each affected role reports once that
+  the flag was added on this resume and what it skips; the checkpoint is not
+  rewritten. `finalization` with `old_hub_action: decommission` reports that the
+  integrated decommission does not read the flag: its teardown follows
+  `acm_switchover_decommission.has_observability`.
+- **Dropping the flag is refused.** When the checkpoint records Observability as
+  detected and skipped on either hub and the resume does not set the flag, the
+  shipped playbooks fail after the identity barrier and Argo CD re-pause recovery,
+  before the first phase and outside the failure rescue: nothing is resumed or
+  reset, and nothing is written except by a pending Argo CD re-pause, which runs
+  first and clears its marker. A direct `primary_prep`, `activation`,
+  `post_activation` or `finalization` role entry refuses after the phase's
+  checkpoint enter and Argo CD re-pause recovery (`finalization` also after its
+  identity proof; `primary_prep` has no re-pause recovery), before any phase work
+  and outside the phase rescue, so it records no failure and no Argo CD re-pause
+  obligation. On an executing direct entry the checkpoint enter has already
+  recorded the entered phase and, at the first executing phase of the run, the
+  resume summary. The message names the hubs and the next step: set
+  `skip_observability_checks: true` to keep the recorded decision, or, before
+  activation only, start a new run with
+  `acm_switchover_execution.checkpoint.reset: true` so preflight validates
+  Observability; that discards this run's checkpoint, including a recorded
+  migration journal. `validate` mode is not refused.
+- **A checkpoint without raw detection** (written before #635) cannot show
+  whether the flag was dropped. It resumes with its recorded decision unchanged,
+  and the run reports once that a dropped flag cannot be detected for it and
+  which Observability work runs or stays skipped on each hub.
+- **A run that re-runs preflight** (`checkpoint.reset_from: preflight`, or a
+  new checkpoint) through the shipped playbooks decides afresh from the flag it
+  is given and is not refused, in `dry_run` too, where the old checkpoint facts
+  are not overwritten. The playbook exempts only its own play: the phase roles
+  are told by a variable of the playbook's phase block, not by a fact, so a
+  preflight in an earlier play of the same `ansible-playbook` run exempts
+  nothing. A direct role entry always decides from the checkpoint, so a custom
+  play that runs preflight itself in `dry_run` and then enters the roles is
+  refused when the old checkpoint records the bypass.
+- **Restore-only after an Argo CD failure rescue:** the Python CLI's journal-free
+  restore-only rescue sets the retry to re-run preflight, which then decides
+  afresh; the collection keeps preflight complete, so a retry without the flag is
+  refused there. Which side re-runs preflight on a resume is #587; until it is
+  decided, set the flag again or rerun preflight with
+  `checkpoint.reset_from: preflight`.
+
 ## Phase 6 Non-Core Input Variables
 
 ### `acm_switchover_decommission`
@@ -351,6 +406,7 @@ the role — in execute mode an inconsistent identity is first written as
 |-----|------|---------|-------------|
 | `role` | str | `operator` | Role profile: `operator` (write), `validator` (read-only), or `both` |
 | `include_decommission` | bool | `false` | Append decommission-scoped ClusterRole manifests for `ClusterDeployment` list safety validation plus `ManagedCluster`, `MultiClusterHub`, and `MultiClusterObservability` delete; valid with `role: operator` or `role: both`; baseline operator RBAC already grants `MultiClusterObservability` delete for normal old-hub finalization |
+| `include_import_secret_read` | bool | `false` | Append the import Secret read extension (`deploy/rbac/extensions/import-secret-read/`: a ClusterRole and ClusterRoleBinding granting the operator service account `get` on `secrets` in every namespace); valid with `role: operator` or `role: both`. Needed on the new (secondary) hub when `acm_switchover_managed_clusters` entries carry a `kubeconfig`: klusterlet verification reads each cluster's `<cluster>-import` Secret there, and preflight refuses the run without the grant. With `validate_permissions`, the cluster-wide read is checked too. A settings dictionary without this key keeps the extension off |
 | `generate_kubeconfigs` | bool | `false` | Generate kubeconfigs after manifest apply |
 | `validate_permissions` | bool | `false` | Run `acm_rbac_validate` after apply |
 | `token_duration` | str | `24h` | Token validity duration for generated service account kubeconfigs |

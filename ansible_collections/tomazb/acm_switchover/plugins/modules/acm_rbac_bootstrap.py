@@ -8,8 +8,8 @@ module: acm_rbac_bootstrap
 short_description: Plan RBAC manifest selection and kubeconfig output for ACM switchover
 description:
   - Determines which RBAC manifests to apply based on the requested role profile and
-    optional decommission permissions. Does not apply manifests itself; callers use the
-    returned asset list to drive kubernetes.core.k8s tasks.
+    the optional decommission and import Secret read extensions. Does not apply manifests
+    itself; callers use the returned asset list to drive kubernetes.core.k8s tasks.
   - Returns a structured plan describing which assets to apply and whether kubeconfigs
     should be generated.
 author:
@@ -28,6 +28,14 @@ options:
       - Whether to append decommission-scoped ClusterRole manifests to the asset list.
       - Valid with C(operator) and C(both). Rejected with C(validator) because
         decommission permissions are operator-only.
+    type: bool
+    default: false
+  include_import_secret_read:
+    description:
+      - Whether to append the import Secret read extension (cluster-wide C(get) on Secrets for
+        the operator service account) to the asset list. Klusterlet verification reads the
+        C(<cluster>-import) Secret on the new hub when managed-cluster kubeconfigs are given.
+      - Valid with C(operator) and C(both). Rejected with C(validator).
     type: bool
     default: false
   generate_kubeconfigs:
@@ -82,6 +90,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants im
     OBSERVABILITY_NAMESPACE,
     RBAC_BASE_ASSETS,
     RBAC_DECOMMISSION_ASSETS,
+    RBAC_IMPORT_SECRET_READ_ASSETS,
     RBAC_VALID_ROLES,
 )
 
@@ -95,14 +104,18 @@ def expand_rbac_role_targets(role: str) -> list[str]:
     return [role]
 
 
-def select_rbac_assets(role: str, include_decommission: bool) -> list[str]:
+def select_rbac_assets(role: str, include_decommission: bool, include_import_secret_read: bool = False) -> list[str]:
     """Return an ordered list of RBAC manifest paths for the requested profile."""
     expand_rbac_role_targets(role)
     if include_decommission and role == "validator":
         raise ValueError("include_decommission is only valid for the operator role or both.")
+    if include_import_secret_read and role == "validator":
+        raise ValueError("include_import_secret_read is only valid for the operator role or both.")
     assets = list(RBAC_BASE_ASSETS)
     if include_decommission:
         assets.extend(RBAC_DECOMMISSION_ASSETS)
+    if include_import_secret_read:
+        assets.extend(RBAC_IMPORT_SECRET_READ_ASSETS)
     return assets
 
 
@@ -111,6 +124,7 @@ def main() -> None:
         argument_spec=dict(
             role=dict(type="str", default="operator", choices=list(RBAC_VALID_ROLES)),
             include_decommission=dict(type="bool", default=False),
+            include_import_secret_read=dict(type="bool", default=False),
             generate_kubeconfigs=dict(type="bool", default=False),
         ),
         supports_check_mode=True,
@@ -120,6 +134,7 @@ def main() -> None:
         assets = select_rbac_assets(
             role=module.params["role"],
             include_decommission=module.params["include_decommission"],
+            include_import_secret_read=module.params.get("include_import_secret_read", False),
         )
     except ValueError as exc:
         module.fail_json(msg=str(exc))

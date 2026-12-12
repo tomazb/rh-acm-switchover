@@ -68,6 +68,12 @@
     - _acm_recorded_facts.get('expected_managed_cluster_names') is not none
     - _acm_recorded_facts.get('expected_managed_cluster_count') is not none
 
+# #635: ahead of the Observability facts restored below, as the playbooks give it before
+# post_identity restores them. The refusal of a dropped flag is not here: each phase role
+# applies it before its phase block, outside the phase rescue.
+- name: Report a checkpoint recorded without raw Observability detection at a direct role entry
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_legacy_note.yml"
+
 - name: Restore the recorded primary Observability fact at a direct role entry
   ansible.builtin.set_fact:
     acm_switchover_primary_has_observability: "{{ _acm_recorded_facts.primary_has_observability | bool }}"

@@ -990,6 +990,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deletion safety checks; accumulated items and revisions are discarded. Missing, null
   and string continuation handling remains compatible.
 
+- **Opt-in import Secret read extension (#628; Python + Collection).** Klusterlet
+  verification after activation reads Secret `<cluster>-import` on the new hub, which the
+  baseline operator role does not grant. A separate, default-off extension now grants the
+  operator service account cluster-wide `get` on Secrets (no `list` or `watch`):
+  `deploy/rbac/extensions/import-secret-read/` and its bundled collection copy, Helm
+  `rbac.includeImportSecretReadClusterRole`, `setup-rbac.sh --include-import-secret-read`,
+  `check_rbac.py --include-import-secret-read` and `rbac_bootstrap`
+  `include_import_secret_read`. The base operator role and the ACM policy are unchanged, and
+  the validator role refuses the extension. When managed clusters are mapped, preflight
+  reviews the read on the secondary hub for each mapped cluster's namespace and fails
+  critically, naming the extension, when it is not granted; with no mapped clusters nothing
+  changes. A 403 on the read in post-activation now names the Secret and the extension
+  instead of an unnamed failure. The RBAC documents no longer say the baseline role is
+  enough for post-activation. The Helm chart now ships `values.schema.json`, which types
+  every on/off value as boolean: a string such as
+  `--set-string rbac.includeImportSecretReadClusterRole=false` (or the decommission switch)
+  used to render the grant and is now refused. The RBAC cleanup removes both opt-in
+  extensions explicitly and checks that the operator service account lost the grants. To add
+  the extension to an existing Helm release, upgrade with `--reset-then-reuse-values` (Helm
+  3.14 or later): `--reuse-values` alone keeps the old chart's defaults, which lack the
+  extension's name, and the render fails.
+
 - **Snapshot-built klusterlet spoke clients (R4-06 PR 3, #357; Python + Collection).** Every
   spoke client is built from one snapshot of the selected kubeconfig context, captured when the
   cluster is selected and never re-read: credential file contents are read once (`O_NOFOLLOW`,
@@ -1091,6 +1113,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failure, so `--argocd-resume-on-failure` does not run for it.
 - A refused journaled-Restore DELETE in collection finalization now reports
   `delete_not_accepted` with its reason instead of a censored `no_log` failure.
+- The Observability bypass now behaves the same on a resume in both form factors (#635). The Python
+  CLI read `--skip-observability-checks` only in preflight, so a resume past preflight that added the
+  flag still ran the blocking Observability work and said nothing. Adding the flag on a resume is now
+  honoured from the resumed phase on (the collection's
+  `acm_switchover_features.skip_observability_checks` already was): primary preparation skips the
+  Thanos compactor scale-down, post-activation skips the Observability verification, and
+  finalization skips the old hub's MultiClusterObservability deletion. Each affected phase says once
+  that the flag was added on this resume and what it skips. An added flag does not change what an
+  integrated decommission tears down on the old hub. Dropping the flag on a resume of a run that
+  started with it while Observability was detected is now refused before the first phase runs,
+  because preflight did not validate the Observability permissions for that run; the message names
+  the recorded decision and the next step (resume with the flag, or, before activation only, start
+  a new run with `--reset-state` / `checkpoint.reset: true`). A Python `--dry-run` logs the
+  refusal and writes nothing. A pending Argo CD re-pause runs before the refusal on both sides, and
+  a direct collection role entry refuses before its phase block, outside the phase rescue, so a
+  refused resume records no failure and no new re-pause obligation. Collection preflight now also
+  records raw Observability detection in the checkpoint
+  (`operational_data.primary_observability_detected` and `secondary_observability_detected`). A
+  checkpoint written before this change still resumes with its recorded decision, and the run says
+  that a dropped flag cannot be detected for it.
+
 - The Python refusal of a resume at finalization whose migration journal lacks
   `restore.completed_at` or `post_activation.completed_at` now says the journal is unchanged, that a
   plain re-run refuses again, and which `current_phase` to set in the state file to re-record the

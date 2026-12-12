@@ -43,6 +43,17 @@
     - not ansible_check_mode
     - (((_checkpoint_enter | default({})).get('facts') or {}).get('migration_journal_outcome', 'absent')) == 'valid'
 
+# #635: the refusal of a dropped skip_observability_checks runs after the checkpoint enter and
+# the Argo CD re-pause recovery, before any phase work and outside the phase rescue, so a
+# refused resume records no fail transition and no Argo CD re-pause obligation. The playbooks
+# have applied it already (_acm_observability_resume_rules_applied); a direct role entry
+# applies it here.
+- name: Refuse dropping skip_observability_checks before the post_activation phase
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_refusal.yml"
+  when:
+    - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+    - not (_acm_observability_resume_rules_applied | default(false) | bool)
+
 - name: Run post_activation phase
   when: not ((_checkpoint_enter | default({})).skipped_phase | default(false))
   block:
@@ -52,6 +63,16 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/guard_role_entry.yml"
       vars:
         _acm_role_entry_phase: post_activation
+
+    # #635: the flag added on a resume skips this phase's Observability verification below.
+    - name: Report skip_observability_checks added on this resume
+      ansible.builtin.debug:
+        msg: >-
+          skip_observability_checks was added on this resume (preflight recorded Observability on the
+          secondary hub without it): post_activation skips the Observability verification.
+      when:
+        - acm_switchover_secondary_has_observability | default(false) | bool
+        - acm_switchover_features.skip_observability_checks | default(false) | bool
 
     # As the Python CLI, in every mode: a preview never reports an invalid journal as skipped.
     - name: Refuse an invalid recorded migration journal

@@ -51,6 +51,18 @@
     - not (acm_switchover_backup_completed_assessed | bool)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
 
+# #635: the refusal of a dropped skip_observability_checks runs after the identity proof, the
+# checkpoint enter and the Argo CD re-pause recovery, before any phase work and outside the
+# phase rescue, so a refused resume records no fail transition and no Argo CD re-pause
+# obligation. The playbooks have applied it already (_acm_observability_resume_rules_applied);
+# a direct role entry applies it here.
+- name: Refuse dropping skip_observability_checks before the finalization phase
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_refusal.yml"
+  when:
+    - not (acm_switchover_backup_completed_assessed | bool)
+    - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+    - not (_acm_observability_resume_rules_applied | default(false) | bool)
+
 - name: Run finalization phase
   when:
     - not (acm_switchover_backup_completed_assessed | bool)
@@ -121,6 +133,27 @@
 
     - name: Discover secondary hub resources
       ansible.builtin.include_tasks: discover_resources.yml
+
+    # #635: the flag added on a resume skips the old-hub Observability handling below when
+    # the old hub stays a secondary. The integrated decommission does not read the flag.
+    - name: Report skip_observability_checks added on this resume
+      ansible.builtin.debug:
+        msg: >-
+          skip_observability_checks was added on this resume (preflight recorded Observability on the
+          primary hub without it): {{
+            "finalization skips the old hub's MultiClusterObservability deletion."
+            if _acm_old_hub_action == 'secondary'
+            else "the integrated decommission does not read this flag; its MultiClusterObservability teardown "
+                 ~ "on the old hub still follows acm_switchover_decommission.has_observability."
+          }}
+      vars:
+        _acm_old_hub_action: >-
+          {{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary') }}
+      when:
+        - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
+        - _acm_old_hub_action in ['secondary', 'decommission']
+        - acm_switchover_primary_has_observability | default(false) | bool
+        - acm_switchover_features.skip_observability_checks | default(false) | bool
 
     - name: Disable observability on the old hub for secondary disposition
       ansible.builtin.include_tasks: disable_old_hub_observability.yml

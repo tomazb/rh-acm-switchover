@@ -1,6 +1,7 @@
 ---
 # ACM Policy to enforce and validate baseline RBAC for ACM Switchover.
-# The opt-in decommission extension remains separate to preserve least privilege.
+# The opt-in decommission extension remains separate to preserve least privilege, and so
+# does the opt-in import Secret read extension (cluster-wide get on Secrets, #628).
 apiVersion: policy.open-cluster-management.io/v1
 kind: Policy
 metadata:

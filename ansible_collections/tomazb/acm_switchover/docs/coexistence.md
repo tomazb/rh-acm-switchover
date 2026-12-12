@@ -75,6 +75,35 @@ schema `1.0` checkpoint it refuses the schema 1.0 rebuild that would discard
 operational data; journal-preserving `reset_from` rebuilds remain allowed. Its other
 reset paths keep `operational_data`. Without a journal every one of these paths behaves as before.
 
+The Observability bypass follows the same resume rules on both sides (#635). Python
+keeps raw detection beside the effective decision in `HubFacts`; the collection now
+checkpoints both too (`operational_data.primary_observability_detected` and
+`secondary_observability_detected` beside `primary_has_observability` and
+`secondary_has_observability`). On a resume past a completed preflight, adding
+`--skip-observability-checks` / `skip_observability_checks` is honoured from the
+resumed phase on and reported once per affected phase. Dropping it from a run that
+started with it while Observability was detected is refused before the first phase:
+Python in `run_phase_flow` before the phase handlers (a `--dry-run` logs it and writes
+nothing), the collection after the identity barrier and Argo CD re-pause recovery,
+outside the phase rescue. A direct collection role entry refuses after the phase's
+checkpoint enter and re-pause recovery (finalization: after its identity proof too),
+before its phase block, so it records no failure and no re-pause obligation; a pending
+re-pause has already run on both sides when the refusal comes. Python `--validate-only` and
+collection `validate` are not refused. A collection checkpoint without the raw keys
+resumes with its recorded decision and says that a dropped flag cannot be detected.
+Python state files have recorded raw detection since 1.3.0; an older in-progress state
+without it is not refused either, but Python does not say so. An added flag does
+not change what an integrated decommission tears down: Python keeps the preflight
+decision, and the collection's teardown never read the flag (it follows
+`acm_switchover_decommission.has_observability`). A run that re-runs preflight decides
+afresh on both sides and is not refused (collection `checkpoint.reset_from: preflight`
+through the shipped playbooks, also in `dry_run`; only the playbook's own play is
+exempt, never a preflight of an earlier play). One case still differs, through the resume point (#587) rather than
+this rule: after a journal-free restore-only Argo CD failure rescue, Python retries at
+preflight and decides afresh, while the collection keeps preflight complete and refuses a
+retry without the flag; setting the flag again or `checkpoint.reset_from: preflight`
+resolves it there.
+
 Dry-run, validate, and native Ansible check-mode collection runs do not write
 pass/fail/reset checkpoint transitions, so they cannot make a later live run
 skip phases. Check mode remains non-mutating even when
@@ -330,6 +359,7 @@ differences, not parity gaps, and the capability stays `dual-supported`:
 | Which clusters are inspected | every non-local ManagedCluster | the clusters mapped in `acm_switchover_managed_clusters`; unmapped clusters are skipped |
 | Preflight spoke RBAC when a selected cluster cannot be proven | Critical; the failed cluster and reason appear in `RBAC Permissions (managed clusters)`. Other selected clusters are still checked. | Critical; an unusable or unreachable mapped kubeconfig fails the probe as `preflight-runtime-error`. A review without a status counts as denied. |
 | Preflight spoke RBAC in restore-only | Passing `no_inventory` since Python has no primary inventory. | Checks mapped clusters. |
+| Preflight import Secret read (#628) in restore-only | Not run: no primary inventory, so no mapped cluster. | Reviewed on the secondary hub for mapped clusters. |
 | Where a spoke context comes from | discovered by URL from the validated `KUBECONFIG` merge | the mapped file and context, whose server must equal the ManagedCluster URL |
 | Duplicate entry names | whole-chain rule: a differing duplicate anywhere fails the step | within-file rule: a differing duplicate fails that cluster only |
 | `endpoint_unavailable` scope | every non-local cluster | mapped clusters |
