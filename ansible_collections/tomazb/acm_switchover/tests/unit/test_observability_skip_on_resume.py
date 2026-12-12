@@ -8,7 +8,9 @@ The rendered task files are evaluated with Ansible's own templar:
   each of those phases says so once; an unchanged flag says nothing;
 * the integrated decommission does not read the flag;
 * dropping the flag on a resume of a run that started with it while Observability was detected
-  is refused before the first phase, outside the playbooks' phase rescue;
+  is refused before the first phase, outside every phase rescue: in the playbooks after the
+  Argo CD re-pause, and at a direct role entry after the phase's checkpoint enter and re-pause
+  recovery (finalization: after its identity proof too);
 * preflight records the raw detection next to the effective value, and a checkpoint written
   without it still resumes, refusing nothing and saying so.
 """
@@ -41,11 +43,15 @@ KEY_SECONDARY_OBSERVABILITY_DETECTED = "secondary_observability_detected"
 COLLECTION = pathlib.Path(__file__).resolve().parents[2]
 ROLES = COLLECTION / "roles"
 GATE = ROLES / "common" / "tasks" / "observability_skip_on_resume.yml"
+REFUSAL = ROLES / "common" / "tasks" / "observability_skip_refusal.yml"
+NOTE = ROLES / "common" / "tasks" / "observability_skip_legacy_note.yml"
+RULES_APPLIED = "_acm_observability_resume_rules_applied"
 ADDED = "skip_observability_checks was added on this resume"
 REFUSED = "Resume refused: this run started with acm_switchover_features.skip_observability_checks: true"
 LEGACY = "This checkpoint predates the raw Observability detection record"
 INCLUDE_ROLE = "ansible.builtin.include_role"
 INCLUDE_TASKS = "ansible.builtin.include_tasks"
+CHECKPOINT = "tomazb.acm_switchover.checkpoint_phase"
 
 
 def _load(path: pathlib.Path) -> list:
@@ -82,7 +88,7 @@ def _facts(primary=(True, True), secondary=(True, True)) -> dict:
 
 
 def _render_gate(facts: dict, *, flag: bool, mode: str = "execute", defined: dict | None = None) -> dict:
-    """Run the gate's tasks in order; return the refusal message (or None) and the notes."""
+    """Run the refusal, then the note; return the refusal message (or None) and the notes."""
     variables = {
         "_checkpoint_enter": {"skipped_phase": True, "facts": facts},
         "acm_switchover_features": {"skip_observability_checks": flag},
@@ -91,7 +97,7 @@ def _render_gate(facts: dict, *, flag: bool, mode: str = "execute", defined: dic
     }
     refused: str | None = None
     notes: list[str] = []
-    for task in _load(GATE):
+    for task in _load(REFUSAL) + _load(NOTE):
         scoped = _with_task_vars(task, variables)
         if not _holds(task, scoped):
             continue
@@ -149,18 +155,16 @@ def test_a_resume_that_does_not_drop_the_flag_is_not_refused(facts, flag, mode):
 
 
 @pytest.mark.parametrize("mode", ["execute", "dry_run"])
-def test_a_run_whose_preflight_ran_in_this_play_is_not_refused(mode):
-    """A rerun of preflight (checkpoint.reset_from: preflight) decides afresh, as Python does.
+def test_a_raw_detection_fact_never_exempts_a_resume(mode):
+    """Host facts outlive their play (#635 round 2), so a fact an earlier play's preflight left
+    proves nothing about this resume. A run whose own preflight runs in this play is exempt by
+    where the rule is applied instead: the playbooks apply it only when preflight is skipped,
+    and tell the phase roles so with a block variable."""
+    earlier_play = {"_acm_primary_observability_detected": True, "_acm_secondary_observability_detected": True}
 
-    A dry run does not write that preflight to the checkpoint, so the later role entries still
-    read the old run's facts there; the decision this play's preflight made is the one that
-    counts. Preflight publishes the raw detection only when it ran.
-    """
-    preflight_ran = {"_acm_primary_observability_detected": True, "_acm_secondary_observability_detected": True}
+    outcome = _render_gate(_facts((True, False), (True, False)), flag=False, mode=mode, defined=earlier_play)
 
-    outcome = _render_gate(_facts((True, False), (True, False)), flag=False, mode=mode, defined=preflight_ran)
-
-    assert outcome == {"refused": None, "notes": []}
+    assert outcome["refused"] is not None and outcome["refused"].startswith(REFUSED)
 
 
 # --- a checkpoint written before the raw detection was recorded -----------------------------
@@ -239,6 +243,13 @@ def test_the_playbooks_apply_the_gate_after_the_repause_and_outside_the_phase_re
     # Only a resume past a completed preflight: preflight otherwise runs and decides afresh.
     assert "(_checkpoint_enter | default({})).skipped_phase" in _when_text(tasks[gate])
     assert "acm_switchover_backup_completed_assessed" in _when_text(tasks[gate])
+    # The phase roles do not apply the rule again inside the playbook: a block variable, which
+    # ends with the play, tells them so (#635 round 2).
+    assert tasks[phases]["vars"] == {RULES_APPLIED: True}
+
+
+def test_the_playbook_gate_is_the_refusal_then_the_legacy_note():
+    assert [task[INCLUDE_TASKS] for task in _load(GATE)] == [REFUSAL.name, NOTE.name]
 
 
 @pytest.mark.parametrize(
@@ -249,15 +260,44 @@ def test_the_playbooks_apply_the_gate_after_the_repause_and_outside_the_phase_re
     ],
     ids=["guard-role-entry", "primary-prep"],
 )
-def test_each_direct_role_entry_applies_the_gate_before_restoring_the_observability_facts(path, restore):
+def test_each_direct_role_entry_gives_the_legacy_note_before_restoring_the_observability_facts(path, restore):
     tasks = _flatten_tasks(_load(path))
     names = [task.get("name", "") for task in tasks]
-    (gate,) = [
-        i for i, t in enumerate(tasks) if str(t.get(INCLUDE_TASKS, "")).endswith("observability_skip_on_resume.yml")
-    ]
+    (note,) = [i for i, t in enumerate(tasks) if str(t.get(INCLUDE_TASKS, "")).endswith(NOTE.name)]
     (restored,) = [i for i, name in enumerate(names) if name.startswith(restore)]
-    assert gate < restored
-    assert "when" not in tasks[gate]
+    assert note < restored
+    assert "when" not in tasks[note]
+    if path.name == "guard_role_entry.yml":
+        # The guard runs inside the phase block, where the phase rescue would record a refusal.
+        assert not [t for t in tasks if str(t.get(INCLUDE_TASKS, "")).endswith((REFUSAL.name, GATE.name))]
+
+
+PHASE_ROLES = ["primary_prep", "activation", "post_activation", "finalization"]
+
+
+@pytest.mark.parametrize("role", PHASE_ROLES)
+def test_each_phase_role_refuses_a_dropped_flag_after_its_recovery_and_outside_its_phase_rescue(role):
+    """#635 round 2: a refused direct entry records no fail transition and no re-pause marker, and a
+    pending re-pause (finalization: after the identity proof) runs before the refusal."""
+    tasks = _load(ROLES / role / "tasks" / "main.yml")
+    names = [task.get("name") for task in tasks]
+    (refusal,) = [i for i, t in enumerate(tasks) if str(t.get(INCLUDE_TASKS, "")).endswith(REFUSAL.name)]
+    enter = names.index("Enter checkpointed phase")
+    phase = names.index(f"Run {role} phase")
+    assert enter < refusal < phase
+    assert "rescue" in tasks[phase]
+    assert "block" not in tasks[refusal] and "rescue" not in tasks[refusal]
+    if role != "primary_prep":
+        assert names.index("Re-pause Argo CD recorded by a failure rescue") < refusal
+    if role == "finalization":
+        identity = next(i for i, t in enumerate(tasks) if (t.get(CHECKPOINT) or {}).get("identity_barrier"))
+        assert identity < enter
+        assert "acm_switchover_backup_completed_assessed" in _when_text(tasks[refusal])
+    when = _when_text(tasks[refusal])
+    assert "(_checkpoint_enter | default({})).skipped_phase" in when
+    assert f"not ({RULES_APPLIED} | default(false) | bool)" in when
+    # Nothing inside the phase block refuses the flag.
+    assert not [t for t in _flatten_tasks(tasks[phase]["block"]) if REFUSAL.name in str(t.get(INCLUDE_TASKS, ""))]
 
 
 # --- adding the flag on a resume ------------------------------------------------------------

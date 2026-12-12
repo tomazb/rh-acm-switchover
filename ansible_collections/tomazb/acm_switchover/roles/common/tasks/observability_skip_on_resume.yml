@@ -1,71 +1,13 @@
 ---
-# #635 (owner decision 2026-12-08): skip_observability_checks on a resume past preflight.
-# A run that started with the flag while Observability was detected never had its
-# Observability permissions validated by preflight, so a resume may keep that bypass but
-# not drop it. A flag added on a resume is honoured by each phase role, which says so.
-# The Python CLI refuses the same resume before its first phase (lib/workflow.py).
-#
-# Evaluated from the checkpoint's preflight facts: the raw detection next to the
-# effective value. Included by the playbooks after the Argo CD re-pause, outside the
-# phase rescue, when preflight is skipped; and at each direct role entry, ahead of the
-# Observability facts it restores. A validate run re-runs no phase here, as Python's
-# --validate-only, so it is neither refused nor told anything.
+# #635: the skip_observability_checks resume rules as the playbooks apply them, after the
+# identity barrier and the Argo CD re-pause, outside the phase rescue, when preflight is
+# skipped: the refusal of a dropped flag, then the note for a checkpoint recorded without
+# raw Observability detection. The phase roles include the two parts separately (see each
+# file).
 #
 # Input: _checkpoint_enter (its facts).
-- name: Refuse dropping skip_observability_checks on a resume
-  ansible.builtin.fail:
-    msg: >-
-      Resume refused: this run started with acm_switchover_features.skip_observability_checks: true
-      while Observability was detected on the
-      {{ _acm_skipped_hubs | join(' and ') }} hub{{ 's' if (_acm_skipped_hubs | length) > 1 else '' }},
-      so the checkpoint records the Observability work as skipped and preflight did not validate
-      the Observability permissions. This resume does not set the flag. Set
-      acm_switchover_features.skip_observability_checks: true to keep the recorded decision. A new
-      run (acm_switchover_execution.checkpoint.reset: true) makes preflight validate Observability,
-      but it discards this run's checkpoint, including a recorded migration journal, so use it only
-      before activation.
-  vars:
-    _acm_obs_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
-    _acm_skipped_hubs: >-
-      {{
-        (['primary'] if (_acm_obs_facts.get('primary_observability_detected') is not none
-                         and (_acm_obs_facts.get('primary_observability_detected') | bool)
-                         and _acm_obs_facts.get('primary_has_observability') is not none
-                         and not (_acm_obs_facts.get('primary_has_observability') | bool)) else [])
-        + (['secondary'] if (_acm_obs_facts.get('secondary_observability_detected') is not none
-                             and (_acm_obs_facts.get('secondary_observability_detected') | bool)
-                             and _acm_obs_facts.get('secondary_has_observability') is not none
-                             and not (_acm_obs_facts.get('secondary_has_observability') | bool)) else [])
-      }}
-  when:
-    - (acm_switchover_execution.mode | default('dry_run')) != 'validate'
-    - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
-    # Preflight ran in this play (checkpoint.reset_from: preflight), so this is no resume past
-    # it: its fresh decision counts. A dry run does not write that preflight to the checkpoint,
-    # so the checkpoint facts read here are still the old run's.
-    - _acm_primary_observability_detected is not defined
-    - (_acm_skipped_hubs | length) > 0
+- name: Apply the refusal of a dropped skip_observability_checks
+  ansible.builtin.include_tasks: observability_skip_refusal.yml
 
-# A checkpoint written before #635 records only the effective values. Nothing proves the
-# flag was set when the run started, so nothing is refused and the recorded decision
-# applies unchanged; say so where those values are restored (not yet defined here), once.
-- name: Report a checkpoint recorded without raw Observability detection
-  ansible.builtin.debug:
-    msg: >-
-      This checkpoint predates the raw Observability detection record, so dropping
-      skip_observability_checks since preflight cannot be detected or refused. The recorded
-      decision applies unchanged: Observability work on the primary hub
-      {{ 'runs' if (_acm_obs_facts.get('primary_has_observability') | bool) else 'is skipped' }}, on the
-      secondary hub {{ 'runs' if (_acm_obs_facts.get('secondary_has_observability') | bool) else 'is skipped' }}.
-  vars:
-    _acm_obs_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
-  when:
-    - (acm_switchover_execution.mode | default('dry_run')) != 'validate'
-    - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
-    - acm_switchover_primary_has_observability is not defined
-    - acm_switchover_secondary_has_observability is not defined
-    - _acm_obs_facts.get('primary_has_observability') is not none
-    - _acm_obs_facts.get('secondary_has_observability') is not none
-    - >-
-      _acm_obs_facts.get('primary_observability_detected') is none
-      or _acm_obs_facts.get('secondary_observability_detected') is none
+- name: Apply the note for a checkpoint without raw Observability detection
+  ansible.builtin.include_tasks: observability_skip_legacy_note.yml

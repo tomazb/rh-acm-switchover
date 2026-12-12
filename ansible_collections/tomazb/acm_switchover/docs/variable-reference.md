@@ -314,9 +314,8 @@ Observability will be handled separately.
 
 Preflight checkpoints both the raw Observability detection for each hub
 (`primary_observability_detected`, `secondary_observability_detected`) and the
-effective decision after `skip_observability_checks`
-(`acm_switchover_primary_has_observability`,
-`acm_switchover_secondary_has_observability`). A run that resumes past a completed
+effective decision after `skip_observability_checks` (`primary_has_observability`,
+`secondary_has_observability`) in `operational_data`. A run that resumes past a completed
 preflight keeps that decision, with two rules for a flag that changed (#635), the
 same as the Python CLI:
 
@@ -331,10 +330,16 @@ same as the Python CLI:
 - **Dropping the flag is refused.** When the checkpoint records Observability as
   detected and skipped on either hub and the resume does not set the flag, the
   shipped playbooks fail after the identity barrier and Argo CD re-pause recovery,
-  before the first phase and outside the failure rescue, so nothing is resumed,
-  reset or written. Direct `primary_prep`, `activation`, `post_activation` and
-  `finalization` role entries refuse the same way before they restore the recorded
-  facts. The message names the hubs and the next step: set
+  before the first phase and outside the failure rescue: nothing is resumed or
+  reset, and nothing is written except by a pending Argo CD re-pause, which runs
+  first and clears its marker. A direct `primary_prep`, `activation`,
+  `post_activation` or `finalization` role entry refuses after the phase's
+  checkpoint enter and Argo CD re-pause recovery (`finalization` also after its
+  identity proof; `primary_prep` has no re-pause recovery), before any phase work
+  and outside the phase rescue, so it records no failure and no Argo CD re-pause
+  obligation. On an executing direct entry the checkpoint enter has already
+  recorded the entered phase and, at the first executing phase of the run, the
+  resume summary. The message names the hubs and the next step: set
   `skip_observability_checks: true` to keep the recorded decision, or, before
   activation only, start a new run with
   `acm_switchover_execution.checkpoint.reset: true` so preflight validates
@@ -345,8 +350,14 @@ same as the Python CLI:
   and the run reports once that a dropped flag cannot be detected for it and
   which Observability work runs or stays skipped on each hub.
 - **A run that re-runs preflight** (`checkpoint.reset_from: preflight`, or a
-  new checkpoint) decides afresh from the flag it is given and is not refused,
-  in `dry_run` too, where the old checkpoint facts are not overwritten.
+  new checkpoint) through the shipped playbooks decides afresh from the flag it
+  is given and is not refused, in `dry_run` too, where the old checkpoint facts
+  are not overwritten. The playbook exempts only its own play: the phase roles
+  are told by a variable of the playbook's phase block, not by a fact, so a
+  preflight in an earlier play of the same `ansible-playbook` run exempts
+  nothing. A direct role entry always decides from the checkpoint, so a custom
+  play that runs preflight itself in `dry_run` and then enters the roles is
+  refused when the old checkpoint records the bypass.
 - **Restore-only after an Argo CD failure rescue:** the Python CLI's journal-free
   restore-only rescue sets the retry to re-run preflight, which then decides
   afresh; the collection keeps preflight complete, so a retry without the flag is

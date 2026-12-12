@@ -2,7 +2,7 @@
 
 The Python CLI applies the flag in its phase adapters (acm_switchover.py) and refuses a dropped
 flag in lib/workflow.py; the collection applies it in each phase role and refuses a dropped flag
-in roles/common/tasks/observability_skip_on_resume.yml. They share no code. This test drives the
+in roles/common/tasks/observability_skip_refusal.yml. They share no code. This test drives the
 Python adapters and refusal over a recorded state, renders the collection task files with
 Ansible's own templar over the same recorded facts, and requires the same decisions.
 
@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover - ansible-core < 2.19
 
 
 ROLES = Path(__file__).resolve().parents[2] / "ansible_collections/tomazb/acm_switchover/roles"
-GATE = ROLES / "common/tasks/observability_skip_on_resume.yml"
+GATE = ROLES / "common/tasks/observability_skip_refusal.yml"
 PY_ADDED = "--skip-observability-checks was added on this resume"
 COL_ADDED = "skip_observability_checks was added on this resume"
 LOGGER = "test.observability_skip_resume_parity"

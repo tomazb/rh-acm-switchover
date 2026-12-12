@@ -51,6 +51,18 @@
     - not (acm_switchover_backup_completed_assessed | bool)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
 
+# #635: the refusal of a dropped skip_observability_checks runs after the identity proof, the
+# checkpoint enter and the Argo CD re-pause recovery, before any phase work and outside the
+# phase rescue, so a refused resume records no fail transition and no Argo CD re-pause
+# obligation. The playbooks have applied it already (_acm_observability_resume_rules_applied);
+# a direct role entry applies it here.
+- name: Refuse dropping skip_observability_checks before the finalization phase
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_refusal.yml"
+  when:
+    - not (acm_switchover_backup_completed_assessed | bool)
+    - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+    - not (_acm_observability_resume_rules_applied | default(false) | bool)
+
 - name: Run finalization phase
   when:
     - not (acm_switchover_backup_completed_assessed | bool)

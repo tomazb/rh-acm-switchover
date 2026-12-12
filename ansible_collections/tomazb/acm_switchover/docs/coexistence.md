@@ -85,7 +85,10 @@ resumed phase on and reported once per affected phase. Dropping it from a run th
 started with it while Observability was detected is refused before the first phase:
 Python in `run_phase_flow` before the phase handlers (a `--dry-run` logs it and writes
 nothing), the collection after the identity barrier and Argo CD re-pause recovery,
-outside the phase rescue, and at direct role entries. Python `--validate-only` and
+outside the phase rescue. A direct collection role entry refuses after the phase's
+checkpoint enter and re-pause recovery (finalization: after its identity proof too),
+before its phase block, so it records no failure and no re-pause obligation; a pending
+re-pause has already run on both sides when the refusal comes. Python `--validate-only` and
 collection `validate` are not refused. A collection checkpoint without the raw keys
 resumes with its recorded decision and says that a dropped flag cannot be detected.
 Python state files have recorded raw detection since 1.3.0; an older in-progress state
@@ -93,8 +96,9 @@ without it is not refused either, but Python does not say so. An added flag does
 not change what an integrated decommission tears down: Python keeps the preflight
 decision, and the collection's teardown never read the flag (it follows
 `acm_switchover_decommission.has_observability`). A run that re-runs preflight decides
-afresh on both sides and is not refused (collection `checkpoint.reset_from: preflight`,
-also in `dry_run`). One case still differs, through the resume point (#587) rather than
+afresh on both sides and is not refused (collection `checkpoint.reset_from: preflight`
+through the shipped playbooks, also in `dry_run`; only the playbook's own play is
+exempt, never a preflight of an earlier play). One case still differs, through the resume point (#587) rather than
 this rule: after a journal-free restore-only Argo CD failure rescue, Python retries at
 preflight and decides afresh, while the collection keeps preflight complete and refuses a
 retry without the flag; setting the flag again or `checkpoint.reset_from: preflight`

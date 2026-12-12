@@ -99,6 +99,11 @@
         # resume-enabled rescue: Argo CD is never resumed on a hub whose identity failed.
         - name: Run post-barrier restore-only phases
           when: not (acm_switchover_backup_completed_assessed | bool)
+          # #635: a resume had the skip_observability_checks rules applied above, and a run
+          # whose preflight runs below decides afresh, so the phase roles do not apply them
+          # again. A block variable, not a fact: it ends with this play.
+          vars:
+            _acm_observability_resume_rules_applied: true
           block:
             - name: Run preflight validation
               ansible.builtin.include_role:

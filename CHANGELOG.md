@@ -1104,8 +1104,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   because preflight did not validate the Observability permissions for that run; the message names
   the recorded decision and the next step (resume with the flag, or, before activation only, start
   a new run with `--reset-state` / `checkpoint.reset: true`). A Python `--dry-run` logs the
-  refusal and writes nothing. Collection preflight now also records raw Observability detection in
-  the checkpoint
+  refusal and writes nothing. A pending Argo CD re-pause runs before the refusal on both sides, and
+  a direct collection role entry refuses before its phase block, outside the phase rescue, so a
+  refused resume records no failure and no new re-pause obligation. Collection preflight now also
+  records raw Observability detection in the checkpoint
   (`operational_data.primary_observability_detected` and `secondary_observability_detected`). A
   checkpoint written before this change still resumes with its recorded decision, and the run says
   that a dropped flag cannot be detected for it.
