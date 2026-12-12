@@ -55,6 +55,31 @@
       {{ _acm_preflight_discovery | combine({'primary_backups': _acm_switchover_primary_refreshed_backups}) }}
   when: _acm_switchover_primary_refreshed_backups is not skipped
 
+# #680: Backups the primary finished during the wait can sync to the secondary hub. The
+# activation eligibility check in artifacts.yml judges the secondary inventory, so read it
+# again here, as Python's check_activation_eligibility reads it after BackupValidator.run.
+- name: Read secondary hub backups after primary in-progress wait
+  tomazb.acm_switchover.acm_k8s_read_outcome:
+    read_mode: list
+    api_version: velero.io/v1
+    kind: Backup
+    resource_name: backups
+    namespace: open-cluster-management-backup
+    kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
+    context: "{{ acm_switchover_hubs.secondary.context }}"
+  register: _acm_switchover_secondary_backups_after_primary_wait
+  no_log: true
+  when:
+    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
+    - (_acm_primary_in_progress_backups | default([]) | length) > 0
+    - not (_acm_preflight_preview | bool) or acm_secondary_backups_info is not defined
+
+- name: Use secondary backup inventory read after primary in-progress wait
+  ansible.builtin.set_fact:
+    _acm_preflight_discovery: >-
+      {{ _acm_preflight_discovery | combine({'secondary_backups': _acm_switchover_secondary_backups_after_primary_wait}) }}
+  when: _acm_switchover_secondary_backups_after_primary_wait is not skipped
+
 - name: Identify primary backups still in progress after wait
   ansible.builtin.set_fact:
     _acm_primary_remaining_in_progress_backups: >-

@@ -1355,6 +1355,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed collection passive activation waiting so a stale pre-activation Velero managed-clusters restore signal remains a retryable pending state instead of failing before the ACM controller publishes the new restore name.
 - Fixed collection full-restore activation parity so the ACM Restore terminal phase is followed by ManagedCluster presence checks instead of waiting for a Velero managed-clusters Restore.
 - Preflight now validates the synced Backups activation would select on the secondary hub in both form factors. It reports ineligible Backups before primary preparation, and activation explains how to recover if it refuses the Backup set (#634).
+- Collection preflight now reads the secondary hub's Velero Backups again after it waits for in-progress
+  primary Backups, and judges activation Backup eligibility on that read, as Python preflight does. Before,
+  it judged the inventory read before the wait, so a Backup generation that synced to the secondary hub
+  during the wait could pass preflight and be refused at activation, after primary preparation. The
+  shared migration-evidence vectors now pin the full-restore preflight eligibility check, including its
+  `mixed_backup_generation` refusal, for both form factors. Refs
+  [#680](https://github.com/tomazb/rh-acm-switchover/issues/680).
 
 - Tightened Python passive Restore parity so preflight and activation require a sync-enabled passive Restore (`spec.syncRestoreWithNewBackups=true`) and only exact `ManagedCluster <name> already available` `FinishedWithErrors` messages are treated as benign.
 - Fixed post-remediation klusterlet rechecks so Python and collection workflows wait for hub kubeconfig secret convergence before failing persistent wrong-hub results.

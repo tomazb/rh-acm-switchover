@@ -362,7 +362,8 @@ For the permissions and the upgrade procedure, see
 ### 11. Activation Backup eligibility
 
 Preflight uses a strict list of the synced Velero Backups on the secondary hub to predict
-which Backups activation would freeze.
+which Backups activation would freeze. When preflight waits for in-progress primary Backups, both
+form factors take that list after the wait, so a generation that syncs during the wait is judged.
 Both form factors use the destination ACM minor's controller contract and the same selection
 and eligibility rules that activation uses for passive patch, passive restore, and full restore
 (including restore-only). Preflight applies the check in validate and dry-run modes.

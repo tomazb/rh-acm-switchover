@@ -8,6 +8,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import yaml
@@ -97,6 +98,9 @@ class FakeArgoCDHub:
         self.preflight_failures: set[str] = set()
         # GET paths answered 403 Forbidden, as an identity without the permission sees them.
         self.preflight_denials: set[str] = set()
+        # Called with each GET path before the response is built, so a test can change what this
+        # hub or another one serves at the moment a given request arrives.
+        self.on_get: Callable[[str], None] | None = None
         self._kube_system_status = kube_system_status
         self._kube_system_body = copy.deepcopy(kube_system_body)
         self._requests: list[dict[str, str]] = []
@@ -177,6 +181,8 @@ class FakeArgoCDHub:
             def do_GET(self):
                 path = unquote(urlsplit(self.path).path)
                 hub._record_request("GET", path, urlsplit(self.path).query)
+                if hub.on_get is not None:
+                    hub.on_get(path)
                 if path in hub.preflight_failures:
                     self._status(500, message="fixture LIST failed", reason="InternalError")
                     return

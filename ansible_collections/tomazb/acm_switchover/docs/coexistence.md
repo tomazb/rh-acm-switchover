@@ -114,7 +114,8 @@ reads only the secondary hub. Preflight accepts seeded test inventories only
 in explicit `dry_run` or `validate` mode.
 
 Both preflight implementations predict activation's Backup choices from the secondary hub's
-synced inventory with the destination ACM minor's controller contract. The critical result is
+synced inventory with the destination ACM minor's controller contract, read after any wait for
+in-progress primary Backups. The critical result is
 `Activation backup eligibility` in Python and `preflight-activation-backup-eligibility` in the
 collection. Both apply activation's eligibility rules to the predicted choices. A tie for
 newest `status.startTimestamp` within a Backup type refuses selection. The separate latest-Backup
