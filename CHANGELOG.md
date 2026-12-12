@@ -1003,7 +1003,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   critically, naming the extension, when it is not granted; with no mapped clusters nothing
   changes. A 403 on the read in post-activation now names the Secret and the extension
   instead of an unnamed failure. The RBAC documents no longer say the baseline role is
-  enough for post-activation.
+  enough for post-activation. The Helm chart now ships `values.schema.json`, which types
+  every on/off value as boolean: a string such as
+  `--set-string rbac.includeImportSecretReadClusterRole=false` (or the decommission switch)
+  used to render the grant and is now refused. The RBAC cleanup removes both opt-in
+  extensions explicitly and checks that the operator service account lost the grants.
 
 - **Snapshot-built klusterlet spoke clients (R4-06 PR 3, #357; Python + Collection).** Every
   spoke client is built from one snapshot of the selected kubeconfig context, captured when the

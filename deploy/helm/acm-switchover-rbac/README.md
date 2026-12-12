@@ -66,7 +66,9 @@ helm install acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
 helm uninstall acm-switchover-rbac
 ```
 
-This removes all Kubernetes resources associated with the chart.
+This removes all Kubernetes resources associated with the chart. It does not remove an opt-in
+extension applied outside the chart, by `setup-rbac.sh` or the collection's `rbac_bootstrap`; see
+[Cleanup](../../../docs/deployment/rbac-deployment.md#cleanup).
 
 ## Configuration
 
@@ -101,6 +103,14 @@ The following table lists the configurable parameters and their default values.
 | `rbac.customOperatorRules` | Additional operator ClusterRole rules | `[]` |
 | `rbac.customValidatorRules` | Additional read-only validator ClusterRole rules; verbs are limited to `get`, `list`, and `watch` | `[]` |
 | `rbac.includeImportSecretReadClusterRole` | Add the opt-in import Secret read ClusterRole and ClusterRoleBinding: cluster-wide `get` on `secrets` for the operator service account | `false` |
+
+The on/off parameters (every `*.create`, `role.createObservability`, `rbac.enabled` and both
+`rbac.include*ClusterRole` switches) must be booleans. The templates read any non-empty string,
+`"false"` included, as true, so `values.schema.json` refuses a string such as
+`--set-string rbac.includeImportSecretReadClusterRole=false`. Pass them with `--set` or as YAML
+`true`/`false`. A release whose stored values already hold such a string now fails
+`helm upgrade --reuse-values`; set the toggle again with `--set <toggle>=false` (or `true`) in
+that upgrade.
 
 ## Examples
 

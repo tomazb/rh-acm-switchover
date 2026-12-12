@@ -689,8 +689,8 @@ helm lint deploy/helm/acm-switchover-rbac/
 ### Remove All RBAC Resources
 
 ```bash
-# With kubectl
-kubectl delete -f deploy/rbac/
+# With kubectl: -R also deletes the opt-in extensions under deploy/rbac/extensions/
+kubectl delete -R -f deploy/rbac/ --ignore-not-found
 
 # With Helm
 helm uninstall acm-switchover-rbac
@@ -699,10 +699,30 @@ helm uninstall acm-switchover-rbac
 kubectl delete -f deploy/acm-policies/policy-rbac.yaml
 ```
 
+The opt-in decommission and import Secret read extensions bind to the operator service account
+by name. Whichever method installed the baseline, remove the extensions explicitly as well:
+`setup-rbac.sh` and the collection's `rbac_bootstrap` apply them separately, and the ACM policy
+does not contain them. Otherwise a service account re-created later with the same name gets
+cluster-wide `get` on Secrets, or the decommission deletes, back without opting in.
+
+```bash
+kubectl delete clusterrolebinding acm-switchover-import-secret-read acm-switchover-decommission --ignore-not-found
+kubectl delete clusterrole acm-switchover-import-secret-read acm-switchover-decommission --ignore-not-found
+```
+
+Then check that the grants are gone. RBAC evaluates the service account's user name, so the
+check works after the account is deleted. Each command must answer `no`:
+
+```bash
+oc auth can-i get secrets -A --as=system:serviceaccount:acm-switchover:acm-switchover-operator
+oc auth can-i delete managedclusters --as=system:serviceaccount:acm-switchover:acm-switchover-operator
+```
+
 ### Remove Specific Resources
 
 ```bash
-# Remove just service accounts
+# Remove just service accounts. Their ClusterRoleBindings stay and apply again to an account
+# re-created with the same name; remove the extensions as shown above when that is not intended.
 kubectl delete sa -n acm-switchover acm-switchover-operator acm-switchover-validator
 
 # Remove just cluster roles

@@ -7,6 +7,7 @@ These tests verify that:
 3. check_rbac.py argument parsing handles all context combinations
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -1484,3 +1485,110 @@ class TestImportSecretReadExtension:
                 assert not {perm for perm in _permission_tuples(obj["rules"]) if perm[:2] == ("", "secrets")}, key
         header = _POLICY_PATH.read_text(encoding="utf-8").split("apiVersion:", 1)[0]
         assert "import Secret read extension" in header
+
+
+def _boolean_leaves(values: dict, prefix: tuple = ()) -> list:
+    """Dotted paths of every boolean value in a Helm values tree."""
+    leaves = []
+    for key, value in values.items():
+        path = prefix + (key,)
+        if isinstance(value, bool):
+            leaves.append(".".join(path))
+        elif isinstance(value, dict):
+            leaves.extend(_boolean_leaves(value, path))
+    return leaves
+
+
+_HELM_BOOLEAN_TOGGLES = sorted(
+    _boolean_leaves(yaml.safe_load((_HELM_CHART_DIR / "values.yaml").read_text(encoding="utf-8")))
+)
+
+
+def _helm_template(chart_dir: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [_helm_binary(), "template", "acm-switchover-rbac", str(chart_dir), *args],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+class TestHelmValuesSchema:
+    """#628 round 2: every boolean toggle is typed, so a string cannot switch a grant on.
+
+    The templates test toggles with ``if``, where any non-empty string is true. Without a schema,
+    ``--set-string rbac.includeImportSecretReadClusterRole=false`` renders the cluster-wide Secret
+    read it means to leave out, and the decommission toggle has the same flaw.
+    """
+
+    @pytest.fixture(scope="class")
+    def chart_without_schema(self, tmp_path_factory) -> Path:
+        """The chart as it was before values.schema.json, to show valid values render unchanged."""
+        copy = tmp_path_factory.mktemp("chart") / _HELM_CHART_DIR.name
+        shutil.copytree(_HELM_CHART_DIR, copy)
+        (copy / "values.schema.json").unlink(missing_ok=True)
+        return copy
+
+    def test_values_declare_exactly_the_known_toggles(self):
+        """A new boolean in values.yaml must be added to the schema and to this list together."""
+        assert _HELM_BOOLEAN_TOGGLES == [
+            "clusterRole.create",
+            "clusterRoleBinding.create",
+            "rbac.enabled",
+            "rbac.includeDecommissionClusterRole",
+            "rbac.includeImportSecretReadClusterRole",
+            "role.create",
+            "role.createObservability",
+            "roleBinding.create",
+            "serviceAccount.create",
+        ]
+
+    @pytest.mark.parametrize("toggle", _HELM_BOOLEAN_TOGGLES)
+    def test_schema_types_the_toggle_as_boolean(self, toggle):
+        node = json.loads((_HELM_CHART_DIR / "values.schema.json").read_text(encoding="utf-8"))
+        for part in toggle.split("."):
+            assert node["type"] == "object", toggle
+            node = node["properties"][part]
+        assert node == {"type": "boolean"}
+
+    @pytest.mark.parametrize("toggle", _HELM_BOOLEAN_TOGGLES)
+    def test_string_false_is_refused(self, toggle):
+        result = _helm_template(_HELM_CHART_DIR, "--set-string", f"{toggle}=false")
+        assert result.returncode != 0
+        assert result.stdout == ""
+        assert "schema" in result.stderr
+        assert toggle.split(".")[-1] in result.stderr
+
+    @pytest.mark.parametrize(
+        "args",
+        [()] + [("--set", f"{toggle}={value}") for toggle in _HELM_BOOLEAN_TOGGLES for value in ("true", "false")],
+        ids=lambda args: " ".join(args) or "defaults",
+    )
+    def test_valid_values_render_exactly_as_without_the_schema(self, chart_without_schema, args):
+        with_schema = _helm_template(_HELM_CHART_DIR, *args)
+        without_schema = _helm_template(chart_without_schema, *args)
+        assert with_schema.returncode == 0, with_schema.stderr
+        assert without_schema.returncode == 0, without_schema.stderr
+        assert with_schema.stdout == without_schema.stdout
+
+    @pytest.mark.parametrize(
+        ("toggle", "clusterrole_name"),
+        [
+            ("rbac.includeImportSecretReadClusterRole", "acm-switchover-import-secret-read"),
+            ("rbac.includeDecommissionClusterRole", "acm-switchover-decommission"),
+        ],
+    )
+    def test_without_the_schema_string_false_would_grant_the_extension(
+        self, chart_without_schema, toggle, clusterrole_name
+    ):
+        """The flaw the schema closes: the string reads as true and the grant renders."""
+        rendered = _helm_template(chart_without_schema, "--set-string", f"{toggle}=false")
+        assert rendered.returncode == 0, rendered.stderr
+        assert ("ClusterRole", "", clusterrole_name) in _index_objects(yaml.safe_load_all(rendered.stdout))
+
+    def test_chart_lints_clean(self):
+        result = subprocess.run(
+            [_helm_binary(), "lint", str(_HELM_CHART_DIR)], capture_output=True, text=True, timeout=60
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "0 chart(s) failed" in result.stdout
