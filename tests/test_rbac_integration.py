@@ -9,6 +9,7 @@ These tests verify that:
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,6 +26,7 @@ from lib.constants import (
     OBSERVABILITY_NAMESPACE,
 )
 from lib.rbac_validator import RBACValidator
+from tests.markdown_code import code_blocks, code_spans
 
 # Hosted CI sets this so a missing helm fails the render tests instead of skipping them (#268).
 REQUIRE_HELM_ENV = "ACM_SWITCHOVER_REQUIRE_HELM"
@@ -1593,3 +1595,140 @@ class TestHelmValuesSchema:
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert "0 chart(s) failed" in result.stdout
+
+
+# The chart's values.yaml before #628: what a release installed from that chart stores.
+_RELEASED_VALUES = _REPO_ROOT / "tests" / "fixtures" / "helm_rbac_values_before_import_read.yaml"
+_HELM_README = _HELM_CHART_DIR / "README.md"
+_IMPORT_READ_UPGRADE_DOCS = (_HELM_README, _REPO_ROOT / "docs" / "deployment" / "rbac-deployment.md")
+_IMPORT_READ_TOGGLE = "rbac.includeImportSecretReadClusterRole=true"
+_IMPORT_READ_OBJECTS = {_IMPORT_SECRET_READ_CLUSTERROLE, _IMPORT_SECRET_READ_CLUSTERROLEBINDING}
+_REUSE_FLAGS = ("--reuse-values", "--reset-then-reuse-values")
+
+
+def _block_commands(lines) -> list:
+    """The commands of a shell code block: comment lines dropped, backslash continuations joined."""
+    commands, pending = [], ""
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.endswith("\\"):
+            pending += stripped[:-1] + " "
+            continue
+        commands.append(pending + stripped)
+        pending = ""
+    assert not pending, f"a continuation is still open at the end of its code block: {pending}"
+    return commands
+
+
+def _documented_import_read_upgrades(doc: Path) -> list:
+    """The argv of each `helm upgrade` in a doc's code blocks that switches the import Secret read on."""
+    return [
+        shlex.split(command)
+        for block in code_blocks(doc.read_text(encoding="utf-8"))
+        for command in _block_commands(block.lines)
+        if command.startswith("helm upgrade ") and _IMPORT_READ_TOGGLE in command
+    ]
+
+
+def _older_helm_override() -> list:
+    """The `--set` the chart README gives a Helm older than 3.14, for the name the stored values lack."""
+    spans = [span.text for span in code_spans(_HELM_README.read_text(encoding="utf-8"))]
+    overrides = [span for span in spans if span.startswith("--set clusterRole.importSecretRead.name=")]
+    assert len(overrides) == 1, overrides
+    return shlex.split(overrides[0])
+
+
+def _model_upgrade(work_dir: Path, argv: list) -> subprocess.CompletedProcess:
+    """Render `helm upgrade` of a release installed from the chart before #628, offline.
+
+    `helm template` has no reuse flags, so the flag picks the values the render starts from, as
+    Helm's upgrade action does: `--reuse-values` puts the stored values in place of the new chart's
+    defaults; `--reset-then-reuse-values` keeps the new defaults and lays the stored values over
+    them. The `--set` overrides go on top either way. The stored values are the old chart's
+    defaults, as for a release installed without overrides. This models the values a real
+    upgrade renders with; it does not run `helm upgrade`.
+    """
+    assert argv[:3] == ["helm", "upgrade", "acm-switchover-rbac"], argv
+    assert (_REPO_ROOT / argv[3]).resolve() == _HELM_CHART_DIR, argv
+    flags = argv[4:]
+    reuse = [flag for flag in flags if flag in _REUSE_FLAGS]
+    assert len(reuse) == 1, f"exactly one of {_REUSE_FLAGS} expected: {argv}"
+    overrides = [flag for flag in flags if flag not in _REUSE_FLAGS]
+    assert len(overrides) % 2 == 0 and set(overrides[::2]) <= {"--set"}, f"only --set overrides are modelled: {argv}"
+    if reuse[0] == "--reuse-values":
+        chart = work_dir / _HELM_CHART_DIR.name
+        shutil.copytree(_HELM_CHART_DIR, chart)
+        shutil.copyfile(_RELEASED_VALUES, chart / "values.yaml")
+        return _helm_template(chart, *overrides)
+    return _helm_template(_HELM_CHART_DIR, "-f", str(_RELEASED_VALUES), *overrides)
+
+
+class TestDocumentedImportReadUpgrade:
+    """#628 round 3: the documented upgrade that adds the extension to an existing release renders.
+
+    A release installed from the chart before #628 stores no ``clusterRole.importSecretRead``.
+    ``helm upgrade --reuse-values`` renders with those stored values in place of the new chart's
+    defaults, so the extension's templates read a nil name and the upgrade fails. The docs use
+    ``--reset-then-reuse-values`` (Helm 3.14 or later), and the chart README gives older Helm the
+    name to set.
+    """
+
+    @pytest.mark.parametrize("doc", _IMPORT_READ_UPGRADE_DOCS, ids=lambda doc: doc.name)
+    def test_docs_upgrade_with_reset_then_reuse_values(self, doc):
+        upgrades = _documented_import_read_upgrades(doc)
+        assert upgrades, f"{doc} documents no helm upgrade with {_IMPORT_READ_TOGGLE}"
+        for argv in upgrades:
+            assert "--reset-then-reuse-values" in argv, argv
+            assert "--reuse-values" not in argv, argv
+        assert "Helm 3.14 or later" in doc.read_text(encoding="utf-8")
+
+    def test_readme_gives_older_helm_the_missing_name(self):
+        assert _older_helm_override() == [
+            "--set",
+            "clusterRole.importSecretRead.name=acm-switchover-import-secret-read",
+        ]
+
+    @pytest.mark.parametrize("flag", _REUSE_FLAGS)
+    def test_the_stored_release_renders_without_the_extension(self, tmp_path, flag):
+        """No override: the stored values pass the schema and the extension stays off."""
+        rendered = _model_upgrade(tmp_path, ["helm", "upgrade", "acm-switchover-rbac", str(_HELM_CHART_DIR), flag])
+        assert rendered.returncode == 0, rendered.stderr
+        assert not _IMPORT_READ_OBJECTS & _index_objects(yaml.safe_load_all(rendered.stdout)).keys()
+
+    def test_reuse_values_alone_fails_on_the_missing_name(self, tmp_path):
+        """The failure the docs avoid, which also shows the model tells the two flags apart."""
+        argv = ["helm", "upgrade", "acm-switchover-rbac", str(_HELM_CHART_DIR), "--reuse-values"]
+        rendered = _model_upgrade(tmp_path, [*argv, "--set", _IMPORT_READ_TOGGLE])
+        assert rendered.returncode != 0
+        assert ".Values.clusterRole.importSecretRead.name" in rendered.stderr
+        assert "nil pointer" in rendered.stderr
+
+    @staticmethod
+    def _assert_adds_exactly_the_extension(work_dir: Path, argv: list) -> None:
+        flag = next(flag for flag in argv if flag in _REUSE_FLAGS)
+        stored = _model_upgrade(work_dir / "stored", [*argv[:4], flag])
+        upgraded = _model_upgrade(work_dir / "upgraded", argv)
+        assert stored.returncode == 0, stored.stderr
+        assert upgraded.returncode == 0, upgraded.stderr
+        before = _index_objects(yaml.safe_load_all(stored.stdout))
+        after = _index_objects(yaml.safe_load_all(upgraded.stdout))
+        assert after.keys() - before.keys() == _IMPORT_READ_OBJECTS
+        assert {key: after[key] for key in before} == before
+        assert _permission_tuples(after[_IMPORT_SECRET_READ_CLUSTERROLE]["rules"]) == _IMPORT_SECRET_READ_PERMISSIONS
+        binding = {_IMPORT_SECRET_READ_CLUSTERROLEBINDING: after[_IMPORT_SECRET_READ_CLUSTERROLEBINDING]}
+        assert _binding_tuples(binding) == {_IMPORT_SECRET_READ_BINDING}
+
+    @pytest.mark.parametrize("doc", _IMPORT_READ_UPGRADE_DOCS, ids=lambda doc: doc.name)
+    def test_documented_upgrade_adds_exactly_the_extension(self, tmp_path, doc):
+        upgrades = _documented_import_read_upgrades(doc)
+        assert upgrades, f"{doc} documents no helm upgrade with {_IMPORT_READ_TOGGLE}"
+        for index, argv in enumerate(upgrades):
+            self._assert_adds_exactly_the_extension(tmp_path / str(index), argv)
+
+    def test_older_helm_form_adds_exactly_the_extension(self, tmp_path):
+        argv = ["helm", "upgrade", "acm-switchover-rbac", str(_HELM_CHART_DIR), "--reuse-values"]
+        self._assert_adds_exactly_the_extension(
+            tmp_path, [*argv, "--set", _IMPORT_READ_TOGGLE, *_older_helm_override()]
+        )

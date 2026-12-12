@@ -108,9 +108,9 @@ The on/off parameters (every `*.create`, `role.createObservability`, `rbac.enabl
 `rbac.include*ClusterRole` switches) must be booleans. The templates read any non-empty string,
 `"false"` included, as true, so `values.schema.json` refuses a string such as
 `--set-string rbac.includeImportSecretReadClusterRole=false`. Pass them with `--set` or as YAML
-`true`/`false`. A release whose stored values already hold such a string now fails
-`helm upgrade --reuse-values`; set the toggle again with `--set <toggle>=false` (or `true`) in
-that upgrade.
+`true`/`false`. A release whose stored values already hold such a string now fails an upgrade
+that keeps them (`--reset-then-reuse-values` or `--reuse-values`); set the toggle again with
+`--set <toggle>=false` (or `true`) in that upgrade.
 
 ## Examples
 
@@ -171,9 +171,15 @@ read. On the hub that becomes active, when managed clusters are mapped for klust
 verification, add the extension to the existing release:
 
 ```bash
-helm upgrade acm-switchover-rbac ./deploy/helm/acm-switchover-rbac --reuse-values \
+helm upgrade acm-switchover-rbac ./deploy/helm/acm-switchover-rbac --reset-then-reuse-values \
   --set rbac.includeImportSecretReadClusterRole=true
 ```
+
+`--reset-then-reuse-values` (Helm 3.14 or later) keeps the release's settings and takes the
+chart defaults for values added since, such as `clusterRole.importSecretRead.name`.
+`--reuse-values` alone keeps the defaults of the chart the release was installed from, so the
+render fails on that missing name. With a Helm older than 3.14, use `--reuse-values` and add
+`--set clusterRole.importSecretRead.name=acm-switchover-import-secret-read`.
 
 For a new release, pass the same `--set` to `helm install`.
 

@@ -1007,7 +1007,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every on/off value as boolean: a string such as
   `--set-string rbac.includeImportSecretReadClusterRole=false` (or the decommission switch)
   used to render the grant and is now refused. The RBAC cleanup removes both opt-in
-  extensions explicitly and checks that the operator service account lost the grants.
+  extensions explicitly and checks that the operator service account lost the grants. To add
+  the extension to an existing Helm release, upgrade with `--reset-then-reuse-values` (Helm
+  3.14 or later): `--reuse-values` alone keeps the old chart's defaults, which lack the
+  extension's name, and the render fails.
 
 - **Snapshot-built klusterlet spoke clients (R4-06 PR 3, #357; Python + Collection).** Every
   spoke client is built from one snapshot of the selected kubeconfig context, captured when the
