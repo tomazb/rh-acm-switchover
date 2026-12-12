@@ -615,36 +615,37 @@ def _assert_refused_before_primary_prep(completed, report, primary, secondary, *
     assert not secondary.writes
 
 
-def test_execute_judges_the_secondary_backups_synced_during_the_primary_wait(
-    run_preflight_fixture, preflight_hubs, tmp_path
-):
-    """#680: a generation the secondary receives while preflight waits for the primary is judged."""
+_OPERATIONS = {
+    "passive": {},
+    # The synced generation is one full_restore refuses too: its resources Backup is PartiallyFailed.
+    "full": {"method": "full", "old_hub_action": "none"},
+}
+
+
+def _run_with_a_primary_wait(run_preflight_fixture, preflight_hubs, tmp_path, during_wait, operation):
+    """Run an execute-mode switchover whose primary holds one InProgress Backup.
+
+    ``during_wait`` runs on the primary's first wait poll (its second Backup GET), after the
+    secondary's discovery read and before anything reads the secondary again.
+    """
     primary = preflight_hubs["primary"]
-    secondary = preflight_hubs["secondary"]
     running = {
         "metadata": {"name": f"acm-managed-clusters-schedule-{_LATER_STAMP}", "creationTimestamp": _LATER_START},
         "status": {"phase": "InProgress"},
     }
     primary.preflight_inventory["backups"].append(running)
-    # The later generation syncs with its resources Backup PartiallyFailed, beside the clean one.
-    synced = [
-        _later_backup("acm-managed-clusters-schedule"),
-        _later_backup("acm-credentials-schedule"),
-        _later_backup("acm-resources-schedule", phase="PartiallyFailed"),
-        _later_backup("acm-resources-generic-schedule"),
-    ]
     primary_backup_gets = []
 
-    def finish_primary_backup_and_sync(path):
+    def finish_primary_backup(path):
         if path != _PATHS["backups"]:
             return
         primary_backup_gets.append(path)
         if len(primary_backup_gets) == 2:  # the first poll of the in-progress wait
             running["status"]["phase"] = "Completed"
-            secondary.preflight_inventory["backups"].extend(copy.deepcopy(synced))
+            during_wait()
 
-    primary.on_get = finish_primary_backup_and_sync
-    overrides = _switchover_execute_overrides(preflight_hubs, tmp_path)
+    primary.on_get = finish_primary_backup
+    overrides = _switchover_execute_overrides(preflight_hubs, tmp_path, **_OPERATIONS[operation])
     overrides["acm_switchover_backup_wait_retries"] = 1
     overrides["acm_switchover_backup_wait_delay"] = 0
 
@@ -652,17 +653,67 @@ def test_execute_judges_the_secondary_backups_synced_during_the_primary_wait(
 
     # Discovery, the wait poll that finished the Backup, and the refresh after the wait.
     assert _inventory_requests(primary, ("backups",)) == [_PATHS["backups"]] * 3
-    # Discovery before the wait, and the read after it that sees the synced generation.
-    assert _inventory_requests(secondary, ("backups",)) == [_PATHS["backups"]] * 2
+    # Discovery before the wait, and the read after it.
+    assert _inventory_requests(preflight_hubs["secondary"], ("backups",)) == [_PATHS["backups"]] * 2
     results = {item["id"]: item for item in report["results"]}
     assert results["preflight-backup-latest-completed"]["details"] == {
         "backup_name": running["metadata"]["name"],
         "phase": "Completed",
     }
     assert "preflight-backup-in-progress-after-wait" not in results
+    return completed, report
+
+
+@pytest.mark.parametrize("operation", ["passive", "full"])
+def test_execute_judges_the_secondary_backups_synced_during_the_primary_wait(
+    run_preflight_fixture, preflight_hubs, tmp_path, operation
+):
+    """#680: a generation the secondary receives while preflight waits for the primary is judged."""
+    primary = preflight_hubs["primary"]
+    secondary = preflight_hubs["secondary"]
+    # The later generation syncs with its resources Backup PartiallyFailed, beside the clean one.
+    synced = [
+        _later_backup("acm-managed-clusters-schedule"),
+        _later_backup("acm-credentials-schedule"),
+        _later_backup("acm-resources-schedule", phase="PartiallyFailed"),
+        _later_backup("acm-resources-generic-schedule"),
+    ]
+
+    completed, report = _run_with_a_primary_wait(
+        run_preflight_fixture,
+        preflight_hubs,
+        tmp_path,
+        lambda: secondary.preflight_inventory["backups"].extend(copy.deepcopy(synced)),
+        operation,
+    )
+
     _assert_refused_before_primary_prep(
         completed, report, primary, secondary, "backup_not_completed", f"acm-resources-schedule-{_LATER_STAMP}"
     )
+
+
+@pytest.mark.parametrize(("failures", "status"), [("preflight_denials", 403), ("preflight_failures", 500)])
+def test_execute_refuses_a_secondary_backup_list_that_fails_after_the_primary_wait(
+    run_preflight_fixture, preflight_hubs, tmp_path, failures, status
+):
+    """#680: a failed read after the wait fails closed; the eligible pre-wait inventory is not reused."""
+    primary = preflight_hubs["primary"]
+    secondary = preflight_hubs["secondary"]
+
+    completed, report = _run_with_a_primary_wait(
+        run_preflight_fixture,
+        preflight_hubs,
+        tmp_path,
+        lambda: getattr(secondary, failures).add(_PATHS["backups"]),
+        "passive",
+    )
+
+    _assert_refused_before_primary_prep(
+        completed, report, primary, secondary, "Secondary hub Velero Backup inventory read failed ("
+    )
+    check = {item["id"]: item for item in report["results"]}["preflight-activation-backup-eligibility"]
+    assert "eligible" not in check["message"]
+    assert check["details"]["backups"] == {}
 
 
 def test_execute_refuses_a_mixed_full_restore_generation_before_primary_preparation(
