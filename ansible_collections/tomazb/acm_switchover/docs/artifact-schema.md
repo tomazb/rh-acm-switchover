@@ -22,11 +22,33 @@ the same controller-side policy:
 Use shell-expanded absolute paths or relative paths such as `./kubeconfigs/primary`
 instead of `~/.kube/config`.
 
+### Report and summary paths never alias the checkpoint
+
+Every collection report and summary writer (`acm_report_artifact` and
+`acm_preflight_report`: the preflight, switchover and restore-only reports, and the
+decommission, discovery, RBAC bootstrap and `argocd_manage_test.yml` summaries) refuses a
+destination that resolves to the run's checkpoint file or to one of its lock-file names
+(`<checkpoint>.lock`, `<realpath of checkpoint>.run.lock`, the Python CLI's state-file lock
+names; the collection itself creates neither). "Resolves to" means the same realpath (a
+symlink alias) or, when both exist, the same device and inode (a hard-link alias). The
+writer checks before it reads, opens or changes the mode of the destination, in check mode
+too, and compares the opened file with the checkpoint again before truncating it.
+
+The checkpoint path is `acm_switchover_execution.checkpoint.path` (default
+`.state/checkpoint.json` when the run passes no `checkpoint` settings), resolved on the
+controller exactly as `checkpoint_phase` resolves it, whether or not checkpointing is
+enabled. The refusal fails the task with a message naming both paths. In the switchover
+and restore-only `always` report write, the decommission summary and the preflight report,
+it fails the run without hiding an earlier failure: the message also names the run's own
+failure, or the failed preflight findings the unwritten report would have held. The Python
+CLI refuses the same case for `--report-dir` against `--state-file` (#530).
+
 ## Preflight Report Contract
 
 - Path: `{{ acm_switchover_execution.report_dir }}/preflight-report.json`
 - Written before the role fails on critical findings
 - Path is validated with the collection safe-path policy before any controller-side file write
+- Never written over the checkpoint: see [Report and summary paths never alias the checkpoint](#report-and-summary-paths-never-alias-the-checkpoint)
 - `status=pass` means no critical findings failed
 - Warning-only failures remain visible in `results` but do not fail the role
 - The `hubs` object records hub context and live cluster UID only. It does not
@@ -44,6 +66,7 @@ instead of `~/.kube/config`.
 - Path: `{{ acm_switchover_execution.report_dir }}/switchover-report.json`
 - Written in an `always` block — present even when the play fails on post-activation
 - Path is validated with the collection safe-path policy before any controller-side file write
+- Never written over the checkpoint: see [Report and summary paths never alias the checkpoint](#report-and-summary-paths-never-alias-the-checkpoint)
 - `schema_version: "1.0"`, `source: tomazb.acm_switchover`
 
 ```json

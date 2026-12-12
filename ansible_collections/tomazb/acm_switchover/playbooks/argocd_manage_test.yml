@@ -68,4 +68,5 @@
             )
           }}
         mode: "0644"
+        checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
       when: summary_path is defined

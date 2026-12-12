@@ -44,6 +44,9 @@ class DistinctHubPlaybookRun:
     secondary_requests: list[dict[str, str]]
     primary_patches: list[dict]
     secondary_patches: list[dict]
+    checkpoint_mode_before: int | None = None
+    checkpoint_mode_after: int | None = None
+    checkpoint_path: str = ""
 
 
 def _find_repo_root() -> Path:
@@ -248,6 +251,7 @@ def run_distinct_hub_playbook(tmp_path):
         checkpoint_dir_read_only: bool = False,
         restore_only: bool = False,
         fail_directory_fsync_after_marker: bool = False,
+        checkpoint_report_alias: str = "",
     ) -> DistinctHubPlaybookRun:
         repo_root = _find_repo_root()
         primary = FakeArgoCDHub(
@@ -315,6 +319,10 @@ def run_distinct_hub_playbook(tmp_path):
             checkpoint_store = tmp_path / "checkpoint-store" if checkpoint_dir_read_only else tmp_path
             checkpoint_store.mkdir(exist_ok=True)
             checkpoint_path = checkpoint_store / "identity-barrier-checkpoint.json"
+            if checkpoint_report_alias:
+                # #683: the checkpoint is the very file one of the run's reports would be written to.
+                report_dir.mkdir(parents=True, exist_ok=True)
+                checkpoint_path = report_dir / checkpoint_report_alias
             vars_payload["acm_switchover_execution"] = {
                 "run_id": "identity-barrier-run",
                 "report_dir": str(report_dir),
@@ -348,7 +356,9 @@ def run_distinct_hub_playbook(tmp_path):
                     json.dumps(checkpoint_record, indent=2),
                     encoding="utf-8",
                 )
+                checkpoint_path.chmod(0o600)
             checkpoint_before = checkpoint_path.read_bytes() if checkpoint_path.exists() else None
+            checkpoint_mode_before = checkpoint_path.stat().st_mode & 0o777 if checkpoint_path.exists() else None
             retained = json.loads(checkpoint_before) if checkpoint_before else {}
             if (omit_execution_mode or mode == "execute") and "preflight" not in retained.get("completed_phases", []):
                 primary.preflight_inventory = take_preflight_inventory(vars_payload, "primary")
@@ -406,6 +416,7 @@ def run_distinct_hub_playbook(tmp_path):
                 json.loads(preflight_report_path.read_text(encoding="utf-8")) if preflight_report_path.exists() else {}
             )
             checkpoint_after = checkpoint_path.read_bytes() if checkpoint_path.exists() else None
+            checkpoint_mode_after = checkpoint_path.stat().st_mode & 0o777 if checkpoint_path.exists() else None
             checkpoint = json.loads(checkpoint_after) if checkpoint_after is not None else {}
             return DistinctHubPlaybookRun(
                 completed=completed,
@@ -418,6 +429,9 @@ def run_distinct_hub_playbook(tmp_path):
                 secondary_requests=secondary.requests,
                 primary_patches=list(primary.patches),
                 secondary_patches=list(secondary.patches),
+                checkpoint_mode_before=checkpoint_mode_before,
+                checkpoint_mode_after=checkpoint_mode_after,
+                checkpoint_path=str(checkpoint_path),
             )
         finally:
             primary.close()

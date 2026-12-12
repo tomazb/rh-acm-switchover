@@ -2691,6 +2691,7 @@ def run_decommission_role(
     earlier_invocation_facts: Optional[dict] = None,
     destination_restore_at_locator: bool = False,
     destination_restore_appears_on_managed_cluster_list: Optional[int] = None,
+    summary_path_aliases_checkpoint: bool = False,
 ) -> dict:
     """Run the decommission role against declared fakes and return one canonical result.
 
@@ -3012,6 +3013,9 @@ def run_decommission_role(
         checkpoint_dir = workspace / "checkpoint-state"
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         checkpoint_path = checkpoint_dir / "checkpoint.json"
+        if summary_path_aliases_checkpoint:
+            # #683: the summary path names the checkpoint, which holds the teardown records.
+            summary_path = checkpoint_path
         seeded_operational_data: Dict[str, Any] = {"harness_seed": "unchanged"}
         if mco_record is not None:
             seeded_operational_data["decommission_teardown_records"] = {
@@ -3262,7 +3266,11 @@ def run_decommission_role(
         (callback_dir / "harness_record.py").write_text(_HARNESS_CALLBACK_SOURCE, encoding="utf-8")
         record_path = workspace / "task-records.jsonl"
 
+        if checkpoint_path.exists():
+            checkpoint_path.chmod(0o600)
         before_operational_data = _read_operational_data(checkpoint_path)
+        checkpoint_bytes_before = checkpoint_path.read_bytes() if checkpoint_path.exists() else None
+        checkpoint_mode_before = checkpoint_path.stat().st_mode & 0o777 if checkpoint_path.exists() else None
 
         env = _ansible_env(repo_root, workspace)
         env.update(
@@ -3331,7 +3339,9 @@ def run_decommission_role(
                 facts.update(ansible_facts)
 
         summary = facts.get("acm_switchover_decommission_result", {})
-        if summary_path.exists():
+        checkpoint_bytes_after = checkpoint_path.read_bytes() if checkpoint_path.exists() else None
+        checkpoint_mode_after = checkpoint_path.stat().st_mode & 0o777 if checkpoint_path.exists() else None
+        if summary_path.exists() and not summary_path_aliases_checkpoint:
             published = json.loads(summary_path.read_text(encoding="utf-8"))
             if published != summary:
                 raise AssertionError(
@@ -3379,6 +3389,14 @@ def run_decommission_role(
             # Not in the B4.1 mapping. Without it "the play still fails" is asserted
             # nowhere, and a refactor that swallowed the failure would go unnoticed.
             "returncode": completed.returncode,
+            # #683: the raw checkpoint file and its mode around the run, and the run output.
+            "checkpoint_file": {
+                "bytes_before": checkpoint_bytes_before,
+                "bytes_after": checkpoint_bytes_after,
+                "mode_before": checkpoint_mode_before,
+                "mode_after": checkpoint_mode_after,
+            },
+            "output": completed.stdout + completed.stderr,
         }
     finally:
         api.close()

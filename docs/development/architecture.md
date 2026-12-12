@@ -872,7 +872,7 @@ Operational guarantees:
 - locking protects against concurrent modification
 - signal and exit handlers flush dirty state
 - completed-state reruns remain safe, including validate-only behavior
-- report artifact writes validate controller-side paths before creating JSON files, reject destinations whose resolved parent escapes the configured workspace roots via symlinks, and route optional collection summaries through the shared `path_type: artifact` writer in `lib/report_artifacts.py` / `acm_report_artifact`
+- report artifact writes validate controller-side paths before creating JSON files, reject destinations whose resolved parent escapes the configured workspace roots via symlinks, refuse a destination that resolves to the Python state file or the collection checkpoint (same realpath or same inode; #530, #683), and route optional collection summaries through the shared `path_type: artifact` writer in `lib/report_artifacts.py` / `acm_report_artifact`
 - Thanos compactor scale-down uses bounded polling against the remaining timeout budget; post-activation re-raises programming errors instead of downgrading them to retryable failures; `KubeClient` does not fall back to the global kubeconfig when its explicit kubeconfig/context cannot be loaded
 
 ## Validation and Safety Model

@@ -34,6 +34,14 @@ options:
     description: Destination path for the JSON report file. Skipped when not provided.
     type: str
     default: null
+  checkpoint:
+    description:
+      - Checkpoint settings of the run, normally C(acm_switchover_execution.checkpoint), or C({}) for the default path.
+      - The action plugin resolves C(checkpoint.path) (default C(.state/checkpoint.json)) on the controller exactly as
+        C(tomazb.acm_switchover.checkpoint_phase) does, and the write is refused, in check mode too, when C(path)
+        resolves to that file or one of its lock files (same realpath, or the same device and inode).
+    required: true
+    type: dict
 """
 
 EXAMPLES = r"""
@@ -43,6 +51,7 @@ EXAMPLES = r"""
     results: "{{ acm_switchover_validation_results }}"
     hubs: "{{ acm_switchover_hubs }}"
     path: "{{ acm_switchover_execution.report_dir }}/preflight-report.json"
+    checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
   register: report_result
 """
 
@@ -133,14 +142,18 @@ def build_preflight_report(
     }
 
 
-def write_report(report: dict, destination: str, check_mode: bool = False) -> tuple[str, bool, str | None]:
+def write_report(
+    report: dict, destination: str, *, checkpoint_path: str, check_mode: bool = False
+) -> tuple[str, bool, str | None]:
     """Write report to destination path.
 
     Returns:
         Tuple of (path, changed, error_message). error_message is None on success.
     """
     try:
-        path, changed = write_json_artifact(report=report, destination=destination, check_mode=check_mode)
+        path, changed = write_json_artifact(
+            report=report, destination=destination, checkpoint_path=checkpoint_path, check_mode=check_mode
+        )
     except (ArtifactWriteError, ValidationError) as exc:
         return destination, False, str(exc)
     return path, changed, None
@@ -154,6 +167,8 @@ def main() -> None:
             "hubs": {"type": "dict", "required": True},
             "hub_identities": {"type": "dict", "required": False, "default": {}},
             "path": {"type": "str", "required": False, "default": None},
+            # Set by the action plugin from the task's `checkpoint` option (#683).
+            "checkpoint_path": {"type": "str", "required": True},
         },
         supports_check_mode=True,
     )
@@ -168,7 +183,12 @@ def main() -> None:
     changed = False
     write_error = None
     if module.params["path"]:
-        output_path, changed, write_error = write_report(report, module.params["path"], check_mode=module.check_mode)
+        output_path, changed, write_error = write_report(
+            report,
+            module.params["path"],
+            checkpoint_path=module.params["checkpoint_path"],
+            check_mode=module.check_mode,
+        )
         if write_error:
             module.fail_json(msg=write_error, report=report, path=output_path)
             return

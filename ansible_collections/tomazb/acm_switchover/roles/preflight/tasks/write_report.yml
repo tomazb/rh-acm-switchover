@@ -1,12 +1,33 @@
 ---
-- name: Write preflight report artifact
-  tomazb.acm_switchover.acm_preflight_report:
-    phase: preflight
-    hubs: "{{ acm_switchover_hubs }}"
-    hub_identities: "{{ acm_switchover_hub_identities | default({}) }}"
-    results: "{{ acm_switchover_validation_results | default([]) }}"
-    path: "{{ (acm_switchover_execution.report_dir | default('./artifacts')) ~ '/preflight-report.json' }}"
-  register: acm_switchover_preflight_report
+# #683: the writer refuses a report path that aliases the checkpoint. The refusal must not
+# hide a failed preflight: when preflight already failed, the message names its critical
+# findings, which the unwritten report would have held.
+- name: Write preflight report artifact unless it aliases the checkpoint
+  block:
+    - name: Write preflight report artifact
+      tomazb.acm_switchover.acm_preflight_report:
+        phase: preflight
+        hubs: "{{ acm_switchover_hubs }}"
+        hub_identities: "{{ acm_switchover_hub_identities | default({}) }}"
+        results: "{{ acm_switchover_validation_results | default([]) }}"
+        path: "{{ (acm_switchover_execution.report_dir | default('./artifacts')) ~ '/preflight-report.json' }}"
+        checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
+      register: acm_switchover_preflight_report
+  rescue:
+    - name: Fail on the unwritten preflight report artifact without hiding the preflight outcome
+      ansible.builtin.fail:
+        msg: >-
+          {{ ansible_failed_result.msg | default('The preflight report artifact was not written.', true) }}
+          {%- if not (acm_switchover_preflight_summary.passed | default(true) | bool) %}
+          Preflight also failed with {{ acm_switchover_preflight_summary.critical_failures }} critical finding(s):
+          {{
+            acm_switchover_validation_results | default([])
+            | selectattr('severity', 'equalto', 'critical')
+            | selectattr('status', 'in', ['fail', 'error'])
+            | map(attribute='id')
+            | join(', ')
+          }}.
+          {%- endif %}
 
 - name: Publish stable role result contract
   ansible.builtin.set_fact:

@@ -337,7 +337,21 @@
                   | combine({'finalization': acm_switchover_finalization_result} if acm_switchover_finalization_result is defined else {})
                 }}
 
+        # #683: the writer refuses a report path that aliases the checkpoint. A refusal fails
+        # the run, and when the run had already failed the message carries that failure too.
         - name: Write restore-only report artifact
-          tomazb.acm_switchover.acm_report_artifact:
-            path: "{{ (acm_switchover_execution.report_dir | default('./artifacts')) ~ '/restore-only-report.json' }}"
-            report: "{{ acm_switchover_report }}"
+          block:
+            - name: Write restore-only report artifact
+              tomazb.acm_switchover.acm_report_artifact:
+                path: "{{ (acm_switchover_execution.report_dir | default('./artifacts')) ~ '/restore-only-report.json' }}"
+                report: "{{ acm_switchover_report }}"
+                checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
+          rescue:
+            - name: Fail on the unwritten restore-only report artifact without hiding the run's own failure
+              ansible.builtin.fail:
+                msg: >-
+                  {{ ansible_failed_result.msg | default('The restore-only report artifact was not written.', true) }}
+                  {%- if _acm_restore_only_failure is defined %} The restore-only run had already failed: {{ _acm_restore_only_failure }}
+                  {%- elif inventory_hostname not in ansible_play_batch %} The restore-only run had already failed
+                  before the report write; that failure is reported above and remains the run's outcome.
+                  {%- endif %}
