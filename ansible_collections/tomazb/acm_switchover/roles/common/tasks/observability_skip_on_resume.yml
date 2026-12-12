@@ -1,0 +1,13 @@
+---
+# #635: the skip_observability_checks resume rules as the playbooks apply them, after the
+# identity barrier and the Argo CD re-pause, outside the phase rescue, when preflight is
+# skipped: the refusal of a dropped flag, then the note for a checkpoint recorded without
+# raw Observability detection. The phase roles include the two parts separately (see each
+# file).
+#
+# Input: _checkpoint_enter (its facts).
+- name: Apply the refusal of a dropped skip_observability_checks
+  ansible.builtin.include_tasks: observability_skip_refusal.yml
+
+- name: Apply the note for a checkpoint without raw Observability detection
+  ansible.builtin.include_tasks: observability_skip_legacy_note.yml

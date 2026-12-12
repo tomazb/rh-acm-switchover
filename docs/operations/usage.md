@@ -1300,6 +1300,33 @@ python acm_switchover.py \
 **Use case:** Use only when the operator has decided Observability issues should
 not block cluster migration and will be handled separately.
 
+**On a resume.** Preflight records the Observability decision once, and a resume
+past preflight keeps it, with two rules for a flag that changes between runs:
+
+- **Adding the flag is honoured from the resumed phase on.** A run that started
+  without `--skip-observability-checks` and is resumed with it skips primary
+  preparation's Thanos compactor scale-down, post-activation's Observability
+  verification, and, with `--old-hub-action secondary`, finalization's
+  MultiClusterObservability deletion on the old hub. Each affected phase logs
+  once that the flag was added on this resume and what it skips; the state file
+  is not rewritten. An integrated decommission (`--old-hub-action decommission`)
+  keeps the decision recorded at the start of the run: the flag added later does
+  not stop it from tearing down the old hub's MultiClusterObservability.
+- **Dropping the flag is refused.** A resume without the flag, of a run that
+  started with it while Observability was detected, stops before the first phase
+  runs, because preflight did not validate the Observability permissions for
+  that run. Resume with `--skip-observability-checks` to keep the recorded
+  decision. Before activation, a new run with `--reset-state` makes preflight
+  validate Observability; it discards this run's state, so after activation,
+  when that includes the migration journal, resume with the flag instead. A
+  `--dry-run` resume logs the refusal and writes nothing to the state file.
+
+A run resumed while still in preflight decides afresh from the flag it is given.
+The collection applies the same rules to
+`acm_switchover_features.skip_observability_checks`; a collection checkpoint
+written before it recorded raw Observability detection resumes with its recorded
+decision, and the run says that a dropped flag cannot be detected for it.
+
 > **Thanos and Python client hardening:** Thanos compactor scale-down is now
 > verified with bounded polling against the remaining timeout budget instead
 > of a single one-shot check — the operation fails after the configured wait

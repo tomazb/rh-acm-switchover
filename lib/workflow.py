@@ -354,6 +354,42 @@ def _post_activation_marker_refusal(
     return None
 
 
+def _observability_skip_drop_refusal(
+    args: argparse.Namespace, state: StateManager, current_phase: Phase
+) -> Optional[str]:
+    """Refuse a resume that drops the ``--skip-observability-checks`` the run started with (#635).
+
+    Preflight records the raw Observability detection next to the effective decision. A hub
+    detected but recorded as skipped means the run started with the flag, and preflight then
+    did not validate the Observability permissions, so the bypass cannot be lifted mid-run. A
+    resume at preflight re-runs it and decides afresh. A state without raw detection proves
+    nothing and is not refused. The collection refuses the same resume before its first phase
+    (``roles/common/tasks/observability_skip_on_resume.yml``).
+    """
+    if current_phase in (Phase.INIT, Phase.PREFLIGHT) or getattr(args, "skip_observability_checks", False):
+        return None
+    facts = RunRecord(state).hub_facts()
+    hubs = [
+        hub
+        for hub, detected, enabled in (
+            ("primary", facts.primary_observability_detected, facts.primary_has_observability),
+            ("secondary", facts.secondary_observability_detected, facts.secondary_has_observability),
+        )
+        if detected and not enabled
+    ]
+    if not hubs:
+        return None
+    where = " and ".join(hubs) + (" hubs" if len(hubs) > 1 else " hub")
+    return (
+        "Resume refused: this run started with --skip-observability-checks while Observability was detected on "
+        f"the {where}, so the state records the Observability work as skipped and preflight did not validate the "
+        "Observability permissions. This resume omits the flag. Resume with --skip-observability-checks to keep "
+        "the recorded decision. A new run (--reset-state) makes preflight validate Observability, but it discards "
+        "this run's state, including a recorded migration journal, so use it only before activation. "
+        f"State file: {state.state_file}."
+    )
+
+
 def run_phase_flow(
     args: argparse.Namespace,
     state: StateManager,
@@ -389,7 +425,9 @@ def run_phase_flow(
     if before_phases is not None and not before_phases(args, state, primary, secondary, logger):
         return False
 
-    refusal = _post_activation_marker_refusal(args, state, current_phase)
+    refusal = _post_activation_marker_refusal(args, state, current_phase) or _observability_skip_drop_refusal(
+        args, state, current_phase
+    )
     if refusal is not None:
         if getattr(args, "dry_run", False):
             # A preview refusal records nothing: the failure hook would write the error and FAILED phase.

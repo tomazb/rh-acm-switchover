@@ -1,0 +1,28 @@
+---
+# #635: a checkpoint written before #635 records only the effective Observability values.
+# Nothing proves the flag was set when the run started, so nothing is refused and the
+# recorded decision applies unchanged; say so where those values are restored (not yet
+# defined here), once. Included by the playbooks through observability_skip_on_resume.yml
+# and at each direct role entry, ahead of the Observability facts it restores.
+#
+# Input: _checkpoint_enter (its facts).
+- name: Report a checkpoint recorded without raw Observability detection
+  ansible.builtin.debug:
+    msg: >-
+      This checkpoint predates the raw Observability detection record, so dropping
+      skip_observability_checks since preflight cannot be detected or refused. The recorded
+      decision applies unchanged: Observability work on the primary hub
+      {{ 'runs' if (_acm_obs_facts.get('primary_has_observability') | bool) else 'is skipped' }}, on the
+      secondary hub {{ 'runs' if (_acm_obs_facts.get('secondary_has_observability') | bool) else 'is skipped' }}.
+  vars:
+    _acm_obs_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
+  when:
+    - (acm_switchover_execution.mode | default('dry_run')) != 'validate'
+    - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
+    - acm_switchover_primary_has_observability is not defined
+    - acm_switchover_secondary_has_observability is not defined
+    - _acm_obs_facts.get('primary_has_observability') is not none
+    - _acm_obs_facts.get('secondary_has_observability') is not none
+    - >-
+      _acm_obs_facts.get('primary_observability_detected') is none
+      or _acm_obs_facts.get('secondary_observability_detected') is none

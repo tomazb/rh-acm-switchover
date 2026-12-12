@@ -236,6 +236,17 @@ phase that is not already complete. Release runtime parity uses that small
 breadcrumb to compare where Python and collection executions resumed without
 parsing controller logs.
 
+Completed preflight records each hub's Observability detection twice in
+`operational_data`: raw (`primary_observability_detected`,
+`secondary_observability_detected`, added by #635) and effective after
+`skip_observability_checks` (`primary_has_observability`,
+`secondary_has_observability`). A resume that drops the flag from a run that
+started with it while Observability was detected is refused before the first
+phase; a checkpoint without the raw keys resumes with its effective values and
+refuses nothing (see the
+[variable reference](variable-reference.md#observability-on-a-resume)). The
+schema version is unchanged: the raw keys are optional on read.
+
 The accepted `checkpoint.reset_from` values are:
 
 - `preflight`

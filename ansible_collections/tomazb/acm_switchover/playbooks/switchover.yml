@@ -59,8 +59,24 @@
             tasks_from: repause_recovery
           when: not (acm_switchover_backup_completed_assessed | bool)
 
+        # #635: a resume past a completed preflight may keep the skip_observability_checks
+        # the run started with, but not drop it. Refused here, after the Argo CD re-pause and
+        # outside the phase rescue, as Python refuses it before its first phase.
+        - name: Apply the skip_observability_checks resume rules
+          ansible.builtin.include_role:
+            name: tomazb.acm_switchover.common
+            tasks_from: observability_skip_on_resume
+          when:
+            - not (acm_switchover_backup_completed_assessed | bool)
+            - (_checkpoint_enter | default({})).skipped_phase | default(false)
+
         - name: Run post-barrier switchover phases
           when: not (acm_switchover_backup_completed_assessed | bool)
+          # #635: a resume had the skip_observability_checks rules applied above, and a run
+          # whose preflight runs below decides afresh, so the phase roles do not apply them
+          # again. A block variable, not a fact: it ends with this play.
+          vars:
+            _acm_observability_resume_rules_applied: true
           block:
             - name: Run remaining preflight validation
               ansible.builtin.include_role:
