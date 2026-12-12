@@ -268,6 +268,40 @@ if ! kubectl "${KUBECTL_ARGS[@]}" auth can-i create namespace --all-namespaces &
 fi
 check_pass "Verified cluster-admin privileges"
 
+# --ignore-not-found suppresses only NotFound. A failed read must stop before any apply.
+if ! namespace_result=$(kubectl "${KUBECTL_ARGS[@]}" get namespace "$OBSERVABILITY_NAMESPACE" \
+    --ignore-not-found=true -o name); then
+    check_fail "Cannot determine whether $OBSERVABILITY_NAMESPACE exists"
+    exit 1
+fi
+
+observability_namespace_to_skip=""
+if [[ -z "$namespace_result" ]]; then
+    observability_namespace_to_skip="$OBSERVABILITY_NAMESPACE"
+    echo "Skipping Observability Roles and RoleBindings because $OBSERVABILITY_NAMESPACE is absent."
+fi
+
+# Filtering is needed for either a specific role or an absent Observability namespace.
+yaml_filter=""
+if [[ "$ROLE" != "both" || -n "$observability_namespace_to_skip" ]]; then
+    if command -v yq &>/dev/null; then
+        yaml_filter=yq
+    else
+        for candidate in python3 python3.12; do
+            if command -v "$candidate" &>/dev/null &&
+                "$candidate" -c 'import sys; sys.path[:] = [p for p in sys.path if p != ""]; import yaml' &>/dev/null; then
+                yaml_filter="$candidate"
+                break
+            fi
+        done
+    fi
+    if [[ -z "$yaml_filter" ]]; then
+        check_fail "yq (or python3 with PyYAML) is required to filter RBAC manifests"
+        echo "  Install yq: https://github.com/mikefarah/yq#install" >&2
+        exit 1
+    fi
+fi
+
 # =============================================================================
 # Deploy RBAC manifests
 # =============================================================================
@@ -286,14 +320,14 @@ apply_manifest() {
     if $DRY_RUN; then
         echo "  Would apply: $manifest"
         # Validate the manifest is valid YAML
-        if kubectl "${KUBECTL_ARGS[@]}" apply --dry-run=client -f "$manifest" &>/dev/null; then
+        if kubectl "${KUBECTL_ARGS[@]}" apply --dry-run=client -f "$manifest" >/dev/null; then
             check_pass "[dry-run] $description"
         else
             check_fail "[dry-run] $description - invalid manifest"
             return 1
         fi
     else
-        if kubectl "${KUBECTL_ARGS[@]}" apply -f "$manifest" &>/dev/null; then
+        if kubectl "${KUBECTL_ARGS[@]}" apply -f "$manifest" >/dev/null; then
             check_pass "$description"
         else
             check_fail "$description"
@@ -303,71 +337,63 @@ apply_manifest() {
     return 0
 }
 
-# Function to filter and apply manifest for specific role
-# Uses yq to select only YAML documents matching the role label
+# Filter and apply a manifest for the selected role and, when needed, omit a namespace.
 apply_role_filtered() {
     local manifest="$1"
     local description="$2"
     local target_role="$3"  # operator, validator, or both
+    local excluded_namespace="${4:-}"
     
     if [[ ! -f "$manifest" ]]; then
         check_warn "Manifest not found: $manifest"
         return 1
     fi
     
-    if [[ "$target_role" == "both" ]]; then
+    if [[ "$target_role" == "both" && -z "$excluded_namespace" ]]; then
         # Apply everything
         apply_manifest "$manifest" "$description"
         return $?
     fi
     
-    local python_bin=""
-    if ! command -v yq &>/dev/null; then
-        local candidate
-        for candidate in python3 python3.12; do
-            if command -v "$candidate" &>/dev/null && "$candidate" -c 'import sys; sys.path[:] = [p for p in sys.path if p != ""]; import yaml' &>/dev/null; then
-                python_bin="$candidate"
-                break
-            fi
-        done
-    fi
-
-    # Filter YAML documents by app.kubernetes.io/role label using yq (or Python PyYAML fallback)
-    # This ensures only resources for the selected role are applied (least-privilege)
-    if ! command -v yq &>/dev/null && [[ -z "$python_bin" ]]; then
-        check_fail "yq (or python3 with PyYAML) is required for role-filtered deployment. Install yq or use --role both"
-        echo "  Install yq: https://github.com/mikefarah/yq#install" >&2
-        return 1
-    fi
-
     # Create temporary file for filtered manifest
     local temp_manifest
     temp_manifest=$(mktemp)
     trap 'rm -f "$temp_manifest"' RETURN
 
-    if command -v yq &>/dev/null; then
-        # Filter YAML documents where metadata.labels."app.kubernetes.io/role" matches target_role
-        # yq 'select(.metadata.labels."app.kubernetes.io/role" == "operator")' handles multi-doc YAML
-        if ! yq "select(.metadata.labels.\"app.kubernetes.io/role\" == \"$target_role\")" "$manifest" > "$temp_manifest"; then
-            check_fail "Failed to filter manifest for role: $target_role"
+    if [[ "$yaml_filter" == "yq" ]]; then
+        local selector="true"
+        if [[ "$target_role" != "both" ]]; then
+            selector=".metadata.labels.\"app.kubernetes.io/role\" == \"$target_role\""
+        fi
+        if [[ -n "$excluded_namespace" ]]; then
+            selector+=" and .metadata.namespace != \"$excluded_namespace\""
+        fi
+        if ! yq "select($selector)" "$manifest" > "$temp_manifest"; then
+            check_fail "Failed to filter $description"
             return 1
         fi
     else
-        if ! "$python_bin" - "$manifest" "$target_role" "$temp_manifest" <<'PY'
+        if ! "$yaml_filter" - "$manifest" "$target_role" "$excluded_namespace" "$temp_manifest" <<'PY'
 import sys
 
 sys.path[:] = [p for p in sys.path if p != ""]
 import yaml
 
-manifest_path, target_role, out_path = sys.argv[1:4]
+manifest_path, target_role, excluded_namespace, out_path = sys.argv[1:5]
 with open(manifest_path, "r", encoding="utf-8") as src:
     docs = [
         doc
         for doc in yaml.safe_load_all(src)
         if isinstance(doc, dict)
         and isinstance(doc.get("metadata"), dict)
-        and isinstance(doc["metadata"].get("labels"), dict)
-        and doc["metadata"]["labels"].get("app.kubernetes.io/role") == target_role
+        and (not excluded_namespace or doc["metadata"].get("namespace") != excluded_namespace)
+        and (
+            target_role == "both"
+            or (
+                isinstance(doc["metadata"].get("labels"), dict)
+                and doc["metadata"]["labels"].get("app.kubernetes.io/role") == target_role
+            )
+        )
     ]
 
 with open(out_path, "w", encoding="utf-8") as dst:
@@ -375,7 +401,7 @@ with open(out_path, "w", encoding="utf-8") as dst:
         yaml.safe_dump_all(docs, dst, sort_keys=False)
 PY
         then
-            check_fail "Failed to filter manifest for role: $target_role"
+            check_fail "Failed to filter $description"
             return 1
         fi
     fi
@@ -390,14 +416,14 @@ PY
     if $DRY_RUN; then
         echo "  Would apply (filtered for $target_role): $manifest"
         # Validate the filtered manifest is valid YAML
-        if kubectl "${KUBECTL_ARGS[@]}" apply --dry-run=client -f "$temp_manifest" &>/dev/null; then
+        if kubectl "${KUBECTL_ARGS[@]}" apply --dry-run=client -f "$temp_manifest" >/dev/null; then
             check_pass "[dry-run] $description (role: $target_role)"
         else
             check_fail "[dry-run] $description (role: $target_role) - invalid manifest"
             return 1
         fi
     else
-        if kubectl "${KUBECTL_ARGS[@]}" apply -f "$temp_manifest" &>/dev/null; then
+        if kubectl "${KUBECTL_ARGS[@]}" apply -f "$temp_manifest" >/dev/null; then
             check_pass "$description (role: $target_role)"
         else
             check_fail "$description (role: $target_role)"
@@ -405,12 +431,6 @@ PY
         fi
     fi
     return 0
-}
-
-# Check which namespaces exist (for graceful handling of optional components)
-check_namespace_exists() {
-    local ns="$1"
-    kubectl "${KUBECTL_ARGS[@]}" get namespace "$ns" &>/dev/null
 }
 
 echo ""
@@ -440,29 +460,9 @@ if $INCLUDE_DECOMMISSION; then
         "Decommission ClusterRoleBinding"
 fi
 
-# Step 5: Create namespace-scoped Roles
-# Check which target namespaces exist
-echo ""
-echo "Checking target namespaces..."
-
-ROLE_FILE="${RBAC_MANIFEST_DIR}/role.yaml"
-ROLEBINDING_FILE="${RBAC_MANIFEST_DIR}/rolebinding.yaml"
-
-# Apply roles - they'll be created in their target namespaces
-# Handle potential missing namespaces gracefully
-for ns in "$BACKUP_NAMESPACE" "$OBSERVABILITY_NAMESPACE" "$ACM_NAMESPACE" "$MCE_NAMESPACE"; do
-    if check_namespace_exists "$ns"; then
-        check_pass "Namespace exists: $ns"
-    else
-        check_warn "Namespace not found (skipped): $ns"
-    fi
-done
-
-# Apply Roles (will only succeed for existing namespaces)
-apply_role_filtered "$ROLE_FILE" "Namespace-scoped Roles" "$ROLE"
-
-# Apply RoleBindings
-apply_role_filtered "$ROLEBINDING_FILE" "Namespace-scoped RoleBindings" "$ROLE"
+# Step 5: Create namespace-scoped Roles and RoleBindings
+apply_role_filtered "${RBAC_MANIFEST_DIR}/role.yaml" "Namespace-scoped Roles" "$ROLE" "$observability_namespace_to_skip"
+apply_role_filtered "${RBAC_MANIFEST_DIR}/rolebinding.yaml" "Namespace-scoped RoleBindings" "$ROLE" "$observability_namespace_to_skip"
 
 # =============================================================================
 # Generate kubeconfigs
@@ -558,6 +558,9 @@ if ! $SKIP_VALIDATION && ! $DRY_RUN && ! $SKIP_KUBECONFIG; then
 
             if [[ "$include_decommission" == "true" ]]; then
                 check_args+=(--include-decommission)
+            fi
+            if [[ -n "$observability_namespace_to_skip" ]]; then
+                check_args+=(--skip-observability)
             fi
             
             # Set KUBECONFIG to use the generated kubeconfig

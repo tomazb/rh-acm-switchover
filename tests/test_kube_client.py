@@ -1332,6 +1332,26 @@ class TestKubeClientInitialization:
         mock_apps_cls.assert_called_once_with(api_client)
         mock_custom_cls.assert_called_once_with(api_client)
 
+    @pytest.mark.parametrize(
+        "host, expected",
+        [("https://api.old.example:6443", "https://api.old.example:6443"), (None, None), (MagicMock(), None)],
+        ids=["server-url", "no-host", "non-string-host"],
+    )
+    @patch("lib.kube_client.client.CustomObjectsApi")
+    @patch("lib.kube_client.client.AppsV1Api")
+    @patch("lib.kube_client.client.CoreV1Api")
+    @patch("lib.kube_client.config.new_client_from_config")
+    def test_init_keeps_the_context_api_server_for_operator_messages(
+        self, mock_new_client, _core, _apps, _custom, host, expected
+    ):
+        """#629: decommission names the hub by the API server its context resolved to."""
+        api_client = MagicMock()
+        api_client.configuration = MagicMock()
+        api_client.configuration.host = host
+        mock_new_client.return_value = api_client
+
+        assert KubeClient(context="ctx-a").api_server == expected
+
 
 @pytest.mark.unit
 class TestApiCallDecorator:

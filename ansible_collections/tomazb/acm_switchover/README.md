@@ -129,6 +129,13 @@ and on the target hub during restore-only. If any Backup is still in flight
 (`New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`), preflight waits and uses a new inventory read for its checks. Otherwise, it
 uses the inventory it already discovered.
 
+Preflight also predicts the Backups activation would freeze from the secondary hub's synced
+inventory. The critical `preflight-activation-backup-eligibility` check uses activation's
+selection and requires a valid timestamp, `Completed` phase, and zero errors for each selected
+Backup. It runs for passive, full, and restore-only workflows, including `validate` and `dry_run`.
+If activation refuses the Backup set, unpause the BackupSchedule if paused and wait for a clean
+set to sync to the secondary hub, or roll back.
+
 ## Preflight ACM minor contract
 
 Preflight maps each hub's MultiClusterHub `status.currentVersion` (both hubs for a

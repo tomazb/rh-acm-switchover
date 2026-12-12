@@ -10,6 +10,7 @@ plugins/modules/acm_k8s_read_outcome.py validate-modules:missing-gplv3-license  
 plugins/modules/acm_klusterlet_probe.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_klusterlet_remediate.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_kubeconfig_inspect.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
+plugins/modules/acm_managed_cluster_detachment.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_managedcluster_status.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_migration_evidence.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_pod_owner_classify.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT

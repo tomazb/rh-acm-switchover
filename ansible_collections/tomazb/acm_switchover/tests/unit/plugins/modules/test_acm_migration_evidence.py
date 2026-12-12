@@ -67,6 +67,28 @@ def test_an_unverified_read_is_never_an_answer(monkeypatch):
     assert result == {"failed": True, "changed": False, "msg": "MultiClusterHub read failed (error)"}
 
 
+@pytest.mark.parametrize("read_status", ["error", "forbidden", "kind_not_served"])
+def test_activation_backups_are_ineligible_when_the_inventory_cannot_be_read(monkeypatch, read_status):
+    result = _run(
+        monkeypatch,
+        "check_activation_backups",
+        {
+            "method": "passive",
+            "activation_method": "patch",
+            "contract": "legacy_2_12_2_16",
+            "read_status": read_status,
+            "inventory": [],
+        },
+    )
+
+    assert result == {
+        "changed": False,
+        "eligible": False,
+        "message": f"Secondary hub Velero Backup inventory read failed ({read_status})",
+        "backups": {},
+    }
+
+
 def test_incomplete_inputs_fail_closed(monkeypatch):
     result = _run(monkeypatch, "pre_patch", {"journal": {}})
     assert result["failed"] is True

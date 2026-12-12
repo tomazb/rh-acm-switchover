@@ -62,13 +62,16 @@
     - not (_acm_preflight_preview | bool) or acm_primary_backups_info is not defined
 
 - name: Read secondary hub backups
-  kubernetes.core.k8s_info:
+  tomazb.acm_switchover.acm_k8s_read_outcome:
+    read_mode: list
     api_version: velero.io/v1
     kind: Backup
+    resource_name: backups
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
   register: _acm_preflight_read_secondary_backups
+  no_log: true
   when:
     - not (_acm_preflight_preview | bool) or acm_secondary_backups_info is not defined
 

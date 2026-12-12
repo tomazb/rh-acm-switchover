@@ -15,6 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import OBSERVABILITY_NAMESPACE
+
 _CORE = [("namespaces", "Namespace", False), ("serviceaccounts", "ServiceAccount", True)]
 _RBAC = [
     ("roles", "Role", True),
@@ -23,6 +25,8 @@ _RBAC = [
     ("clusterrolebindings", "ClusterRoleBinding", False),
 ]
 _RBAC_GROUP = "rbac.authorization.k8s.io"
+_AUTHORIZATION_GROUP = "authorization.k8s.io"
+_SAR_PATH = f"/apis/{_AUTHORIZATION_GROUP}/v1/subjectaccessreviews"
 
 
 def _resource_list(group_version: str, resources) -> dict:
@@ -49,8 +53,10 @@ def _status(code: int, reason: str) -> dict:
 class FakeRBACAPI:
     """Record every request; store created objects by their item path."""
 
-    def __init__(self):
+    def __init__(self, *, observability_status=200):
         self.objects: dict[str, dict] = {}
+        self.observability_status = observability_status
+        self.reviews: list[dict] = []
         self._requests: list[dict[str, str]] = []
         self._lock = threading.Lock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -88,10 +94,18 @@ class FakeRBACAPI:
                         "name": _RBAC_GROUP,
                         "versions": [{"groupVersion": f"{_RBAC_GROUP}/v1", "version": "v1"}],
                         "preferredVersion": {"groupVersion": f"{_RBAC_GROUP}/v1", "version": "v1"},
-                    }
+                    },
+                    {
+                        "name": _AUTHORIZATION_GROUP,
+                        "versions": [{"groupVersion": f"{_AUTHORIZATION_GROUP}/v1", "version": "v1"}],
+                        "preferredVersion": {"groupVersion": f"{_AUTHORIZATION_GROUP}/v1", "version": "v1"},
+                    },
                 ],
             },
             f"/apis/{_RBAC_GROUP}/v1": _resource_list(f"{_RBAC_GROUP}/v1", _RBAC),
+            f"/apis/{_AUTHORIZATION_GROUP}/v1": _resource_list(
+                f"{_AUTHORIZATION_GROUP}/v1", [("subjectaccessreviews", "SubjectAccessReview", False)]
+            ),
         }
 
         class Handler(BaseHTTPRequestHandler):
@@ -110,6 +124,19 @@ class FakeRBACAPI:
                 if path in static:
                     self._write(static[path])
                     return
+                if path == f"/api/v1/namespaces/{OBSERVABILITY_NAMESPACE}":
+                    code = api.observability_status
+                    if code == 200:
+                        self._write(
+                            {
+                                "apiVersion": "v1",
+                                "kind": "Namespace",
+                                "metadata": {"name": OBSERVABILITY_NAMESPACE, "resourceVersion": "1"},
+                            }
+                        )
+                    else:
+                        self._write(_status(code, "NotFound" if code == 404 else "Forbidden"), code)
+                    return
                 with api._lock:
                     stored = copy.deepcopy(api.objects.get(path))
                 if stored is None:
@@ -121,6 +148,23 @@ class FakeRBACAPI:
                 path, query = self._record("POST")
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if path == _SAR_PATH:
+                    attrs = body["spec"]["resourceAttributes"]
+                    with api._lock:
+                        api.reviews.append(copy.deepcopy(attrs))
+                    observability = (
+                        attrs.get("namespace") == OBSERVABILITY_NAMESPACE
+                        or attrs.get("group") == "observability.open-cluster-management.io"
+                    )
+                    body["status"] = {"allowed": api.observability_status == 200 or not observability}
+                    self._write(body, 201)
+                    return
+                if (
+                    body.get("metadata", {}).get("namespace") == OBSERVABILITY_NAMESPACE
+                    and api.observability_status == 404
+                ):
+                    self._write(_status(404, "NotFound"), 404)
+                    return
                 name = (body.get("metadata") or {}).get("name", "")
                 item_path = f"{path}/{name}"
                 created = copy.deepcopy(body)

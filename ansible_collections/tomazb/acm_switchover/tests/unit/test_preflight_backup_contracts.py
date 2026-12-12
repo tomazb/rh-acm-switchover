@@ -21,7 +21,7 @@ def test_primary_backup_selector_falls_back_without_creation_timestamp():
 
     assert "primary_backups_with_timestamps" in text
     assert "primary_backups | selectattr('metadata.creationTimestamp', 'defined') | list" in text
-    assert "else (primary_backups | last | default({}))" in text
+    assert "else (primary_backups | first | default({}))" in text
 
 
 def test_secondary_backup_selector_falls_back_without_creation_timestamp():
@@ -29,7 +29,7 @@ def test_secondary_backup_selector_falls_back_without_creation_timestamp():
 
     assert "secondary_backups_with_timestamps" in text
     assert "secondary_backups | selectattr('metadata.creationTimestamp', 'defined') | list" in text
-    assert "else (secondary_backups | last | default({}))" in text
+    assert "else (secondary_backups | first | default({}))" in text
 
 
 def test_managed_cluster_backup_selector_falls_back_without_creation_timestamp():

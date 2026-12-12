@@ -4216,6 +4216,41 @@ for lanes, contract, spots, tag in PP_LANES:
         True,
     )
 
+# Issue #634 reuses this freeze in preflight and reports independent failures together.
+for method, activation_method, kind in (
+    ("passive", "patch", "passive_patch"),
+    ("passive", "restore", "passive_restore"),
+    ("full", "patch", "full_restore"),
+):
+    case(
+        f"activation-method-{kind}",
+        ALL,
+        refs(ALL, "latest"),
+        "activation_mutation_kind",
+        {"method": method, "activation_method": activation_method},
+        ok(kind),
+    )
+
+for lanes, contract, spots, tag in PP_LANES:
+    args = {"kind": "passive_patch", "contract": contract, "inventory": PATCH_INVENTORY, "namespace": NS}
+    case(f"activation-freeze-{tag}", lanes, spots, "freeze_activation_backups", args, ok(PATCH_FROZEN))
+    names = {category: item["name"] for category, item in sorted(PATCH_FROZEN.items())}
+    selected = ", ".join(f"{category}={name}" for category, name in names.items())
+    case(
+        f"activation-preflight-{tag}",
+        lanes,
+        spots,
+        "check_activation_backups",
+        args,
+        ok(
+            {
+                "eligible": True,
+                "message": f"Secondary hub Backups eligible for activation ({selected})",
+                "backups": names,
+            }
+        ),
+    )
+
 # A latest generic Backup whose name is not "<token>-<suffix>": the legacy lanes take it directly; 2.17's
 # ResourcesGenericActive request correlates from its name (exact hit, fallback or none) and must land
 # on the same Backup.

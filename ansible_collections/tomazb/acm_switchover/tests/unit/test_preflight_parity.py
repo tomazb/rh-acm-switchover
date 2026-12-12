@@ -379,15 +379,21 @@ def test_preflight_discovers_dpa_velero_and_managed_clusters():
 
 def test_preflight_discovery_uses_private_registers_and_one_preview_guard():
     tasks = _load_yaml("discover_resources.yml")
-    ordinary_reads = [task for task in tasks if "kubernetes.core.k8s_info" in task]
-    assert len(ordinary_reads) == 16
-    for task in ordinary_reads:
+    strict_read_module = "tomazb.acm_switchover.acm_k8s_read_outcome"
+    direct_reads = [task for task in tasks if "kubernetes.core.k8s_info" in task or strict_read_module in task]
+    assert len(direct_reads) == 16
+    for task in direct_reads:
         assert task["register"].startswith("_acm_preflight_read_"), task["name"]
         assert "_acm_preflight_preview" in str(task["when"]), task["name"]
 
+    (secondary_backups,) = [t for t in direct_reads if t["register"] == "_acm_preflight_read_secondary_backups"]
+    assert secondary_backups[strict_read_module]["read_mode"] == "list"
+    assert secondary_backups[strict_read_module]["resource_name"] == "backups"
+    assert "acm_switchover_hubs.secondary.context" in secondary_backups[strict_read_module]["context"]
+
     strict_read = next(task for task in tasks if "Read primary ManagedClusters strictly" == task["name"])
     assert "_acm_preflight_preview" in str(strict_read["vars"])
-    assert tasks.index(strict_read) < tasks.index(ordinary_reads[-1])
+    assert tasks.index(strict_read) < tasks.index(direct_reads[-1])
 
     for filename in ("validate_versions.yml", "validate_namespaces.yml", "validate_rbac.yml"):
         assert "_acm_preflight_discovery" in (PREFLIGHT_TASKS / filename).read_text()

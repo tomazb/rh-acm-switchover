@@ -131,13 +131,16 @@
     - (_acm_secondary_in_progress_backups | default([]) | length) > 0
 
 - name: Read restore-only target backups after in-progress wait
-  kubernetes.core.k8s_info:
+  tomazb.acm_switchover.acm_k8s_read_outcome:
+    read_mode: list
     api_version: velero.io/v1
     kind: Backup
+    resource_name: backups
     namespace: open-cluster-management-backup
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
   register: _acm_switchover_secondary_refreshed_backups
+  no_log: true
   when:
     - (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
     - (_acm_secondary_in_progress_backups | default([]) | length) > 0

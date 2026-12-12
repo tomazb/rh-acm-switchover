@@ -356,6 +356,12 @@ the role — in execute mode an inconsistent identity is first written as
 | `token_duration` | str | `24h` | Token validity duration for generated service account kubeconfigs |
 | `output_dir` | str | `./kubeconfigs` | Directory for generated service account kubeconfigs |
 
+In execute mode, `rbac_bootstrap` checks the Observability namespace before applying
+RBAC. When the namespace is absent, the role reports the skip and omits the
+Observability Roles and RoleBindings. If enabled, permission validation skips the
+Observability checks. A failed read stops bootstrap. On a hub without Observability,
+leave the namespace absent so switchover can correctly detect that topology.
+
 ### `acm_switchover_discovery` / input facts
 
 | Variable | Type | Default | Description |
@@ -369,5 +375,5 @@ the role — in execute mode an inconsistent identity is first written as
 | Variable | Playbook | Key Fields |
 |----------|----------|------------|
 | `acm_switchover_discovery_result` | discovery | `playbook`, `hub_role`, `status` |
-| `acm_switchover_decommission_result` | decommission | `phase`, `mode`, `status` |
+| `acm_switchover_decommission_result` | decommission | `phase`, `mode`, `status`, `substeps`; `refusal` (`reason`, `message`, `clusters`) is set for the detached-ManagedCluster refusal before any delete (`managed_clusters_not_detached` or `managed_cluster_inventory_unverifiable`) and for `managed_cluster_no_longer_detached` at a ManagedCluster delete (#629). A named read at a ManagedCluster delete that cannot be read fails as `unverifiable`, is recorded as a cluster left on the hub, and publishes `status: fail` with `refusal: {}` |
 | `acm_switchover_rbac_bootstrap_result` | rbac_bootstrap | `phase`, `mode`, `role`, `assets_applied`, `generated_kubeconfig`, `generated_kubeconfigs`, `status`; `dry_run` adds `planned_assets` and `planned_kubeconfigs` (see [Preview results](#preview-results-validate-and-dry_run)); `validate` is refused |

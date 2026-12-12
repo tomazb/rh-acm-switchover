@@ -351,13 +351,13 @@ def _render_clusterdeployment_delete_safety(clusterdeployments: list[dict], targ
         for task in tasks
         if task.get("name") == "Classify matching ClusterDeployments before ManagedCluster deletion"
     )
-    expression = classify_task["vars"]["_clusterdeployment_delete_safety_json"]
+    expression = classify_task["vars"]["_acm_mc_cd_delete_safety_json"]
     environment = Environment()
     environment.filters["bool"] = bool
     environment.filters["to_json"] = json.dumps
     environment.filters["unique"] = lambda values: list(dict.fromkeys(values))
     rendered = environment.from_string(expression).render(
-        acm_switchover_cd_read={"resources": clusterdeployments},
+        _acm_mc_cd_read={"resources": clusterdeployments},
         _acm_mc_live_names=target_names,
     )
 
