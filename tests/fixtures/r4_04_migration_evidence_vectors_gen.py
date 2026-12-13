@@ -4251,6 +4251,45 @@ for lanes, contract, spots, tag in PP_LANES:
         ),
     )
 
+# Issue #680: a full restore whose newest Credentials Backup is from a later schedule run than its
+# ManagedClusters and Resources Backups must be refused in preflight, as activation refuses it.
+FULL_PREFLIGHT_NAMES = {category: item["name"] for category, item in sorted(FULL_FROZEN.items())}
+later_cred = backup("acm-credentials-schedule-20240101130000", start="2024-01-01T13:00:00Z")
+for lanes, contract in ((LEGACY, LEG), (V17, A17)):
+    tag = "legacy" if contract == LEG else "2.17"
+    args = {"kind": "full_restore", "contract": contract, "inventory": [mc_b, cred_b, res_b, gen_b], "namespace": NS}
+    selected = ", ".join(f"{category}={name}" for category, name in FULL_PREFLIGHT_NAMES.items())
+    case(
+        f"activation-preflight-full-{tag}",
+        lanes,
+        refs(lanes, "latest", "correlated", "timestamp"),
+        "check_activation_backups",
+        args,
+        ok(
+            {
+                "eligible": True,
+                "message": f"Secondary hub Backups eligible for activation ({selected})",
+                "backups": FULL_PREFLIGHT_NAMES,
+            }
+        ),
+    )
+    case(
+        f"activation-preflight-full-{tag}-mixed-generation-refused",
+        lanes,
+        refs(lanes, "latest", "timestamp"),
+        "check_activation_backups",
+        dict(args, inventory=[mc_b, cred_b, later_cred, res_b, gen_b]),
+        ok(
+            {
+                "eligible": False,
+                "message": "mixed_backup_generation: the Backups come from different schedule runs. Unpause the"
+                " BackupSchedule if paused, wait for a clean set to sync to the destination hub, or roll back.",
+                "backups": {},
+            }
+        ),
+        True,
+    )
+
 # A latest generic Backup whose name is not "<token>-<suffix>": the legacy lanes take it directly; 2.17's
 # ResourcesGenericActive request correlates from its name (exact hit, fallback or none) and must land
 # on the same Backup.
