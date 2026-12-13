@@ -1,0 +1,30 @@
+---
+# #681: the read-only physical identity proof at a direct phase role entry
+# (docs/variable-reference.md). It reads each hub's kube-system Namespace UID and compares
+# it, with the operation, against the identity the enabled checkpoint is bound to, before
+# the caller's checkpoint enter, Argo CD re-pause recovery, or any hub read or write that
+# trusts the checkpoint. The ordinary enter and the journal update keep the identity on
+# disk without reading the hubs, so without this a changed hub context would be mutated
+# while the checkpoint stays bound to the old hub. The shipped playbooks have run the
+# preflight barrier already; this second comparison writes nothing.
+#
+# The caller decides in which modes it runs (its include carries the `when`). Without an
+# enabled checkpoint there is no recorded identity to compare against.
+#
+# Reset directives cannot excuse a mismatch during this read-only comparison. The caller's
+# ordinary checkpoint handling keeps ownership of the requested transition. The test
+# override is honoured only in dry_run and validate, as at the preflight barrier.
+- name: Prove the hub physical identity the checkpoint is bound to
+  tomazb.acm_switchover.checkpoint_phase:
+    identity_barrier: true
+    phase: preflight
+    status: enter
+    checkpoint: >-
+      {{ acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''}) }}
+    hubs: "{{ acm_switchover_hubs | default({}) }}"
+    operation: "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}"
+    execution: "{{ acm_switchover_execution }}"
+    test_overrides: "{{ acm_switchover_test_overrides | default({}) }}"
+    collection_version: "{{ acm_switchover_collection_version | default('') }}"
+  check_mode: true
+  when: acm_switchover_execution.checkpoint.enabled | default(false) | bool

@@ -58,10 +58,19 @@ execute mode `activation` and `post_activation` also refuse when no expectation 
 The waiver and repair inputs are rejected in `validate` mode and for the standalone decommission
 playbook.
 
-Executing finalization also performs a read-only comparison of the checkpoint's hub
-contexts and fresh live `kube-system` Namespace UIDs before checkpoint entry or recovery
-mutations. This includes direct role invocation and native check mode. Reset directives
-cannot excuse an identity mismatch during this comparison.
+With the checkpoint enabled, a direct invocation of the `activation`, `primary_prep` or
+`post_activation` role first compares the hub contexts and fresh live `kube-system` Namespace
+UIDs, with the operation, against the identity the checkpoint is bound to. The comparison is
+read-only and runs before checkpoint entry, Argo CD re-pause recovery and any other hub read
+or write, in `execute`, `dry_run` and `validate` and in native check mode, so a hub context
+that now names another cluster is refused before anything is written to a hub or the
+checkpoint. Executing finalization performs the same comparison before checkpoint entry or
+recovery mutations, native check mode included. Reset directives cannot excuse an identity
+mismatch during this comparison. In `dry_run` and `validate`,
+`acm_switchover_test_overrides.non_live_hub_identities` stands in for the live reads, as at
+the preflight barrier. The shipped playbooks have proved the identity at preflight already,
+so a playbook run repeats this read-only comparison at each of these role entries. With the
+checkpoint disabled there is no recorded identity and no comparison.
 
 ### `acm_switchover_managed_clusters`
 

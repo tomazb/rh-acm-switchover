@@ -85,9 +85,8 @@ resumed phase on and reported once per affected phase. Dropping it from a run th
 started with it while Observability was detected is refused before the first phase:
 Python in `run_phase_flow` before the phase handlers (a `--dry-run` logs it and writes
 nothing), the collection after the identity barrier and Argo CD re-pause recovery,
-outside the phase rescue. A direct collection role entry refuses after the phase's
-checkpoint enter and re-pause recovery (finalization: after its identity proof too),
-before its phase block, so it records no failure and no re-pause obligation; a pending
+outside the phase rescue. A direct collection role entry refuses after its identity
+proof, the phase's checkpoint enter and re-pause recovery, before its phase block, so it records no failure and no re-pause obligation; a pending
 re-pause has already run on both sides when the refusal comes. Python `--validate-only` and
 collection `validate` are not refused. A collection checkpoint without the raw keys
 resumes with its recorded decision and says that a dropped flag cannot be detected.
@@ -133,9 +132,13 @@ The collection records the same live cluster UIDs in checkpoint operation
 identity data. Preflight discovers these UIDs before checkpoint entry, and the
 checkpoint action plugin rejects resume when the stored context and current
 cluster UID do not match.
-The finalization entry independently repeats the read-only live identity comparison
-before checkpoint entry, Argo CD recovery or cleanup, including direct role invocation.
-Reset directives cannot excuse a mismatch during that comparison.
+A direct entry of the `activation`, `primary_prep` and `post_activation` roles with
+the checkpoint enabled independently repeats the read-only live identity comparison
+before checkpoint entry, Argo CD recovery or any other hub read or write, in every
+execution mode and in native check mode (#681). The finalization entry repeats it when
+executing, before checkpoint entry, Argo CD recovery or cleanup, including direct role
+invocation. Reset directives cannot excuse a mismatch during that comparison. The Python
+CLI has no direct phase entry.
 Execute-mode Collection preflight reads the applicable resource inventories
 from the configured hubs and uses those results for validation. Native check
 mode with execution mode `execute` follows the same read path. Restore-only

@@ -13,19 +13,7 @@
   when: not (acm_switchover_backup_completed_assessed | bool)
 
 - name: Prove active physical identity before finalization entry or recovery
-  tomazb.acm_switchover.checkpoint_phase:
-    identity_barrier: true
-    phase: preflight
-    status: enter
-    # Reset directives cannot excuse a mismatch during this read-only comparison.
-    # Ordinary checkpoint handling retains ownership of the requested transition.
-    checkpoint: >-
-      {{ acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''}) }}
-    hubs: "{{ acm_switchover_hubs | default({}) }}"
-    operation: "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}"
-    execution: "{{ acm_switchover_execution }}"
-    collection_version: "{{ acm_switchover_collection_version | default('') }}"
-  check_mode: true
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/prove_checkpoint_hub_identity.yml"
   when:
     - not (acm_switchover_backup_lifecycle_inputs.finalization_completed | default(false) | bool)
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'

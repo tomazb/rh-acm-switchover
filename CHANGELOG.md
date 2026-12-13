@@ -685,6 +685,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fact overrides while keeping pre-seeded fixtures restricted to preview modes. Refs
   [#454](https://github.com/tomazb/rh-acm-switchover/issues/454).
 
+- **Direct `activation`, `primary_prep` and `post_activation` role entries now prove the hub
+  identity the checkpoint is bound to (Collection only).** A direct role invocation
+  (`docs/variable-reference.md`) went straight to the checkpoint enter, which, like the journal
+  update, keeps the identity on disk without reading the hubs. A hub context changed to another cluster was
+  therefore mutated while the checkpoint stayed bound to the old hub. With the checkpoint
+  enabled, each of these roles now runs the read-only identity comparison finalization uses
+  first: fresh `kube-system` Namespace UIDs and the operation against the checkpoint's
+  operation identity, with reset directives neutralised. It runs before the checkpoint enter,
+  Argo CD re-pause recovery and any other hub read or write, in `execute`, `dry_run`,
+  `validate` and native check mode, and a mismatch is refused with nothing written to a hub or
+  the checkpoint. Finalization now uses the same shared task file
+  (`roles/common/tasks/prove_checkpoint_hub_identity.yml`), with its conditions unchanged. The
+  shipped playbooks repeat this read-only comparison at each of these role entries after their
+  preflight barrier. No checkpoint field, persisted state or option is added. The Python CLI has
+  no direct phase entry, so nothing changes there. Refs
+  [#681](https://github.com/tomazb/rh-acm-switchover/issues/681).
+
 - **Direct role entries now restore checkpointed Observability detection facts (`primary_prep`,
   `activation`, `post_activation`, and `finalization`, Collection).**
   Invoking `post_activation` or `primary_prep` directly against a preflight-completed checkpoint

@@ -554,13 +554,17 @@ def test_the_whole_activation_role_runs_the_transaction_and_completes_the_phase(
     """Direct role entry (docs/variable-reference.md): guard, transaction, completion and pass.
 
     #422: a 5.0 destination freezes its own minor on the active_2_17 contract."""
-    fake = FakeMigrationHub(version=version, restores=[passive_restore()], controller=complete_on_mutation)
+    fake = FakeMigrationHub(
+        cluster_uid="uid-secondary", version=version, restores=[passive_restore()], controller=complete_on_mutation
+    )
+    # #681: the direct entry proves each hub's kube-system UID against the checkpoint identity.
+    primary_fake = FakeMigrationHub(cluster_uid="uid-primary")
     try:
         operation = KIND_OPERATION[kind]
         kubeconfig = tmp_path / "secondary.kubeconfig"
         write_kubeconfig(kubeconfig, context="secondary-hub", server=fake.url, token="fixture-token")
         primary = tmp_path / "primary.kubeconfig"
-        write_kubeconfig(primary, context="primary-hub", server=fake.url, token="fixture-token")
+        write_kubeconfig(primary, context="primary-hub", server=primary_fake.url, token="fixture-token")
         checkpoint_path = tmp_path / "checkpoint.json"
         checkpoint_path.write_text(
             json.dumps(
@@ -628,6 +632,7 @@ def test_the_whole_activation_role_runs_the_transaction_and_completes_the_phase(
         )
     finally:
         fake.close()
+        primary_fake.close()
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
     stored = json.loads(checkpoint_path.read_text(encoding="utf-8"))
@@ -661,6 +666,7 @@ def _run_whole_role(
     configure_hub, when given, is called with the fake hub before the run.
     """
     fake = FakeMigrationHub(
+        cluster_uid="uid-secondary",
         version=version,
         restores=[passive_restore()],
         controller=complete_on_mutation,
@@ -669,6 +675,8 @@ def _run_whole_role(
     fake.failures.update(failures or {})
     if configure_hub is not None:
         configure_hub(fake)
+    # #681: the direct entry proves each hub's kube-system UID against the checkpoint identity.
+    primary_fake = FakeMigrationHub(cluster_uid="uid-primary")
     try:
         operation = dict(KIND_OPERATION[kind])
         identity = _identity(operation)
@@ -680,7 +688,7 @@ def _run_whole_role(
         kubeconfig = tmp_path / "secondary.kubeconfig"
         write_kubeconfig(kubeconfig, context="secondary-hub", server=fake.url, token="fixture-token")
         primary = tmp_path / "primary.kubeconfig"
-        write_kubeconfig(primary, context="primary-hub", server=fake.url, token="fixture-token")
+        write_kubeconfig(primary, context="primary-hub", server=primary_fake.url, token="fixture-token")
         checkpoint_path = tmp_path / "checkpoint.json"
         checkpoint_path.write_text(
             json.dumps(
@@ -757,6 +765,7 @@ def _run_whole_role(
         )
     finally:
         fake.close()
+        primary_fake.close()
     if snapshot is not None:
         snapshot["after"] = checkpoint_path.read_bytes()
     return completed, json.loads(checkpoint_path.read_text(encoding="utf-8")), fake

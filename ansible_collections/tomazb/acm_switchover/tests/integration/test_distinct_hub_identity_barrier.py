@@ -435,8 +435,9 @@ def test_execute_check_mode_uses_fresh_uids_without_mutation(
     output = _visible_output(run)
 
     # One preflight read per hub; a qualifying run also reaches the independent
-    # read-only finalization entry barrier. Equality refuses at preflight.
-    expected_reads = 1 if expect_refusal else 2
+    # read-only entry barriers of primary_prep, activation, post_activation (#681) and
+    # finalization. Equality refuses at preflight.
+    expected_reads = 1 if expect_refusal else 5
     assert len(_identity_gets(run.primary_requests)) == expected_reads
     assert len(_identity_gets(run.secondary_requests)) == expected_reads
     assert (EQUAL_UID_REFUSAL in output) is expect_refusal
@@ -514,8 +515,10 @@ def test_completed_preflight_rereads_before_using_skipped_phase(
     )
     output = _visible_output(run)
 
-    assert len(_identity_gets(run.primary_requests)) == 1
-    assert len(_identity_gets(run.secondary_requests)) == 1
+    # The preflight barrier rereads each hub before the skipped phase is used; the primary_prep
+    # and activation entries each repeat the read-only proof (#681).
+    assert len(_identity_gets(run.primary_requests)) == 3
+    assert len(_identity_gets(run.secondary_requests)) == 3
     barrier_task = "Enter checkpointed phase"
     skipped_validation_task = "Validate required checkpoint data when preflight is skipped"
     skipped_restore_task = "Restore operational facts from checkpoint when preflight is skipped"

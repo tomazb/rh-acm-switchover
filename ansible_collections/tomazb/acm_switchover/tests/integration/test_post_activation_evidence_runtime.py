@@ -109,8 +109,10 @@ def run_post_activation(tmp_path):
         )
         kubeconfig = tmp_path / "secondary.kubeconfig"
         write_kubeconfig(kubeconfig, context="secondary-hub", server=hub.url, token="fixture-token")
+        # #681: the direct entry proves each hub's kube-system UID against the checkpoint identity.
+        primary_hub = FakeMigrationHub(cluster_uid="uid-primary")
         primary_kubeconfig = tmp_path / "primary.kubeconfig"
-        write_kubeconfig(primary_kubeconfig, context="primary-hub", server=hub.url, token="fixture-token")
+        write_kubeconfig(primary_kubeconfig, context="primary-hub", server=primary_hub.url, token="fixture-token")
         operation = {"restore_only": False, "method": "passive", "activation_method": "patch"}
         operation["old_hub_action"] = "secondary"
         if waiver is not None:
@@ -165,15 +167,18 @@ def run_post_activation(tmp_path):
         command = ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"]
         if check:
             command.append("--check")
-        completed = subprocess.run(
-            command,
-            cwd=_repo_root(),
-            capture_output=True,
-            text=True,
-            check=False,
-            env=_ansible_env(_repo_root(), tmp_path),
-            timeout=300,
-        )
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=_repo_root(),
+                capture_output=True,
+                text=True,
+                check=False,
+                env=_ansible_env(_repo_root(), tmp_path),
+                timeout=300,
+            )
+        finally:
+            primary_hub.close()
         stat_after = checkpoint_path.stat()
         unwritten = (stat_after.st_ino, stat_after.st_mtime_ns) == (stat_before.st_ino, stat_before.st_mtime_ns)
         return Run(completed, hub, before, checkpoint_path.read_bytes(), unwritten)
@@ -183,7 +188,7 @@ def run_post_activation(tmp_path):
 
 @pytest.fixture
 def hub():
-    fake = FakeMigrationHub(managed_clusters=["cluster-a"])
+    fake = FakeMigrationHub(cluster_uid="uid-secondary", managed_clusters=["cluster-a"])
     yield fake
     fake.close()
 

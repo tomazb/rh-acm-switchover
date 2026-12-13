@@ -12,6 +12,11 @@
       acm_switchover_execution.mode must be execute, dry_run or validate.
     quiet: true
 
+# #681: a direct entry proves, read-only and in every mode, that the hubs are the ones the
+# checkpoint is bound to, before the checkpoint enter and any hub read or write.
+- name: Prove the hub physical identity before primary_prep entry
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/prove_checkpoint_hub_identity.yml"
+
 - name: Enter checkpointed phase
   tomazb.acm_switchover.checkpoint_phase:
     phase: primary_prep

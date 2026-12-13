@@ -58,7 +58,11 @@ class FakeR302API:
         honor_dry_run: bool = False,
         multiclusterhub_version: str | None = None,
         serve_compactor_statefulset: bool = True,
+        cluster_uid: str | None = None,
     ):
+        # #681: served as the kube-system Namespace UID when set, so a direct phase role entry
+        # can prove the hub identity its checkpoint is bound to; None serves no Namespace.
+        self.cluster_uid = cluster_uid
         # Served as the single MultiClusterHub when set (#418: primary_prep decides the
         # controller contract from a strict LIST at its entry); None serves no such group.
         self.multiclusterhub_version = multiclusterhub_version
@@ -158,12 +162,35 @@ class FakeR302API:
                         }
                     )
                     return
+                if path == "/api/v1/namespaces/kube-system" and api.cluster_uid is not None:
+                    self._write_json(
+                        {
+                            "apiVersion": "v1",
+                            "kind": "Namespace",
+                            "metadata": {"name": "kube-system", "uid": api.cluster_uid, "resourceVersion": "1"},
+                        }
+                    )
+                    return
                 if path == "/api/v1":
+                    namespaces = (
+                        [
+                            {
+                                "name": "namespaces",
+                                "singularName": "namespace",
+                                "namespaced": False,
+                                "kind": "Namespace",
+                                "verbs": ["get", "list"],
+                            }
+                        ]
+                        if api.cluster_uid is not None
+                        else []
+                    )
                     self._write_json(
                         {
                             "kind": "APIResourceList",
                             "groupVersion": "v1",
-                            "resources": (
+                            "resources": namespaces
+                            + (
                                 copy.deepcopy(api.core_resources)
                                 if api.core_resources is not None
                                 else [

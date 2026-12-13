@@ -3,7 +3,8 @@
 Including activation, post_activation or finalization without the playbook's preflight
 still proves the operator inputs, the waiver's expected names and, for an executing
 activation, the checkpoint that carries the migration journal, before any cluster
-request is made.
+request beyond the read-only identity proof (#681: activation and post_activation read
+each hub's kube-system UID first when the checkpoint is enabled) is made.
 """
 
 from __future__ import annotations
@@ -22,6 +23,30 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_
 from ansible_collections.tomazb.acm_switchover.tests.integration.r3_02_fake_api import FakeR302API
 
 WAIVER = {"actor": "operator@example.com", "reason": "stale inventory", "request_id": None}
+IDENTITY_PATH = "/api/v1/namespaces/kube-system"
+# The API discovery the Kubernetes client performs before the identity read.
+DISCOVERY = {"/api", "/apis", "/version", "/api/v1"}
+
+
+def _assert_only_the_identity_proof(requests: list[dict], role: str, kwargs: dict) -> None:
+    """Exactly the read-only identity proof, one kube-system read per bound hub, and nothing else.
+
+    finalization proves identity only after its input guard, and a disabled checkpoint has no
+    recorded identity to prove, so those entries make no request at all.
+    """
+    if role == "finalization" or kwargs.get("checkpoint") is False:
+        assert requests == []
+        return
+    hubs = 1 if kwargs.get("restore_only") else 2
+    assert [request for request in requests if request["path"] == IDENTITY_PATH] == [
+        {"method": "GET", "path": IDENTITY_PATH}
+    ] * hubs
+    assert [request for request in requests if request["path"] not in {IDENTITY_PATH, *DISCOVERY}] == []
+
+
+def _beyond_identity_proof(requests: list[dict]) -> list[dict]:
+    """The requests left once the direct entry's read-only identity proof is set aside."""
+    return [request for request in requests if request["path"] not in {IDENTITY_PATH, *DISCOVERY}]
 
 
 def _repo_root() -> Path:
@@ -45,12 +70,14 @@ def _identity(restore_only: bool) -> dict:
 def _run_role(
     tmp_path, role, *, restore_only=False, waiver_scope=None, recorded_names=(), checkpoint=True, check=False
 ):
-    api = FakeR302API()
+    # #681: each hub serves the kube-system UID the checkpoint identity is bound to.
+    api = FakeR302API(cluster_uid="uid-secondary")
+    primary_api = FakeR302API(cluster_uid="uid-primary")
     try:
         kubeconfig = tmp_path / "secondary.kubeconfig"
         write_kubeconfig(kubeconfig, context="secondary-hub", server=api.url, token="fixture-token")
         primary_kubeconfig = tmp_path / "primary.kubeconfig"
-        write_kubeconfig(primary_kubeconfig, context="primary-hub", server=api.url, token="fixture-token")
+        write_kubeconfig(primary_kubeconfig, context="primary-hub", server=primary_api.url, token="fixture-token")
         checkpoint_path = tmp_path / "checkpoint.json"
         phases = ["preflight"] if restore_only else ["preflight", "primary_prep"]
         phases += {
@@ -134,9 +161,10 @@ def _run_role(
             env=_ansible_env(_repo_root(), tmp_path),
             timeout=300,
         )
-        return completed, api.requests
+        return completed, primary_api.requests + api.requests
     finally:
         api.close()
+        primary_api.close()
 
 
 def _output(completed) -> str:
@@ -183,7 +211,7 @@ def test_a_direct_role_entry_refuses_before_any_cluster_request(tmp_path, role, 
     output = _output(completed)
     assert completed.returncode != 0, output
     assert message in output
-    assert requests == []
+    _assert_only_the_identity_proof(requests, role, kwargs)
 
 
 @pytest.mark.parametrize(
@@ -199,7 +227,7 @@ def test_a_valid_direct_activation_entry_passes_its_guard(tmp_path, kwargs):
     assert "Activation records its migration evidence" not in output
     # Past the guard, activation reaches its first read of the destination hub.
     assert "Discover secondary hub resources" in output
-    assert requests
+    assert _beyond_identity_proof(requests)
 
 
 @pytest.mark.parametrize("role", ["activation", "post_activation"])
@@ -209,7 +237,7 @@ def test_a_direct_entry_without_a_recorded_expectation_is_refused(tmp_path, role
     output = _output(completed)
     assert completed.returncode != 0, output
     assert "No managed-cluster expectation is recorded in the checkpoint" in output
-    assert requests == []
+    _assert_only_the_identity_proof(requests, role, {})
 
 
 def test_a_check_mode_direct_entry_without_a_recorded_expectation_is_not_refused(tmp_path):
@@ -342,11 +370,12 @@ def test_direct_post_activation_entry_restores_secondary_observability_from_chec
         advertise_apps_v1=True,
     )
     hub.failures[("GET", OBSERVATORIUM_DEPLOYMENT_PATH)] = 500
+    primary = FakeMigrationHub(cluster_uid="uid-primary")
     try:
         completed = _run_direct_obs_role(
             tmp_path,
             role="post_activation",
-            primary_hub=hub,
+            primary_hub=primary,
             secondary_hub=hub,
             completed_phases=["preflight", "primary_prep", "activation"],
             primary_has_observability=False,
@@ -356,6 +385,7 @@ def test_direct_post_activation_entry_restores_secondary_observability_from_chec
         hub_requests = list(hub.requests)
     finally:
         hub.close()
+        primary.close()
 
     output = _output(completed)
     assert completed.returncode != 0
@@ -380,11 +410,12 @@ def test_direct_post_activation_entry_honors_caller_override_and_skip_flag(tmp_p
         advertise_apps_v1=True,
     )
     hub.failures[("GET", OBSERVATORIUM_DEPLOYMENT_PATH)] = 500
+    primary = FakeMigrationHub(cluster_uid="uid-primary")
     try:
         completed = _run_direct_obs_role(
             tmp_path,
             role="post_activation",
-            primary_hub=hub,
+            primary_hub=primary,
             secondary_hub=hub,
             completed_phases=["preflight", "primary_prep", "activation"],
             primary_has_observability=False,
@@ -396,6 +427,7 @@ def test_direct_post_activation_entry_honors_caller_override_and_skip_flag(tmp_p
         hub_requests = list(hub.requests)
     finally:
         hub.close()
+        primary.close()
 
     output = _output(completed)
     assert completed.returncode == 0, output
@@ -409,6 +441,7 @@ def test_direct_primary_prep_entry_restores_primary_observability_from_checkpoin
         backup_schedules=[],
         multiclusterhub_version="2.14.3",
         serve_compactor_statefulset=False,
+        cluster_uid="uid-primary",
     )
     secondary = FakeMigrationHub(cluster_uid="uid-secondary", version="2.14.3")
     try:
@@ -444,6 +477,7 @@ def test_direct_primary_prep_entry_honors_caller_override_and_skip_flag(tmp_path
         backup_schedules=[],
         multiclusterhub_version="2.14.3",
         serve_compactor_statefulset=False,
+        cluster_uid="uid-primary",
     )
     secondary = FakeMigrationHub(cluster_uid="uid-secondary", version="2.14.3")
     try:
