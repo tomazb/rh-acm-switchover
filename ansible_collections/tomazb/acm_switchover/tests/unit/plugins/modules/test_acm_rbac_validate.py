@@ -1334,3 +1334,17 @@ def test_a_denied_named_review_reports_the_name_and_an_unnamed_one_does_not(task
             "name": _THANOS,
         },
     ]
+
+
+def test_import_secret_read_scope_never_names_a_review_even_in_a_named_namespace():
+    """#694: a managed cluster whose namespace matches a named hub row keeps an unnamed import read.
+
+    The import Secret read extension grants Secrets unnamed, and RBACValidator reviews it unnamed;
+    borrowing the Thanos name would pass preflight while the real read is denied.
+    """
+    namespaces = ["spoke-a", _OBSERVABILITY]
+    permissions = expand_rbac_requirements(
+        **_hub_options(scope="import_secret_read", managed_cluster_namespaces=namespaces)
+    )
+
+    assert permissions == [("", "secrets", "get", "spoke-a"), ("", "secrets", "get", _OBSERVABILITY)]

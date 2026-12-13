@@ -419,7 +419,16 @@ def test_validator_role_refuses_import_secret_read_on_both_sides(hub_reviews):
         expand_rbac_requirements(role="validator", **options)
 
 
-@pytest.mark.parametrize("namespaces", [[], ["spoke-a"], ["spoke-a", "spoke-b"]])
+@pytest.mark.parametrize(
+    "namespaces",
+    [
+        [],
+        ["spoke-a"],
+        ["spoke-a", "spoke-b"],
+        # #694: a cluster named like a hub namespace with a named rule still gets the unnamed read.
+        ["spoke-a", "open-cluster-management-observability"],
+    ],
+)
 def test_collection_import_secret_read_namespace_expansion_matches_python(hub_reviews, namespaces):
     client = Mock()
     valid, errors = RBACValidator(client).validate_import_secret_read_permissions(namespaces)

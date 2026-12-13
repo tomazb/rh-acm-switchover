@@ -339,14 +339,20 @@ ARGOCD_MANAGE_EXTRA_CLUSTER_PERMISSIONS = [
 def _expand_permission_list(
     entries: list[tuple[str, str, list[str]]],
     namespace: str | None = None,
+    *,
+    name_objects: bool = False,
 ) -> list[tuple]:
     """Expand (api_group, resource, [verbs]) entries into flat (group, resource, verb, ns) tuples.
 
-    A row in NAMED_OBJECT_PERMISSIONS gets the object name as a fifth element.
+    With name_objects, a row in NAMED_OBJECT_PERMISSIONS gets the object name as a fifth element.
+    Only the hub namespace rows (and the integrated decommission rows checked with them) pass it,
+    as RBACValidator.validate_namespace_permissions names only those. The import Secret read,
+    managed-cluster and standalone decommission reviews stay unnamed whatever the namespace: a
+    managed cluster whose namespace matches a named row must not borrow its name (#694).
     """
     result: list[tuple] = []
     for api_group, resource, verbs in entries:
-        name = NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource))
+        name = NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource)) if name_objects else None
         named = (name,) if name else ()
         result.extend((api_group, resource, verb, namespace, *named) for verb in verbs)
     return result
@@ -477,7 +483,7 @@ def expand_rbac_requirements(
     for namespace, ns_perms in hub_ns_perms.items():
         if skip_observability and namespace == OBSERVABILITY_NAMESPACE:
             continue
-        permissions.extend(_expand_permission_list(ns_perms, namespace=namespace))
+        permissions.extend(_expand_permission_list(ns_perms, namespace=namespace, name_objects=True))
 
     # Argo CD
     if argocd_mode in {"check", "manage"}:
@@ -502,7 +508,7 @@ def expand_rbac_requirements(
         for namespace, ns_perms in DECOMMISSION_NAMESPACE_PERMISSIONS.items():
             if skip_observability and namespace == OBSERVABILITY_NAMESPACE:
                 continue
-            permissions.extend(_expand_permission_list(ns_perms, namespace=namespace))
+            permissions.extend(_expand_permission_list(ns_perms, namespace=namespace, name_objects=True))
 
     if include_import_secret_read:
         permissions.extend(_expand_permission_list(IMPORT_SECRET_READ_PERMISSIONS))

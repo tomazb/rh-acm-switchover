@@ -890,7 +890,8 @@ class RBACValidator:
 
         Post-activation reads ``<cluster>-import`` in namespace ``<cluster>`` on the new hub.
         An access review answers before that namespace exists, so no namespace is looked up.
-        No namespaces, no reviews.
+        No namespaces, no reviews. The reviews never name an object, even for a namespace that
+        matches a NAMED_OBJECT_PERMISSIONS row: the extension grants Secrets unnamed (#694).
 
         Raises:
             ValueError: For the validator role, which never makes this read.
