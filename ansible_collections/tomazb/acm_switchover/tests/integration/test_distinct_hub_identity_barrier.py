@@ -547,3 +547,140 @@ def test_an_executing_run_without_checkpointing_is_refused_before_any_mutation(r
     assert "Attempt Argo CD resume" not in output
     assert _write_requests(run) == []
     assert run.checkpoint_after is None
+
+
+ARGOCD_RECOVERY_VARIABLES = {
+    "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": True}},
+    "acm_switchover_argocd": {"mode": "pause", "run_id": "controlled-recovery-run", "namespace": "argocd"},
+    "acm_switchover_argocd_discovery_namespaces": {"primary": ["argocd"], "secondary": ["argocd"]},
+}
+ROLE_ENTRY_RESCUE_TASKS = (
+    "Attempt Argo CD resume on secondary hub after failure",
+    "Attempt Argo CD resume on primary hub after failure",
+    "Reset primary prep checkpoint after Argo CD resume on failure",
+    "Resume Argo CD under the migration journal after failure",
+)
+
+
+def _play_task_status(stdout: str, task: str) -> str | None:
+    """First result line after a play task's header: 'ok', 'skipping', 'fatal', ... or None if never run."""
+    lines = stdout.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith(f"TASK [{task}]"):
+            for later in lines[index + 1 :]:
+                if later.startswith("TASK ["):
+                    return None
+                for status in ("ok", "skipping", "fatal", "changed", "failed", "included"):
+                    if later.startswith(f"{status}:"):
+                        return status
+            return None
+    return None
+
+
+def _secondary_changes_on_second_identity_read(monkeypatch) -> list[str]:
+    """The secondary answers its first kube-system read as itself and every later one as cluster C."""
+    from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub
+
+    observed: list[str] = []
+    original = FakeArgoCDHub._configured_kube_system_response
+
+    def changed(self, path):
+        if path == IDENTITY_PATH and self.cluster_uid in ("LIVE-SECONDARY", "C"):
+            if observed:
+                self.cluster_uid = "C"
+            observed.append(self.cluster_uid)
+        return original(self, path)
+
+    monkeypatch.setattr(FakeArgoCDHub, "_configured_kube_system_response", changed)
+    return observed
+
+
+def test_a_role_entry_identity_refusal_is_only_reported_by_the_switchover_rescue(
+    run_distinct_hub_playbook, monkeypatch
+):
+    """#681 round 2, C3: after primary_prep's entry refuses cluster C, the play rescue neither
+    resumes Argo CD on C nor rewinds the checkpoint; it reports the mismatch."""
+    observed = _secondary_changes_on_second_identity_read(monkeypatch)
+    checkpoint = _schema_2_checkpoint(
+        primary_uid="LIVE-PRIMARY",
+        secondary_uid="LIVE-SECONDARY",
+        completed_phases=["preflight", "primary_prep"],
+        operational_data={
+            "expected_managed_cluster_names": [],
+            "expected_managed_cluster_count": 0,
+            "primary_has_observability": False,
+            "secondary_has_observability": False,
+        },
+    )
+    run = run_distinct_hub_playbook(
+        checkpoint_record=checkpoint,
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables=ARGOCD_RECOVERY_VARIABLES,
+    )
+
+    assert observed == ["LIVE-SECONDARY", "C"]
+    assert CHECKPOINT_MISMATCH in _visible_output(run)
+    assert run.completed.returncode != 0
+    assert run.secondary_patches == []
+    assert run.primary_patches == []
+    assert _write_requests(run) == []
+    assert run.checkpoint_after == run.checkpoint_before
+    for task in ROLE_ENTRY_RESCUE_TASKS:
+        assert _play_task_status(run.completed.stdout, task) == "skipping", task
+
+
+def test_a_role_entry_identity_refusal_is_only_reported_by_the_restore_only_rescue(
+    run_distinct_hub_playbook, monkeypatch
+):
+    """C3 for restore_only.yml: activation's entry refuses cluster C; no Argo CD resume follows."""
+    observed = _secondary_changes_on_second_identity_read(monkeypatch)
+    checkpoint = _schema_2_checkpoint(
+        primary_uid="",
+        secondary_uid="LIVE-SECONDARY",
+        completed_phases=["preflight"],
+        operational_data={
+            "expected_managed_cluster_names": [],
+            "expected_managed_cluster_count": 0,
+            "primary_has_observability": False,
+            "secondary_has_observability": False,
+        },
+    )
+    checkpoint["operation_identity"].update(primary_context="", method="full", restore_only=True, old_hub_action="none")
+    run = run_distinct_hub_playbook(
+        restore_only=True,
+        checkpoint_record=checkpoint,
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables=ARGOCD_RECOVERY_VARIABLES,
+    )
+
+    assert observed == ["LIVE-SECONDARY", "C"]
+    assert CHECKPOINT_MISMATCH in _visible_output(run)
+    assert run.completed.returncode != 0
+    # Nothing is written to the secondary once it answers as cluster C.
+    identity_reads = [i for i, r in enumerate(run.secondary_requests) if r["path"] == IDENTITY_PATH]
+    assert len(identity_reads) == 2, run.secondary_requests
+    assert [r for r in run.secondary_requests[identity_reads[1] :] if r["method"] in WRITE_METHODS] == []
+    checkpoint_after = json.loads(run.checkpoint_after)
+    assert checkpoint_after["completed_phases"] == ["preflight"]
+    assert checkpoint_after["phase_status"] != "reset"
+    for task in ROLE_ENTRY_RESCUE_TASKS[::3]:
+        assert _play_task_status(run.completed.stdout, task) == "skipping", task
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_an_externally_supplied_role_entry_refusal_marker_is_rejected(run_distinct_hub_playbook, restore_only):
+    """Extra vars outrank set_fact: a supplied marker could turn the rescue writes back on."""
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        variables={"_acm_role_entry_identity_refused": False},
+    )
+    assert run.completed.returncode != 0
+    assert "_acm_role_entry_identity_refused is an internal variable" in _visible_output(run)
+    assert _identity_gets(run.primary_requests) == []
+    assert _identity_gets(run.secondary_requests) == []
+    assert _write_requests(run) == []
+    assert run.checkpoint_after == run.checkpoint_before

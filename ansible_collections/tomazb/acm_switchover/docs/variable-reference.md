@@ -65,15 +65,20 @@ read-only and runs before checkpoint entry, Argo CD re-pause recovery and any ot
 or write, in `execute`, `dry_run` and `validate` and in native check mode, so a hub context
 that now names another cluster is refused before anything is written to a hub or the
 checkpoint. Executing finalization performs the same comparison before checkpoint entry or
-recovery mutations, native check mode included. When executing, reset directives cannot excuse
-an identity mismatch during this comparison. A preview (`dry_run`, `validate` or native check
-mode) writes nothing and never persists the record a reset rebuilds, so it passes
-`checkpoint.reset` and `checkpoint.reset_from` through, as the preflight barrier does, and shows
-what an executing run would rebind. In `dry_run` and `validate`,
-`acm_switchover_test_overrides.non_live_hub_identities` stands in for the live reads, as at
-the preflight barrier. The shipped playbooks have proved the identity at preflight already,
-so a playbook run repeats this read-only comparison at each of these role entries. With the
-checkpoint disabled there is no recorded identity and no comparison.
+recovery mutations, native check mode included. The comparison is against the checkpoint as
+recorded: `checkpoint.reset` and `checkpoint.reset_from` cannot excuse a mismatch there in any
+mode, previews included. Only the preflight identity barrier of an executing `switchover` or
+`restore_only` run applies a reset and rebinds the checkpoint; a preview does not, so a preview
+reset over a changed hub, or over a record that needs rebinding (such as a schema 1.0
+checkpoint with completed phases), is refused at the first phase role entry with that reason.
+In `dry_run` and `validate`, `acm_switchover_test_overrides.non_live_hub_identities` stands in
+for the live reads, as at the preflight barrier. The shipped playbooks have proved the identity
+at preflight already, so a playbook run repeats this read-only comparison at each of these role
+entries; when one refuses, the playbook's failure rescue only reports it, without resuming
+Argo CD or rewinding the checkpoint. With the checkpoint disabled there is no recorded identity
+and no comparison. `checkpoint.enabled` must be the boolean `true` or `false` at these role
+entries: another value, such as the string `"true"`, is refused before any hub read. A direct
+`primary_prep` entry refuses a restore-only operation, which skips primary preparation.
 
 ### `acm_switchover_managed_clusters`
 

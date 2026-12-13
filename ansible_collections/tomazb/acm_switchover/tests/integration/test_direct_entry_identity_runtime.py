@@ -6,6 +6,11 @@ operation, against the identity the enabled checkpoint is bound to. The comparis
 the checkpoint enter, the Argo CD re-pause recovery and any other hub read or write, in execute,
 ``dry_run`` and native check mode. A hub context that now names another cluster is refused with
 nothing written to either hub and the checkpoint left byte-identical.
+
+Round 2 (pre-PR review of bb92ccc0): a reset directive never excuses the mismatch, in any mode,
+because a preview's "writes nothing" could be overridden (C1: a caller-supplied ``_acm_preview``;
+H2: a templated mode; H3: a play-level ``check_mode: false``). ``primary_prep`` refuses a
+restore-only operation (C2), and ``checkpoint.enabled`` must be a real boolean (H1).
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -25,6 +31,10 @@ IDENTITY_PATH = "/api/v1/namespaces/kube-system"
 CHECKPOINT_MISMATCH = "Checkpoint operation identity does not match the current execution."
 BARRIER_TASK = "Prove the hub physical identity the checkpoint is bound to"
 ENTER_TASK = "Enter checkpointed phase"
+RESET_IGNORED = "ignores checkpoint.reset and checkpoint.reset_from in every mode"
+RESTORE_ONLY_REFUSAL = "primary_prep refuses a restore-only operation"
+ENABLED_REFUSAL = "acm_switchover_execution.checkpoint.enabled must be true or false"
+MISSING = object()
 # The API discovery the Kubernetes client performs before the identity read.
 DISCOVERY = {"/api", "/apis", "/version", "/api/v1"}
 BOUND = {"primary": "uid-bound-primary", "secondary": "uid-bound-secondary"}
@@ -110,8 +120,23 @@ class Run:
 
 @pytest.fixture
 def run_direct_role(tmp_path):
-    def _run(role: str, *, mode: str, drifted: str | None, directive: dict | None = None) -> Run:
+    def _run(
+        role: str,
+        *,
+        mode: str,
+        drifted: str | None,
+        directive: dict | None = None,
+        enabled=True,
+        variables_update: dict | None = None,
+        operation_update: dict | None = None,
+        checkpoint_update=None,
+        play_update: dict | None = None,
+        patches_served: bool = False,
+        execution_mode_override: str | None = None,
+    ) -> Run:
         execution_mode, native_check = MODES[mode]
+        if execution_mode_override is not None:
+            execution_mode = execution_mode_override
         live = dict(BOUND)
         if drifted is not None:
             live[drifted] = "uid-hub-c"
@@ -125,6 +150,9 @@ def run_direct_role(tmp_path):
             for hub in hubs.values():
                 for method in ("POST", "PATCH", "PUT", "DELETE"):
                     hub.failures[(method, "/")] = 500
+        if patches_served:
+            # Without this the fake's named ManagedCluster GET/PATCH can conceal a mutation.
+            hubs[drifted].managed_cluster_patches_served = True
         try:
             for hub_role, hub in hubs.items():
                 write_kubeconfig(
@@ -134,7 +162,13 @@ def run_direct_role(tmp_path):
                     token="fixture-token",
                 )
             checkpoint_path = tmp_path / "checkpoint.json"
-            checkpoint_path.write_text(json.dumps(_checkpoint(role), indent=2), encoding="utf-8")
+            record = _checkpoint(role)
+            if checkpoint_update is not None:
+                checkpoint_update(record)
+            checkpoint_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+            checkpoint_config = {"backend": "file", "path": str(checkpoint_path), **(directive or {})}
+            if enabled is not MISSING:
+                checkpoint_config = {"enabled": enabled, **checkpoint_config}
             variables = {
                 "acm_switchover_hubs": {
                     hub_role: {"context": f"{hub_role}-hub", "kubeconfig": str(tmp_path / f"{hub_role}.kubeconfig")}
@@ -145,22 +179,19 @@ def run_direct_role(tmp_path):
                     "method": "full",
                     "activation_method": "patch",
                     "old_hub_action": "secondary",
+                    **(operation_update or {}),
                 },
                 "acm_switchover_execution": {
                     "mode": execution_mode,
                     "report_dir": str(tmp_path / "artifacts"),
-                    "checkpoint": {
-                        "enabled": True,
-                        "backend": "file",
-                        "path": str(checkpoint_path),
-                        **(directive or {}),
-                    },
+                    "checkpoint": checkpoint_config,
                 },
                 # Bounded waits: a role that gets past its entry (the positive runs, or a copy
                 # without the barrier) must not poll for the fake controller's Restore.
                 "_acm_restore_poll_delays": [0, 0, 0],
                 "_acm_mc_reconcile_pause_seconds": 0,
                 "_acm_mc_readiness_poll_delays": [0],
+                **(variables_update or {}),
             }
             vars_file = tmp_path / "vars.yml"
             vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
@@ -172,6 +203,7 @@ def run_direct_role(tmp_path):
                             "hosts": "localhost",
                             "connection": "local",
                             "gather_facts": False,
+                            **(play_update or {}),
                             "tasks": [
                                 {
                                     "name": "Enter the role directly",
@@ -189,13 +221,16 @@ def run_direct_role(tmp_path):
             command = ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"]
             if native_check:
                 command.append("--check")
+            env = _ansible_env(_repo_root(), tmp_path)
+            # Each lane's own conditional policy (H1 reproduces on the 2.16 floor's default).
+            env.pop("ANSIBLE_ALLOW_BROKEN_CONDITIONALS", None)
             completed = subprocess.run(
                 command,
                 cwd=_repo_root(),
                 capture_output=True,
                 text=True,
                 check=False,
-                env=_ansible_env(_repo_root(), tmp_path),
+                env=env,
                 timeout=300,
             )
             stat_after = checkpoint_path.stat()
@@ -219,33 +254,151 @@ DIRECTIVES = {"reset": {"reset": True}, "reset_from": {"reset_from": "preflight"
 
 
 @pytest.mark.parametrize("directive", tuple(DIRECTIVES))
+@pytest.mark.parametrize("mode", tuple(MODES))
 @pytest.mark.parametrize("role", ROLES)
-def test_an_executing_direct_entry_refuses_a_changed_hub_whatever_reset_directive(run_direct_role, role, directive):
-    """Executing, a reset directive cannot excuse the mismatch: the barrier neutralises it."""
-    run = run_direct_role(role, mode="execute", drifted=DRIFTED_ROLE[role], directive=DIRECTIVES[directive])
+def test_a_reset_directive_cannot_excuse_a_changed_hub_in_any_mode(run_direct_role, role, mode, directive):
+    """Round 2: the barrier neutralises the directive in previews too, and says so."""
+    run = run_direct_role(role, mode=mode, drifted=DRIFTED_ROLE[role], directive=DIRECTIVES[directive])
     _assert_refused_before_any_write(run, role)
+    assert RESET_IGNORED in run.output
 
 
 @pytest.mark.parametrize("directive", tuple(DIRECTIVES))
-@pytest.mark.parametrize("mode", ("dry_run", "check"))
 @pytest.mark.parametrize("role", ROLES)
-def test_a_preview_with_a_reset_directive_passes_a_changed_hub_and_writes_nothing(
-    run_direct_role, role, mode, directive
-):
-    """A preview passes the caller's directive through, as the preflight barrier does.
-
-    It never persists the record a reset rebuilds, so it shows what an executing run would
-    rebind instead of comparing against the binding the directive discards.
-    """
-    run = run_direct_role(role, mode=mode, drifted=DRIFTED_ROLE[role], directive=DIRECTIVES[directive])
+def test_a_preview_with_a_reset_directive_still_enters_on_the_bound_hubs(run_direct_role, role, directive):
+    """Neutralising the directive at the barrier leaves an ordinary preview reset working."""
+    run = run_direct_role(role, mode="dry_run", drifted=None, directive=DIRECTIVES[directive])
 
     assert run.task_status(role, BARRIER_TASK) == "ok", run.output
-    assert CHECKPOINT_MISMATCH not in run.output
     assert run.task_status(role, ENTER_TASK) == "ok", run.output
     for hub_role in ("primary", "secondary"):
         assert run.hubs[hub_role].writes == [], run.output
     assert run.after == run.before
     assert run.unwritten
+
+
+def _at_activation(record: dict) -> None:
+    # The journal update's phase check proceeds only when activation is the current phase.
+    record.update(phase="activation", phase_status="enter")
+
+
+@pytest.mark.parametrize("mode", ("dry_run", "check"))
+def test_a_caller_supplied_preview_write_gate_cannot_reach_a_changed_hub(run_direct_role, mode):
+    """C1: ``_acm_preview: false`` from extra vars made the Restore create run during a preview."""
+    run = run_direct_role(
+        "activation",
+        mode=mode,
+        drifted="secondary",
+        directive={"reset": True},
+        checkpoint_update=_at_activation,
+        variables_update={
+            "acm_switchover_hub_identities": {hub_role: {"cluster_uid": uid} for hub_role, uid in BOUND.items()},
+            "_acm_preview": False,
+        },
+    )
+    assert [write for write in run.hubs["secondary"].writes if write["method"] == "POST"] == [], run.output
+    _assert_refused_before_any_write(run, "activation")
+
+
+def test_a_templated_preview_mode_cannot_carry_a_reset_past_a_changed_hub(run_direct_role):
+    """H2 (the templated-mode persistence itself is filed separately): refused before the transition."""
+    run = run_direct_role(
+        "primary_prep",
+        mode="dry_run",
+        drifted="primary",
+        directive={"reset_from": "preflight"},
+        variables_update={"preview_mode": "dry_run"},
+        patches_served=True,
+        execution_mode_override="{{ preview_mode }}",
+    )
+    _assert_refused_before_any_write(run, "primary_prep")
+
+
+def test_a_play_level_check_mode_override_cannot_carry_a_reset_past_a_changed_hub(run_direct_role):
+    """H3: native --check, but the play sets check_mode: false, so the role really executes."""
+    run = run_direct_role(
+        "primary_prep",
+        mode="check",
+        drifted="primary",
+        directive={"reset_from": "preflight"},
+        play_update={"check_mode": False},
+        patches_served=True,
+    )
+    assert run.hubs["primary"].managed_cluster_patches == [], run.output
+    _assert_refused_before_any_write(run, "primary_prep")
+
+
+def _restore_only_checkpoint(record: dict) -> None:
+    record["operation_identity"].update(
+        primary_context="", primary_cluster_uid="", restore_only=True, old_hub_action="none"
+    )
+
+
+RESTORE_ONLY_SOURCES: dict[str, dict[str, Any]] = {
+    # The configured operation, as Astra's fixture supplied it.
+    "operation": {"operation_update": {"restore_only": True, "old_hub_action": "none"}},
+    # The internal effective operation as restore_only.yml builds it: the configured operation
+    # with its pins, while the configured operation itself stays a full switchover.
+    "effective_operation": {
+        "variables_update": {
+            "_acm_effective_operation": {
+                "restore_only": True,
+                "method": "full",
+                "activation_method": "patch",
+                "old_hub_action": "none",
+            }
+        }
+    },
+}
+
+
+@pytest.mark.parametrize("source", tuple(RESTORE_ONLY_SOURCES))
+def test_primary_prep_refuses_a_restore_only_operation_before_any_hub_read(run_direct_role, source):
+    """C2: a restore-only checkpoint binds no primary, so primary_prep must not reach one."""
+    run = run_direct_role(
+        "primary_prep",
+        mode="execute",
+        drifted="primary",
+        checkpoint_update=_restore_only_checkpoint,
+        patches_served=True,
+        **RESTORE_ONLY_SOURCES[source],
+    )
+    assert run.completed.returncode != 0, run.output
+    assert RESTORE_ONLY_REFUSAL in run.output
+    assert run.task_status("primary_prep", BARRIER_TASK) is None, run.output
+    assert run.task_status("primary_prep", ENTER_TASK) is None, run.output
+    for hub_role in ("primary", "secondary"):
+        assert run.requests(hub_role) == [], run.requests(hub_role)
+    assert run.after == run.before
+    assert run.unwritten
+
+
+@pytest.mark.parametrize("value", [" true ", "true", "false"], ids=["padded-true", "string-true", "string-false"])
+def test_a_checkpoint_enabled_that_is_not_a_boolean_is_refused_before_any_hub_read(run_direct_role, value):
+    """H1: the checkpoint action reads " true " as enabled while Ansible's bool filter does not."""
+    run = run_direct_role("primary_prep", mode="execute", drifted="primary", enabled=value, patches_served=True)
+    assert run.completed.returncode != 0, run.output
+    assert ENABLED_REFUSAL in run.output
+    assert run.task_status("primary_prep", BARRIER_TASK) is None, run.output
+    assert run.task_status("primary_prep", ENTER_TASK) is None, run.output
+    for hub_role in ("primary", "secondary"):
+        assert run.requests(hub_role) == [], run.requests(hub_role)
+    assert run.after == run.before
+    assert run.unwritten
+
+
+@pytest.mark.parametrize("value", [True, False, MISSING], ids=["true", "false", "missing"])
+def test_a_boolean_checkpoint_enabled_decides_the_identity_proof(run_direct_role, value):
+    """H1 controls: a real boolean is accepted, and only true runs the comparison."""
+    run = run_direct_role("primary_prep", mode="execute", drifted="primary", enabled=value, patches_served=True)
+    assert ENABLED_REFUSAL not in run.output
+    if value is True:
+        _assert_refused_before_any_write(run, "primary_prep")
+    else:
+        # No enabled checkpoint, no recorded identity to compare against (base behaviour).
+        assert run.task_status("primary_prep", BARRIER_TASK) == "skipping", run.output
+        for hub_role in ("primary", "secondary"):
+            assert not [r for r in run.requests(hub_role) if r["path"] == IDENTITY_PATH], run.requests(hub_role)
 
 
 def _assert_refused_before_any_write(run: Run, role: str) -> None:

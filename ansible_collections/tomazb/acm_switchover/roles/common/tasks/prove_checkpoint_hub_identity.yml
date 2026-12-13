@@ -8,30 +8,53 @@
 # while the checkpoint stays bound to the old hub. The shipped playbooks have run the
 # preflight barrier already; this second comparison writes nothing.
 #
-# The caller decides in which modes it runs (its include carries the `when`). Without an
-# enabled checkpoint there is no recorded identity to compare against.
+# checkpoint.enabled must be a real boolean: the checkpoint action accepts padded or
+# stringified booleans that Ansible's bool filter and conditionals read differently, so a
+# value the two could disagree on is refused here instead of skipping the comparison while
+# the checkpoint enter still treats the checkpoint as enabled.
 #
-# Reset directives: when executing, they cannot excuse a mismatch here; they are
-# neutralised and the caller's ordinary checkpoint handling keeps ownership of the
-# requested transition. A preview (dry_run, validate or native check mode) writes nothing
-# and never persists the record a reset rebuilds, so it passes the caller's directives
-# through, as the preflight barrier does, and shows what an executing run would rebind.
-# The preview test is inline: ansible_check_mode is a magic variable that extra vars cannot
-# override, and an unknown or missing mode counts as executing. The test override is
-# honoured only in dry_run and validate, as at the preflight barrier.
-- name: Prove the hub physical identity the checkpoint is bound to
-  tomazb.acm_switchover.checkpoint_phase:
-    identity_barrier: true
-    phase: preflight
-    status: enter
-    checkpoint: >-
-      {{ acm_switchover_execution.checkpoint
-         if ((acm_switchover_execution.mode | default('execute')) in ['dry_run', 'validate'] or ansible_check_mode)
-         else (acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''})) }}
-    hubs: "{{ acm_switchover_hubs | default({}) }}"
-    operation: "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}"
-    execution: "{{ acm_switchover_execution }}"
-    test_overrides: "{{ acm_switchover_test_overrides | default({}) }}"
-    collection_version: "{{ acm_switchover_collection_version | default('') }}"
-  check_mode: true
-  when: acm_switchover_execution.checkpoint.enabled | default(false) | bool
+# Reset directives never excuse a mismatch here, in any mode: they are neutralised, and the
+# comparison is against the checkpoint as recorded. A preview cannot be trusted to stay
+# non-mutating on this path (a caller-supplied write gate, a templated mode, a play-level
+# check_mode override), so it gets no reset exception either. Only the preflight identity
+# barrier of an executing run applies a reset.
+#
+# A refusal marks _acm_role_entry_identity_refused, so the shipped playbooks' failure rescue
+# reports it without resuming Argo CD or rewinding the checkpoint against the refused hubs.
+- name: Refuse a checkpoint.enabled that is not a boolean before the identity proof
+  ansible.builtin.assert:
+    that:
+      - (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(false)) is boolean
+    fail_msg: >-
+      acm_switchover_execution.checkpoint.enabled must be true or false, not
+      {{ (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(none)) | to_json }}.
+    quiet: true
+
+- name: Prove the hub physical identity against the enabled checkpoint
+  when: (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(false)) is sameas true
+  block:
+    - name: Prove the hub physical identity the checkpoint is bound to
+      tomazb.acm_switchover.checkpoint_phase:
+        identity_barrier: true
+        phase: preflight
+        status: enter
+        checkpoint: "{{ acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''}) }}"
+        hubs: "{{ acm_switchover_hubs | default({}) }}"
+        operation: "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}"
+        execution: "{{ acm_switchover_execution }}"
+        test_overrides: "{{ acm_switchover_test_overrides | default({}) }}"
+        collection_version: "{{ acm_switchover_collection_version | default('') }}"
+      check_mode: true
+  rescue:
+    - name: Mark the role-entry identity refusal for the playbook failure rescue
+      ansible.builtin.set_fact:
+        _acm_role_entry_identity_refused: true
+
+    - name: Refuse the phase role entry on the unproven hub identity
+      ansible.builtin.fail:
+        msg: >-
+          {{ ansible_failed_result.msg | default('The hub identity proof failed.', true) }}
+          The phase role entry refused before any hub or checkpoint write. It compares the hubs
+          with the checkpoint as recorded and ignores checkpoint.reset and checkpoint.reset_from
+          in every mode, previews included: only the preflight identity barrier of an executing
+          switchover or restore-only run applies a reset and rebinds the checkpoint.

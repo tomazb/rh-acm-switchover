@@ -735,15 +735,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first: fresh `kube-system` Namespace UIDs and the operation against the checkpoint's
   operation identity. It runs before the checkpoint enter, Argo CD re-pause recovery and any
   other hub read or write, in `execute`, `dry_run`, `validate` and native check mode, and a
-  mismatch is refused with nothing written to a hub or the checkpoint. When executing, reset
-  directives are neutralised and cannot excuse a mismatch. A preview writes nothing and never
-  persists the record a reset rebuilds, so it passes `checkpoint.reset` and
-  `checkpoint.reset_from` through, as the preflight barrier does. Finalization now uses the same
-  shared task file (`roles/common/tasks/prove_checkpoint_hub_identity.yml`) under its existing
-  conditions, so its native check mode passes reset directives through as well. The
-  shipped playbooks repeat this read-only comparison at each of these role entries after their
-  preflight barrier. No checkpoint field, persisted state or option is added. The Python CLI has
-  no direct phase entry, so nothing changes there. Refs
+  mismatch is refused with nothing written to a hub or the checkpoint. Reset directives are
+  neutralised in every mode, previews included, so `checkpoint.reset` and
+  `checkpoint.reset_from` cannot excuse a mismatch; a preview reset over a changed hub or a
+  record that needs rebinding (such as a schema 1.0 checkpoint) now fails at the first phase
+  role entry and says why, where it previously passed. Only the executing preflight barrier
+  applies a reset. Finalization uses the same shared task file
+  (`roles/common/tasks/prove_checkpoint_hub_identity.yml`) under its existing conditions. When
+  one of these entries refuses inside the shipped `switchover` or `restore_only` playbook, the
+  failure rescue only reports it: it no longer resumes Argo CD or rewinds the checkpoint
+  against the refused hub, and an externally supplied `_acm_role_entry_identity_refused` is
+  rejected. `checkpoint.enabled` must be a real boolean at these entries (a padded or quoted
+  value, which the checkpoint action and Ansible's `bool` filter read differently, is refused
+  before any hub read), and a direct `primary_prep` entry refuses a restore-only operation,
+  whose checkpoint binds no primary hub. The shipped playbooks repeat this read-only comparison
+  at each of these role entries after their preflight barrier. No checkpoint field, persisted
+  state or option is added. The Python CLI has no direct phase entry, so nothing changes there.
+  Refs
   [#681](https://github.com/tomazb/rh-acm-switchover/issues/681).
 
 - **Direct role entries now restore checkpointed Observability detection facts (`primary_prep`,

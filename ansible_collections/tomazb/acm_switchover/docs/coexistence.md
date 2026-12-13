@@ -137,9 +137,9 @@ the checkpoint enabled independently repeats the read-only live identity compari
 before checkpoint entry, Argo CD recovery or any other hub read or write, in every
 execution mode and in native check mode (#681). The finalization entry repeats it when
 executing, before checkpoint entry, Argo CD recovery or cleanup, including direct role
-invocation. When executing, reset directives cannot excuse a mismatch during that
-comparison; a preview, which writes nothing and never persists the record a reset rebuilds,
-passes them through as the preflight barrier does. The Python CLI has no direct phase entry.
+invocation. Reset directives cannot excuse a mismatch during that comparison in any mode;
+only the executing preflight barrier applies them, and a refused role entry is only reported
+by the playbook failure rescue. The Python CLI has no direct phase entry.
 Execute-mode Collection preflight reads the applicable resource inventories
 from the configured hubs and uses those results for validation. Native check
 mode with execution mode `execute` follows the same read path. Restore-only

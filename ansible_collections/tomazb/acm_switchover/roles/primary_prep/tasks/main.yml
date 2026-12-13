@@ -12,6 +12,21 @@
       acm_switchover_execution.mode must be execute, dry_run or validate.
     quiet: true
 
+# #681: restore-only skips primary preparation (playbooks/restore_only.yml never includes
+# this role; playbooks/switchover.yml refuses restore-only). A restore-only checkpoint binds
+# only the secondary hub, so the identity proof below would not cover the primary this role
+# writes to. Checked on both the configured and the internal effective operation, before the
+# identity proof, the checkpoint enter and any hub read.
+- name: Refuse a restore-only operation before any checkpoint action or hub read
+  ansible.builtin.assert:
+    that:
+      - not ((acm_switchover_operation | default({}, true)).restore_only | default(false) | bool)
+      - not ((_acm_effective_operation | default({}, true)).restore_only | default(false) | bool)
+    fail_msg: >-
+      primary_prep refuses a restore-only operation: restore-only skips primary preparation
+      (use playbooks/restore_only.yml), and a restore-only checkpoint binds no primary hub.
+    quiet: true
+
 # #681: a direct entry proves, read-only and in every mode, that the hubs are the ones the
 # checkpoint is bound to, before the checkpoint enter and any hub read or write.
 - name: Prove the hub physical identity before primary_prep entry
