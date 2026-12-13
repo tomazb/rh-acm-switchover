@@ -61,10 +61,14 @@ with `scripts/setup-rbac.sh`, the Helm chart or the collection's `rbac_bootstrap
 
 The Roles in `open-cluster-management-backup` grant no `secrets` or `configmaps` access, and the
 Secret rule in `open-cluster-management-observability` names `thanos-object-storage` only
-(#694). The object templates use `complianceType: musthave`, which adds missing rules but does
-not remove rules already on a Role. On a hub where an older version of this policy created the
-Roles, the old rules stay until removed: apply `deploy/rbac/role.yaml` once, or delete those
-four Roles so the enforced policy re-creates them.
+(#694). The object templates use `complianceType: musthave`, which never removes rules already
+on a Role: in `enforce` mode it adds missing rules, and in `inform` mode, as shipped, it only
+reports. On a hub where an older version of the Roles exists, the old rules stay until removed.
+Apply `deploy/rbac/role.yaml` once: `kubectl apply` replaces each Role's rule list. Do not delete
+the Roles on a hub that runs this policy as shipped (`remediationAction: inform`): nothing
+re-creates them, and the tool loses its backup and observability namespace permissions. Deleting
+the four Roles is an alternative only where the policy has been switched to `enforce`; check
+first that `kubectl get policy policy-acm-switchover-rbac -n open-cluster-management-policies -o jsonpath='{.spec.remediationAction}'` prints `enforce`, and that the Roles are back before the next run.
 
 ### Managed Cluster Policy (policy-managed-cluster-rbac.yaml)
 

@@ -497,10 +497,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   must not add `secrets` or `*`. **Upgrade note (RBAC):** re-applying `deploy/rbac/` with
   `kubectl apply`, running `helm upgrade`, or re-running the collection's `rbac_bootstrap`
   removes the old grants; the tool needs nothing else. The ACM policy uses `musthave`, which
-  does not remove rules, so on a hub governed by it apply `deploy/rbac/role.yaml` once or delete
-  the four affected Roles for the policy to re-create. Upgrade the tool together with the RBAC:
-  an older tool reviews the observability Secret read without its name and reports the narrowed
-  grant as missing. The opt-in import Secret read extension (#628) is unchanged and still grants
+  does not remove rules, so on a hub governed by it apply `deploy/rbac/role.yaml` once. Do not
+  delete the Roles where the policy runs as shipped (`remediationAction: inform`): nothing
+  re-creates them. Deleting the four Roles for the policy to re-create is an alternative only
+  where its `spec.remediationAction` has been switched to `enforce`. Upgrade the tool together
+  with the RBAC: an older tool reviews the observability Secret read without its name and reports
+  the narrowed grant as missing. The opt-in import Secret read extension (#628) is unchanged and still grants
   `get` on Secrets in every namespace, the backup namespace included.
 
 - **The managed-cluster RBAC Role now grants `get` on the `open-cluster-management-agent`

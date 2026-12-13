@@ -383,12 +383,23 @@ The policy does not grant the optional import Secret read extension either; appl
 separately on the hub that becomes active when managed clusters are mapped for klusterlet
 verification.
 
-The hub policy's object templates use `complianceType: musthave`, which adds missing rules but
-does not remove rules already on a Role. Re-applying the policy from #694 on therefore leaves
-the old `secrets` and `configmaps` rules in the two `open-cluster-management-backup` Roles, and
-the old unnamed `secrets` rule in the two `open-cluster-management-observability` Roles, in
-place. Remove them by applying `deploy/rbac/role.yaml` once (`kubectl apply` replaces a Role's
-rule list), or by deleting those four Roles so the enforced policy re-creates them.
+The hub policy's object templates use `complianceType: musthave`, which never removes rules
+already on a Role: in `enforce` mode it adds missing rules, and in `inform` mode, as shipped, it
+only reports. Re-applying the policy from #694 on therefore leaves the old `secrets` and
+`configmaps` rules in the two `open-cluster-management-backup` Roles, and the old unnamed
+`secrets` rule in the two `open-cluster-management-observability` Roles, in place. Remove them
+by applying `deploy/rbac/role.yaml` once (`kubectl apply` replaces a Role's rule list).
+
+Do not delete the Roles on a hub that runs the policy as shipped (`remediationAction: inform`):
+nothing re-creates them, and the tool loses its backup and observability namespace permissions.
+Deleting the four Roles is an alternative only where the policy has been switched to `enforce`.
+Check that first:
+
+```bash
+kubectl get policy policy-acm-switchover-rbac -n open-cluster-management-policies -o jsonpath='{.spec.remediationAction}'
+```
+
+It must print `enforce`. After deleting, confirm the Roles are back before the next run.
 
 ## Validation
 
