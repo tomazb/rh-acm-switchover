@@ -24,13 +24,14 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
 def resolve_protected_checkpoint_path(checkpoint_config) -> str:
     """Return the absolute path of the checkpoint file the writer must not overwrite.
 
-    A usable ``path`` is resolved against the controller's working directory, as
-    ``checkpoint_phase`` resolves it. A missing, null, empty or blank ``path`` falls back to
-    the default checkpoint path: with checkpointing disabled ``checkpoint_phase`` never reads
-    the path, and with it enabled the run already refuses an empty one (input validation and
-    ``checkpoint_phase``), so the default is the only checkpoint file such a run can leave or
-    find. That config must never fail the report write itself. ``enabled`` is not consulted:
-    a checkpoint left by an earlier run is protected too.
+    Any string ``path``, whitespace included, is resolved with ``os.path.abspath`` against
+    the controller's working directory, exactly as ``checkpoint_phase`` resolves it (it
+    accepts a whitespace-only path and uses that file). Only a missing, null or empty ``path``
+    falls back to the default checkpoint path: with checkpointing disabled ``checkpoint_phase``
+    never reads the path, and with it enabled the run refuses an empty one itself (input
+    validation and ``checkpoint_phase``), so the default is the only checkpoint file such a
+    run can leave or find. That config must never fail the report write itself. ``enabled``
+    is not consulted: a checkpoint left by an earlier run is protected too.
 
     Raises ValueError when the config is not a mapping (the task omitted ``checkpoint``) or
     ``path`` is set to something other than a string.
@@ -41,7 +42,7 @@ def resolve_protected_checkpoint_path(checkpoint_config) -> str:
             "so the writer can refuse a destination that aliases the checkpoint."
         )
     path = checkpoint_config.get("path")
-    if path is None or (isinstance(path, str) and not path.strip()):
+    if path is None or path == "":
         path = CHECKPOINT_DEFAULT_PATH
     elif not isinstance(path, str):
         raise ValueError(f"checkpoint.path must be a string, got {type(path).__name__}.")

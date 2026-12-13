@@ -38,8 +38,9 @@ options:
       - The action plugin resolves C(checkpoint.path) on the controller against the working directory
         C(tomazb.acm_switchover.checkpoint_phase) uses, whether or not checkpointing is enabled, and the write is refused
         when C(path) aliases that file or one of its lock files.
-      - A missing, null, empty or blank C(checkpoint.path) protects the default C(.state/checkpoint.json); a non-string
-        C(checkpoint.path) is refused.
+      - A missing, null or empty C(checkpoint.path) protects the default C(.state/checkpoint.json); any other
+        string, whitespace included, is protected where C(tomazb.acm_switchover.checkpoint_phase) resolves it; a
+        non-string C(checkpoint.path) is refused.
     required: true
     type: dict
 """

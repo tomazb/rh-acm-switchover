@@ -217,10 +217,9 @@ def test_the_checkpoint_path_resolves_like_checkpoint_phase(tmp_path, monkeypatc
         {"enabled": False, "path": None},
         {"enabled": False, "path": ""},
         {"enabled": True, "path": ""},
-        {"enabled": False, "path": "   "},
         {"enabled": False},
     ],
-    ids=["null-path", "empty-path-disabled", "empty-path-enabled", "blank-path", "missing-key"],
+    ids=["null-path", "empty-path-disabled", "empty-path-enabled", "missing-key"],
 )
 def test_an_unusable_checkpoint_path_protects_the_default_checkpoint(tmp_path, monkeypatch, config):
     """Configs the run itself accepts (or refuses on its own) must not fail the report write.
@@ -231,6 +230,30 @@ def test_an_unusable_checkpoint_path_protects_the_default_checkpoint(tmp_path, m
     """
     monkeypatch.chdir(tmp_path)
     assert resolve_protected_checkpoint_path(config) == str(tmp_path / CHECKPOINT_DEFAULT_PATH)
+
+
+@pytest.mark.parametrize("enabled", [True, False], ids=["enabled", "disabled"])
+def test_a_whitespace_only_path_is_protected_where_checkpoint_phase_resolves_it(tmp_path, monkeypatch, enabled):
+    """checkpoint_phase accepts a whitespace-only path and reads and writes os.path.abspath(path)."""
+    monkeypatch.chdir(tmp_path)
+    assert resolve_protected_checkpoint_path({"enabled": enabled, "path": "   "}) == str(tmp_path / "   ")
+
+
+@pytest.mark.parametrize("check_mode", [False, True], ids=["write", "check-mode"])
+def test_a_hard_link_to_a_whitespace_named_checkpoint_is_refused(tmp_path, monkeypatch, check_mode):
+    """Neon's #683 round-2 reproduction at the writer: the checkpoint lives at <cwd>/'   '."""
+    monkeypatch.chdir(tmp_path)
+    checkpoint = tmp_path / "   "
+    checkpoint.write_text(CHECKPOINT_CONTENT, encoding="utf-8")
+    checkpoint.chmod(0o600)
+    alias = tmp_path / "artifacts" / "discovery-summary.json"
+    alias.parent.mkdir()
+    os.link(checkpoint, alias)
+    protected = resolve_protected_checkpoint_path({"enabled": True, "path": "   "})
+
+    with pytest.raises(ArtifactWriteError, match="resolves to the checkpoint file"):
+        write_json_artifact(REPORT, str(alias), checkpoint_path=protected, check_mode=check_mode, mode="0644")
+    _assert_checkpoint_untouched(checkpoint)
 
 
 @pytest.mark.parametrize(

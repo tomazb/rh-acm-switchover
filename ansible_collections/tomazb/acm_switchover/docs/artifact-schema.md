@@ -36,12 +36,13 @@ too, and compares the opened file with the checkpoint again before truncating it
 
 The checkpoint path is `acm_switchover_execution.checkpoint.path`, resolved on the
 controller against the same working directory `checkpoint_phase` uses, whether or not
-checkpointing is enabled. When the run has no usable path (`checkpoint` unset or `null`,
-or `path` missing, `null`, empty or blank) the writers protect the default
-`.state/checkpoint.json` instead and still write the report: with checkpointing disabled
-`checkpoint_phase` never reads the path, and with it enabled the run refuses an empty path
-itself (`preflight-input-checkpoint-path`), so the default is the only checkpoint such a run
-can find. A `path` that is not a string is refused. The refusal fails the task with a message naming both paths. In the switchover
+checkpointing is enabled. Any string `path`, a whitespace-only one included, is protected
+exactly where `checkpoint_phase` resolves it (`os.path.abspath(path)`). When the run has no
+path (`checkpoint` unset or `null`, or `path` missing, `null` or empty) the writers protect the
+default `.state/checkpoint.json` instead and still write the report: with checkpointing
+disabled `checkpoint_phase` never reads the path, and with it enabled the run refuses an
+empty path itself (`preflight-input-checkpoint-path`), so the default is the only checkpoint
+such a run can find. A `path` that is not a string is refused. The refusal fails the task with a message naming both paths. In the switchover
 and restore-only `always` report write and the decommission summary, it fails the run without
 hiding an earlier failure: the message also names the run's own failure. A refused preflight
 report is followed by a failure that names the failed preflight findings the unwritten report

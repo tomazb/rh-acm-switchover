@@ -156,9 +156,8 @@ _UNUSABLE_CHECKPOINTS = [None, {"enabled": False, "path": ""}, {"enabled": False
 _UNUSABLE_IDS = ["checkpoint-null", "disabled-empty-path", "disabled-null-path"]
 
 
-@pytest.mark.parametrize("checkpoint", _UNUSABLE_CHECKPOINTS, ids=_UNUSABLE_IDS)
-def test_discovery_writes_its_summary_without_a_usable_checkpoint_path(tmp_path, checkpoint):
-    summary = tmp_path / "out" / "discovery-summary.json"
+def _run_discovery(tmp_path: Path, checkpoint, summary: Path, *, cwd: Path = _REPO_ROOT):
+    """Run the shipped discovery.yml; ``cwd`` is the controller directory checkpoint paths resolve against."""
     vars_file = tmp_path / "vars.yml"
     vars_file.write_text(
         yaml.safe_dump(
@@ -171,26 +170,58 @@ def test_discovery_writes_its_summary_without_a_usable_checkpoint_path(tmp_path,
         ),
         encoding="utf-8",
     )
-    completed = subprocess.run(
+    collection = _REPO_ROOT / "ansible_collections/tomazb/acm_switchover"
+    return subprocess.run(
         [
             "ansible-playbook",
-            "ansible_collections/tomazb/acm_switchover/playbooks/discovery.yml",
+            str(collection / "playbooks/discovery.yml"),
             "-i",
-            "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
+            str(collection / "examples/inventory.yml"),
             "-e",
             f"@{vars_file}",
         ],
-        cwd=_REPO_ROOT,
+        cwd=cwd,
         capture_output=True,
         text=True,
         check=False,
-        env=_ansible_env(_REPO_ROOT, tmp_path),
+        env={**_ansible_env(_REPO_ROOT, tmp_path), "PWD": str(cwd)},
         timeout=300,
     )
+
+
+@pytest.mark.parametrize("checkpoint", _UNUSABLE_CHECKPOINTS, ids=_UNUSABLE_IDS)
+def test_discovery_writes_its_summary_without_a_usable_checkpoint_path(tmp_path, checkpoint):
+    summary = tmp_path / "out" / "discovery-summary.json"
+    completed = _run_discovery(tmp_path, checkpoint, summary)
     output = completed.stdout + completed.stderr
 
     assert completed.returncode == 0, output
     assert json.loads(summary.read_text(encoding="utf-8"))["playbook"] == "discovery"
+
+
+def test_a_whitespace_only_checkpoint_path_is_protected_where_checkpoint_phase_uses_it(tmp_path):
+    """Neon's #683 round-2 reproduction: checkpoint_phase accepts path '   ' and uses <cwd>/'   '.
+
+    The summary path is a hard link to that checkpoint. The writer must protect the file
+    checkpoint_phase would use, not the default checkpoint, so the summary is refused and the
+    checkpoint keeps its content and its 0600 mode. The controller runs in tmp_path so the
+    whitespace-named checkpoint never lands in the repository.
+    """
+    checkpoint = tmp_path / "   "
+    checkpoint.write_text(json.dumps(_checkpoint(restore_only=False), indent=2), encoding="utf-8")
+    checkpoint.chmod(0o600)
+    before = checkpoint.read_bytes()
+    summary = tmp_path / "out" / "discovery-summary.json"
+    summary.parent.mkdir()
+    summary.hardlink_to(checkpoint)
+
+    completed = _run_discovery(tmp_path, {"enabled": True, "path": "   "}, summary, cwd=tmp_path)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert _REFUSAL in output, output
+    assert checkpoint.read_bytes() == before, "the discovery summary replaced the checkpoint"
+    assert checkpoint.stat().st_mode & 0o777 == 0o600, "the summary write changed the checkpoint mode"
 
 
 @pytest.fixture
