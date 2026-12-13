@@ -536,6 +536,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Backup continuity no longer accepts an old Backup that Velero synced after the enable (Python
+  + Collection + postflight).** With shared object storage, Velero's BackupStorageLocation sync
+  recreates Backups taken elsewhere with a new `metadata.creationTimestamp` but copies their
+  stored `status`, so a Backup the old hub finished before finalization enabled the new hub's
+  BackupSchedule could prove continuity. Both proof owners now also require
+  `status.startTimestamp` at or after the enable boundary: candidate selection skips a Backup that
+  started earlier (it is history, not a refusal), a recorded or terminal Backup that started
+  earlier refuses with `backup_predates_enable`, and a `Completed` Backup without a valid start
+  time refuses with the new reason `invalid_backup_start`. A Backup still `New`, `Queued` or
+  `ReadyToStart` has no start time yet and may still be followed. The start check adds no
+  comparison with the workstation clock beyond the existing creation check (#640). Python now
+  applies its age limit (`backup_too_old`) whatever the finish time is relative to the enable;
+  the Collection still has no age limit (#375). `scripts/postflight-check.sh` picks the latest
+  Backup by `status.startTimestamp` (creation time while it has not started) and measures its age
+  from that time, so a freshly synced old Backup is reported as too old instead of fresh. The
+  shared compatibility vectors gain the synced-Backup and start-time cases. The producing-hub label
+  `cluster.open-cluster-management.io/backup-cluster` is not checked. Refs
+  [#682](https://github.com/tomazb/rh-acm-switchover/issues/682).
+
+- **Collection report and summary writers no longer overwrite the checkpoint (Collection).** A
+  report or summary path that named the checkpoint file, through the same path, a symlink or a
+  hard link, was opened with `O_TRUNC` and chmodded to the artifact mode, so the report replaced
+  the checkpoint, even on a refused dry run: the migration journal and the decommission teardown
+  records with their expected UIDs were lost, and the file mode changed from 0600 to 0644.
+  `acm_report_artifact` and `acm_preflight_report` now take the run's `checkpoint` settings, which
+  new action plugins resolve on the controller against the working directory `checkpoint_phase`
+  uses (any string path, whitespace included, is protected where `checkpoint_phase` resolves
+  it; a missing, null or empty path protects the default `.state/checkpoint.json`, so a run
+  without a checkpoint path still writes its reports), and refuse a
+  destination that resolves to the checkpoint or to `<checkpoint>.lock` or
+  `<realpath>.run.lock` (same realpath, or same device and inode) before reading, opening or
+  chmodding it, in check mode too; the opened file is compared with the checkpoint again before it
+  is truncated. Every caller passes the checkpoint: the switchover and restore-only reports, the
+  preflight report, and the decommission, discovery, RBAC bootstrap and `argocd_manage_test.yml`
+  summaries. The refusal fails the run without hiding an earlier failure: the switchover,
+  restore-only and decommission `always` writes name the run's own failure in the same message,
+  and a refused preflight report is followed by a failure that names the failed preflight
+  findings. The Python CLI has refused this
+  case since #530. See `docs/artifact-schema.md` (Report and summary paths never alias the
+  checkpoint). Refs [#683](https://github.com/tomazb/rh-acm-switchover/issues/683).
+
 - **Activation clears a stale `disable-auto-import` on the destination hub before
   `immediate-import` (Python + Collection).** The hub being demoted keeps
   `import.open-cluster-management.io/disable-auto-import` on its non-local ManagedClusters. When
@@ -1421,6 +1462,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed collection passive activation waiting so a stale pre-activation Velero managed-clusters restore signal remains a retryable pending state instead of failing before the ACM controller publishes the new restore name.
 - Fixed collection full-restore activation parity so the ACM Restore terminal phase is followed by ManagedCluster presence checks instead of waiting for a Velero managed-clusters Restore.
 - Preflight now validates the synced Backups activation would select on the secondary hub in both form factors. It reports ineligible Backups before primary preparation, and activation explains how to recover if it refuses the Backup set (#634).
+- Collection preflight now reads the secondary hub's Velero Backups again after it waits for in-progress
+  primary Backups, and judges activation Backup eligibility on that read, as Python preflight does. Before,
+  it judged the inventory read before the wait, so a Backup generation that synced to the secondary hub
+  during the wait could pass preflight and be refused at activation, after primary preparation. The
+  shared migration-evidence vectors now pin the full-restore preflight eligibility check, including its
+  `mixed_backup_generation` refusal, for both form factors. Refs
+  [#680](https://github.com/tomazb/rh-acm-switchover/issues/680).
 
 - Tightened Python passive Restore parity so preflight and activation require a sync-enabled passive Restore (`spec.syncRestoreWithNewBackups=true`) and only exact `ManagedCluster <name> already available` `FinishedWithErrors` messages are treated as benign.
 - Fixed post-remediation klusterlet rechecks so Python and collection workflows wait for hub kubeconfig secret convergence before failing persistent wrong-hub results.

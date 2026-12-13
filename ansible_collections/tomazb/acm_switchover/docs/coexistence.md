@@ -143,7 +143,8 @@ reads only the secondary hub. Preflight accepts seeded test inventories only
 in explicit `dry_run` or `validate` mode.
 
 Both preflight implementations predict activation's Backup choices from the secondary hub's
-synced inventory with the destination ACM minor's controller contract. The critical result is
+synced inventory with the destination ACM minor's controller contract, read after any wait for
+in-progress primary Backups. The critical result is
 `Activation backup eligibility` in Python and `preflight-activation-backup-eligibility` in the
 collection. Both apply activation's eligibility rules to the predicted choices. A tie for
 newest `status.startTimestamp` within a Backup type refuses selection. The separate latest-Backup
@@ -263,8 +264,9 @@ Shared behavior:
   Operator statement: the repository's `docs/operations/usage.md` ("Restores the tool deletes or
   replaces").
 - **Backup continuity (#342).** Both independent proof owners require a complete
-  strict inventory, trustworthy enable boundary, current creation-time proof and terminal
-  name/UID/ownership/health checks. Old markers cannot skip historical-entry or completed
+  strict inventory, trustworthy enable boundary, current creation-time proof, a start time
+  that does not precede the boundary (#682: storage sync recreates old Backups with a new
+  creation time; selection skips them) and terminal name/UID/ownership/health checks. Old markers cannot skip historical-entry or completed
   assessment. Completed refusal is read-only across bootstrap, phase and rescue paths;
   valid proof permits a read-only no-op. Active retry re-pauses first and preserves raw
   historical boundary presence/value during existing failure auditing. Python retains its

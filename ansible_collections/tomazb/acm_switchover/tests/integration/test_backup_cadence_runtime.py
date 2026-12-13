@@ -35,7 +35,8 @@ def backup_api(*, phase="Completed", errors=0, denied=False):
             "resourceVersion": "12",
             "creationTimestamp": "2026-10-17T12:01:00Z",
         },
-        "status": {"phase": phase, "errors": errors},
+        # Velero records the start time when the Backup begins to run (#682).
+        "status": {"phase": phase, "errors": errors, "startTimestamp": "2026-10-17T12:01:00Z"},
     }
 
     class Handler(BaseHTTPRequestHandler):

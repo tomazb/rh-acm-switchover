@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 
@@ -11,7 +12,9 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils import artif
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.artifacts import (
     ArtifactWriteError,
     _parse_file_mode,
-    write_json_artifact,
+)
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.artifacts import (
+    write_json_artifact as _write_json_artifact,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
     ValidationError,
@@ -19,6 +22,11 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation i
 from ansible_collections.tomazb.acm_switchover.plugins.modules.acm_report_artifact import (
     main,
 )
+
+#: An absolute checkpoint path that no destination in these tests aliases. The #683
+#: alias tests in test_artifact_checkpoint_alias.py pass a real checkpoint instead.
+UNRELATED_CHECKPOINT = "/nonexistent-683-checkpoint/checkpoint.json"
+write_json_artifact = functools.partial(_write_json_artifact, checkpoint_path=UNRELATED_CHECKPOINT)
 
 
 def test_run_module_writes_report_json(tmp_path, monkeypatch):
@@ -31,6 +39,7 @@ def test_run_module_writes_report_json(tmp_path, monkeypatch):
                 "path": str(destination),
                 "report": {"status": "pass", "phase": "preflight"},
                 "mode": "0644",
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = False
 
@@ -67,6 +76,7 @@ def test_run_module_reports_unchanged_when_artifact_matches(tmp_path, monkeypatc
                 "path": str(destination),
                 "report": {"status": "pass", "phase": "preflight"},
                 "mode": "0644",
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = False
 
@@ -97,6 +107,7 @@ def test_run_module_check_mode_validates_without_writing(tmp_path, monkeypatch):
                 "path": str(destination),
                 "report": {"status": "pass"},
                 "mode": "0644",
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = True
 
@@ -126,6 +137,7 @@ def test_run_module_rejects_unsafe_report_path(monkeypatch):
                 "path": "./artifacts/../outside/report.json",
                 "report": {"status": "fail"},
                 "mode": "0644",
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = False
 
@@ -486,6 +498,7 @@ def test_run_module_fails_with_actionable_message_on_permission_denied(tmp_path,
                 "path": str(destination),
                 "report": {"status": "pass", "phase": "preflight"},
                 "mode": "0644",
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = False
 
@@ -524,6 +537,7 @@ def test_run_module_fails_deterministically_for_existing_unwritable_file(tmp_pat
                 "path": str(destination),
                 "report": {"status": "pass", "phase": "preflight"},
                 "mode": "0644",
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = False
 

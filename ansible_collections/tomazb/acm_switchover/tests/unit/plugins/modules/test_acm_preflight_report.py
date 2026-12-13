@@ -9,6 +9,9 @@ from ansible_collections.tomazb.acm_switchover.plugins.modules.acm_preflight_rep
     summarize_preflight_results,
 )
 
+#: An absolute checkpoint path that no destination in these tests aliases (#683).
+UNRELATED_CHECKPOINT = "/nonexistent-683-checkpoint/checkpoint.json"
+
 
 def test_report_status_is_fail_when_critical_finding_fails():
     report = build_preflight_report(
@@ -76,6 +79,7 @@ def test_run_module_empty_findings_passes_without_changes(monkeypatch):
                     "secondary": {"context": "secondary-hub"},
                 },
                 "path": None,
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = False
 
@@ -156,6 +160,7 @@ def test_run_module_rejects_unsafe_report_path(monkeypatch):
                 "results": [],
                 "hubs": {"secondary": {"context": "secondary-hub"}},
                 "path": "./artifacts/../outside/preflight-report.json",
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = False
 
@@ -186,6 +191,7 @@ def test_run_module_check_mode_rejects_unsafe_report_path(monkeypatch):
                 "results": [],
                 "hubs": {"secondary": {"context": "secondary-hub"}},
                 "path": "./artifacts/../outside/preflight-report.json",
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = True
 
@@ -227,6 +233,7 @@ def test_run_module_check_mode_does_not_write_report_but_reports_would_change(tm
                 ],
                 "hubs": {"secondary": {"context": "secondary-hub"}},
                 "path": str(destination),
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = True
 
@@ -267,6 +274,7 @@ def test_run_module_changed_verdict_is_mode_independent_for_create(tmp_path, mon
                     "results": [],
                     "hubs": {"secondary": {"context": "secondary-hub"}},
                     "path": str(destination),
+                    "checkpoint_path": UNRELATED_CHECKPOINT,
                 }
                 self.check_mode = check_mode
 
@@ -323,6 +331,7 @@ def test_run_module_check_mode_reports_unchanged_when_artifact_matches(tmp_path,
                 "results": [],
                 "hubs": {"secondary": {"context": "secondary-hub"}},
                 "path": str(destination),
+                "checkpoint_path": UNRELATED_CHECKPOINT,
             }
             self.check_mode = True
 
