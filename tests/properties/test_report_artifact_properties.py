@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import importlib
 import json
 import os
@@ -24,7 +25,9 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.artifacts im
     ArtifactWriteError,
     _parse_file_mode,
     build_report_ref,
-    write_json_artifact,
+)
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.artifacts import (
+    write_json_artifact as _collection_write_json_artifact,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.result import ValidationResult
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
@@ -86,6 +89,10 @@ COLLECTION_REPORT_KEYS = {
     "results",
 }
 WRITER_SETTINGS = settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+
+#: An absolute checkpoint path that no generated destination aliases (#683).
+UNRELATED_CHECKPOINT = "/nonexistent-683-checkpoint/checkpoint.json"
+write_json_artifact = functools.partial(_collection_write_json_artifact, checkpoint_path=UNRELATED_CHECKPOINT)
 
 
 def _load_preflight_helpers():
@@ -923,7 +930,9 @@ def test_preflight_write_report_uses_real_writer_and_preserves_inputs(
         destination = example_root / relative
         before = copy.deepcopy(report)
 
-        path, changed, error = write_report(report, str(destination), check_mode=False)
+        path, changed, error = write_report(
+            report, str(destination), checkpoint_path=UNRELATED_CHECKPOINT, check_mode=False
+        )
 
         assert (path, changed, error) == (str(destination), True, None)
         assert destination.is_relative_to(tmp_path)
@@ -939,7 +948,9 @@ def test_preflight_write_report_returns_validation_error_without_write(
     workspace.mkdir()
     monkeypatch.chdir(workspace)
 
-    path, changed, error = write_report({"status": "fail"}, "reports/../outside.json")
+    path, changed, error = write_report(
+        {"status": "fail"}, "reports/../outside.json", checkpoint_path=UNRELATED_CHECKPOINT
+    )
 
     assert path == "reports/../outside.json"
     assert changed is False

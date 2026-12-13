@@ -532,6 +532,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cluster.open-cluster-management.io/backup-cluster` is not checked. Refs
   [#682](https://github.com/tomazb/rh-acm-switchover/issues/682).
 
+- **Collection report and summary writers no longer overwrite the checkpoint (Collection).** A
+  report or summary path that named the checkpoint file, through the same path, a symlink or a
+  hard link, was opened with `O_TRUNC` and chmodded to the artifact mode, so the report replaced
+  the checkpoint, even on a refused dry run: the migration journal and the decommission teardown
+  records with their expected UIDs were lost, and the file mode changed from 0600 to 0644.
+  `acm_report_artifact` and `acm_preflight_report` now take the run's `checkpoint` settings, which
+  new action plugins resolve on the controller against the working directory `checkpoint_phase`
+  uses (any string path, whitespace included, is protected where `checkpoint_phase` resolves
+  it; a missing, null or empty path protects the default `.state/checkpoint.json`, so a run
+  without a checkpoint path still writes its reports), and refuse a
+  destination that resolves to the checkpoint or to `<checkpoint>.lock` or
+  `<realpath>.run.lock` (same realpath, or same device and inode) before reading, opening or
+  chmodding it, in check mode too; the opened file is compared with the checkpoint again before it
+  is truncated. Every caller passes the checkpoint: the switchover and restore-only reports, the
+  preflight report, and the decommission, discovery, RBAC bootstrap and `argocd_manage_test.yml`
+  summaries. The refusal fails the run without hiding an earlier failure: the switchover,
+  restore-only and decommission `always` writes name the run's own failure in the same message,
+  and a refused preflight report is followed by a failure that names the failed preflight
+  findings. The Python CLI has refused this
+  case since #530. See `docs/artifact-schema.md` (Report and summary paths never alias the
+  checkpoint). Refs [#683](https://github.com/tomazb/rh-acm-switchover/issues/683).
+
 - **Activation clears a stale `disable-auto-import` on the destination hub before
   `immediate-import` (Python + Collection).** The hub being demoted keeps
   `import.open-cluster-management.io/disable-auto-import` on its non-local ManagedClusters. When
