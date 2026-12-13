@@ -346,10 +346,9 @@ def _expand_permission_list(
     """
     result: list[tuple] = []
     for api_group, resource, verbs in entries:
-        name = NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource)) if namespace else None
-        for verb in verbs:
-            permission: tuple = (api_group, resource, verb, namespace)
-            result.append(permission + (name,) if name else permission)
+        name = NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource))
+        named = (name,) if name else ()
+        result.extend((api_group, resource, verb, namespace, *named) for verb in verbs)
     return result
 
 

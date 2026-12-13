@@ -238,7 +238,7 @@ collection_rbac = _load_collection_rbac_module()
 def _expand(entries: Iterable[PermissionRow], namespace: str | None = None) -> list[Permission]:
     permissions: list[Permission] = []
     for api_group, resource, verbs in entries:
-        name = RBACValidator.NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource)) if namespace else None
+        name = RBACValidator.NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource))
         named = (name,) if name else ()
         permissions.extend((api_group, resource, verb, namespace, *named) for verb in verbs)
     return permissions
