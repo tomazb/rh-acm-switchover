@@ -493,8 +493,10 @@ for continuity and integrity; the CLI wires the same proof into workflow-owned a
 and completed entry guards. `RunRecord.backup_continuity_inputs()` exposes raw boundary
 presence, name and step facts without changing the persisted format. Complete strict
 inventory precedes recorded-name reuse, and bounded failed polls retain the good
-baseline. Creation must fall between the trustworthy enable boundary and observation;
-terminal GETs must retain name/UID, ownership and clean `Completed` status.
+baseline. Creation must fall between the trustworthy enable boundary and observation, and a
+present `status.startTimestamp` must not precede the boundary, since Velero's storage sync gives
+Backups taken elsewhere a new creation time (#682); terminal GETs must retain name/UID,
+ownership and clean `Completed` status with a start time.
 
 The Collection independently implements the rule in
 `plugins/module_utils/backup_continuity.py`, behind `acm_backup_continuity`.
@@ -874,7 +876,7 @@ Operational guarantees:
 - locking protects against concurrent modification
 - signal and exit handlers flush dirty state
 - completed-state reruns remain safe, including validate-only behavior
-- report artifact writes validate controller-side paths before creating JSON files, reject destinations whose resolved parent escapes the configured workspace roots via symlinks, and route optional collection summaries through the shared `path_type: artifact` writer in `lib/report_artifacts.py` / `acm_report_artifact`
+- report artifact writes validate controller-side paths before creating JSON files, reject destinations whose resolved parent escapes the configured workspace roots via symlinks, refuse a destination that resolves to the Python state file or the collection checkpoint (same realpath or same inode; #530, #683), and route optional collection summaries through the shared `path_type: artifact` writer in `lib/report_artifacts.py` / `acm_report_artifact`
 - Thanos compactor scale-down uses bounded polling against the remaining timeout budget; post-activation re-raises programming errors instead of downgrading them to retryable failures; `KubeClient` does not fall back to the global kubeconfig when its explicit kubeconfig/context cannot be loaded
 
 ## Validation and Safety Model

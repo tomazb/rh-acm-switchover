@@ -135,6 +135,10 @@ def mock_secondary_client():
         metadata = resource.setdefault("metadata", {})
         metadata.setdefault("uid", metadata.get("name", "backup") + "-uid")
         metadata.setdefault("creationTimestamp", datetime.now(timezone.utc).isoformat())
+        status = resource.get("status")
+        if isinstance(status, dict) and status.get("phase") == "Completed":
+            # Velero records the start time before any Backup can complete (#682).
+            status.setdefault("startTimestamp", metadata["creationTimestamp"])
         secondary._served_backup = copy.deepcopy(resource)
         return StrictReadOutcome.from_resource(resource, resource_version="backup-read")
 
@@ -178,6 +182,10 @@ def _serve_backups(secondary, reads):
             metadata = backup.setdefault("metadata", {})
             metadata.setdefault("uid", metadata.get("name", "backup") + "-uid")
             metadata.setdefault("creationTimestamp", datetime.now(timezone.utc).isoformat())
+            status = backup.get("status")
+            if isinstance(status, dict) and status.get("phase") == "Completed":
+                # Velero records the start time before any Backup can complete (#682).
+                status.setdefault("startTimestamp", metadata["creationTimestamp"])
         outcomes.append(StrictReadOutcome.from_items(read))
 
     def _list(**kwargs):
@@ -366,7 +374,7 @@ class TestFinalization:
                     "creationTimestamp": backup_ts,
                     "labels": ACM_BACKUP_LABEL,
                 },
-                "status": {"phase": "Completed", "completionTimestamp": backup_ts},
+                "status": {"phase": "Completed", "startTimestamp": backup_ts, "completionTimestamp": backup_ts},
             },  # verify_backup_integrity re-reads the recorded backup by name
             mch_response,  # MCH health check
         ]
@@ -592,7 +600,7 @@ class TestFinalization:
                 "creationTimestamp": backup_ts,
                 "labels": ACM_BACKUP_LABEL,
             },
-            "status": {"phase": "Completed", "completionTimestamp": backup_ts},
+            "status": {"phase": "Completed", "startTimestamp": backup_ts, "completionTimestamp": backup_ts},
         }
         _serve_backups(mock_secondary_client, [[existing_backup]])
         mock_secondary_client.get_custom_resource.return_value = existing_backup
@@ -746,6 +754,7 @@ class TestFinalization:
             },
             "status": {
                 "phase": "Completed",
+                "startTimestamp": backup_ts,
                 "completionTimestamp": backup_ts,
                 "errors": 0,
                 "warnings": 0,
@@ -1118,6 +1127,7 @@ class TestFinalization:
             },
             "status": {
                 "phase": "Completed",
+                "startTimestamp": backup_ts,
                 "completionTimestamp": backup_ts,
                 "errors": 0,
                 "warnings": 0,
@@ -1145,6 +1155,7 @@ class TestFinalization:
                         },
                         "status": {
                             "phase": "Completed",
+                            "startTimestamp": manual_backup_ts,
                             "completionTimestamp": manual_backup_ts,
                             "errors": 99,
                         },
@@ -1157,6 +1168,7 @@ class TestFinalization:
                         },
                         "status": {
                             "phase": "Completed",
+                            "startTimestamp": acm_backup_ts,
                             "completionTimestamp": acm_backup_ts,
                             "errors": 0,
                             "warnings": 0,
@@ -1187,6 +1199,7 @@ class TestFinalization:
             },
             "status": {
                 "phase": "Completed",
+                "startTimestamp": backup_ts,
                 "completionTimestamp": backup_ts,
                 "errors": 0,
                 "warnings": 0,
@@ -1212,6 +1225,7 @@ class TestFinalization:
             },
             "status": {
                 "phase": "Completed",
+                "startTimestamp": backup_ts,
                 "completionTimestamp": backup_ts,
                 "errors": 0,
                 "warnings": 0,
@@ -1236,6 +1250,7 @@ class TestFinalization:
             },
             "status": {
                 "phase": "Completed",
+                "startTimestamp": switchover_ts,
                 "completionTimestamp": switchover_ts,
                 "errors": 0,
                 "warnings": 0,
@@ -1265,6 +1280,7 @@ class TestFinalization:
             },
             "status": {
                 "phase": "Completed",
+                "startTimestamp": backup_ts,
                 "completionTimestamp": backup_ts,
                 "errors": 0,
                 "warnings": 0,
@@ -1290,6 +1306,7 @@ class TestFinalization:
             "metadata": {"name": "manual-backup", "creationTimestamp": backup_ts},
             "status": {
                 "phase": "Completed",
+                "startTimestamp": backup_ts,
                 "completionTimestamp": backup_ts,
                 "errors": 0,
                 "warnings": 0,
@@ -1315,6 +1332,7 @@ class TestFinalization:
             },
             "status": {
                 "phase": "Completed",
+                "startTimestamp": backup_ts,
                 "completionTimestamp": backup_ts,
                 "errors": 0,
                 "warnings": 0,
@@ -1350,6 +1368,7 @@ class TestFinalization:
             },
             "status": {
                 "phase": "Completed",
+                "startTimestamp": backup_ts,
                 "completionTimestamp": backup_ts,
                 "errors": 0,
                 "warnings": 0,
@@ -1379,6 +1398,7 @@ class TestFinalization:
             },
             "status": {
                 "phase": "Completed",
+                "startTimestamp": backup_ts,
                 "completionTimestamp": backup_ts,
                 "errors": 2,
             },
@@ -2010,7 +2030,7 @@ class TestFinalization:
                     "creationTimestamp": backup_ts,
                     "labels": ACM_BACKUP_LABEL,
                 },
-                "status": {"phase": "Completed", "completionTimestamp": backup_ts},
+                "status": {"phase": "Completed", "startTimestamp": backup_ts, "completionTimestamp": backup_ts},
             },  # verify_backup_integrity re-reads the recorded backup by name
             {"metadata": {"name": "multiclusterhub"}, "status": {"phase": "Running"}},  # MCH health
         ]
@@ -2093,7 +2113,7 @@ class TestFinalization:
                     "creationTimestamp": backup_ts,
                     "labels": ACM_BACKUP_LABEL,
                 },
-                "status": {"phase": "Completed", "completionTimestamp": backup_ts},
+                "status": {"phase": "Completed", "startTimestamp": backup_ts, "completionTimestamp": backup_ts},
             },  # verify_backup_integrity re-reads the recorded backup by name
             {"metadata": {"name": "multiclusterhub"}, "status": {"phase": "Running"}},  # MCH health
         ]

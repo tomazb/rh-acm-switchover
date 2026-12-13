@@ -187,7 +187,7 @@ def attempt(tmp_path, monkeypatch):
         if good:
             timestamp = (observed - timedelta(microseconds=1)).isoformat()
             backup["metadata"].update(creationTimestamp=timestamp, uid="current-qualifying-uid")
-            backup["status"].update(completionTimestamp=timestamp, errors=0)
+            backup["status"].update(startTimestamp=timestamp, completionTimestamp=timestamp, errors=0)
         primary_transport = LifecycleTransport("primary", backup)
         secondary_transport = LifecycleTransport("secondary", backup)
         if schedule:
@@ -867,6 +867,7 @@ def test_fresh_predecessor_without_backup_history_runs_actual_cli(attempt, resto
     current = proof_module.datetime.now(timezone.utc).isoformat()
     for backup in [st.effects[0]["items"][0], st.objects[0]]:
         backup["metadata"]["creationTimestamp"] = current
+        backup["status"]["startTimestamp"] = current
         backup["status"]["completionTimestamp"] = current
 
     def completed_predecessor(args, state, primary, secondary, logger):

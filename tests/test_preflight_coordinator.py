@@ -1,5 +1,6 @@
 """Unit tests for preflight coordinator wiring."""
 
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -12,6 +13,8 @@ from lib.exceptions import ValidationError
 from lib.strict_read import StrictReadOutcome
 from modules.preflight import BackupValidator, ManagedClusterBackupValidator
 from modules.preflight_coordinator import PreflightValidator
+from tests.test_activation_evidence import LEGACY_INVENTORY
+from tests.test_activation_evidence import backup as evidence_backup
 
 
 @pytest.fixture(autouse=True)
@@ -113,6 +116,53 @@ def test_validate_all_blocks_on_an_unreadable_secondary_backup_inventory():
         group="velero.io", version="v1", plural="backups", namespace=BACKUP_NAMESPACE
     )
     validator.primary.list_custom_resources_strict.assert_not_called()
+
+
+@pytest.mark.unit
+def test_activation_eligibility_judges_the_secondary_backups_synced_during_the_primary_wait():
+    """#680: the destination inventory is read after the primary in-progress Backup wait."""
+    later = "20240102130000"
+    running = {
+        "metadata": {"name": f"acm-managed-clusters-schedule-{later}", "creationTimestamp": "2024-01-02T13:00:00Z"},
+        "status": {"phase": "InProgress"},
+    }
+    finished = deepcopy(running)
+    finished["status"] = {"phase": "Completed", "completionTimestamp": "2024-01-02T13:05:00Z"}
+    secondary_inventory = deepcopy(LEGACY_INVENTORY)
+    synced = [
+        evidence_backup(f"{token}-{later}", start="2024-01-02T13:00:00Z", phase=phase)
+        for token, phase in (
+            ("acm-managed-clusters-schedule", "Completed"),
+            ("acm-credentials-schedule", "Completed"),
+            ("acm-resources-schedule", "PartiallyFailed"),
+            ("acm-resources-generic-schedule", "Completed"),
+        )
+    ]
+
+    def wait_while_the_generation_syncs(_primary, in_progress):
+        assert in_progress == [running["metadata"]["name"]]
+        secondary_inventory.extend(synced)
+        return []
+
+    validator = _build_validator()
+    validator.skip_rbac_validation = True
+    validator.backup_validator = BackupValidator(validator.reporter)
+    validator.backup_validator._wait_for_backups_complete = wait_while_the_generation_syncs
+    validator.primary.list_custom_resources.side_effect = [[running], [finished]]
+    validator.secondary.list_custom_resources_strict.side_effect = lambda **_kwargs: StrictReadOutcome.from_items(
+        deepcopy(secondary_inventory)
+    )
+
+    with patch("modules.preflight_coordinator.AutoImportStrategyValidator"):
+        passed, _config = validator.validate_all()
+
+    results = {item["check"]: item for item in validator.reporter.results}
+    assert results["Backup status"]["passed"] is True
+    assert passed is False
+    eligibility = results["Activation backup eligibility"]
+    assert (eligibility["passed"], eligibility["critical"]) == (False, True)
+    assert "backup_not_completed" in eligibility["message"]
+    assert f"acm-resources-schedule-{later}" in eligibility["message"]
 
 
 @pytest.mark.unit

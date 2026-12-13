@@ -107,6 +107,7 @@ def test_generated_pre_enable_cleanup_retry_requires_new_proof(attempt, restore,
         now = proof_module.datetime.now(timezone.utc).isoformat()
         for obj in (st.effects[0]["items"][0], st.objects[0]):
             obj["metadata"]["creationTimestamp"] = now
+            obj["status"]["startTimestamp"] = now
             obj["status"]["completionTimestamp"] = now
     monkeypatch.setattr(cli, "parse_args", lambda: args)
     with (
