@@ -11,16 +11,23 @@
 # The caller decides in which modes it runs (its include carries the `when`). Without an
 # enabled checkpoint there is no recorded identity to compare against.
 #
-# Reset directives cannot excuse a mismatch during this read-only comparison. The caller's
-# ordinary checkpoint handling keeps ownership of the requested transition. The test
-# override is honoured only in dry_run and validate, as at the preflight barrier.
+# Reset directives: when executing, they cannot excuse a mismatch here; they are
+# neutralised and the caller's ordinary checkpoint handling keeps ownership of the
+# requested transition. A preview (dry_run, validate or native check mode) writes nothing
+# and never persists the record a reset rebuilds, so it passes the caller's directives
+# through, as the preflight barrier does, and shows what an executing run would rebind.
+# The preview test is inline: ansible_check_mode is a magic variable that extra vars cannot
+# override, and an unknown or missing mode counts as executing. The test override is
+# honoured only in dry_run and validate, as at the preflight barrier.
 - name: Prove the hub physical identity the checkpoint is bound to
   tomazb.acm_switchover.checkpoint_phase:
     identity_barrier: true
     phase: preflight
     status: enter
     checkpoint: >-
-      {{ acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''}) }}
+      {{ acm_switchover_execution.checkpoint
+         if ((acm_switchover_execution.mode | default('execute')) in ['dry_run', 'validate'] or ansible_check_mode)
+         else (acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''})) }}
     hubs: "{{ acm_switchover_hubs | default({}) }}"
     operation: "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}"
     execution: "{{ acm_switchover_execution }}"

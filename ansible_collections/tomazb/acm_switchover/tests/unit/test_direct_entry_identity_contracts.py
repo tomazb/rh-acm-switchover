@@ -22,12 +22,21 @@ def _barrier_index(tasks: list[dict]) -> int:
     return index
 
 
-def test_the_shared_proof_is_a_read_only_identity_comparison_with_resets_neutralised():
+def test_the_shared_proof_is_a_read_only_identity_comparison_with_executing_resets_neutralised():
     (task,) = yaml.safe_load(SHARED.read_text(encoding="utf-8"))
     args = task[CHECKPOINT]
     assert args["identity_barrier"] is True
     assert (args["phase"], args["status"]) == ("preflight", "enter")
-    assert "combine({'reset': false, 'reset_from': ''})" in args["checkpoint"]
+    # Executing: reset directives are neutralised. Preview (dry_run, validate, native check
+    # mode): passed through. The preview test is inline (no extra-var-addressable name), reads
+    # the magic ansible_check_mode, and counts a missing mode as executing.
+    checkpoint = " ".join(args["checkpoint"].split())
+    assert checkpoint == (
+        "{{ acm_switchover_execution.checkpoint if ((acm_switchover_execution.mode | default('execute'))"
+        " in ['dry_run', 'validate'] or ansible_check_mode) else (acm_switchover_execution.checkpoint"
+        " | combine({'reset': false, 'reset_from': ''})) }}"
+    )
+    assert "vars" not in task
     assert task["check_mode"] is True
     assert "register" not in task
     assert task["when"] == "acm_switchover_execution.checkpoint.enabled | default(false) | bool"

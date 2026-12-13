@@ -692,11 +692,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   therefore mutated while the checkpoint stayed bound to the old hub. With the checkpoint
   enabled, each of these roles now runs the read-only identity comparison finalization uses
   first: fresh `kube-system` Namespace UIDs and the operation against the checkpoint's
-  operation identity, with reset directives neutralised. It runs before the checkpoint enter,
-  Argo CD re-pause recovery and any other hub read or write, in `execute`, `dry_run`,
-  `validate` and native check mode, and a mismatch is refused with nothing written to a hub or
-  the checkpoint. Finalization now uses the same shared task file
-  (`roles/common/tasks/prove_checkpoint_hub_identity.yml`), with its conditions unchanged. The
+  operation identity. It runs before the checkpoint enter, Argo CD re-pause recovery and any
+  other hub read or write, in `execute`, `dry_run`, `validate` and native check mode, and a
+  mismatch is refused with nothing written to a hub or the checkpoint. When executing, reset
+  directives are neutralised and cannot excuse a mismatch. A preview writes nothing and never
+  persists the record a reset rebuilds, so it passes `checkpoint.reset` and
+  `checkpoint.reset_from` through, as the preflight barrier does. Finalization now uses the same
+  shared task file (`roles/common/tasks/prove_checkpoint_hub_identity.yml`) under its existing
+  conditions, so its native check mode passes reset directives through as well. The
   shipped playbooks repeat this read-only comparison at each of these role entries after their
   preflight barrier. No checkpoint field, persisted state or option is added. The Python CLI has
   no direct phase entry, so nothing changes there. Refs

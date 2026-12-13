@@ -110,7 +110,7 @@ class Run:
 
 @pytest.fixture
 def run_direct_role(tmp_path):
-    def _run(role: str, *, mode: str, drifted: str | None) -> Run:
+    def _run(role: str, *, mode: str, drifted: str | None, directive: dict | None = None) -> Run:
         execution_mode, native_check = MODES[mode]
         live = dict(BOUND)
         if drifted is not None:
@@ -149,7 +149,12 @@ def run_direct_role(tmp_path):
                 "acm_switchover_execution": {
                     "mode": execution_mode,
                     "report_dir": str(tmp_path / "artifacts"),
-                    "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
+                    "checkpoint": {
+                        "enabled": True,
+                        "backend": "file",
+                        "path": str(checkpoint_path),
+                        **(directive or {}),
+                    },
                 },
                 # Bounded waits: a role that gets past its entry (the positive runs, or a copy
                 # without the barrier) must not poll for the fake controller's Restore.
@@ -206,8 +211,44 @@ def run_direct_role(tmp_path):
 @pytest.mark.parametrize("mode", tuple(MODES))
 @pytest.mark.parametrize("role", ROLES)
 def test_a_changed_hub_context_is_refused_at_the_direct_entry(run_direct_role, role, mode):
-    run = run_direct_role(role, mode=mode, drifted=DRIFTED_ROLE[role])
+    _assert_refused_before_any_write(run_direct_role(role, mode=mode, drifted=DRIFTED_ROLE[role]), role)
 
+
+# Reset directives a caller may carry: a full reset, and a rewind.
+DIRECTIVES = {"reset": {"reset": True}, "reset_from": {"reset_from": "preflight"}}
+
+
+@pytest.mark.parametrize("directive", tuple(DIRECTIVES))
+@pytest.mark.parametrize("role", ROLES)
+def test_an_executing_direct_entry_refuses_a_changed_hub_whatever_reset_directive(run_direct_role, role, directive):
+    """Executing, a reset directive cannot excuse the mismatch: the barrier neutralises it."""
+    run = run_direct_role(role, mode="execute", drifted=DRIFTED_ROLE[role], directive=DIRECTIVES[directive])
+    _assert_refused_before_any_write(run, role)
+
+
+@pytest.mark.parametrize("directive", tuple(DIRECTIVES))
+@pytest.mark.parametrize("mode", ("dry_run", "check"))
+@pytest.mark.parametrize("role", ROLES)
+def test_a_preview_with_a_reset_directive_passes_a_changed_hub_and_writes_nothing(
+    run_direct_role, role, mode, directive
+):
+    """A preview passes the caller's directive through, as the preflight barrier does.
+
+    It never persists the record a reset rebuilds, so it shows what an executing run would
+    rebind instead of comparing against the binding the directive discards.
+    """
+    run = run_direct_role(role, mode=mode, drifted=DRIFTED_ROLE[role], directive=DIRECTIVES[directive])
+
+    assert run.task_status(role, BARRIER_TASK) == "ok", run.output
+    assert CHECKPOINT_MISMATCH not in run.output
+    assert run.task_status(role, ENTER_TASK) == "ok", run.output
+    for hub_role in ("primary", "secondary"):
+        assert run.hubs[hub_role].writes == [], run.output
+    assert run.after == run.before
+    assert run.unwritten
+
+
+def _assert_refused_before_any_write(run: Run, role: str) -> None:
     # The barrier refused, on the identity mismatch, before the checkpoint enter. A failure here
     # names the writes each hub received, so a run past the entry shows what it mutated.
     writes = {hub_role: hub.writes for hub_role, hub in run.hubs.items()}

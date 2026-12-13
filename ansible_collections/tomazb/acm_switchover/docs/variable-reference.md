@@ -65,8 +65,11 @@ read-only and runs before checkpoint entry, Argo CD re-pause recovery and any ot
 or write, in `execute`, `dry_run` and `validate` and in native check mode, so a hub context
 that now names another cluster is refused before anything is written to a hub or the
 checkpoint. Executing finalization performs the same comparison before checkpoint entry or
-recovery mutations, native check mode included. Reset directives cannot excuse an identity
-mismatch during this comparison. In `dry_run` and `validate`,
+recovery mutations, native check mode included. When executing, reset directives cannot excuse
+an identity mismatch during this comparison. A preview (`dry_run`, `validate` or native check
+mode) writes nothing and never persists the record a reset rebuilds, so it passes
+`checkpoint.reset` and `checkpoint.reset_from` through, as the preflight barrier does, and shows
+what an executing run would rebind. In `dry_run` and `validate`,
 `acm_switchover_test_overrides.non_live_hub_identities` stands in for the live reads, as at
 the preflight barrier. The shipped playbooks have proved the identity at preflight already,
 so a playbook run repeats this read-only comparison at each of these role entries. With the
