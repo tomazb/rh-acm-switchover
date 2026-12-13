@@ -858,6 +858,16 @@ BACKUPSCHEDULE_JSON
         echo "backup-20241124   Finished"
         exit 0
         ;;
+    *"--context=new-hub"*"get "*"backup"*"-n open-cluster-management-backup"*"status.startTimestamp"*)
+        # Postflight latest-Backup rows: start|creation|name|phase. MOCK_BACKUP_ROWS replaces them;
+        # the default is one Backup that has not started, created at MOCK_LATEST_BACKUP_TIME.
+        if [[ -n "${MOCK_BACKUP_ROWS:-}" ]]; then
+            printf '%s\n' "$MOCK_BACKUP_ROWS"
+        else
+            printf '|%s|backup-3|%s\n' "${MOCK_LATEST_BACKUP_TIME:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}" "${MOCK_LATEST_BACKUP_PHASE-Completed}"
+        fi
+        exit 0
+        ;;
     *"get "*"backup"*"range .items"*)
         # In-flight Backup LIST (name<TAB>phase per line): none, unless MOCK_BACKUP_LISTINGS names a
         # directory whose files 1, 2, ... answer successive calls (the last one repeats). A file
@@ -1101,15 +1111,6 @@ NEWHUB_BS_JSON
         echo "backup-1"
         echo "backup-2"
         echo "backup-3"
-        exit 0
-        ;;
-    *"--context=new-hub"*"get "*"backup"*"-n open-cluster-management-backup"*"--sort-by"*)
-        NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-        separator=' '
-        if [[ "$*" == *'{"|"}'* ]]; then
-            separator='|'
-        fi
-        printf 'backup-3%s%s%s%s\n' "$separator" "${MOCK_LATEST_BACKUP_PHASE-Completed}" "$separator" "${MOCK_LATEST_BACKUP_TIME:-$NOW}"
         exit 0
         ;;
     *"--context=new-hub"*"logs"*"-n open-cluster-management-backup"*"deployment/velero"*)
@@ -1486,6 +1487,58 @@ def test_postflight_fails_for_an_old_failed_validation_latest_backup(mock_oc_suc
     assert "✗ Latest backup is older than 10 minutes" in out, out
     assert "running longer than expected" not in out, out
     assert "Failed:          2" in out, out
+
+
+def _utc(delta):
+    return (datetime.now(timezone.utc) - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.integration
+def test_postflight_measures_a_synced_backup_from_its_start_time(mock_oc_success):
+    """A Backup synced from storage just now but started days ago is too old, not fresh (#682)."""
+    rows = f"{_utc(timedelta(days=3))}|{_utc(timedelta(seconds=5))}|acm-synced|Completed"
+    code, out = run_script(
+        "postflight-check.sh", "--new-hub-context", "new-hub", env={**mock_oc_success, "MOCK_BACKUP_ROWS": rows}
+    )
+
+    assert code != 0, out
+    assert "✓ Latest backup: 'acm-synced' (Phase: Completed, Started: " in out, out
+    assert "✗ Latest backup is older than 10 minutes" in out, out
+    assert "Latest backup age OK" not in out, out
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("synced_first", [True, False])
+def test_postflight_picks_the_latest_backup_by_start_time(mock_oc_success, synced_first):
+    """The synced Backup is the newest by creation; the genuine one is the newest to run (#682)."""
+    genuine = f"{_utc(timedelta(minutes=2))}|{_utc(timedelta(minutes=3))}|acm-genuine|Completed"
+    synced = f"{_utc(timedelta(days=3))}|{_utc(timedelta(seconds=5))}|acm-synced|Completed"
+    rows = "\n".join([synced, genuine] if synced_first else [genuine, synced])
+    code, out = run_script(
+        "postflight-check.sh", "--new-hub-context", "new-hub", env={**mock_oc_success, "MOCK_BACKUP_ROWS": rows}
+    )
+
+    assert code == 0, out
+    assert "✓ Latest backup: 'acm-genuine' (Phase: Completed, Started: " in out, out
+    assert "Latest backup age OK" in out, out
+    assert "acm-synced" not in out, out
+
+
+@pytest.mark.integration
+def test_postflight_uses_creation_time_for_a_backup_that_has_not_started(mock_oc_success):
+    """A queued Backup has no start time yet; it is the latest and is timed from creation (#682)."""
+    queued = f"|{_utc(timedelta(seconds=30))}|acm-queued|Queued"
+    genuine = f"{_utc(timedelta(minutes=2))}|{_utc(timedelta(minutes=3))}|acm-genuine|Completed"
+    code, out = run_script(
+        "postflight-check.sh",
+        "--new-hub-context",
+        "new-hub",
+        env={**mock_oc_success, "MOCK_BACKUP_ROWS": f"{genuine}\n{queued}"},
+    )
+
+    assert code == 0, out
+    assert "⚠ Latest backup: 'acm-queued' is Queued (Created: " in out, out
+    assert "Failed:          0" in out, out
 
 
 def _run_postflight_with_schedule(mock_env, **schedule_env):

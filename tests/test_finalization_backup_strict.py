@@ -40,6 +40,7 @@ def backup(name, timestamp, phase="Completed", errors=0):
         },
         "status": {
             "phase": phase,
+            "startTimestamp": timestamp,
             "completionTimestamp": timestamp,
             "errors": errors,
             "warnings": 0,

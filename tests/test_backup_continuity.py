@@ -3,7 +3,7 @@
 import copy
 import importlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -340,3 +340,75 @@ def test_lone_failed_backup_cannot_be_selected_as_continuity(make_finalization):
     with pytest.raises(Exception, match="No qualifying|backup_not_completed"):
         fin._verify_new_backups(timeout=2)
     assert fin.run_record.new_backup() is None
+
+
+# #682: Velero's BackupStorageLocation sync recreates a Backup taken elsewhere with a new
+# creationTimestamp but copies its status, including startTimestamp, from object storage.
+
+
+def _synced_old_backup(make_finalization, created):
+    synced = copy.deepcopy(make_finalization.old)
+    synced["metadata"].update(name="acm-managed-clusters-synced", uid="synced-uid", creationTimestamp=created)
+    return synced
+
+
+def _serve_by_name(transport, *backups):
+    by_name = {b["metadata"]["name"]: b for b in backups}
+
+    def get(**kwargs):
+        transport.requests.append(("GET", kwargs["name"]))
+        return copy.deepcopy(by_name[kwargs["name"]])
+
+    transport.get_namespaced_custom_object = get
+
+
+@pytest.mark.parametrize("synced_first", [True, False])
+def test_synced_old_backup_is_skipped_for_the_genuine_new_one(make_finalization, synced_first):
+    new = make_finalization.new
+    # Created after the enable and before the genuine Backup, so creation time alone selects it.
+    created = datetime.fromisoformat(new["metadata"]["creationTimestamp"]) - timedelta(milliseconds=500)
+    synced = _synced_old_backup(make_finalization, created.isoformat())
+    inventory = [synced, new] if synced_first else [new, synced]
+    fin, transport = make_finalization([page(inventory)])
+    _serve_by_name(transport, synced, new)
+    fin._verify_new_backups(timeout=2)
+    assert fin.run_record.new_backup() == new["metadata"]["name"]
+    assert [r[1] for r in transport.requests if r[0] == "GET"] == [new["metadata"]["name"]]
+
+
+def test_lone_synced_old_backup_never_certifies_continuity(make_finalization):
+    synced = _synced_old_backup(make_finalization, make_finalization.new["metadata"]["creationTimestamp"])
+    fin, transport = make_finalization([page([synced])])
+    _serve_by_name(transport, synced)
+    with pytest.raises(Exception, match="No qualifying new backup"):
+        fin._verify_new_backups(timeout=2)
+    assert fin.run_record.new_backup() is None
+    assert not [r for r in transport.requests if r[0] == "GET"]
+
+
+def test_recorded_synced_old_backup_refuses_as_predating_enable(make_finalization):
+    synced = _synced_old_backup(make_finalization, make_finalization.new["metadata"]["creationTimestamp"])
+    fin, _ = make_finalization([page([synced])], [synced])
+    fin.run_record.record_new_backup(synced["metadata"]["name"])
+    before = fin.state.capture_state_snapshot()
+    with pytest.raises(Exception, match="backup_predates_enable"):
+        fin._verify_new_backups(timeout=2)
+    assert fin.state.capture_state_snapshot() == before
+
+
+def test_completed_backup_without_start_time_refuses(make_finalization):
+    new = copy.deepcopy(make_finalization.new)
+    del new["status"]["startTimestamp"]
+    fin, _ = make_finalization([page([new])], [new])
+    with pytest.raises(Exception, match="invalid_backup_start"):
+        fin._verify_new_backups(timeout=2)
+    assert fin.run_record.new_backup() is None
+
+
+def test_age_limit_applies_even_when_completion_precedes_the_enable(make_finalization):
+    # Inconsistent but representable timestamps: only the age limit can refuse this Backup.
+    new = copy.deepcopy(make_finalization.new)
+    new["status"]["completionTimestamp"] = make_finalization.old["status"]["completionTimestamp"]
+    fin, _ = make_finalization([page([new])], [new])
+    with pytest.raises(Exception, match="backup_too_old"):
+        fin._prove_backup_continuity(timeout=2, max_age_seconds=600)

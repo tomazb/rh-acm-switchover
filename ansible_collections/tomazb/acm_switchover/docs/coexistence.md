@@ -264,8 +264,9 @@ Shared behavior:
   Operator statement: the repository's `docs/operations/usage.md` ("Restores the tool deletes or
   replaces").
 - **Backup continuity (#342).** Both independent proof owners require a complete
-  strict inventory, trustworthy enable boundary, current creation-time proof and terminal
-  name/UID/ownership/health checks. Old markers cannot skip historical-entry or completed
+  strict inventory, trustworthy enable boundary, current creation-time proof, a start time
+  that does not precede the boundary (#682: storage sync recreates old Backups with a new
+  creation time; selection skips them) and terminal name/UID/ownership/health checks. Old markers cannot skip historical-entry or completed
   assessment. Completed refusal is read-only across bootstrap, phase and rescue paths;
   valid proof permits a read-only no-op. Active retry re-pauses first and preserves raw
   historical boundary presence/value during existing failure auditing. Python retains its

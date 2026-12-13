@@ -81,6 +81,14 @@ def _candidate_identity_creation(backup, *, enabled_at, observed_at, expected_na
         raise BackupContinuityError("invalid_backup_creation")
     if created < enabled_at:
         raise BackupContinuityError("backup_predates_enable")
+    # Velero's storage-location sync recreates Backups taken elsewhere with a new
+    # creationTimestamp but copies status.startTimestamp from storage, so only the
+    # start time can show that the Backup ran after the enable. Queued Backups have
+    # no start yet; validate_backup requires one before Completed can prove anything.
+    status = backup.get("status")
+    started = status.get("startTimestamp") if isinstance(status, dict) else None
+    if started is not None and _timestamp(started, "invalid_backup_start") < enabled_at:
+        raise BackupContinuityError("backup_predates_enable")
     return {"name": name, "uid": uid, "created_at": created.isoformat()}
 
 
@@ -99,6 +107,8 @@ def validate_backup(backup, *, enabled_at, observed_at, expected_name=None, expe
     phase = status.get("phase")
     if phase not in _ACCEPTED_PHASES:
         raise BackupContinuityError("backup_not_completed")
+    if phase == "Completed" and status.get("startTimestamp") is None:
+        raise BackupContinuityError("invalid_backup_start")
     errors = status.get("errors")
     if errors is not None:
         if isinstance(errors, bool) or not isinstance(errors, (int, str)):

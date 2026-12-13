@@ -513,6 +513,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Backup continuity no longer accepts an old Backup that Velero synced after the enable (Python
+  + Collection + postflight).** With shared object storage, Velero's BackupStorageLocation sync
+  recreates Backups taken elsewhere with a new `metadata.creationTimestamp` but copies their
+  stored `status`, so a Backup the old hub finished before finalization enabled the new hub's
+  BackupSchedule could prove continuity. Both proof owners now also require
+  `status.startTimestamp` at or after the enable boundary: candidate selection skips a Backup that
+  started earlier (it is history, not a refusal), a recorded or terminal Backup that started
+  earlier refuses with `backup_predates_enable`, and a `Completed` Backup without a valid start
+  time refuses with the new reason `invalid_backup_start`. A Backup still `New`, `Queued` or
+  `ReadyToStart` has no start time yet and may still be followed. The start check adds no
+  comparison with the workstation clock beyond the existing creation check (#640). Python now
+  applies its age limit (`backup_too_old`) whatever the finish time is relative to the enable;
+  the Collection still has no age limit (#375). `scripts/postflight-check.sh` picks the latest
+  Backup by `status.startTimestamp` (creation time while it has not started) and measures its age
+  from that time, so a freshly synced old Backup is reported as too old instead of fresh. The
+  shared compatibility vectors gain the synced-Backup and start-time cases. The producing-hub label
+  `cluster.open-cluster-management.io/backup-cluster` is not checked. Refs
+  [#682](https://github.com/tomazb/rh-acm-switchover/issues/682).
+
 - **Activation clears a stale `disable-auto-import` on the destination hub before
   `immediate-import` (Python + Collection).** The hub being demoted keeps
   `import.open-cluster-management.io/disable-auto-import` on its non-local ManagedClusters. When

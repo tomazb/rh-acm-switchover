@@ -133,7 +133,7 @@ def test_strict_transport_creation_bound_positive():
         resourceVersion="12",
         creationTimestamp="2026-10-17T10:30:00+00:00",
     )
-    good["status"] = {"phase": "Completed", "errors": 0}
+    good["status"] = {"phase": "Completed", "errors": 0, "startTimestamp": "2026-10-17T10:30:00+00:00"}
     route = _ResolvedResource("backups", namespaced=True, group_version="velero.io/v1")
     discovery = {
         "kind": "APIResourceList",
@@ -199,7 +199,7 @@ def current_backup(**changes):
             "resourceVersion": "12",
             "creationTimestamp": "2024-01-01T00:01:00Z",
         },
-        "status": {"phase": "Completed", "errors": 0},
+        "status": {"phase": "Completed", "errors": 0, "startTimestamp": "2024-01-01T00:01:00Z"},
     }
     for section, value in changes.items():
         backup[section].update(value)
@@ -271,6 +271,9 @@ def test_recovered_old_inventory_never_certifies_continuity(strict_transport, fa
         ({"status": {"phase": "Failed"}}, "backup_not_completed"),
         ({"status": {"phase": "PartiallyFailed"}}, "backup_not_completed"),
         ({"status": {"errors": 1}}, "backup_errors"),
+        ({"status": {"startTimestamp": "2023-12-31T23:59:59Z"}}, "backup_predates_enable"),
+        ({"status": {"startTimestamp": None}}, "invalid_backup_start"),
+        ({"status": {"startTimestamp": "invalid"}}, "invalid_backup_start"),
     ],
 )
 def test_terminal_read_revalidates_identity_chronology_and_health(strict_transport, change, reason):
@@ -377,3 +380,30 @@ def test_latest_unhealthy_never_falls_back_to_an_older_healthy_backup(strict_tra
     api = strict_transport([complete_page([older, latest]), latest])
     with pytest.raises(owner.BackupContinuityError, match="backup_not_completed"):
         prove(api)
+
+
+# #682: Velero's BackupStorageLocation sync recreates a Backup taken elsewhere with a new
+# creationTimestamp but copies its status, including startTimestamp, from object storage.
+def synced_old_backup(created="2024-01-01T00:05:00Z"):
+    return current_backup(
+        metadata={"name": "acm-managed-clusters-synced", "uid": "uid-synced", "creationTimestamp": created},
+        status={"startTimestamp": "2023-12-31T23:00:00Z"},
+    )
+
+
+@pytest.mark.parametrize("synced_first", [True, False])
+def test_synced_old_backup_is_skipped_for_the_genuine_new_one(strict_transport, synced_first):
+    # The synced Backup has the newest creation time, so latest-fresh selection by creation picks it.
+    genuine = current_backup()
+    inventory = [synced_old_backup(), genuine] if synced_first else [genuine, synced_old_backup()]
+    api = strict_transport([complete_page(inventory), genuine])
+    assert prove(api)["uid"] == "uid-current"
+    assert [p["name"] for p in api.get_params[1:]] == ["acm-managed-clusters-current"]
+
+
+def test_lone_synced_old_backup_never_certifies_continuity(strict_transport):
+    synced = synced_old_backup()
+    api = strict_transport([complete_page([synced])] * 12 + [synced])
+    with pytest.raises(owner.BackupContinuityError, match="verification timeout"):
+        prove(api)
+    assert not any("name" in p for p in api.get_params)
