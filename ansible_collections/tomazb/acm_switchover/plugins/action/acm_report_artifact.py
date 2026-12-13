@@ -22,19 +22,29 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
 
 
 def resolve_protected_checkpoint_path(checkpoint_config) -> str:
-    """Return the absolute checkpoint path ``checkpoint_phase`` would use for this config.
+    """Return the absolute path of the checkpoint file the writer must not overwrite.
 
-    Raises ValueError for a missing or malformed config. ``enabled`` is not consulted: a
-    checkpoint left by an earlier run is protected too.
+    A usable ``path`` is resolved against the controller's working directory, as
+    ``checkpoint_phase`` resolves it. A missing, null, empty or blank ``path`` falls back to
+    the default checkpoint path: with checkpointing disabled ``checkpoint_phase`` never reads
+    the path, and with it enabled the run already refuses an empty one (input validation and
+    ``checkpoint_phase``), so the default is the only checkpoint file such a run can leave or
+    find. That config must never fail the report write itself. ``enabled`` is not consulted:
+    a checkpoint left by an earlier run is protected too.
+
+    Raises ValueError when the config is not a mapping (the task omitted ``checkpoint``) or
+    ``path`` is set to something other than a string.
     """
     if not isinstance(checkpoint_config, Mapping):
         raise ValueError(
             "checkpoint is required: pass the run's acm_switchover_execution.checkpoint (or {} for the default path) "
             "so the writer can refuse a destination that aliases the checkpoint."
         )
-    path = checkpoint_config.get("path", CHECKPOINT_DEFAULT_PATH)
-    if not isinstance(path, str) or not path.strip():
-        raise ValueError("checkpoint.path must be a non-empty string.")
+    path = checkpoint_config.get("path")
+    if path is None or (isinstance(path, str) and not path.strip()):
+        path = CHECKPOINT_DEFAULT_PATH
+    elif not isinstance(path, str):
+        raise ValueError(f"checkpoint.path must be a string, got {type(path).__name__}.")
     return os.path.abspath(path)
 
 

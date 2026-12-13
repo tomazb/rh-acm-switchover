@@ -211,7 +211,33 @@ def test_the_checkpoint_path_resolves_like_checkpoint_phase(tmp_path, monkeypatc
     assert resolve_protected_checkpoint_path(config) == str(tmp_path / expected)
 
 
-@pytest.mark.parametrize("config", [None, "path", ["path"], {"path": ""}, {"path": 7}])
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"enabled": False, "path": None},
+        {"enabled": False, "path": ""},
+        {"enabled": True, "path": ""},
+        {"enabled": False, "path": "   "},
+        {"enabled": False},
+    ],
+    ids=["null-path", "empty-path-disabled", "empty-path-enabled", "blank-path", "missing-key"],
+)
+def test_an_unusable_checkpoint_path_protects_the_default_checkpoint(tmp_path, monkeypatch, config):
+    """Configs the run itself accepts (or refuses on its own) must not fail the report write.
+
+    With checkpointing disabled checkpoint_phase never reads the path; with it enabled the run
+    refuses an empty path itself (preflight-input-checkpoint-path). Either way the only
+    checkpoint file such a run can find is the default one, so that is the one protected.
+    """
+    monkeypatch.chdir(tmp_path)
+    assert resolve_protected_checkpoint_path(config) == str(tmp_path / CHECKPOINT_DEFAULT_PATH)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [None, "path", ["path"], {"path": 7}, {"path": ["a"]}],
+    ids=["omitted-or-null", "string", "list", "int-path", "list-path"],
+)
 def test_a_missing_or_malformed_checkpoint_setting_is_refused(config):
     with pytest.raises(ValueError):
         resolve_protected_checkpoint_path(config)
@@ -220,7 +246,7 @@ def test_a_missing_or_malformed_checkpoint_setting_is_refused(config):
 # ------------------------------------------------------------------ every caller is protected
 
 #: The checkpoint mapping every caller hands the writer: what checkpoint_phase receives.
-_CHECKPOINT_ARGUMENT = "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
+_CHECKPOINT_ARGUMENT = "{{ (acm_switchover_execution | default({})).checkpoint | default({}, true) }}"
 _WRITERS = ("tomazb.acm_switchover.acm_report_artifact", "tomazb.acm_switchover.acm_preflight_report")
 
 

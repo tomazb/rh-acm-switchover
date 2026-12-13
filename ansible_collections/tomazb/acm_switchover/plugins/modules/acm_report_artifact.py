@@ -35,9 +35,11 @@ options:
   checkpoint:
     description:
       - Checkpoint settings of the run, normally C(acm_switchover_execution.checkpoint), or C({}) for the default path.
-      - The action plugin resolves C(checkpoint.path) (default C(.state/checkpoint.json)) on the controller exactly as
-        C(tomazb.acm_switchover.checkpoint_phase) does, whether or not checkpointing is enabled, and the write is refused
+      - The action plugin resolves C(checkpoint.path) on the controller against the working directory
+        C(tomazb.acm_switchover.checkpoint_phase) uses, whether or not checkpointing is enabled, and the write is refused
         when C(path) aliases that file or one of its lock files.
+      - A missing, null, empty or blank C(checkpoint.path) protects the default C(.state/checkpoint.json); a non-string
+        C(checkpoint.path) is refused.
     required: true
     type: dict
 """
@@ -47,7 +49,7 @@ EXAMPLES = r"""
   tomazb.acm_switchover.acm_report_artifact:
     path: "{{ (acm_switchover_execution.report_dir | default('./artifacts')) ~ '/switchover-report.json' }}"
     report: "{{ acm_switchover_report }}"
-    checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
+    checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}, true) }}"
 """
 
 from ansible.module_utils.basic import AnsibleModule

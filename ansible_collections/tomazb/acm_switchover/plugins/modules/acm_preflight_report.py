@@ -37,9 +37,11 @@ options:
   checkpoint:
     description:
       - Checkpoint settings of the run, normally C(acm_switchover_execution.checkpoint), or C({}) for the default path.
-      - The action plugin resolves C(checkpoint.path) (default C(.state/checkpoint.json)) on the controller exactly as
-        C(tomazb.acm_switchover.checkpoint_phase) does, and the write is refused, in check mode too, when C(path)
+      - The action plugin resolves C(checkpoint.path) on the controller against the working directory
+        C(tomazb.acm_switchover.checkpoint_phase) uses, and the write is refused, in check mode too, when C(path)
         resolves to that file or one of its lock files (same realpath, or the same device and inode).
+      - A missing, null, empty or blank C(checkpoint.path) protects the default C(.state/checkpoint.json); a non-string
+        C(checkpoint.path) is refused.
     required: true
     type: dict
 """
@@ -51,7 +53,7 @@ EXAMPLES = r"""
     results: "{{ acm_switchover_validation_results }}"
     hubs: "{{ acm_switchover_hubs }}"
     path: "{{ acm_switchover_execution.report_dir }}/preflight-report.json"
-    checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
+    checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}, true) }}"
   register: report_result
 """
 

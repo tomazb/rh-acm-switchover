@@ -233,7 +233,7 @@
               tomazb.acm_switchover.acm_report_artifact:
                 path: "{{ (acm_switchover_execution.report_dir | default('./artifacts')) ~ '/switchover-report.json' }}"
                 report: "{{ acm_switchover_report }}"
-                checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
+                checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}, true) }}"
           rescue:
             - name: Fail on the unwritten switchover report artifact without hiding the run's own failure
               ansible.builtin.fail:

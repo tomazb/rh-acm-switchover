@@ -11,7 +11,7 @@
         hub_identities: "{{ acm_switchover_hub_identities | default({}) }}"
         results: "{{ acm_switchover_validation_results | default([]) }}"
         path: "{{ (acm_switchover_execution.report_dir | default('./artifacts')) ~ '/preflight-report.json' }}"
-        checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
+        checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}, true) }}"
       register: acm_switchover_preflight_report
   rescue:
     - name: Fail on the unwritten preflight report artifact without hiding the preflight outcome

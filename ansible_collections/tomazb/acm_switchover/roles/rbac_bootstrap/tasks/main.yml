@@ -69,5 +69,5 @@
     path: "{{ _acm_summary_path_abs }}"
     report: "{{ acm_switchover_rbac_bootstrap_result }}"
     mode: "0644"
-    checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}) }}"
+    checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}, true) }}"
   when: summary_path is defined

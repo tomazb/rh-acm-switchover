@@ -519,7 +519,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the checkpoint, even on a refused dry run: the migration journal and the decommission teardown
   records with their expected UIDs were lost, and the file mode changed from 0600 to 0644.
   `acm_report_artifact` and `acm_preflight_report` now take the run's `checkpoint` settings, which
-  new action plugins resolve on the controller exactly as `checkpoint_phase` does, and refuse a
+  new action plugins resolve on the controller against the working directory `checkpoint_phase`
+  uses (a missing, null, empty or blank path protects the default `.state/checkpoint.json`, so a
+  run without a usable checkpoint path still writes its reports), and refuse a
   destination that resolves to the checkpoint or to `<checkpoint>.lock` or
   `<realpath>.run.lock` (same realpath, or same device and inode) before reading, opening or
   chmodding it, in check mode too; the opened file is compared with the checkpoint again before it

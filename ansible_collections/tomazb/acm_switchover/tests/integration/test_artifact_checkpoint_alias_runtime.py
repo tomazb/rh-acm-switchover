@@ -9,9 +9,15 @@ keep its content and its 0600 mode, and the refusal must not hide the run's own 
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
+
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, _seed_fixture_defaults
+from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub
+from ansible_collections.tomazb.acm_switchover.tests.integration.preflight_fake_api import take_preflight_inventory
 
 RUN_ID = "artifact-alias-run"
 _VECTORS = Path(__file__).resolve().parents[5] / "tests" / "fixtures" / "r4_04_migration_evidence_vectors.json"
@@ -136,3 +142,107 @@ def test_a_preflight_report_naming_the_checkpoint_is_refused_with_the_preflight_
     assert f"Refusing to write the report artifact '{run.checkpoint_path}'" in output, output
     assert "The preflight report artifact was not written; the write error is reported above." in output
     assert "Preflight also failed with 1 critical finding(s): preflight-input-" in output
+
+
+# --------------------------------------------- round 2: a checkpoint config the run accepts never fails a write
+#
+# The writers protect the default checkpoint path when the run's checkpoint has no usable path:
+# `checkpoint: null`, or checkpointing disabled with an empty or null path. Those configs are valid
+# for the run (checkpoint_phase ignores the path while disabled), so the report or summary must be
+# written and the run must succeed.
+
+_REPO_ROOT = Path(__file__).resolve().parents[5]
+_UNUSABLE_CHECKPOINTS = [None, {"enabled": False, "path": ""}, {"enabled": False, "path": None}]
+_UNUSABLE_IDS = ["checkpoint-null", "disabled-empty-path", "disabled-null-path"]
+
+
+@pytest.mark.parametrize("checkpoint", _UNUSABLE_CHECKPOINTS, ids=_UNUSABLE_IDS)
+def test_discovery_writes_its_summary_without_a_usable_checkpoint_path(tmp_path, checkpoint):
+    summary = tmp_path / "out" / "discovery-summary.json"
+    vars_file = tmp_path / "vars.yml"
+    vars_file.write_text(
+        yaml.safe_dump(
+            {
+                "acm_switchover_discovery_restore_state": "none",
+                "acm_switchover_discovery_managed_clusters": 0,
+                "summary_path": str(summary),
+                "acm_switchover_execution": {"checkpoint": checkpoint},
+            }
+        ),
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [
+            "ansible-playbook",
+            "ansible_collections/tomazb/acm_switchover/playbooks/discovery.yml",
+            "-i",
+            "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
+            "-e",
+            f"@{vars_file}",
+        ],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_ansible_env(_REPO_ROOT, tmp_path),
+        timeout=300,
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert json.loads(summary.read_text(encoding="utf-8"))["playbook"] == "discovery"
+
+
+@pytest.fixture
+def preflight_hubs():
+    """Two loopback hubs serving the passive_success preflight inventory (as test_preflight_discovery_runtime)."""
+    fixture = Path(__file__).parent / "fixtures/preflight/passive_success.yml"
+    variables = yaml.safe_load(fixture.read_text())
+    _seed_fixture_defaults(variables)
+    hubs = {
+        name: FakeArgoCDHub(cluster_uid=f"fixture-{name}-uid", applications=[]) for name in ("primary", "secondary")
+    }
+    try:
+        for name, hub in hubs.items():
+            hub.preflight_inventory = take_preflight_inventory(variables, name)
+        yield hubs
+    finally:
+        for hub in hubs.values():
+            hub.close()
+
+
+def _preflight_overrides(hubs, checkpoint) -> dict:
+    return {
+        "acm_switchover_execution": {"mode": "execute", "checkpoint": checkpoint},
+        "acm_switchover_test_overrides": {"fixture_kubeconfig_servers": {name: hub.url for name, hub in hubs.items()}},
+    }
+
+
+@pytest.mark.parametrize("checkpoint", _UNUSABLE_CHECKPOINTS, ids=_UNUSABLE_IDS)
+def test_preflight_writes_its_report_without_a_usable_checkpoint_path(
+    run_preflight_fixture, preflight_hubs, checkpoint
+):
+    completed, report = run_preflight_fixture(
+        "passive_success.yml", overrides=_preflight_overrides(preflight_hubs, checkpoint)
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode == 0, output
+    assert report["status"] == "pass", output
+
+
+def test_an_enabled_checkpoint_with_an_empty_path_still_gets_its_preflight_report(
+    run_preflight_fixture, preflight_hubs
+):
+    """The run refuses the empty path itself; the report that says so must still be written."""
+    completed, report = run_preflight_fixture(
+        "passive_success.yml", overrides=_preflight_overrides(preflight_hubs, {"enabled": True, "path": ""})
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert report, f"preflight-report.json was not written\n{output}"
+    finding = next(item for item in report["results"] if item["id"] == "preflight-input-checkpoint-path")
+    assert finding["status"] == "fail"
+    assert "checkpoint.path is required when checkpoint.enabled=true" in finding["message"]
+    assert _REFUSAL not in output
