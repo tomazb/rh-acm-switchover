@@ -3269,7 +3269,7 @@ def run_decommission_role(
         if checkpoint_path.exists():
             checkpoint_path.chmod(0o600)
         before_operational_data = _read_operational_data(checkpoint_path)
-        checkpoint_bytes_before = checkpoint_path.read_bytes() if checkpoint_path.exists() else None
+        checkpoint_text_before = checkpoint_path.read_bytes().decode("utf-8") if checkpoint_path.exists() else None
         checkpoint_mode_before = checkpoint_path.stat().st_mode & 0o777 if checkpoint_path.exists() else None
 
         env = _ansible_env(repo_root, workspace)
@@ -3339,7 +3339,7 @@ def run_decommission_role(
                 facts.update(ansible_facts)
 
         summary = facts.get("acm_switchover_decommission_result", {})
-        checkpoint_bytes_after = checkpoint_path.read_bytes() if checkpoint_path.exists() else None
+        checkpoint_text_after = checkpoint_path.read_bytes().decode("utf-8") if checkpoint_path.exists() else None
         checkpoint_mode_after = checkpoint_path.stat().st_mode & 0o777 if checkpoint_path.exists() else None
         if summary_path.exists() and not summary_path_aliases_checkpoint:
             published = json.loads(summary_path.read_text(encoding="utf-8"))
@@ -3389,10 +3389,11 @@ def run_decommission_role(
             # Not in the B4.1 mapping. Without it "the play still fails" is asserted
             # nowhere, and a refactor that swallowed the failure would go unnoticed.
             "returncode": completed.returncode,
-            # #683: the raw checkpoint file and its mode around the run, and the run output.
+            # #683: the checkpoint file (exact text, no newline translation, so the result stays
+            # JSON-serializable for cached fixtures) and its mode around the run, and the run output.
             "checkpoint_file": {
-                "bytes_before": checkpoint_bytes_before,
-                "bytes_after": checkpoint_bytes_after,
+                "text_before": checkpoint_text_before,
+                "text_after": checkpoint_text_after,
                 "mode_before": checkpoint_mode_before,
                 "mode_after": checkpoint_mode_after,
             },

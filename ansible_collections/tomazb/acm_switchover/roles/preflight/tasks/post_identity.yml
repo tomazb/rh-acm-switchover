@@ -241,9 +241,7 @@
       rescue:
         - name: Ignore report write error while preserving primary failure
           ansible.builtin.debug:
-            msg: >-
-              Could not write preflight report during rescue; preserving primary preflight failure.
-              {{ ansible_failed_result.msg | default('', true) }}
+            msg: "Could not write preflight report during rescue; preserving primary preflight failure."
 
     - name: Mark checkpoint failure
       tomazb.acm_switchover.checkpoint_phase:

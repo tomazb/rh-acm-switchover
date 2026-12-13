@@ -131,5 +131,8 @@ def test_a_preflight_report_naming_the_checkpoint_is_refused_with_the_preflight_
     assert run.completed.returncode != 0, output
     assert run.checkpoint_after == run.checkpoint_before, "the preflight report replaced the checkpoint"
     assert run.checkpoint_mode_after == 0o600
+    # The refusal itself is the failed write task's own result; the rescue message stays static
+    # (no raw failure result in public preflight fields) and adds the preflight findings.
     assert f"Refusing to write the report artifact '{run.checkpoint_path}'" in output, output
+    assert "The preflight report artifact was not written; the write error is reported above." in output
     assert "Preflight also failed with 1 critical finding(s): preflight-input-" in output

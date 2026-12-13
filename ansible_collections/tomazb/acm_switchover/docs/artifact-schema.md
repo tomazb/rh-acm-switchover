@@ -38,9 +38,10 @@ The checkpoint path is `acm_switchover_execution.checkpoint.path` (default
 `.state/checkpoint.json` when the run passes no `checkpoint` settings), resolved on the
 controller exactly as `checkpoint_phase` resolves it, whether or not checkpointing is
 enabled. The refusal fails the task with a message naming both paths. In the switchover
-and restore-only `always` report write, the decommission summary and the preflight report,
-it fails the run without hiding an earlier failure: the message also names the run's own
-failure, or the failed preflight findings the unwritten report would have held. The Python
+and restore-only `always` report write and the decommission summary, it fails the run without
+hiding an earlier failure: the message also names the run's own failure. A refused preflight
+report is followed by a failure that names the failed preflight findings the unwritten report
+would have held; that message stays static and does not repeat the raw write result. The Python
 CLI refuses the same case for `--report-dir` against `--state-file` (#530).
 
 ## Preflight Report Contract

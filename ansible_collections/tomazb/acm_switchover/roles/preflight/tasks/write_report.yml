@@ -17,7 +17,7 @@
     - name: Fail on the unwritten preflight report artifact without hiding the preflight outcome
       ansible.builtin.fail:
         msg: >-
-          {{ ansible_failed_result.msg | default('The preflight report artifact was not written.', true) }}
+          The preflight report artifact was not written; the write error is reported above.
           {%- if not (acm_switchover_preflight_summary.passed | default(true) | bool) %}
           Preflight also failed with {{ acm_switchover_preflight_summary.critical_failures }} critical finding(s):
           {{

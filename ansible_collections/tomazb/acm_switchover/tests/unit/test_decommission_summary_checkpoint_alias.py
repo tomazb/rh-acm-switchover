@@ -40,10 +40,10 @@ def test_a_summary_path_naming_the_checkpoint_is_refused_and_the_checkpoint_surv
     assert checkpoint_file["mode_before"] == 0o600
     if execution_mode == "dry_run":
         # A dry run writes nothing at all: the checkpoint is byte-for-byte what it was, mode included.
-        assert checkpoint_file["bytes_after"] == checkpoint_file["bytes_before"]
+        assert checkpoint_file["text_after"] == checkpoint_file["text_before"]
         assert checkpoint_file["mode_after"] == 0o600, "the summary write changed the checkpoint mode"
     # In execute the run's own phase transitions rewrite the checkpoint; the summary must not replace it.
-    checkpoint = json.loads(checkpoint_file["bytes_after"])
+    checkpoint = json.loads(checkpoint_file["text_after"])
     assert checkpoint["schema_version"] == "2.0"
     assert checkpoint["operational_data"]["decommission_teardown_records"][_MC_KEY] == _RECORD
     assert checkpoint["operation_identity"] == _standalone_identity("harness-standalone-primary-uid")

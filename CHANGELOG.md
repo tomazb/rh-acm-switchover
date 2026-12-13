@@ -526,8 +526,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is truncated. Every caller passes the checkpoint: the switchover and restore-only reports, the
   preflight report, and the decommission, discovery, RBAC bootstrap and `argocd_manage_test.yml`
   summaries. The refusal fails the run without hiding an earlier failure: the switchover,
-  restore-only and decommission `always` writes and the preflight report name the run's own
-  failure, or the failed preflight findings, in the same message. The Python CLI has refused this
+  restore-only and decommission `always` writes name the run's own failure in the same message,
+  and a refused preflight report is followed by a failure that names the failed preflight
+  findings. The Python CLI has refused this
   case since #530. See `docs/artifact-schema.md` (Report and summary paths never alias the
   checkpoint). Refs [#683](https://github.com/tomazb/rh-acm-switchover/issues/683).
 
