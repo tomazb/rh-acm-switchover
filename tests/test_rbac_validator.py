@@ -152,6 +152,30 @@ class TestRBACValidator:
         with pytest.raises(ValidationError, match="Unable to check permission get core/pods"):
             validator.check_permission("", "pods", "get", "default")
 
+    @pytest.mark.parametrize(
+        ("failure", "detail"),
+        [
+            (ApiException(status=500, reason="Internal Server Error"), "500 Internal Server Error"),
+            (RuntimeError("boom"), "boom"),
+        ],
+    )
+    @patch("lib.rbac_validator.k8s_client")
+    def test_check_permission_failure_names_the_object_of_a_named_review(
+        self, mock_k8s_client, validator, failure, detail
+    ):
+        """#694: a review that cannot complete names the object it asked about."""
+        mock_api = MagicMock()
+        mock_api.create_self_subject_access_review.side_effect = failure
+        mock_k8s_client.AuthorizationV1Api.return_value = mock_api
+
+        with pytest.raises(ValidationError) as error:
+            validator.check_permission("", "secrets", "get", OBSERVABILITY_NAMESPACE, "thanos-object-storage")
+
+        assert str(error.value) == (
+            "Unable to check permission get core/secrets 'thanos-object-storage' "
+            f"on namespace '{OBSERVABILITY_NAMESPACE}': {detail}"
+        )
+
     @patch("lib.rbac_validator.k8s_client")
     def test_check_permission_cached_api_failure_reraises_fresh_validation_error(self, mock_k8s_client, validator):
         """Cached infrastructure failures should keep the message but not reuse the same exception instance."""
