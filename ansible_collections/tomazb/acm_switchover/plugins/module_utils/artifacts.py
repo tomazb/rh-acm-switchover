@@ -21,6 +21,51 @@ class ArtifactWriteError(Exception):
     """Raised when a validated artifact path cannot be written."""
 
 
+CHECKPOINT_CONFLICT_MESSAGE = (
+    "Refusing to write the report artifact '{destination}': it resolves to the checkpoint file "
+    "'{checkpoint}' or one of its lock files, and writing it would overwrite the checkpoint. "
+    "Choose a different report or summary path, or a different acm_switchover_execution.checkpoint.path."
+)
+
+
+def checkpoint_protected_paths(checkpoint_path: str) -> tuple[str, ...]:
+    """Return the checkpoint and the lock-file names derived from it (#683).
+
+    The lock names mirror the Python CLI's state file locks (``<state>.lock`` and
+    ``<realpath(state)>.run.lock``). The collection itself creates neither.
+    """
+    return (checkpoint_path, checkpoint_path + ".lock", os.path.realpath(checkpoint_path) + ".run.lock")
+
+
+def destination_conflicts_with_checkpoint(destination: str, checkpoint_path: str) -> bool:
+    """Return True when destination resolves to the checkpoint or one of its lock files.
+
+    "Resolves to" means the same realpath (a symlink alias), or the same device and inode
+    when both files exist (a hard-link alias).
+    """
+    destination_real = os.path.realpath(destination)
+    for protected in checkpoint_protected_paths(checkpoint_path):
+        if destination_real == os.path.realpath(protected):
+            return True
+        try:
+            if os.path.samefile(destination, protected):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _opened_file_is_protected(fd: int, checkpoint_path: str) -> bool:
+    opened = os.fstat(fd)
+    for protected in checkpoint_protected_paths(checkpoint_path):
+        try:
+            if os.path.samestat(opened, os.stat(protected)):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _parse_file_mode(mode: str | int) -> int:
     try:
         file_mode = mode if isinstance(mode, int) else int(str(mode), 8)
@@ -39,11 +84,30 @@ def _parse_file_mode(mode: str | int) -> int:
 
 
 def write_json_artifact(
-    report: dict, destination: str, check_mode: bool = False, mode: str | int = "0644"
+    report: dict,
+    destination: str,
+    *,
+    checkpoint_path: str,
+    check_mode: bool = False,
+    mode: str | int = "0644",
 ) -> tuple[str, bool]:
-    """Validate and optionally write a JSON artifact on the controller."""
+    """Validate and optionally write a JSON artifact on the controller.
+
+    ``checkpoint_path`` is the absolute checkpoint path the run uses. A destination that
+    resolves to it, or to one of its lock files, is refused before the destination is read,
+    opened or chmodded, in check mode too (#683).
+    """
     file_mode = _parse_file_mode(mode)
     validate_report_artifact_path(destination)
+    if not isinstance(checkpoint_path, str) or not os.path.isabs(checkpoint_path):
+        raise ArtifactWriteError(
+            f"Cannot write report artifact '{destination}': the checkpoint path to protect must be absolute, "
+            f"got '{checkpoint_path}'."
+        )
+    if destination_conflicts_with_checkpoint(destination, checkpoint_path):
+        raise ArtifactWriteError(
+            CHECKPOINT_CONFLICT_MESSAGE.format(destination=destination, checkpoint=checkpoint_path)
+        )
 
     path = Path(destination)
     content = json.dumps(report, indent=2, sort_keys=True) + "\n"
@@ -61,11 +125,18 @@ def write_json_artifact(
         if path.exists() and current_mode != file_mode:
             path.chmod(file_mode)
 
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        # No O_TRUNC: the opened inode is compared with the checkpoint before anything is
+        # truncated, so a destination swapped in after the check above still cannot wipe it.
+        flags = os.O_WRONLY | os.O_CREAT
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         fd = os.open(str(path), flags, file_mode)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if _opened_file_is_protected(handle.fileno(), checkpoint_path):
+                raise ArtifactWriteError(
+                    CHECKPOINT_CONFLICT_MESSAGE.format(destination=destination, checkpoint=checkpoint_path)
+                )
+            handle.truncate(0)
             handle.write(content)
         path.chmod(file_mode)
     except OSError as exc:

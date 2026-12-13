@@ -318,11 +318,30 @@
         _acm_summary_path_abs: "{{ _acm_decommission_summary_path | tomazb.acm_switchover.acm_abs_path(lookup('env', 'PWD')) }}"
       when: _acm_decommission_summary_path | default('') | length > 0
 
-    - name: Write decommission summary when requested
-      tomazb.acm_switchover.acm_report_artifact:
-        path: "{{ _acm_summary_path_abs }}"
-        report: "{{ acm_switchover_decommission_result }}"
-        mode: "0644"
-      when:
-        - not ansible_check_mode
-        - _acm_decommission_summary_path | default('') | length > 0
+    # #683: the writer refuses a summary path that aliases the checkpoint, which holds the
+    # teardown records. A refusal fails the run, and when the decommission had already
+    # failed the message carries that outcome too.
+    - name: Write the decommission summary unless it aliases the checkpoint
+      block:
+        - name: Write decommission summary when requested
+          tomazb.acm_switchover.acm_report_artifact:
+            path: "{{ _acm_summary_path_abs }}"
+            report: "{{ acm_switchover_decommission_result }}"
+            mode: "0644"
+            checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}, true) }}"
+          when:
+            - not ansible_check_mode
+            - _acm_decommission_summary_path | default('') | length > 0
+      rescue:
+        - name: Fail on the unwritten decommission summary without hiding the decommission outcome
+          ansible.builtin.fail:
+            msg: >-
+              {{ ansible_failed_result.msg | default('The decommission summary was not written.', true) }}
+              {#- The published status is the role's own verdict; the play batch covers a failure
+                  outside the substeps when no enclosing rescue holds the host. #}
+              {%- if (acm_switchover_decommission_result.status | default('')) == 'fail'
+                     or inventory_hostname not in ansible_play_batch %} The decommission had already failed
+              {%- if (acm_switchover_decommission_result.refusal | default({})).reason | default('', true) | length > 0 %}
+              ({{ acm_switchover_decommission_result.refusal.reason }}: {{ acm_switchover_decommission_result.refusal.message | default('', true) }})
+              {%- endif %}; that failure is reported above and remains the run's outcome.
+              {%- endif %}
