@@ -480,6 +480,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the collection bootstrap role) before running decommission with this version — previous
   manifests do not grant the new `open-cluster-management` reads, and the RBAC validators now
   fail closed without them.
+- **The hub RBAC Roles no longer grant Secret or ConfigMap access in
+  `open-cluster-management-backup`, and the observability Secret read is narrowed to
+  `thanos-object-storage` (#694).** The operator and validator Roles granted `get` on every
+  Secret in the backup namespace, which holds the Velero/OADP cloud credentials, and ConfigMap
+  access there "for state management"; no code path in either form factor or the scripts reads
+  either (switchover state is a local file). Both rules are gone from the static manifests and
+  the collection's bundled copy, the Helm chart, the ACM policy and both RBAC matrices
+  (`lib/rbac_validator.py`, `acm_rbac_validate`). The `secrets` rule in
+  `open-cluster-management-observability` now carries `resourceNames: [thanos-object-storage]`,
+  the one Secret preflight reads there. Because Kubernetes denies an unnamed access review
+  against a named rule, the RBAC preflight, `check_rbac.py`, the collection's `run_ssar.yml` and
+  `rbac_bootstrap` validation, and the release RBAC certification now name that Secret in the
+  review. The Helm chart README, `values.yaml` and the RBAC documents now state that
+  `rbac.customOperatorRules` and `rbac.customValidatorRules` are not checked for resources and
+  must not add `secrets` or `*`. **Upgrade note (RBAC):** re-applying `deploy/rbac/` with
+  `kubectl apply`, running `helm upgrade`, or re-running the collection's `rbac_bootstrap`
+  removes the old grants; the tool needs nothing else. The ACM policy uses `musthave`, which
+  does not remove rules, so on a hub governed by it apply `deploy/rbac/role.yaml` once or delete
+  the four affected Roles for the policy to re-create. Upgrade the tool together with the RBAC:
+  an older tool reviews the observability Secret read without its name and reports the narrowed
+  grant as missing. The opt-in import Secret read extension (#628) is unchanged and still grants
+  `get` on Secrets in every namespace, the backup namespace included.
+
 - **The managed-cluster RBAC Role now grants `get` on the `open-cluster-management-agent`
   Namespace (upgrade action).** Preflight reads that Namespace before checking the spoke
   permissions; a Role without the read now fails managed-cluster RBAC preflight as

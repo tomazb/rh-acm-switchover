@@ -59,6 +59,13 @@ the new hub when managed-cluster contexts are given). Apply them where they are 
 with `scripts/setup-rbac.sh`, the Helm chart or the collection's `rbac_bootstrap` role; see
 `docs/deployment/rbac-requirements.md`.
 
+The Roles in `open-cluster-management-backup` grant no `secrets` or `configmaps` access, and the
+Secret rule in `open-cluster-management-observability` names `thanos-object-storage` only
+(#694). The object templates use `complianceType: musthave`, which adds missing rules but does
+not remove rules already on a Role. On a hub where an older version of this policy created the
+Roles, the old rules stay until removed: apply `deploy/rbac/role.yaml` once, or delete those
+four Roles so the enforced policy re-creates them.
+
 ### Managed Cluster Policy (policy-managed-cluster-rbac.yaml)
 
 The policy deploys RBAC for klusterlet management:

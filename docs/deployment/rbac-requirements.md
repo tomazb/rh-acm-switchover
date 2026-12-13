@@ -76,15 +76,19 @@ namespace's Roles and RoleBindings and skip Observability permission validation.
 #### Secrets
 - **Resources**: `secrets`
 - **Verbs**: `get`
-- **Scope**: Namespace-scoped (`open-cluster-management-backup`, `open-cluster-management-observability`)
-- **Purpose**: Verify Thanos object storage configuration
-- **Opt-in, operator only**: `get` cluster-wide through the [import Secret read extension](#optional-import-secret-read-extension), for the `<cluster>-import` read in klusterlet verification after activation
+- **Resource names**: `thanos-object-storage` only (`resourceNames` on the rule)
+- **Scope**: Namespace-scoped (`open-cluster-management-observability`)
+- **Purpose**: Verify that the Thanos object storage Secret exists (preflight reads it by name)
+- **Not granted**: any Secret in `open-cluster-management-backup`. That namespace holds the Velero/OADP cloud credentials, and no code path reads a Secret there. Releases before #694 granted `get` on every Secret in it.
+- **Opt-in, operator only**: `get` cluster-wide through the [import Secret read extension](#optional-import-secret-read-extension), for the `<cluster>-import` read in klusterlet verification after activation. That rule has no `resourceNames`, so an operator who enables it can again read every Secret on the hub, the backup namespace included.
+
+The RBAC preflight and `check_rbac.py` review the observability read with the Secret's name, as Kubernetes requires for a rule with `resourceNames`: an unnamed review of `get` on `secrets` there is denied. A tool from before #694 reviews it unnamed and therefore reports the narrowed grant as missing; update the tool together with the manifests.
 
 #### ConfigMaps
 - **Resources**: `configmaps`
 - **Verbs**: `get`, `list`, `create`, `patch`, `delete`
-- **Scope**: Namespace-scoped (`open-cluster-management-backup`, `multicluster-engine`)
-- **Purpose**: Manage checkpoint/config state and auto-import strategy configuration
+- **Scope**: Namespace-scoped (`multicluster-engine`)
+- **Purpose**: Read, set and remove the auto-import strategy in the `import-controller-config` ConfigMap. Switchover state is a local file, not a ConfigMap; releases before #694 also granted ConfigMap access in `open-cluster-management-backup`, which nothing used.
 
 #### Pods
 - **Resources**: `pods`
@@ -306,7 +310,7 @@ Validator/read-only roles must not request this extension.
 
 ### Optional Import Secret Read Extension
 
-Klusterlet verification after activation reads Secret `<cluster>-import` in namespace `<cluster>` on the new hub for every mapped managed cluster. The Python tool maps a cluster when its API URL selects a kubeconfig context; the collection maps the `acm_switchover_managed_clusters` entries that have a `kubeconfig`. The expected hub endpoint comes from that Secret, and a wrong-hub repair applies the manifest it carries. The baseline operator role does not grant this read: its Secret access stops at `open-cluster-management-backup` and `open-cluster-management-observability`. The namespaces appear on the new hub only with the restore, so no namespaced Role can be created there in advance. A ClusterRole could list each `<cluster>-import` name in `resourceNames`, but that list would have to follow the fleet as clusters are added or removed, and the preflight review asks about `get` on Secrets without naming one, so it would report such a narrowed grant as missing. The grant is a separate, opt-in ClusterRole instead:
+Klusterlet verification after activation reads Secret `<cluster>-import` in namespace `<cluster>` on the new hub for every mapped managed cluster. The Python tool maps a cluster when its API URL selects a kubeconfig context; the collection maps the `acm_switchover_managed_clusters` entries that have a `kubeconfig`. The expected hub endpoint comes from that Secret, and a wrong-hub repair applies the manifest it carries. The baseline operator role does not grant this read: its only hub Secret access is the named `thanos-object-storage` read in `open-cluster-management-observability`. The namespaces appear on the new hub only with the restore, so no namespaced Role can be created there in advance. A ClusterRole could list each `<cluster>-import` name in `resourceNames`, but that list would have to follow the fleet as clusters are added or removed, and the preflight review of this read asks about `get` on Secrets in each cluster namespace without naming one, so it would report such a narrowed grant as missing. The grant is a separate, opt-in ClusterRole instead:
 
 - **ClusterRole**: `acm-switchover-import-secret-read`
 - **ClusterRoleBinding**: `acm-switchover-import-secret-read`, bound to the operator service account only
@@ -326,8 +330,7 @@ RBAC validators construct access reviews using Kubernetes API semantics: resourc
 These resources use Role and RoleBinding for specific namespaces:
 
 #### open-cluster-management-backup
-- `secrets` (get)
-- `configmaps` (get, list, create, patch, delete)
+No `secrets` or `configmaps` rule (#694): the namespace holds the Velero/OADP cloud credentials, and nothing reads a Secret or ConfigMap there.
 - `pods` (get, list)
 - `backupschedules` (get, list, create, patch, delete)
 - `restores` (get, list, create, patch, delete)
@@ -337,7 +340,7 @@ These resources use Role and RoleBinding for specific namespaces:
 - `dataprotectionapplications` (get, list)
 
 #### open-cluster-management-observability
-- `secrets` (get)
+- `secrets` (get, `resourceNames: [thanos-object-storage]`)
 - `pods` (get, list)
 - `deployments` (get, patch)
 - `statefulsets` (get, patch)
@@ -457,8 +460,8 @@ not change, but it does not check that rule or restore it if it is removed.
 4. **Secret Access**
    - **Risk**: Unauthorized access to sensitive credentials
    - **Mitigation**: 
-     - Baseline secret access limited to specific namespaces
-     - Hub-side secret access is read-only (`get`) for backup and observability validation
+     - Baseline hub Secret access is one named `get`: `thanos-object-storage` in `open-cluster-management-observability`
+     - No baseline role can read a Secret in `open-cluster-management-backup`, where the Velero/OADP cloud credentials live
      - The cluster-wide Secret `get` needed by klusterlet verification is isolated in the opt-in import Secret read extension, off by default and never granted to the validator role
      - Managed-cluster operator remediation requires `get`, `create`, and `patch` only for the klusterlet bootstrap secret workflow
      - Secrets not logged or exposed in output

@@ -1248,3 +1248,89 @@ def test_import_secret_read_scope_refuses_unrelated_options(overrides):
 def test_namespaces_are_refused_outside_the_import_secret_read_scope():
     with pytest.raises(ValueError, match="managed_cluster_namespaces"):
         expand_rbac_requirements(**_hub_options(managed_cluster_namespaces=["spoke-a"]))
+
+
+# --- #694: no backup Secret/ConfigMap grant; the observability Secret review is named ---------
+
+_OBSERVABILITY = "open-cluster-management-observability"
+_BACKUP = "open-cluster-management-backup"
+_THANOS = "thanos-object-storage"
+RBAC_BOOTSTRAP_SAR_TASK = (
+    Path(__file__).resolve().parents[4] / "roles" / "rbac_bootstrap" / "tasks" / "validate_permission_target.yml"
+)
+
+
+@pytest.mark.parametrize("role", ["operator", "validator"])
+def test_hub_expansion_names_the_thanos_secret_and_skips_backup_secrets_and_configmaps(role):
+    permissions = expand_rbac_requirements(
+        role=role,
+        include_decommission=False,
+        skip_observability=False,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+    )
+
+    assert [p for p in permissions if p[1] == "secrets"] == [("", "secrets", "get", _OBSERVABILITY, _THANOS)]
+    assert not [p for p in permissions if p[3] == _BACKUP and p[1] in {"secrets", "configmaps"}]
+    # Only the named row carries a fifth element.
+    assert [p for p in permissions if len(p) != 4] == [("", "secrets", "get", _OBSERVABILITY, _THANOS)]
+
+
+@pytest.mark.parametrize("task_file", [RUN_SSAR_TASK, RBAC_BOOTSTRAP_SAR_TASK], ids=["run_ssar", "rbac_bootstrap"])
+def test_access_review_tasks_send_the_object_name_of_a_named_row(task_file):
+    tasks = yaml.safe_load(task_file.read_text(encoding="utf-8"))
+    review_task = next(task for task in tasks if "kubernetes.core.k8s" in task)
+    attributes = review_task["kubernetes.core.k8s"]["definition"]["spec"]["resourceAttributes"]
+    template = Environment().from_string(attributes["name"])
+
+    assert template.render(item=["", "secrets", "get", _OBSERVABILITY, _THANOS], omit="__omit__") == _THANOS
+    assert template.render(item=["", "pods", "get", _OBSERVABILITY], omit="__omit__") == "__omit__"
+
+
+@pytest.mark.parametrize("task_file", [RUN_SSAR_TASK, RBAC_BOOTSTRAP_SAR_TASK], ids=["run_ssar", "rbac_bootstrap"])
+def test_a_denied_named_review_reports_the_name_and_an_unnamed_one_does_not(task_file):
+    tasks = yaml.safe_load(task_file.read_text(encoding="utf-8"))
+    collect_task = next(task for task in tasks if task.get("name", "").startswith("Collect denied permissions"))
+    template = collect_task["ansible.builtin.set_fact"]["_rbac_denied_permissions"]
+    results_var = "_ssar_results" if task_file == RUN_SSAR_TASK else "_rbac_sar_results"
+    denied_status = {"result": {"status": {"allowed": False, "reason": "denied"}}}
+    rendered = (
+        Environment()
+        .from_string(template)
+        .render(
+            **{
+                results_var: {
+                    "results": [
+                        {**denied_status, "item": ["", "secrets", "get", _OBSERVABILITY, _THANOS]},
+                        {**denied_status, "item": ["", "pods", "get", _OBSERVABILITY]},
+                        # A review that failed outright keeps the name too.
+                        {
+                            "failed": True,
+                            "msg": "review failed",
+                            "item": ["", "secrets", "get", _OBSERVABILITY, _THANOS],
+                        },
+                    ]
+                }
+            }
+        )
+    )
+
+    assert ast.literal_eval(rendered) == [
+        {
+            "api_group": "",
+            "resource": "secrets",
+            "verb": "get",
+            "namespace": _OBSERVABILITY,
+            "reason": "denied",
+            "name": _THANOS,
+        },
+        {"api_group": "", "resource": "pods", "verb": "get", "namespace": _OBSERVABILITY, "reason": "denied"},
+        {
+            "api_group": "",
+            "resource": "secrets",
+            "verb": "get",
+            "namespace": _OBSERVABILITY,
+            "reason": "review failed",
+            "name": _THANOS,
+        },
+    ]

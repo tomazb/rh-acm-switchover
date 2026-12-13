@@ -35,6 +35,12 @@ from lib.rbac_validator import (
 _RAW_SSAR_BODY_SENTINEL = "evaluation-error: raw ssar response body must not be reported"
 
 
+def _named_args(namespace, api_group, resource):
+    """The trailing object-name argument `validate_namespace_permissions` passes for a named row (#694)."""
+    name = RBACValidator.NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource))
+    return (name,) if name else ()
+
+
 class TestRBACValidator:
     """Test cases for RBACValidator class."""
 
@@ -250,7 +256,7 @@ class TestRBACValidator:
         """Test validate_cluster_permissions when some permissions missing."""
 
         # Mock check_permission to return False for specific permission
-        def mock_check(api_group, resource, verb, namespace=None):
+        def mock_check(api_group, resource, verb, namespace=None, name=None):
             if resource == "managedclusters" and verb == "patch":
                 return (False, "Permission denied")
             return (True, "")
@@ -300,7 +306,7 @@ class TestRBACValidator:
     def test_validate_cluster_permissions_argocd_manage_requires_patch_for_operator(self, validator):
         """Test that argocd_mode=manage validates Application patch permission for operator role."""
 
-        def mock_check(api_group, resource, verb, namespace=None):
+        def mock_check(api_group, resource, verb, namespace=None, name=None):
             if api_group == "argoproj.io" and resource == "applications" and verb == "patch":
                 return (False, "Permission denied")
             return (True, "")
@@ -453,7 +459,7 @@ class TestRBACValidator:
         base cluster-permission loop already set all_valid=False for an unrelated reason.
         """
 
-        def mock_check(api_group, resource, verb, namespace=None):
+        def mock_check(api_group, resource, verb, namespace=None, name=None):
             if resource == "multiclusterobservabilities" and verb == "delete":
                 return (False, "Permission denied")
             return (True, "")
@@ -471,7 +477,7 @@ class TestRBACValidator:
     def test_validate_cluster_permissions_old_hub_finalization_failure_sets_all_valid_false(self, validator):
         """A missing old-hub finalization permission must flip all_valid, isolated from other paths."""
 
-        def mock_check(api_group, resource, verb, namespace=None):
+        def mock_check(api_group, resource, verb, namespace=None, name=None):
             if resource == "multiclusterobservabilities" and verb == "delete":
                 return (False, "Permission denied")
             return (True, "")
@@ -576,17 +582,19 @@ class TestRBACValidator:
 
         # expected is built dynamically from the class constant; mutmut 3.x does not mutate class-level
         # attributes, only function bodies — so this correctly targets loop/iteration mutations.
+        # A named rule (#694) adds the object name as a fifth argument; other rows keep four.
         expected = frozenset(
-            (ag, r, v, ns)
+            (ag, r, v, ns, *named)
             for ns, rules in RBACValidator.OPERATOR_HUB_NAMESPACE_PERMISSIONS.items()
             for ag, r, verbs in rules
+            for named in [_named_args(ns, ag, r)]
             for v in verbs
         )
         all_calls = validator.check_permission.call_args_list
         assert all(
-            len(c.args) == 4 for c in all_calls
-        ), f"Unexpected check_permission call shape: {[len(c.args) for c in all_calls if len(c.args) != 4]}"
-        actual = frozenset((c.args[0], c.args[1], c.args[2], c.args[3]) for c in all_calls)
+            not c.kwargs and len(c.args) in (4, 5) for c in all_calls
+        ), f"Unexpected check_permission call shape: {[c for c in all_calls if c.kwargs or len(c.args) not in (4, 5)]}"
+        actual = frozenset(tuple(c.args) for c in all_calls)
         assert actual == expected, (
             f"Namespace permission set mismatch.\n"
             f"  Missing: {expected - actual}\n"
@@ -695,7 +703,7 @@ class TestRBACValidator:
         """Test validate_all_permissions when checks fail."""
 
         # Some permissions fail
-        def mock_check(api_group, resource, verb, namespace=None):
+        def mock_check(api_group, resource, verb, namespace=None, name=None):
             if resource == "managedclusters":
                 return (False, "Denied")
             return (True, "")
@@ -723,7 +731,7 @@ class TestRBACValidator:
     def test_generate_permission_report_with_errors(self, validator):
         """Test generate_permission_report with validation errors."""
 
-        def mock_check(api_group, resource, verb, namespace=None):
+        def mock_check(api_group, resource, verb, namespace=None, name=None):
             return (False, "Permission denied")
 
         validator.check_permission = MagicMock(side_effect=mock_check)
@@ -738,7 +746,7 @@ class TestRBACValidator:
     def test_generate_permission_report_with_decommission_errors(self, validator):
         """Decommission reports should include the extension remediation guidance."""
 
-        def mock_check(api_group, resource, verb, namespace=None):
+        def mock_check(api_group, resource, verb, namespace=None, name=None):
             return (False, "Permission denied")
 
         validator.check_permission = MagicMock(side_effect=mock_check)
@@ -753,7 +761,7 @@ class TestRBACValidator:
         """Report generation should reuse the prior full validation result on the same validator."""
         validator.client.namespace_exists.return_value = True
 
-        def mock_check(api_group, resource, verb, namespace=None):
+        def mock_check(api_group, resource, verb, namespace=None, name=None):
             if resource == "managedclusters" and verb == "get" and namespace is None:
                 return (False, "Denied")
             if resource == "pods" and verb == "get" and namespace == BACKUP_NAMESPACE:
@@ -958,7 +966,7 @@ class TestRBACValidator:
         """Test validate_managed_cluster_permissions when some permissions missing."""
         validator.client.namespace_exists.return_value = True
 
-        def mock_check(api_group, resource, verb, namespace=None):
+        def mock_check(api_group, resource, verb, namespace=None, name=None):
             if resource == "secrets" and verb == "patch":
                 return (False, "Permission denied")
             return (True, "")
@@ -1617,7 +1625,7 @@ class TestValidateDecommissionPermissions:
         """Named GET is required on the standalone decommission surface (R4-03 PR D)."""
         validator = RBACValidator(mock_primary_client)
 
-        def check_permission(api_group, resource, verb, namespace=None):
+        def check_permission(api_group, resource, verb, namespace=None, name=None):
             if api_group == "cluster.open-cluster-management.io" and resource == "managedclusters" and verb == "get":
                 return (False, "Permission denied")
             return (True, "")
@@ -1633,7 +1641,7 @@ class TestValidateDecommissionPermissions:
     ):
         validator = RBACValidator(mock_primary_client)
 
-        def check_permission(api_group, resource, verb, namespace=None):
+        def check_permission(api_group, resource, verb, namespace=None, name=None):
             if namespace == ACM_NAMESPACE and api_group == "" and resource == "pods" and verb == "get":
                 return (False, "Permission denied")
             return (True, "")
@@ -1826,7 +1834,7 @@ class TestValidateDecommissionPermissions:
         """
         validator = RBACValidator(mock_primary_client)
 
-        def check_permission(checked_group, checked_resource, checked_verb, namespace=None):
+        def check_permission(checked_group, checked_resource, checked_verb, namespace=None, name=None):
             if (
                 namespace == ACM_NAMESPACE
                 and checked_group == api_group
@@ -1984,7 +1992,7 @@ class TestIntegratedDecommissionNamespacePermissions:
         preflight and only surfaces as a 403 mid-teardown.
         """
 
-        def check_permission(checked_group, checked_resource, checked_verb, namespace=None):
+        def check_permission(checked_group, checked_resource, checked_verb, namespace=None, name=None):
             if (
                 namespace == ACM_NAMESPACE
                 and checked_group == api_group
@@ -2013,7 +2021,7 @@ class TestIntegratedDecommissionNamespacePermissions:
         which reads as two distinct missing grants in the operator-facing report.
         """
 
-        def check_permission(checked_group, checked_resource, checked_verb, checked_namespace=None):
+        def check_permission(checked_group, checked_resource, checked_verb, checked_namespace=None, name=None):
             if checked_namespace == namespace and checked_resource == "pods" and checked_verb == "get":
                 return (False, "Permission denied")
             return (True, "")
@@ -2116,7 +2124,7 @@ class TestImportSecretReadExtension:
 
     @staticmethod
     def _deny_secret_get(validator, namespaces=(None,)):
-        def check_permission(api_group, resource, verb, namespace=None):
+        def check_permission(api_group, resource, verb, namespace=None, name=None):
             if (api_group, resource, verb) == ("", "secrets", "get") and namespace in namespaces:
                 return (False, "Permission denied")
             return (True, "")
@@ -2259,3 +2267,57 @@ def test_spoke_rbac_probes_namespace_and_exact_operator_reviews(
         ]
     assert all(request.kwargs == {"_request_timeout": 17} for request in ssar.call_args_list)
     assert sentinel not in caplog.text
+
+
+class TestNamedObjectReviews:
+    """#694: the observability Secret rule names `thanos-object-storage`; its review must name it too."""
+
+    @staticmethod
+    def _shipped_rbac(reviews):
+        """SelfSubjectAccessReview stand-in with Kubernetes semantics for the shipped hub Roles.
+
+        Nothing in the backup namespace grants Secrets or ConfigMaps, and the observability Secret
+        rule carries resourceNames, so an unnamed review of it is denied.
+        """
+
+        def review(body):
+            attrs = body.spec.resource_attributes
+            reviews.append(attrs)
+            if attrs.namespace == BACKUP_NAMESPACE and attrs.resource in {"secrets", "configmaps"}:
+                allowed = False
+            elif attrs.namespace == OBSERVABILITY_NAMESPACE and attrs.resource == "secrets":
+                allowed = attrs.name == "thanos-object-storage"
+            else:
+                allowed = True
+            return SimpleNamespace(status=SimpleNamespace(allowed=allowed, reason=None if allowed else "denied"))
+
+        return review
+
+    @pytest.mark.parametrize("role", ["operator", "validator"])
+    def test_shipped_rbac_passes_with_the_named_review(self, role):
+        client = MagicMock()
+        client.namespace_exists.return_value = True
+        reviews = []
+        with patch("lib.rbac_validator.k8s_client.AuthorizationV1Api") as api:
+            api.return_value.create_self_subject_access_review.side_effect = self._shipped_rbac(reviews)
+            valid, errors = RBACValidator(client, role=role).validate_namespace_permissions()
+
+        assert (valid, errors) == (True, [])
+        secret_reviews = [(attrs.namespace, attrs.name) for attrs in reviews if attrs.resource == "secrets"]
+        assert secret_reviews == [(OBSERVABILITY_NAMESPACE, "thanos-object-storage")]
+
+    def test_denied_named_review_names_the_secret(self):
+        client = MagicMock()
+        client.namespace_exists.return_value = True
+        denied = SimpleNamespace(status=SimpleNamespace(allowed=False, reason="denied"))
+        allowed = SimpleNamespace(status=SimpleNamespace(allowed=True, reason=None))
+        with patch("lib.rbac_validator.k8s_client.AuthorizationV1Api") as api:
+            api.return_value.create_self_subject_access_review.side_effect = lambda body: (
+                denied if body.spec.resource_attributes.resource == "secrets" else allowed
+            )
+            valid, errors = RBACValidator(client).validate_namespace_permissions()
+
+        assert valid is False
+        assert errors == [
+            f"Missing permission in {OBSERVABILITY_NAMESPACE}: get core/secrets 'thanos-object-storage' - denied"
+        ]

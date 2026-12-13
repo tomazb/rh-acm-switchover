@@ -47,7 +47,8 @@ from tests.properties.strategies import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.property]
 
-Permission = tuple[str, str, str, str | None]
+# A row whose shipped rule names one object (#694) carries the object name as a fifth element.
+Permission = tuple[str, str, str, str | None] | tuple[str, str, str, str, str]
 PermissionRow = tuple[str, str, list[str]]
 COLLECTION_MODULE_NAME = "ansible_collections.tomazb.acm_switchover.plugins.modules.acm_rbac_validate"
 ARGOCD_RESOURCES = {"applications", "argocds", "customresourcedefinitions"}
@@ -80,9 +81,7 @@ VALIDATOR_HUB_REQUIRED_READS: frozenset[Permission] = frozenset(
         ("hive.openshift.io", "clusterdeployments", "list", None),
         ("operator.open-cluster-management.io", "multiclusterhubs", "get", None),
         ("operator.open-cluster-management.io", "multiclusterhubs", "list", None),
-        ("", "configmaps", "get", "open-cluster-management-backup"),
-        ("", "configmaps", "list", "open-cluster-management-backup"),
-        ("", "secrets", "get", "open-cluster-management-backup"),
+        # No Secret or ConfigMap read in the backup namespace (#694).
         ("", "pods", "get", "open-cluster-management-backup"),
         ("", "pods", "list", "open-cluster-management-backup"),
         (
@@ -139,7 +138,8 @@ VALIDATOR_OBSERVABILITY_REQUIRED_READS: frozenset[Permission] = frozenset(
         ),
         ("", "pods", "get", "open-cluster-management-observability"),
         ("", "pods", "list", "open-cluster-management-observability"),
-        ("", "secrets", "get", "open-cluster-management-observability"),
+        # The Thanos object-storage Secret, reviewed by name (#694).
+        ("", "secrets", "get", "open-cluster-management-observability", "thanos-object-storage"),
         ("apps", "deployments", "get", "open-cluster-management-observability"),
         ("apps", "deployments", "list", "open-cluster-management-observability"),
         ("apps", "statefulsets", "get", "open-cluster-management-observability"),
@@ -157,10 +157,10 @@ VALIDATOR_MANAGED_CLUSTER_REQUIRED_READS: frozenset[Permission] = frozenset(
 )
 
 
-def _permission_sort_key(permission: Permission) -> tuple[str, str, str, int, str]:
+def _permission_sort_key(permission: Permission) -> tuple[str | int, ...]:
     """Sort cluster and namespace scopes without comparing ``None`` to strings."""
-    api_group, resource, verb, namespace = permission
-    return api_group, resource, verb, 0 if namespace is None else 1, namespace or ""
+    api_group, resource, verb, namespace, *named = permission
+    return api_group, resource, verb, 0 if namespace is None else 1, namespace or "", *named
 
 
 def _sorted_permissions(permissions: Iterable[Permission]) -> list[Permission]:
@@ -236,7 +236,12 @@ collection_rbac = _load_collection_rbac_module()
 
 
 def _expand(entries: Iterable[PermissionRow], namespace: str | None = None) -> list[Permission]:
-    return [(api_group, resource, verb, namespace) for api_group, resource, verbs in entries for verb in verbs]
+    permissions: list[Permission] = []
+    for api_group, resource, verbs in entries:
+        name = RBACValidator.NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource)) if namespace else None
+        named = (name,) if name else ()
+        permissions.extend((api_group, resource, verb, namespace, *named) for verb in verbs)
+    return permissions
 
 
 def _deduplicate(permissions: Iterable[Permission]) -> list[Permission]:
@@ -481,9 +486,7 @@ def _expected_operator_mutations(case: RbacSelectorCase) -> set[Permission]:
 
     expected = {
         ("cluster.open-cluster-management.io", "managedclusters", "patch", None),
-        ("", "configmaps", "create", BACKUP_NAMESPACE),
-        ("", "configmaps", "patch", BACKUP_NAMESPACE),
-        ("", "configmaps", "delete", BACKUP_NAMESPACE),
+        # No ConfigMap write in the backup namespace (#694).
         ("cluster.open-cluster-management.io", "backupschedules", "create", BACKUP_NAMESPACE),
         ("cluster.open-cluster-management.io", "backupschedules", "patch", BACKUP_NAMESPACE),
         ("cluster.open-cluster-management.io", "backupschedules", "delete", BACKUP_NAMESPACE),

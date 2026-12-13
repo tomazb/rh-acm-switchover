@@ -134,7 +134,9 @@ def hub_reviews(monkeypatch):
     def allow_review(_api, body):
         attrs = body.spec.resource_attributes
         resource = f"{attrs.resource}/{attrs.subresource}" if attrs.subresource else attrs.resource
-        reviews.append((attrs.group or "", resource, attrs.verb, attrs.namespace))
+        # A named review carries the object name as a fifth element, as the collection's expansion does (#694).
+        named = (attrs.name,) if attrs.name else ()
+        reviews.append((attrs.group or "", resource, attrs.verb, attrs.namespace, *named))
         return types.SimpleNamespace(status=types.SimpleNamespace(allowed=True))
 
     monkeypatch.setattr("kubernetes.client.AuthorizationV1Api.create_self_subject_access_review", allow_review)
@@ -438,3 +440,45 @@ def test_collection_import_secret_read_namespace_expansion_matches_python(hub_re
     expected = [("", "secrets", "get", namespace) for namespace in namespaces]
     assert collection == expected
     assert hub_reviews == expected
+
+
+# #694: the backup namespace grants no Secret or ConfigMap, and the one hub Secret row is named.
+_NAMED_THANOS_REVIEW = ("", "secrets", "get", "open-cluster-management-observability", "thanos-object-storage")
+
+
+def test_named_object_tables_match():
+    collection_table = expand_rbac_requirements.__globals__["NAMED_OBJECT_PERMISSIONS"]
+    assert collection_table == RBACValidator.NAMED_OBJECT_PERMISSIONS
+    assert RBACValidator.NAMED_OBJECT_PERMISSIONS == {
+        ("open-cluster-management-observability", "", "secrets"): "thanos-object-storage",
+    }
+
+
+@pytest.mark.parametrize("role", ["operator", "validator"])
+def test_hub_tables_drop_backup_secrets_and_configmaps_on_both_sides(role):
+    prefix = role.upper()
+    for tables in (expand_rbac_requirements.__globals__, vars(RBACValidator)):
+        backup_rows = tables[f"{prefix}_HUB_NAMESPACE_PERMISSIONS"]["open-cluster-management-backup"]
+        assert {resource for _, resource, _ in backup_rows} & {"secrets", "configmaps"} == set()
+
+
+@pytest.mark.parametrize("role", ["operator", "validator"])
+@pytest.mark.parametrize("skip_observability", [False, True])
+def test_both_sides_review_the_thanos_secret_by_name_and_nothing_in_backup(hub_reviews, role, skip_observability):
+    options = dict(
+        include_decommission=False,
+        skip_observability=skip_observability,
+        argocd_mode="none",
+        argocd_install_type="unknown",
+    )
+    _validate_hub_permissions(role, **options)
+    collection = expand_rbac_requirements(role=role, **options)
+    assert Counter(collection) == Counter(hub_reviews)
+    for reviews in (collection, hub_reviews):
+        secret_reviews = [review for review in reviews if review[1] == "secrets"]
+        assert secret_reviews == ([] if skip_observability else [_NAMED_THANOS_REVIEW])
+        assert not [
+            review
+            for review in reviews
+            if review[3] == "open-cluster-management-backup" and review[1] in {"secrets", "configmaps"}
+        ]

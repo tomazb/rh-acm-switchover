@@ -309,6 +309,14 @@ helm install acm-switchover-rbac deploy/helm/acm-switchover-rbac/ \
   -f custom-values.yaml
 ```
 
+`rbac.customOperatorRules` and `rbac.customValidatorRules` add rules to the operator and
+validator **ClusterRoles**, so each custom rule applies in every namespace. The chart checks
+only that validator custom rules use `get`, `list` or `watch`; it does not check the
+`apiGroups` or `resources` of either list, nor the verbs of operator custom rules. Do not add
+`secrets` or `*` there: a Secret rule would let the service account read credentials anywhere
+on the hub, including the Velero/OADP cloud credentials in `open-cluster-management-backup`
+that the shipped Roles leave out. The tool needs no custom rule.
+
 #### Upgrade Existing Installation
 
 ```bash
@@ -319,6 +327,12 @@ helm upgrade acm-switchover-rbac deploy/helm/acm-switchover-rbac/ \
 # Verify upgrade
 helm history acm-switchover-rbac
 ```
+
+An upgrade from a chart before #694 removes the `secrets` and `configmaps` rules from both
+Roles in `open-cluster-management-backup` and narrows the Secret rule in
+`open-cluster-management-observability` to `thanos-object-storage`. Upgrade the tool at the
+same time: an older tool reviews that Secret read without its name and reports the narrowed
+grant as missing.
 
 ### Method 3: ACM Policy Governance
 
@@ -368,6 +382,13 @@ decommission extension separately when the operator service account must run old
 The policy does not grant the optional import Secret read extension either; apply that
 separately on the hub that becomes active when managed clusters are mapped for klusterlet
 verification.
+
+The hub policy's object templates use `complianceType: musthave`, which adds missing rules but
+does not remove rules already on a Role. Re-applying the policy from #694 on therefore leaves
+the old `secrets` and `configmaps` rules in the two `open-cluster-management-backup` Roles, and
+the old unnamed `secrets` rule in the two `open-cluster-management-observability` Roles, in
+place. Remove them by applying `deploy/rbac/role.yaml` once (`kubectl apply` replaces a Role's
+rule list), or by deleting those four Roles so the enforced policy re-creates them.
 
 ## Validation
 

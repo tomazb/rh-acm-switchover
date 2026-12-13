@@ -46,6 +46,8 @@ class PermissionCheck:
     resource: str
     verb: str
     namespace: str | None = None
+    # Object name, for a permission the shipped rule grants on one named object (#694).
+    name: str | None = None
 
     def as_sar_spec(self) -> dict:
         """Build SubjectAccessReview spec for this permission."""
@@ -59,6 +61,8 @@ class PermissionCheck:
             spec["resourceAttributes"]["group"] = self.api_group
         if self.namespace:
             spec["resourceAttributes"]["namespace"] = self.namespace
+        if self.name:
+            spec["resourceAttributes"]["name"] = self.name
         return spec
 
 
@@ -145,6 +149,7 @@ def _expand_permission_entries(
             resource=resource,
             verb=verb,
             namespace=namespace,
+            name=RBACValidator.NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource)),
         )
         for api_group, resource, verbs in entries
         for verb in verbs
@@ -166,7 +171,8 @@ def _get_forbidden_permissions() -> list[PermissionCheck]:
 
 def _permission_name(permission: PermissionCheck) -> str:
     scope = f"namespace={permission.namespace}" if permission.namespace else "cluster"
-    return f"{permission.api_group or 'core'}/{permission.resource}:{permission.verb}@{scope}"
+    target = f"{permission.resource}/{permission.name}" if permission.name else permission.resource
+    return f"{permission.api_group or 'core'}/{target}:{permission.verb}@{scope}"
 
 
 def _safe_filename_component(value: str | None) -> str:
@@ -182,6 +188,8 @@ def _evidence_stem(permission: PermissionCheck) -> str:
                 "resource": permission.resource,
                 "verb": permission.verb,
                 "namespace": permission.namespace,
+                # Only a named permission carries the key, so every other digest is unchanged.
+                **({"name": permission.name} if permission.name else {}),
             },
             sort_keys=True,
         ).encode("utf-8")

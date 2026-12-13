@@ -38,9 +38,9 @@ Successfully implemented a live RBAC bootstrap certification scenario that valid
 - Observability: multiclusterobservabilities (get/list/delete)
 
 **Namespace-scoped:**
-- `open-cluster-management-backup`: backupschedules, restores, backups, configmaps, secrets, pods
+- `open-cluster-management-backup`: backupschedules, restores, backups, pods (no secrets or configmaps since #694)
 - `open-cluster-management`: pods
-- `open-cluster-management-observability`: statefulsets, deployments, pods, routes
+- `open-cluster-management-observability`: statefulsets, deployments, pods, routes, secrets (`thanos-object-storage` only, reviewed by name)
 - `multicluster-engine`: configmaps
 
 **Decommission extensions:**
