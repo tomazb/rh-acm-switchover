@@ -508,8 +508,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again after the policy has evaluated. Deleting Roles for the policy to re-create replaces that
   step only where the new templates have arrived and the ConfigurationPolicy owning their namespace
   enforces; where it runs as shipped (`remediationAction: inform`), nothing re-creates them. The
-  hub backup includes root policies, so after a switchover or restore check the Policy again on
-  the hub that is now active. Upgrade the tool
+  hub backup includes root policies, and a restored older Policy that enforces can put the old
+  rules back, so after a switchover or restore repeat the whole procedure, Role replacement and
+  both checks included, for every hub the now-active hub's policy targets. Verify the Roles under
+  the names and namespaces actually installed; a Helm release can change both. Upgrade the tool
   together with the RBAC: an older tool reviews the observability Secret read without its name and
   reports the narrowed grant as missing. The opt-in import Secret read extension (#628) is
   unchanged and still grants `get` on Secrets in every namespace, the backup namespace included.

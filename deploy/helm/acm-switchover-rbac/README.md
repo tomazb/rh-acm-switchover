@@ -306,7 +306,8 @@ the backup-namespace `secrets` and `configmaps` rules and narrows the observabil
 to `thanos-object-storage`. Where the ACM policy (`deploy/acm-policies/policy-rbac.yaml`) also
 governs the hub, an older policy that enforces puts the old rules back: follow
 [Policy-governed hubs](../../../docs/deployment/rbac-deployment.md#policy-governed-hubs) first.
-[Verify the Roles](../../../docs/deployment/rbac-deployment.md#verify-the-roles) gives the check.
+[Verify the Roles](../../../docs/deployment/rbac-deployment.md#verify-the-roles) gives the check;
+run it with the release's Role names and namespaces (`helm get values <release> --all`).
 
 ## Troubleshooting
 

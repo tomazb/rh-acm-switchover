@@ -73,18 +73,23 @@ deployment guide, which gives the commands for each step:
 2. On each target hub, confirm that the replicated `policy-acm-switchover-baseline-rbac` and
    `policy-acm-switchover-observability-rbac` ConfigurationPolicies carry the new templates. Do not
    replace or delete a Role on that hub before they do.
-3. Apply `deploy/rbac/role.yaml` on each target hub, or upgrade every installed profile through the
-   route that installed the Roles.
-4. Verify the Roles: no `secrets` or `configmaps` rule in the backup namespace, and every
-   observability `secrets` rule names `thanos-object-storage`.
+3. Replace the Roles on each target hub through the route that installed them, for every installed
+   profile. `deploy/rbac/role.yaml` fits only Roles with its names and namespaces; upgrade a Helm
+   release with other names or namespaces with `helm upgrade` as well.
+4. Verify every Role set on the hub, with its actual names and namespaces: no `secrets` or
+   `configmaps` rule in the backup namespace, and every observability `secrets` rule names
+   `thanos-object-storage`.
 5. Verify the Roles again after both ConfigurationPolicies have evaluated since step 3.
 
 Deleting Roles for the policy to re-create them replaces step 3 only on a hub where step 2 holds,
 and only in a namespace whose ConfigurationPolicy on that hub enforces (the baseline one owns the
 backup Roles, the observability one the observability Roles). Do not delete them where it informs,
 as shipped: nothing re-creates them, and the tool loses its backup and observability namespace
-permissions. The hub backup includes root policies, so after a switchover or restore, repeat step 1
-on the hub that is now active.
+permissions.
+
+The hub backup includes root policies, and a restored older Policy that enforces can put the old
+rules back before it is updated again. After a switchover or restore, repeat steps 1 to 5 for every
+hub the now-active hub's policy targets, including replacing the Roles and both verification passes.
 
 ### Managed Cluster Policy (policy-managed-cluster-rbac.yaml)
 

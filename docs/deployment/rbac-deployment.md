@@ -405,7 +405,7 @@ narrowed grant as missing. How the old rules go away depends on how the RBAC was
 | --- | --- |
 | `kubectl apply -f deploy/rbac/` | `kubectl apply -f deploy/rbac/role.yaml` (both profiles are in the file) |
 | `scripts/setup-rbac.sh` or `acm_switchover.py --setup` | Re-run for every installed profile: `--role both` where both are installed. The script defaults to `both`, `--setup` to `operator`. |
-| Helm chart | `helm upgrade` (the chart renders both profiles) |
+| Helm chart | `helm upgrade` (the chart renders both profiles). Verify with the release's Role names and namespaces, below. |
 | Collection `rbac_bootstrap` | Re-run for every installed profile: `role: both` where both are installed, or once per profile. The role defaults to `operator`. |
 | ACM policy (`policy-rbac.yaml`), `inform` or `enforce` | [Policy-governed hubs](#policy-governed-hubs), below |
 
@@ -417,21 +417,37 @@ included.
 ### Verify the Roles
 
 Run on every hub, for the profiles installed there (`kubectl get` reports a profile that is not
-installed as `NotFound`):
+installed as `NotFound`). The commands take the Role names and namespaces as variables, set below
+to the names in `deploy/rbac/role.yaml`. `deploy/rbac/`, `setup-rbac.sh`, `--setup`,
+`rbac_bootstrap` and the ACM policy always use those names. A Helm release can change them: the
+chart names its Roles after `clusterRole.operator.name` and `clusterRole.validator.name` and puts
+them in `role.namespaces.backup` and `role.namespaces.observability`. Read those values, and
+`role.createObservability`, from the release:
 
 ```bash
-kubectl --context <hub> get role acm-switchover-operator acm-switchover-validator \
-  -n open-cluster-management-backup \
+helm --kube-context <hub> get values <release> -n <release-namespace> --all
+```
+
+Where a hub has Roles from a Helm release under other names or namespaces and Roles from another
+route, such as the ACM policy, run the commands once for each set.
+
+```bash
+OPERATOR_ROLE=acm-switchover-operator
+VALIDATOR_ROLE=acm-switchover-validator
+BACKUP_NS=open-cluster-management-backup
+OBSERVABILITY_NS=open-cluster-management-observability
+
+kubectl --context <hub> get role "$OPERATOR_ROLE" "$VALIDATOR_ROLE" -n "$BACKUP_NS" \
   -o jsonpath='{range .items[*]}{.metadata.name}: {.rules[*].resources}{"\n"}{end}'
-kubectl --context <hub> get role acm-switchover-operator acm-switchover-validator \
-  -n open-cluster-management-observability \
+kubectl --context <hub> get role "$OPERATOR_ROLE" "$VALIDATOR_ROLE" -n "$OBSERVABILITY_NS" \
   -o jsonpath='{range .items[*]}{.metadata.name}:{range .rules[*]} {.resources}{.resourceNames}{end}{"\n"}{end}'
 ```
 
 In the first output, no line lists `"secrets"` or `"configmaps"`. In the second, `["secrets"]` is
-followed by `["thanos-object-storage"]` on every line. `kubectl auth can-i` is not a reliable
-check for the operator: with the import Secret read extension it is allowed `get` on Secrets in
-every namespace.
+followed by `["thanos-object-storage"]` on every line; skip it where the Observability Roles are
+not installed (`role.createObservability: false`). `kubectl auth can-i` is not a reliable check
+for the operator: with the import Secret read extension it is allowed `get` on Secrets in every
+namespace.
 
 ### Policy-Governed Hubs
 
@@ -471,10 +487,14 @@ the Policy on the governing hub is updated. Upgrade in this order:
    `kubectl --context <governing-hub> get policy open-cluster-management-policies.policy-acm-switchover-rbac -n <managed-cluster-name>`.
    `NotFound` means the policy does not govern it: upgrade that hub through its route in the table
    above. Otherwise the template has not arrived yet; wait and check again.
-3. **Apply `deploy/rbac/role.yaml`** on each target hub, or upgrade through the route in the
-   table above that installed the Roles, for every installed profile. Each route replaces a Role's
-   rule list, and `musthave` with the new templates finds nothing missing, so it adds nothing back.
-4. **Verify the Roles** on each target hub as in [Verify the Roles](#verify-the-roles).
+3. **Replace the Roles** on each target hub through the route in the table above that installed
+   them, for every installed profile. `kubectl apply -f deploy/rbac/role.yaml` is an alternative
+   only for Roles whose names and namespaces match that file, which include the Roles the policy
+   creates. It does not touch Roles a Helm release created under other names or namespaces: upgrade
+   such a release with `helm upgrade` as well. Each route replaces a Role's rule list, and
+   `musthave` with the new templates finds nothing missing, so it adds nothing back.
+4. **Verify the Roles** on each target hub as in [Verify the Roles](#verify-the-roles), for every
+   Role set on the hub.
 5. **Verify again after the policy has evaluated.** A late reconcile can still restore old rules.
    On each target hub, wait until both ConfigurationPolicies report an evaluation of their current
    generation (`evaluated` equals `generation`) at a time later than step 3, then repeat step 4:
@@ -505,8 +525,11 @@ Delete a namespace's Roles only where its line prints `enforce`. Do not delete t
 deleting, continue with steps 4 and 5.
 
 The hub backup includes root policies, so a restore from a backup taken before step 1 can bring
-the older Policy back onto the restoring hub. After a switchover or restore, repeat step 1 on the hub
-that is now active, and apply the new Policy there if it prints `0`.
+the older Policy back onto the restoring hub. Where it enforces, it can put the old rules back on
+its targets before you update it again, and `musthave` with the new templates does not remove
+them. After a switchover or restore, repeat the whole procedure, steps 1 to 5, for every hub the
+now-active hub's policy targets: replace the Roles in step 3 even where they were upgraded before,
+and run both verification passes.
 
 ## Validation
 
