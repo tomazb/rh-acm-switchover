@@ -497,13 +497,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   must not add `secrets` or `*`. **Upgrade note (RBAC):** re-applying `deploy/rbac/` with
   `kubectl apply`, running `helm upgrade`, or re-running the collection's `rbac_bootstrap`
   removes the old grants; the tool needs nothing else. The ACM policy uses `musthave`, which
-  does not remove rules, so on a hub governed by it apply `deploy/rbac/role.yaml` once. Do not
-  delete the Roles where the policy runs as shipped (`remediationAction: inform`): nothing
-  re-creates them. Deleting the four Roles for the policy to re-create is an alternative only
-  where its `spec.remediationAction` has been switched to `enforce`. Upgrade the tool together
-  with the RBAC: an older tool reviews the observability Secret read without its name and reports
-  the narrowed grant as missing. The opt-in import Secret read extension (#628) is unchanged and still grants
-  `get` on Secrets in every namespace, the backup namespace included.
+  does not remove rules, and a policy from before #694 in `enforce` mode puts the old rules back.
+  On a hub governed by it, update the policy first (apply the new
+  `deploy/acm-policies/policy-rbac.yaml`, keeping its `remediationAction` and placement), then
+  apply `deploy/rbac/role.yaml` once, then check that the backup-namespace Roles have no `secrets`
+  or `configmaps` rule and that every observability `secrets` rule names `thanos-object-storage`.
+  Deleting the four Roles for the policy to re-create is an alternative to applying
+  `role.yaml` only after the policy is updated and only where its `spec.remediationAction` is
+  `enforce`; where the policy runs as shipped (`remediationAction: inform`), nothing re-creates
+  them. Upgrade the tool together with the RBAC: an older tool reviews the observability Secret
+  read without its name and reports the narrowed grant as missing. The opt-in import Secret read
+  extension (#628) is unchanged and still grants `get` on Secrets in every namespace, the backup
+  namespace included.
 
 - **The managed-cluster RBAC Role now grants `get` on the `open-cluster-management-agent`
   Namespace (upgrade action).** Preflight reads that Namespace before checking the spoke

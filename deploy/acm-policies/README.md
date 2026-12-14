@@ -63,12 +63,40 @@ The Roles in `open-cluster-management-backup` grant no `secrets` or `configmaps`
 Secret rule in `open-cluster-management-observability` names `thanos-object-storage` only
 (#694). The object templates use `complianceType: musthave`, which never removes rules already
 on a Role: in `enforce` mode it adds missing rules, and in `inform` mode, as shipped, it only
-reports. On a hub where an older version of the Roles exists, the old rules stay until removed.
-Apply `deploy/rbac/role.yaml` once: `kubectl apply` replaces each Role's rule list. Do not delete
-the Roles on a hub that runs this policy as shipped (`remediationAction: inform`): nothing
-re-creates them, and the tool loses its backup and observability namespace permissions. Deleting
-the four Roles is an alternative only where the policy has been switched to `enforce`; check
-first that `kubectl get policy policy-acm-switchover-rbac -n open-cluster-management-policies -o jsonpath='{.spec.remediationAction}'` prints `enforce`, and that the Roles are back before the next run.
+reports. A policy from before #694 still requires the old rules (`secrets` and `configmaps` in the
+backup namespace, unnamed `secrets` in the observability namespace), and in `enforce` mode it puts
+them back. Upgrade a hub governed by this policy in this order:
+
+1. **Update the policy first.** Apply the new `policy-rbac.yaml` on the governing hub, keeping
+   your `remediationAction` and placement (carry any change you made to them into the new file).
+   Confirm that the policy in place is the new one; the older policy does not name the Secret, so
+   this prints `0` for it:
+
+   ```bash
+   kubectl --context <governing-hub> get policy policy-acm-switchover-rbac -n open-cluster-management-policies -o yaml | grep -c thanos-object-storage
+   ```
+
+2. **Then apply `deploy/rbac/role.yaml`** on each hub the policy targets. `kubectl apply` replaces
+   each Role's rule list, and `musthave` with the new templates finds nothing missing, so it adds
+   nothing back. Applied before step 1 under an enforced older policy, the old rules return.
+3. **Verify the rules.** In `open-cluster-management-backup`, neither Role has a `secrets` or
+   `configmaps` rule; in `open-cluster-management-observability`, every `secrets` rule lists
+   `resourceNames: [thanos-object-storage]`:
+
+   ```bash
+   kubectl get role acm-switchover-operator acm-switchover-validator -n open-cluster-management-backup -o yaml
+   kubectl get role acm-switchover-operator acm-switchover-validator -n open-cluster-management-observability -o yaml
+   ```
+
+   `kubectl auth can-i` is not a reliable check for the operator: the opt-in import Secret read
+   extension grants `get` on Secrets in every namespace.
+
+Deleting the four Roles for the policy to re-create is an alternative to step 2 only after step 1,
+and only where the policy enforces: `kubectl --context <governing-hub> get policy policy-acm-switchover-rbac -n open-cluster-management-policies -o jsonpath='{.spec.remediationAction}'`
+must print `enforce`. Do not delete the Roles where the policy runs as shipped
+(`remediationAction: inform`): nothing re-creates them, and the tool loses its backup and
+observability namespace permissions. After deleting, confirm the Roles are back and check them as
+in step 3 before the next run.
 
 ### Managed Cluster Policy (policy-managed-cluster-rbac.yaml)
 
