@@ -480,6 +480,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the collection bootstrap role) before running decommission with this version — previous
   manifests do not grant the new `open-cluster-management` reads, and the RBAC validators now
   fail closed without them.
+- **The hub RBAC Roles no longer grant Secret or ConfigMap access in
+  `open-cluster-management-backup`, and the observability Secret read is narrowed to
+  `thanos-object-storage` (#694).** The operator and validator Roles granted `get` on every
+  Secret in the backup namespace, which holds the Velero/OADP cloud credentials, and ConfigMap
+  access there "for state management"; no code path in either form factor or the scripts reads
+  either (switchover state is a local file). Both rules are gone from the static manifests and
+  the collection's bundled copy, the Helm chart, the ACM policy and both RBAC matrices
+  (`lib/rbac_validator.py`, `acm_rbac_validate`). The `secrets` rule in
+  `open-cluster-management-observability` now carries `resourceNames: [thanos-object-storage]`,
+  the one Secret preflight reads there. Because Kubernetes denies an unnamed access review
+  against a named rule, the RBAC preflight, `check_rbac.py`, the collection's `run_ssar.yml` and
+  `rbac_bootstrap` validation, and the release RBAC certification now name that Secret in the
+  review. The Helm chart README, `values.yaml` and the RBAC documents now state that
+  `rbac.customOperatorRules` and `rbac.customValidatorRules` are not checked for resources and
+  must not add `secrets` or `*`. **Upgrade note (RBAC):** upgrade every installed profile, then
+  check the Roles; [Upgrading RBAC installed before #694](docs/deployment/rbac-deployment.md#upgrading-rbac-installed-before-694)
+  gives the commands. `kubectl apply -f deploy/rbac/role.yaml` and `helm upgrade` cover both
+  profiles. `scripts/setup-rbac.sh`, `acm_switchover.py --setup` and the collection's
+  `rbac_bootstrap` update only the profile they are run for, and `--setup` and `rbac_bootstrap`
+  default to `operator`: re-run them with `both` (or once per profile) where both are installed.
+  The ACM policy uses `musthave`, which does not remove rules, and a policy from before #694 puts
+  the old rules back wherever it enforces, until its new templates reach that hub. On a hub the
+  policy governs, apply the new `deploy/acm-policies/policy-rbac.yaml` on the governing hub first
+  (keeping its `remediationAction` and placement), confirm on each target hub that the replicated
+  ConfigurationPolicies carry the new templates, then replace the Roles there, and check them
+  again after the policy has evaluated. Deleting Roles for the policy to re-create replaces that
+  step only where the new templates have arrived and the ConfigurationPolicy owning their namespace
+  enforces; where it runs as shipped (`remediationAction: inform`), nothing re-creates them. The
+  hub backup includes root policies, and a restored older Policy that enforces can put the old
+  rules back, so after a switchover or restore repeat the whole procedure, Role replacement and
+  both checks included, for every hub the now-active hub's policy targets. Verify the Roles under
+  the names and namespaces actually installed; a Helm release can change both. Upgrade the tool
+  together with the RBAC: an older tool reviews the observability Secret read without its name and
+  reports the narrowed grant as missing. The opt-in import Secret read extension (#628) is
+  unchanged and still grants `get` on Secrets in every namespace, the backup namespace included.
+
 - **The managed-cluster RBAC Role now grants `get` on the `open-cluster-management-agent`
   Namespace (upgrade action).** Preflight reads that Namespace before checking the spoke
   permissions; a Role without the read now fails managed-cluster RBAC preflight as
@@ -1180,6 +1216,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plain re-run refuses again, and which `current_phase` to set in the state file to re-record the
   evidence (or, for an invalid journal, to repair it); it names `--reset-state` as the discarding
   alternative.
+- **The collection's `rbac_bootstrap` no longer applies RBAC to the kubeconfig's current-context
+  (#714).** Its RBAC writes, the Observability namespace read and the permission checks passed
+  `acm_switchover_hubs.primary.context | default(omit)`, and kubeconfig generation passed an
+  empty context and kubeconfig to `generate-sa-kubeconfig.sh`. With the context omitted, null or
+  empty, `kubernetes.core` and `kubectl` used the kubeconfig's `current-context`, and with the
+  kubeconfig omitted or empty the default kubeconfig discovery: a multi-cluster admin kubeconfig
+  got the `acm-switchover` Namespace, ServiceAccounts, ClusterRoles and ClusterRoleBindings,
+  including the opt-in cluster-wide Secret read and the decommission ClusterRole, on whichever
+  cluster was current, and the run ended rc 0. The role now refuses at its entry, before any
+  cluster read or write, in every mode and under native check mode, unless
+  `acm_switchover_hubs.primary.kubeconfig` and `.context` are both non-empty strings (vaulted
+  strings included); the refusal names the field and never its value. Each cluster call passes the
+  checked values itself through the new `tomazb.acm_switchover.acm_hub_connection` filter, so no
+  tag selection, `--skip-tags always` included, reaches a call without the check. This matches
+  `scripts/setup-rbac.sh` and `acm_switchover.py --setup`, which already require both; the
+  Python side is unchanged.
 - The activation count-floor refusal no longer says the floor came "from primary preflight", which
   was wrong for an explicit `--min-managed-clusters N`; both form factors now report
   `Expected at least N ManagedCluster(s) after restore, but found only M: [...]`.

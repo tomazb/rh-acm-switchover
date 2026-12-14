@@ -100,8 +100,8 @@ The following table lists the configurable parameters and their default values.
 | `commonAnnotations` | Annotations applied to all resources | `{}` |
 | `environment` | Environment designation | `production` |
 | `rbac.enabled` | Enable RBAC resource creation | `true` |
-| `rbac.customOperatorRules` | Additional operator ClusterRole rules | `[]` |
-| `rbac.customValidatorRules` | Additional read-only validator ClusterRole rules; verbs are limited to `get`, `list`, and `watch` | `[]` |
+| `rbac.customOperatorRules` | Additional operator ClusterRole rules (cluster-wide; not checked; never add `secrets` or `*`) | `[]` |
+| `rbac.customValidatorRules` | Additional read-only validator ClusterRole rules; verbs are limited to `get`, `list`, and `watch`, resources are not checked (never add `secrets` or `*`) | `[]` |
 | `rbac.includeImportSecretReadClusterRole` | Add the opt-in import Secret read ClusterRole and ClusterRoleBinding: cluster-wide `get` on `secrets` for the operator service account | `false` |
 
 The on/off parameters (every `*.create`, `role.createObservability`, `rbac.enabled` and both
@@ -147,6 +147,13 @@ Operator custom rules may include the mutating verbs required by your environmen
 Validator custom rules are always read-only: `rbac.customValidatorRules` accepts only
 `get`, `list`, and `watch`. Helm rendering fails if validator custom rules include
 mutating verbs such as `create`, `update`, `patch`, `delete`, or `*`.
+
+The chart does not check the `apiGroups` or `resources` of custom rules, in either list, and
+it does not check the verbs of `rbac.customOperatorRules` at all. Both lists are added to a
+ClusterRole, so every custom rule applies in every namespace. **Do not add `secrets` or `*` to
+either list.** A Secret rule there lets the service account read credentials anywhere on the
+hub, including the Velero/OADP cloud credentials in `open-cluster-management-backup`, which the
+shipped Roles deliberately leave out. The tool itself needs no custom rule.
 
 ```yaml
 rbac:
@@ -293,6 +300,14 @@ helm upgrade acm-switchover-rbac ./deploy/helm/acm-switchover-rbac
 helm upgrade acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
   --set environment=staging
 ```
+
+An upgrade from a chart before #694 replaces the rule lists of both profiles' Roles, which removes
+the backup-namespace `secrets` and `configmaps` rules and narrows the observability `secrets` rule
+to `thanos-object-storage`. Where the ACM policy (`deploy/acm-policies/policy-rbac.yaml`) also
+governs the hub, an older policy that enforces puts the old rules back: follow
+[Policy-governed hubs](../../../docs/deployment/rbac-deployment.md#policy-governed-hubs) first.
+[Verify the Roles](../../../docs/deployment/rbac-deployment.md#verify-the-roles) gives the check;
+run it with the release's Role names and namespaces (`helm get values <release> --all`).
 
 ## Troubleshooting
 

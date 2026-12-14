@@ -1316,6 +1316,61 @@ def test_preflight_asymmetric_observability_enforces_present_hub_rbac(
     assert results[f"preflight-rbac-{missing_hub}"]["status"] == "pass"
 
 
+def _shipped_hub_rbac_ssar(attrs: dict) -> tuple[bool, str | None]:
+    """#694: Kubernetes answers for the shipped hub Roles.
+
+    Neither Role grants a Secret or ConfigMap in the backup namespace, and the observability
+    Secret rule carries resourceNames, so only a review that names thanos-object-storage is allowed.
+    """
+    if attrs.get("namespace") == "open-cluster-management-backup" and attrs.get("resource") in {
+        "secrets",
+        "configmaps",
+    }:
+        return (False, "not granted in the backup namespace")
+    if attrs.get("namespace") == "open-cluster-management-observability" and attrs.get("resource") == "secrets":
+        if attrs.get("name") == "thanos-object-storage":
+            return (True, None)
+        return (False, "rule is restricted by resourceNames")
+    return (True, None)
+
+
+def test_preflight_rbac_passes_on_the_narrowed_hub_secret_grants(run_preflight_fixture, connectivity_api_factory):
+    """#694: preflight RBAC passes on both hubs against the shipped grants, and names the Thanos Secret."""
+    primary = connectivity_api_factory(ssar_handler=_shipped_hub_rbac_ssar)
+    secondary = connectivity_api_factory(ssar_handler=_shipped_hub_rbac_ssar)
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides={
+            "acm_switchover_features": {
+                "skip_rbac_validation": False,
+                "skip_observability_checks": False,
+                "skip_gitops_check": True,
+            },
+            "acm_switchover_test_overrides": {
+                "fixture_kubeconfig_servers": {
+                    "primary": primary.url,
+                    "secondary": secondary.url,
+                },
+            },
+        },
+    )
+
+    results = {item["id"]: item for item in report["results"]}
+    assert results["preflight-rbac-primary"]["status"] == "pass", results["preflight-rbac-primary"]
+    assert results["preflight-rbac-secondary"]["status"] == "pass", results["preflight-rbac-secondary"]
+    for server in (primary, secondary):
+        secret_reviews = [attrs for attrs in server.ssar_requests if attrs.get("resource") == "secrets"]
+        assert [(attrs.get("namespace"), attrs.get("name")) for attrs in secret_reviews] == [
+            ("open-cluster-management-observability", "thanos-object-storage")
+        ]
+        assert not [
+            attrs
+            for attrs in server.ssar_requests
+            if attrs.get("namespace") == "open-cluster-management-backup"
+            and attrs.get("resource") in {"secrets", "configmaps"}
+        ]
+
+
 # --- #433: managed-cluster (spoke) RBAC preflight against a loopback spoke ---------------
 
 SPOKE_NAME = "spoke-a"

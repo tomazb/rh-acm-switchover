@@ -67,10 +67,13 @@ The certification validates that the `acm-switchover-operator` service account h
   genuinely cluster-scoped resource.
 
 - **Namespace-scoped permissions**:
-  - `open-cluster-management-backup`: backupschedules, restores, backups, configmaps, secrets, pods
+  - `open-cluster-management-backup`: backupschedules, restores, backups, pods; no secrets or
+    configmaps (#694)
   - `open-cluster-management`: pods; with `include_decommission: true` also clusterserviceversions
     (get, list), deployments (get) and replicasets (get)
-  - `open-cluster-management-observability`: statefulsets, deployments, pods, routes
+  - `open-cluster-management-observability`: statefulsets, deployments, pods, routes, and secrets
+    `get` for `thanos-object-storage` only; the SubjectAccessReview names that Secret, because the
+    shipped rule carries `resourceNames` and an unnamed review would be denied
   - `multicluster-engine`: configmaps
 
   The four extra `open-cluster-management` reads are the operator-identity surface that guarded

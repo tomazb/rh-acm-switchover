@@ -10,16 +10,9 @@ metadata:
     app.kubernetes.io/component: operator
     app.kubernetes.io/role: operator
 rules:
-  # Core API - ConfigMaps for state management
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list", "create", "patch", "delete"]
-  
-  # Core API - Secrets (read-only for Thanos config)
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
-  
+  # No Secret or ConfigMap rule here: this namespace holds the Velero/OADP cloud
+  # credentials, and no code path reads a Secret or ConfigMap in it (#694).
+
   # Core API - Pods (read-only for Velero health checks)
   - apiGroups: [""]
     resources: ["pods"]
@@ -72,9 +65,10 @@ rules:
     resources: ["pods"]
     verbs: ["get", "list"]
   
-  # Core API - Secrets (read-only for Thanos config)
+  # Core API - Secrets (read-only, only the Thanos object-storage Secret)
   - apiGroups: [""]
     resources: ["secrets"]
+    resourceNames: ["thanos-object-storage"]
     verbs: ["get"]
   
   # Apps API - Deployments (patch for restart)
@@ -161,16 +155,9 @@ metadata:
     app.kubernetes.io/component: validator
     app.kubernetes.io/role: validator
 rules:
-  # Core API - ConfigMaps (read-only)
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list"]
-  
-  # Core API - Secrets (read-only for Thanos config validation)
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
-  
+  # No Secret or ConfigMap rule here: this namespace holds the Velero/OADP cloud
+  # credentials, and no code path reads a Secret or ConfigMap in it (#694).
+
   # Core API - Pods (read-only for Velero health checks)
   - apiGroups: [""]
     resources: ["pods"]
@@ -223,9 +210,10 @@ rules:
     resources: ["pods"]
     verbs: ["get", "list"]
   
-  # Core API - Secrets (read-only for Thanos config)
+  # Core API - Secrets (read-only, only the Thanos object-storage Secret)
   - apiGroups: [""]
     resources: ["secrets"]
+    resourceNames: ["thanos-object-storage"]
     verbs: ["get"]
   
   # Apps API - Deployments (read-only)
