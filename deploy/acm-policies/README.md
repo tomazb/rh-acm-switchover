@@ -63,40 +63,28 @@ The Roles in `open-cluster-management-backup` grant no `secrets` or `configmaps`
 Secret rule in `open-cluster-management-observability` names `thanos-object-storage` only
 (#694). The object templates use `complianceType: musthave`, which never removes rules already
 on a Role: in `enforce` mode it adds missing rules, and in `inform` mode, as shipped, it only
-reports. A policy from before #694 still requires the old rules (`secrets` and `configmaps` in the
-backup namespace, unnamed `secrets` in the observability namespace), and in `enforce` mode it puts
-them back. Upgrade a hub governed by this policy in this order:
+reports. A policy from before #694 still requires the old rules, and where it enforces it puts
+them back on each hub it targets until the new templates reach that hub. To upgrade, follow
+[Policy-governed hubs](../../docs/deployment/rbac-deployment.md#policy-governed-hubs) in the RBAC
+deployment guide, which gives the commands for each step:
 
-1. **Update the policy first.** Apply the new `policy-rbac.yaml` on the governing hub, keeping
-   your `remediationAction` and placement (carry any change you made to them into the new file).
-   Confirm that the policy in place is the new one; the older policy does not name the Secret, so
-   this prints `0` for it:
+1. Apply the new `policy-rbac.yaml` on the governing hub, keeping your `remediationAction` and
+   placement, and confirm that it names `thanos-object-storage`.
+2. On each target hub, confirm that the replicated `policy-acm-switchover-baseline-rbac` and
+   `policy-acm-switchover-observability-rbac` ConfigurationPolicies carry the new templates. Do not
+   replace or delete a Role on that hub before they do.
+3. Apply `deploy/rbac/role.yaml` on each target hub, or upgrade every installed profile through the
+   route that installed the Roles.
+4. Verify the Roles: no `secrets` or `configmaps` rule in the backup namespace, and every
+   observability `secrets` rule names `thanos-object-storage`.
+5. Verify the Roles again after both ConfigurationPolicies have evaluated since step 3.
 
-   ```bash
-   kubectl --context <governing-hub> get policy policy-acm-switchover-rbac -n open-cluster-management-policies -o yaml | grep -c thanos-object-storage
-   ```
-
-2. **Then apply `deploy/rbac/role.yaml`** on each hub the policy targets. `kubectl apply` replaces
-   each Role's rule list, and `musthave` with the new templates finds nothing missing, so it adds
-   nothing back. Applied before step 1 under an enforced older policy, the old rules return.
-3. **Verify the rules.** In `open-cluster-management-backup`, neither Role has a `secrets` or
-   `configmaps` rule; in `open-cluster-management-observability`, every `secrets` rule lists
-   `resourceNames: [thanos-object-storage]`:
-
-   ```bash
-   kubectl get role acm-switchover-operator acm-switchover-validator -n open-cluster-management-backup -o yaml
-   kubectl get role acm-switchover-operator acm-switchover-validator -n open-cluster-management-observability -o yaml
-   ```
-
-   `kubectl auth can-i` is not a reliable check for the operator: the opt-in import Secret read
-   extension grants `get` on Secrets in every namespace.
-
-Deleting the four Roles for the policy to re-create is an alternative to step 2 only after step 1,
-and only where the policy enforces: `kubectl --context <governing-hub> get policy policy-acm-switchover-rbac -n open-cluster-management-policies -o jsonpath='{.spec.remediationAction}'`
-must print `enforce`. Do not delete the Roles where the policy runs as shipped
-(`remediationAction: inform`): nothing re-creates them, and the tool loses its backup and
-observability namespace permissions. After deleting, confirm the Roles are back and check them as
-in step 3 before the next run.
+Deleting Roles for the policy to re-create them replaces step 3 only on a hub where step 2 holds,
+and only in a namespace whose ConfigurationPolicy on that hub enforces (the baseline one owns the
+backup Roles, the observability one the observability Roles). Do not delete them where it informs,
+as shipped: nothing re-creates them, and the tool loses its backup and observability namespace
+permissions. The hub backup includes root policies, so after a switchover or restore, repeat step 1
+on the hub that is now active.
 
 ### Managed Cluster Policy (policy-managed-cluster-rbac.yaml)
 

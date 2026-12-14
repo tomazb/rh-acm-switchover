@@ -301,6 +301,13 @@ helm upgrade acm-switchover-rbac ./deploy/helm/acm-switchover-rbac \
   --set environment=staging
 ```
 
+An upgrade from a chart before #694 replaces the rule lists of both profiles' Roles, which removes
+the backup-namespace `secrets` and `configmaps` rules and narrows the observability `secrets` rule
+to `thanos-object-storage`. Where the ACM policy (`deploy/acm-policies/policy-rbac.yaml`) also
+governs the hub, an older policy that enforces puts the old rules back: follow
+[Policy-governed hubs](../../../docs/deployment/rbac-deployment.md#policy-governed-hubs) first.
+[Verify the Roles](../../../docs/deployment/rbac-deployment.md#verify-the-roles) gives the check.
+
 ## Troubleshooting
 
 ### Chart Installation Fails

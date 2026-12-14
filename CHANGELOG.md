@@ -494,21 +494,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rbac_bootstrap` validation, and the release RBAC certification now name that Secret in the
   review. The Helm chart README, `values.yaml` and the RBAC documents now state that
   `rbac.customOperatorRules` and `rbac.customValidatorRules` are not checked for resources and
-  must not add `secrets` or `*`. **Upgrade note (RBAC):** re-applying `deploy/rbac/` with
-  `kubectl apply`, running `helm upgrade`, or re-running the collection's `rbac_bootstrap`
-  removes the old grants; the tool needs nothing else. The ACM policy uses `musthave`, which
-  does not remove rules, and a policy from before #694 in `enforce` mode puts the old rules back.
-  On a hub governed by it, update the policy first (apply the new
-  `deploy/acm-policies/policy-rbac.yaml`, keeping its `remediationAction` and placement), then
-  apply `deploy/rbac/role.yaml` once, then check that the backup-namespace Roles have no `secrets`
-  or `configmaps` rule and that every observability `secrets` rule names `thanos-object-storage`.
-  Deleting the four Roles for the policy to re-create is an alternative to applying
-  `role.yaml` only after the policy is updated and only where its `spec.remediationAction` is
-  `enforce`; where the policy runs as shipped (`remediationAction: inform`), nothing re-creates
-  them. Upgrade the tool together with the RBAC: an older tool reviews the observability Secret
-  read without its name and reports the narrowed grant as missing. The opt-in import Secret read
-  extension (#628) is unchanged and still grants `get` on Secrets in every namespace, the backup
-  namespace included.
+  must not add `secrets` or `*`. **Upgrade note (RBAC):** upgrade every installed profile, then
+  check the Roles; [Upgrading RBAC installed before #694](docs/deployment/rbac-deployment.md#upgrading-rbac-installed-before-694)
+  gives the commands. `kubectl apply -f deploy/rbac/role.yaml` and `helm upgrade` cover both
+  profiles. `scripts/setup-rbac.sh`, `acm_switchover.py --setup` and the collection's
+  `rbac_bootstrap` update only the profile they are run for, and `--setup` and `rbac_bootstrap`
+  default to `operator`: re-run them with `both` (or once per profile) where both are installed.
+  The ACM policy uses `musthave`, which does not remove rules, and a policy from before #694 puts
+  the old rules back wherever it enforces, until its new templates reach that hub. On a hub the
+  policy governs, apply the new `deploy/acm-policies/policy-rbac.yaml` on the governing hub first
+  (keeping its `remediationAction` and placement), confirm on each target hub that the replicated
+  ConfigurationPolicies carry the new templates, then replace the Roles there, and check them
+  again after the policy has evaluated. Deleting Roles for the policy to re-create replaces that
+  step only where the new templates have arrived and the ConfigurationPolicy owning their namespace
+  enforces; where it runs as shipped (`remediationAction: inform`), nothing re-creates them. The
+  hub backup includes root policies, so after a switchover or restore check the Policy again on
+  the hub that is now active. Upgrade the tool
+  together with the RBAC: an older tool reviews the observability Secret read without its name and
+  reports the narrowed grant as missing. The opt-in import Secret read extension (#628) is
+  unchanged and still grants `get` on Secrets in every namespace, the backup namespace included.
 
 - **The managed-cluster RBAC Role now grants `get` on the `open-cluster-management-agent`
   Namespace (upgrade action).** Preflight reads that Namespace before checking the spoke
