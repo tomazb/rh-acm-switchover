@@ -1,0 +1,11 @@
+---
+# #714: run rbac_bootstrap as a play role that carries the tag rbac_bootstrap, so the tag is
+# inherited statically by every task of the role.
+- name: Run the rbac_bootstrap role with a tag
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - role: tomazb.acm_switchover.rbac_bootstrap
+      tags:
+        - rbac_bootstrap

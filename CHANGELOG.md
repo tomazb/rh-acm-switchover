@@ -1180,6 +1180,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plain re-run refuses again, and which `current_phase` to set in the state file to re-record the
   evidence (or, for an invalid journal, to repair it); it names `--reset-state` as the discarding
   alternative.
+- **The collection's `rbac_bootstrap` no longer applies RBAC to the kubeconfig's current-context
+  (#714).** Its RBAC writes, the Observability namespace read and the permission checks passed
+  `acm_switchover_hubs.primary.context | default(omit)`, and kubeconfig generation passed an
+  empty context and kubeconfig to `generate-sa-kubeconfig.sh`. With the context omitted, null or
+  empty, `kubernetes.core` and `kubectl` used the kubeconfig's `current-context`, and with the
+  kubeconfig omitted or empty the default kubeconfig discovery: a multi-cluster admin kubeconfig
+  got the `acm-switchover` Namespace, ServiceAccounts, ClusterRoles and ClusterRoleBindings,
+  including the opt-in cluster-wide Secret read and the decommission ClusterRole, on whichever
+  cluster was current, and the run ended rc 0. The role now refuses at its entry, before any
+  cluster read or write, in every mode and under native check mode, unless
+  `acm_switchover_hubs.primary.kubeconfig` and `.context` are both non-empty strings (vaulted
+  strings included); the refusal names the field and never its value. Each cluster call passes the
+  checked values itself through the new `tomazb.acm_switchover.acm_hub_connection` filter, so no
+  tag selection, `--skip-tags always` included, reaches a call without the check. This matches
+  `scripts/setup-rbac.sh` and `acm_switchover.py --setup`, which already require both; the
+  Python side is unchanged.
 - The activation count-floor refusal no longer says the floor came "from primary preflight", which
   was wrong for an explicit `--min-managed-clusters N`; both form factors now report
   `Expected at least N ManagedCluster(s) after restore, but found only M: [...]`.

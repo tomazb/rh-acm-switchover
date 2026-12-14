@@ -13,6 +13,20 @@
       --validate-only cannot be combined with --setup.
     quiet: true
 
+# #714: every read and write of this role targets acm_switchover_hubs.primary, as
+# setup-rbac.sh and acm_switchover.py --setup do. Refused before any of them, in every mode
+# and under native check mode, unless both fields are non-empty strings: an omitted context
+# would send the RBAC grants to the kubeconfig's current-context, an omitted kubeconfig to
+# the default kubeconfig discovery. Untagged, like every task that reaches a cluster call, so
+# no tag selection can run those calls without this check (each call also re-checks its own
+# arguments with the same filter).
+- name: Require an explicit primary hub kubeconfig and context before any cluster request
+  ansible.builtin.assert:
+    that:
+      - (acm_switchover_hubs | tomazb.acm_switchover.acm_hub_connection('primary', 'kubeconfig')) | length > 0
+      - (acm_switchover_hubs | tomazb.acm_switchover.acm_hub_connection('primary', 'context')) | length > 0
+    quiet: true
+
 - name: Plan RBAC manifest selection
   tomazb.acm_switchover.acm_rbac_bootstrap:
     role: "{{ acm_switchover_rbac_bootstrap.role }}"
