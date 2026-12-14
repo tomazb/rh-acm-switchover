@@ -169,13 +169,21 @@ def test_each_phase_role_repauses_and_guards_its_entry_before_any_work(role):
     # The re-pause runs outside the phase rescue: a failed re-pause resumes nothing.
     assert enter < recovery < phase
     assert "rescue" not in tasks[recovery]
+    # #681: every phase role proves the physical hub identity read-only (the shared common
+    # task file, check_mode pinned there) before its checkpoint enter and the re-pause.
+    identity = next(
+        i
+        for i, task in enumerate(tasks)
+        if str(task.get("ansible.builtin.include_tasks", "")).endswith(
+            "/common/tasks/prove_checkpoint_hub_identity.yml"
+        )
+    )
+    assert identity < enter
     if role == "finalization":
         # Finalization validates direct caller inputs read-only before physical
         # identity discovery or phase entry; ordinary work remains after re-pause.
         guard_index = names.index(f"Guard the {role} role entry")
-        identity = next(i for i, task in enumerate(tasks) if task.get(CHECKPOINT, {}).get("identity_barrier"))
-        assert guard_index < identity < enter
-        assert tasks[identity]["check_mode"] is True
+        assert guard_index < identity
         guard = tasks[guard_index]
         assert guard["vars"]["_checkpoint_enter"] == "{{ acm_switchover_backup_checkpoint }}"
     else:

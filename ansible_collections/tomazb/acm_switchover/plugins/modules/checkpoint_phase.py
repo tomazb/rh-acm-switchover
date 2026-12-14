@@ -33,6 +33,13 @@ options:
   identity_barrier:
     type: bool
     description: Verify the required hubs and establish the operation identity on entry to preflight.
+  proof_hubs:
+    type: list
+    elements: str
+    description:
+      - With O(identity_barrier), the hub roles (V(primary), V(secondary)) a failure rescue writes to.
+      - Each listed hub must be in the operation identity and recorded in an enabled checkpoint;
+        otherwise the proof is refused. Write it as a literal list in the task, never from a variable.
   standalone_decommission_identity:
     type: bool
     description: Establish the primary hub identity for a standalone decommission transition.

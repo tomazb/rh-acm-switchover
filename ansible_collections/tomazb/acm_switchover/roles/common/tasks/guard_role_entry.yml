@@ -40,11 +40,13 @@
   when: not (_acm_role_entry_inputs.passed | bool)
 
 # August section 9: the migration journal lives only in the checkpoint, so an executing
-# activation without it would mutate a Restore it could never prove.
+# activation without it would mutate a Restore it could never prove. Only a real boolean
+# true counts (#681): the identity proof refuses any other checkpoint.enabled value, which
+# the checkpoint action and Ansible's bool filter could read differently.
 - name: Require the checkpoint that stores the migration journal
   ansible.builtin.assert:
     that:
-      - acm_switchover_execution.checkpoint.enabled | default(false) | bool
+      - (acm_switchover_execution.checkpoint.enabled | default(false)) is sameas true
     fail_msg: >-
       Activation records its migration evidence in the checkpoint before any Restore mutation;
       set acm_switchover_execution.checkpoint.enabled: true to execute it.

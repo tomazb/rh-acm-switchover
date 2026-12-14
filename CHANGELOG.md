@@ -762,6 +762,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fact overrides while keeping pre-seeded fixtures restricted to preview modes. Refs
   [#454](https://github.com/tomazb/rh-acm-switchover/issues/454).
 
+- **Direct `activation`, `primary_prep` and `post_activation` role entries now prove the hub
+  identity the checkpoint is bound to (Collection only).** A direct role invocation
+  (`docs/variable-reference.md`) went straight to the checkpoint enter, which, like the journal
+  update, keeps the identity on disk without reading the hubs. A hub context changed to another cluster was
+  therefore mutated while the checkpoint stayed bound to the old hub. With the checkpoint
+  enabled, each of these roles now runs the read-only identity comparison finalization uses
+  first: fresh `kube-system` Namespace UIDs and the operation against the checkpoint's
+  operation identity. It runs before the checkpoint enter, Argo CD re-pause recovery and any
+  other hub read or write, in `execute`, `dry_run`, `validate` and native check mode, and a
+  mismatch is refused with nothing written to a hub or the checkpoint. Reset directives are
+  neutralised in every mode, previews included, so `checkpoint.reset` and
+  `checkpoint.reset_from` cannot excuse a mismatch; a preview reset over a changed hub or a
+  record that needs rebinding (such as a schema 1.0 checkpoint) now fails at the first phase
+  role entry and says why, where it previously passed (a shipped `validate` run ends after
+  preflight and reaches no phase role entry). Only the executing preflight barrier
+  applies a reset. Finalization uses the same shared task file
+  (`roles/common/tasks/prove_checkpoint_hub_identity.yml`) under its existing conditions. The
+  shipped `switchover` and `restore_only` playbooks' failure rescue now runs the same
+  comparison before any recovery write (Argo CD resume, checkpoint rewind, journal rescue), for
+  the hubs the playbook's own routing sends those writers to, named as a literal list in the
+  rescue task, and, when it is refused, fails there with none of them made, on either hub. `switchover.yml`'s rescue proves
+  both hubs, so a restore-only operation, whose checkpoint records no primary identity, can no
+  longer authorise a primary resume, and an enabled checkpoint that records no identity yet is
+  refused too. The refusal keeps the original error and says that Applications paused earlier
+  stay paused, naming `playbooks/argocd_resume.yml` for resuming them once the hubs answer
+  again. This holds under any `--tags`/`--skip-tags` selection, and a static value of a public
+  input cannot override it, because the decision is the rescue's own live read (previews keep
+  their `non_live_hub_identities` test override); it also covers a hub that changes during an
+  ordinary phase failure. The proof runs only when checkpointing is enabled. A supplied
+  internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`) can still reroute a recovery writer
+  to a hub the proof did not cover, for example `-e _argocd_discover_hub=primary` in
+  `restore_only.yml`; this predates the change and is tracked in #517 and #515. A time-varying
+  templated value, `--start-at-task` and a user-written `tasks_from` entry can skip these
+  checks; they are tracked in #515. An unreadable hub or
+  checkpoint at that point now refuses every recovery write as well. An externally supplied
+  `_acm_role_entry_identity_refused` is rejected. `checkpoint.enabled` must be a real boolean at these entries (a padded or quoted
+  value, which the checkpoint action and Ansible's `bool` filter read differently, is refused
+  before any hub read), and a direct `primary_prep` entry refuses a restore-only operation,
+  whose checkpoint binds no primary hub. The shipped playbooks repeat this read-only comparison
+  at each of these role entries after their preflight barrier. No checkpoint field, persisted
+  state or user-facing option is added; the checkpoint action gains an internal `proof_hubs`
+  argument, used only by the rescue. The Python CLI has no direct phase entry, so nothing changes there.
+  Refs
+  [#681](https://github.com/tomazb/rh-acm-switchover/issues/681).
+
 - **Direct role entries now restore checkpointed Observability detection facts (`primary_prep`,
   `activation`, `post_activation`, and `finalization`, Collection).**
   Invoking `post_activation` or `primary_prep` directly against a preflight-completed checkpoint

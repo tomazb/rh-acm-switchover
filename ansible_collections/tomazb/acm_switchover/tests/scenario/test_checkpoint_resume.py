@@ -148,8 +148,10 @@ def test_checkpoint_operator_surface_exposes_reset_from_and_rescue_pruning():
 def test_dry_run_reset_from_primary_prep_prunes_downstream_phases_via_playbook(
     run_checkpoint_fixture,
 ):
-    # Ordinary active preview reset remains supported. Completed finalization is
-    # assessed read-only and cannot be used as the pruning fixture under #342.
+    # Ordinary active preview reset remains supported on a checkpoint bound to these hubs. Completed
+    # finalization is assessed read-only and cannot be used as the pruning fixture under #342.
+    # #681 round 2: each phase role entry compares the hubs with the checkpoint as recorded, so the
+    # record is a schema 2.0 one bound to the fixture's hub identities (see the legacy case below).
     expected_phases = [
         "preflight",
         "primary_prep",
@@ -160,10 +162,13 @@ def test_dry_run_reset_from_primary_prep_prunes_downstream_phases_via_playbook(
     completed, checkpoint = run_checkpoint_fixture(
         "interrupted_after_activation.yml",
         pre_completed_phases=expected_phases,
+        checkpoint_schema_version="2.0",
     )
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert checkpoint == _expected_checkpoint("post_activation", expected_phases)
+    assert checkpoint["schema_version"] == "2.0"
+    assert checkpoint["phase"] == "post_activation"
+    assert checkpoint["completed_phases"] == expected_phases
     stdout = completed.stdout
 
     assert re.search(
@@ -189,6 +194,33 @@ def test_dry_run_reset_from_primary_prep_prunes_downstream_phases_via_playbook(
             _task_pattern(resumed_phase, "Mark checkpoint phase completion", "changed"),
             stdout,
         ), f"{resumed_phase} should not persist checkpoint completion during dry-run"
+
+
+def test_dry_run_reset_from_over_a_legacy_checkpoint_fails_closed_at_the_first_phase_role_entry(
+    run_checkpoint_fixture,
+):
+    """#681 round 2: a preview does not rebind the checkpoint, so its reset cannot carry a legacy
+    (schema 1.0) record past a phase role entry; the entry refuses, says why, and writes nothing."""
+    expected_phases = ["preflight", "primary_prep", "activation", "post_activation"]
+
+    completed, checkpoint = run_checkpoint_fixture(
+        "interrupted_after_activation.yml",
+        pre_completed_phases=expected_phases,
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert "Checkpoint schema 1.0 with completed phases is unsafe to resume" in output
+    assert "ignores checkpoint.reset and checkpoint.reset_from in every mode" in output
+    # The first phase role entry (primary_prep) is the one that refuses.
+    header = "TASK [tomazb.acm_switchover.primary_prep : Prove the hub physical identity the checkpoint is bound to]"
+    assert header in completed.stdout, completed.stdout[-4000:]
+    after = completed.stdout[completed.stdout.index(header) :].splitlines()[1:6]
+    # ansible-core 2.19+ reports a failed task as "[ERROR]: Task failed: ...", earlier cores as "fatal:".
+    assert any(line.startswith(("fatal:", "[ERROR]: Task failed")) for line in after), after
+    assert checkpoint == _expected_checkpoint("post_activation", expected_phases)
+    for role in ("primary_prep", "activation", "post_activation", "finalization"):
+        assert not re.search(_task_pattern(role, "Mark checkpoint phase completion", "(?:ok|changed)"), output)
 
 
 def test_completed_checkpoint_refuses_preview_reset_without_replay(run_checkpoint_fixture):

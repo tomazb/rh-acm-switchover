@@ -4977,3 +4977,128 @@ def test_checkpoint_reset_identity_templates_play_vars_effective_operation(tmp_p
         collection_version="9.8.7",
         hub_identities=task_vars["acm_switchover_hub_identities"],
     )
+
+
+# #681 round 4: proof_hubs, the literal list of hubs a failure rescue writes to.
+
+
+def _bound_checkpoint(tmp_path, args, uids):
+    hubs = {role: {"context": args["hubs"][role]["context"]} for role in uids}
+    stored_identity = build_operation_identity(
+        hubs=hubs,
+        operation=args["operation"],
+        collection_version="9.8.7",
+        hub_identities={role: {"cluster_uid": uid} for role, uid in uids.items()},
+    )
+    (tmp_path / "checkpoint.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "2.0",
+                "phase": "preflight",
+                "completed_phases": ["preflight"],
+                "operational_data": {},
+                "operation_identity": stored_identity,
+                "errors": [],
+                "report_refs": [],
+            }
+        )
+    )
+
+
+def test_proof_hubs_refuses_a_hub_the_restore_only_identity_does_not_bind_before_any_read(tmp_path):
+    """Switchover's rescue writes to both hubs; a restore-only identity records no primary."""
+    args = _identity_barrier_args(tmp_path, restore_only=True)
+    args["hubs"]["primary"] = {"context": "primary-hub", "kubeconfig": "./kubeconfigs/primary"}
+    args["proof_hubs"] = ["primary", "secondary"]
+    _bound_checkpoint(tmp_path, args, {"secondary": "LIVE-SECONDARY"})
+    action = _make_checkpoint_action(args)
+    action._execute_module = MagicMock(return_value=_namespace_result("LIVE-SECONDARY"))
+    action._play_context.check_mode = True
+
+    result = action.run(task_vars={})
+
+    assert result["failed"] is True
+    assert result["msg"] == (
+        "The checkpoint records no primary hub identity, so the primary hub this failure rescue "
+        "writes to cannot be proven. Refused."
+    )
+    action._execute_module.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "proof_hubs",
+    [[], ["primary", "primary"], ["hub-d"], "secondary", {"secondary": True}],
+    ids=["empty", "duplicate", "unknown-role", "string", "mapping"],
+)
+def test_proof_hubs_refuses_a_malformed_list_before_any_read(tmp_path, proof_hubs):
+    args = _identity_barrier_args(tmp_path)
+    args["proof_hubs"] = proof_hubs
+    action = _make_checkpoint_action(args)
+    action._execute_module = MagicMock()
+
+    result = action.run(task_vars={})
+
+    assert result == {
+        "failed": True,
+        "msg": "proof_hubs must be a non-empty list of distinct hub roles: primary, secondary.",
+    }
+    action._execute_module.assert_not_called()
+
+
+def test_proof_hubs_refuses_an_enabled_checkpoint_that_records_no_identity_yet(tmp_path):
+    args = _identity_barrier_args(tmp_path)
+    args["proof_hubs"] = ["primary", "secondary"]
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = True
+
+    result = _run_barrier_with_live_uids(action, {**_task_vars_for_mode("execute"), "ansible_check_mode": False})
+
+    assert result["failed"] is True
+    assert "The checkpoint records no primary hub identity" in result["msg"]
+    assert not (tmp_path / "checkpoint.json").exists()
+
+
+def test_proof_hubs_accepts_both_hubs_the_checkpoint_records(tmp_path):
+    args = _identity_barrier_args(tmp_path)
+    args["proof_hubs"] = ["primary", "secondary"]
+    _bound_checkpoint(tmp_path, args, {"primary": "LIVE-PRIMARY", "secondary": "LIVE-SECONDARY"})
+    before = (tmp_path / "checkpoint.json").read_bytes()
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = True
+
+    result = _run_barrier_with_live_uids(action, {**_task_vars_for_mode("execute"), "ansible_check_mode": False})
+
+    assert result.get("failed") is not True, result
+    assert result["changed"] is False
+    assert (tmp_path / "checkpoint.json").read_bytes() == before
+
+
+def test_proof_hubs_still_compares_a_listed_hub_with_its_recorded_identity(tmp_path):
+    args = _identity_barrier_args(tmp_path)
+    args["proof_hubs"] = ["primary", "secondary"]
+    _bound_checkpoint(tmp_path, args, {"primary": "LIVE-PRIMARY", "secondary": "LIVE-SECONDARY"})
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = True
+
+    result = _run_barrier_with_live_uids(
+        action, {**_task_vars_for_mode("execute"), "ansible_check_mode": False}, primary_uid="CLUSTER-C"
+    )
+
+    assert result["failed"] is True
+    assert "Checkpoint operation identity does not match the current execution." in result["msg"]
+
+
+def test_proof_hubs_compares_nothing_with_checkpointing_off(tmp_path):
+    """No checkpoint, no recorded identity and no comparison, as without proof_hubs; an
+    executing run without checkpointing is refused before any mutation elsewhere."""
+    args = _identity_barrier_args(tmp_path, enabled=False)
+    args["proof_hubs"] = ["primary", "secondary"]
+    action = _make_checkpoint_action(args)
+
+    result = _run_barrier_with_live_uids(action, {})
+
+    assert result.get("failed") is not True, result
+    assert result["hub_identities"] == {
+        "primary": {"cluster_uid": "LIVE-PRIMARY"},
+        "secondary": {"cluster_uid": "LIVE-SECONDARY"},
+    }

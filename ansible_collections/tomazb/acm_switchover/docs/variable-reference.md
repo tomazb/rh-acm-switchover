@@ -58,10 +58,57 @@ execute mode `activation` and `post_activation` also refuse when no expectation 
 The waiver and repair inputs are rejected in `validate` mode and for the standalone decommission
 playbook.
 
-Executing finalization also performs a read-only comparison of the checkpoint's hub
-contexts and fresh live `kube-system` Namespace UIDs before checkpoint entry or recovery
-mutations. This includes direct role invocation and native check mode. Reset directives
-cannot excuse an identity mismatch during this comparison.
+With the checkpoint enabled, a direct invocation of the `activation`, `primary_prep` or
+`post_activation` role first compares the hub contexts and fresh live `kube-system` Namespace
+UIDs, with the operation, against the identity the checkpoint is bound to. The comparison is
+read-only and runs before checkpoint entry, Argo CD re-pause recovery and any other hub read
+or write, in `execute`, `dry_run` and `validate` and in native check mode, so a hub context
+that now names another cluster is refused before anything is written to a hub or the
+checkpoint. Executing finalization performs the same comparison before checkpoint entry or
+recovery mutations, native check mode included. The comparison is against the checkpoint as
+recorded: `checkpoint.reset` and `checkpoint.reset_from` cannot excuse a mismatch there in any
+mode, previews included. Only the preflight identity barrier of an executing `switchover` or
+`restore_only` run applies a reset and rebinds the checkpoint; a preview does not, so a preview
+reset over a changed hub, or over a record that needs rebinding (such as a schema 1.0
+checkpoint with completed phases), is refused at the first phase role entry with that reason.
+That refusal happens at a phase role entry, which a direct role entry reaches in every mode. A
+shipped `validate` run ends after preflight, reaches no phase role entry and makes no such
+comparison.
+In `dry_run` and `validate`, `acm_switchover_test_overrides.non_live_hub_identities` stands in
+for the live reads, as at the preflight barrier. The shipped playbooks have proved the identity
+at preflight already, so a playbook run repeats this read-only comparison at each of these role
+entries. Their failure rescue runs the same comparison again before any recovery write: the
+Argo CD resume, the checkpoint rewind to `primary_prep` and the migration-journal rescue. It
+covers the hubs the playbook's own routing sends those writers to, named as a literal list in
+the rescue task (both hubs in `switchover.yml`, the secondary in `restore_only.yml`), not only
+the hubs the operation binds: a restore-only operation, whose checkpoint records no primary hub
+identity, is refused there, and so is an enabled checkpoint that records no identity yet. If it
+is refused, the rescue fails at that point and makes none of those writes, on either hub,
+whether a role entry refused or an ordinary phase failure met a hub that has since changed or
+cannot be read. The refusal keeps the original error and says that Argo CD Applications paused
+earlier in the run stay paused: restore access to the hubs the checkpoint records, then resume
+them with `playbooks/argocd_resume.yml` after review. The refusal comes from the rescue's own
+live reads, not from a play variable, so a static value of a public input (an
+`acm_switchover_*` extra var, an inventory or vars-file value) cannot re-enable those writes,
+and the playbooks reject a supplied `_acm_role_entry_identity_refused` (in `dry_run` and
+`validate`, `non_live_hub_identities` stands in for the live reads here as well; internal
+preview variables are tracked in #517). The proof is untagged like the writers, so no `--tags`
+or `--skip-tags` selection, `ANSIBLE_RUN_TAGS` and `ANSIBLE_SKIP_TAGS` included, runs a writer
+without it. A proof that passes does not keep the writers on the proven hubs: a supplied
+internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`) can reroute a recovery writer to a
+hub the proof did not cover, for example `-e _argocd_discover_hub=primary` in
+`restore_only.yml`. That predates #681 and is tracked in #517 and #515. Three more entry points
+can skip these checks and are tracked in #515: a supplied value that is a Jinja template whose
+result changes during the run, `--start-at-task`, and a user-written `tasks_from` entry into
+these roles. Writes made before the refusal, while the hub still answered as the bound cluster,
+are not undone: `restore_only.yml`, for example, records the Argo CD pause `run_id` in the
+checkpoint before activation. The comparison runs only when checkpointing is enabled: with the
+checkpoint disabled there is no recorded identity and no comparison, at a role entry or in the
+rescue. A checkpoint whose `schema_version` is
+not `"2.0"` and that has no completed phases is not compared at a role entry (#646). `checkpoint.enabled` must
+be the boolean `true` or `false` at these role entries and in the rescue: another value, such
+as the string `"true"`, is refused before any hub read. A direct `primary_prep` entry refuses a
+restore-only operation, which skips primary preparation.
 
 ### `acm_switchover_managed_clusters`
 

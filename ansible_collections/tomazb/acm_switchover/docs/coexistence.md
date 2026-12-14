@@ -85,9 +85,8 @@ resumed phase on and reported once per affected phase. Dropping it from a run th
 started with it while Observability was detected is refused before the first phase:
 Python in `run_phase_flow` before the phase handlers (a `--dry-run` logs it and writes
 nothing), the collection after the identity barrier and Argo CD re-pause recovery,
-outside the phase rescue. A direct collection role entry refuses after the phase's
-checkpoint enter and re-pause recovery (finalization: after its identity proof too),
-before its phase block, so it records no failure and no re-pause obligation; a pending
+outside the phase rescue. A direct collection role entry refuses after its identity
+proof, the phase's checkpoint enter and re-pause recovery, before its phase block, so it records no failure and no re-pause obligation; a pending
 re-pause has already run on both sides when the refusal comes. Python `--validate-only` and
 collection `validate` are not refused. A collection checkpoint without the raw keys
 resumes with its recorded decision and says that a dropped flag cannot be detected.
@@ -133,9 +132,28 @@ The collection records the same live cluster UIDs in checkpoint operation
 identity data. Preflight discovers these UIDs before checkpoint entry, and the
 checkpoint action plugin rejects resume when the stored context and current
 cluster UID do not match.
-The finalization entry independently repeats the read-only live identity comparison
-before checkpoint entry, Argo CD recovery or cleanup, including direct role invocation.
-Reset directives cannot excuse a mismatch during that comparison.
+A direct entry of the `activation`, `primary_prep` and `post_activation` roles with
+the checkpoint enabled independently repeats the read-only live identity comparison
+before checkpoint entry, Argo CD recovery or any other hub read or write, in every
+execution mode and in native check mode (#681). The finalization entry repeats it when
+executing, before checkpoint entry, Argo CD recovery or cleanup, including direct role
+invocation. Reset directives cannot excuse a mismatch during that comparison in any mode;
+only the executing preflight barrier applies them. The `switchover` and `restore_only`
+playbooks' failure rescue repeats the comparison, for the hubs the playbook's own routing sends
+its recovery writers to, before any Argo CD resume, checkpoint rewind or journal rescue, and
+makes none of them when it is refused. Under any tag selection and any static value of a public
+input it decides from its own live reads rather than a play variable. It runs only when
+checkpointing is enabled. A supplied internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`)
+can reroute a recovery writer to a hub the proof did not cover, for example
+`-e _argocd_discover_hub=primary` in `restore_only.yml`; that predates #681 and is tracked in
+#517 and #515. A time-varying templated value, `--start-at-task` and a user-written
+`tasks_from` entry can skip these checks and are tracked in #515. When it is
+refused it keeps the original error and names `playbooks/argocd_resume.yml` for the
+Applications that stay paused. The Python CLI has no direct phase entry. The Python CLI refuses
+`--dry-run` combined with `--reset-state`; the collection accepts `checkpoint.reset` or
+`checkpoint.reset_from` in a `dry_run` or `validate` run whose hubs match the recorded identity
+and writes nothing. Over a changed hub it refuses them at a phase role entry, which a direct
+role entry reaches; a shipped `validate` run ends after preflight and reaches none.
 Execute-mode Collection preflight reads the applicable resource inventories
 from the configured hubs and uses those results for validation. Native check
 mode with execution mode `execute` follows the same read path. Restore-only

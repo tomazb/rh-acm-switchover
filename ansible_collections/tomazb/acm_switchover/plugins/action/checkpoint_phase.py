@@ -464,6 +464,16 @@ class ActionModule(ActionBase):
 
         restore_only = operation.get("restore_only") is True
         required_roles = ("secondary",) if restore_only else ("primary", "secondary")
+        # #681 round 4: a failure rescue passes the hubs its recovery writers target as a
+        # literal proof_hubs list. The operation alone decides which hubs its identity binds,
+        # so a rescue that writes to a hub outside that identity (switchover.yml's primary
+        # writers after a restore-only operation) would otherwise be authorised by a proof of
+        # the secondary alone. Such a hub has no recorded identity to prove: refused before any
+        # read.
+        proof_hubs = args.get("proof_hubs")
+        proof_hubs_failure = self._proof_hubs_failure(proof_hubs, required_roles)
+        if proof_hubs_failure is not None:
+            return proof_hubs_failure
         validated_hubs = {}
         for role in required_roles:
             hub = hubs.get(role)
@@ -540,7 +550,7 @@ class ActionModule(ActionBase):
                 "hub_identities": identity_summary,
             }
 
-        return self._run_checkpoint_transition(
+        result = self._run_checkpoint_transition(
             phase=self.INITIAL_PHASE,
             checkpoint_config=checkpoint_config,
             status="enter",
@@ -553,6 +563,52 @@ class ActionModule(ActionBase):
             expected_operation_identity=expected_operation_identity,
             hub_identities=identity_summary,
         )
+        if proof_hubs is not None and not result.get("failed"):
+            return self._unrecorded_proof_hub_failure(result, proof_hubs) or result
+        return result
+
+    @classmethod
+    def _proof_hubs_failure(cls, proof_hubs, required_roles) -> dict | None:
+        """Refuse a malformed proof_hubs, or a listed hub the operation identity does not bind."""
+        if proof_hubs is None:
+            return None
+        if (
+            not isinstance(proof_hubs, list)
+            or not proof_hubs
+            or any(role not in ("primary", "secondary") for role in proof_hubs)
+            or len(set(proof_hubs)) != len(proof_hubs)
+        ):
+            return {
+                "failed": True,
+                "msg": "proof_hubs must be a non-empty list of distinct hub roles: primary, secondary.",
+            }
+        for role in proof_hubs:
+            if role not in required_roles:
+                return cls._unrecorded_hub_failure(role)
+        return None
+
+    @classmethod
+    def _unrecorded_proof_hub_failure(cls, result: Mapping, proof_hubs: list) -> dict | None:
+        """The transition compared the live hubs with the identity the checkpoint records. A
+        listed hub must also be recorded there: a checkpoint that binds no identity for it yet
+        proves nothing about the hub the rescue would write to."""
+        recorded = (result.get("checkpoint") or {}).get("operation_identity")
+        if not isinstance(recorded, Mapping):
+            recorded = {}
+        for role in proof_hubs:
+            if not recorded.get(f"{role}_cluster_uid"):
+                return cls._unrecorded_hub_failure(role)
+        return None
+
+    @staticmethod
+    def _unrecorded_hub_failure(role: str) -> dict:
+        return {
+            "failed": True,
+            "msg": (
+                f"The checkpoint records no {role} hub identity, so the {role} hub this failure rescue "
+                "writes to cannot be proven. Refused."
+            ),
+        }
 
     STANDALONE_PHASE = "decommission"
 

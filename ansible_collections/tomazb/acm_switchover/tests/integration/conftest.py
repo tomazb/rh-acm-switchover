@@ -47,6 +47,16 @@ class DistinctHubPlaybookRun:
     checkpoint_mode_before: int | None = None
     checkpoint_mode_after: int | None = None
     checkpoint_path: str = ""
+    # (st_ino, st_mtime_ns): an unchanged pair means the file was neither replaced nor rewritten.
+    checkpoint_stat_before: tuple[int, int] | None = None
+    checkpoint_stat_after: tuple[int, int] | None = None
+
+
+def _identity_stat(path: Path) -> tuple[int, int] | None:
+    if not path.exists():
+        return None
+    stat = path.stat()
+    return (stat.st_ino, stat.st_mtime_ns)
 
 
 def _find_repo_root() -> Path:
@@ -252,6 +262,8 @@ def run_distinct_hub_playbook(tmp_path):
         restore_only: bool = False,
         fail_directory_fsync_after_marker: bool = False,
         checkpoint_report_alias: str = "",
+        cli_args: tuple[str, ...] = (),
+        env_update: dict[str, str] | None = None,
     ) -> DistinctHubPlaybookRun:
         repo_root = _find_repo_root()
         primary = FakeArgoCDHub(
@@ -359,6 +371,7 @@ def run_distinct_hub_playbook(tmp_path):
                 checkpoint_path.chmod(0o600)
             checkpoint_before = checkpoint_path.read_bytes() if checkpoint_path.exists() else None
             checkpoint_mode_before = checkpoint_path.stat().st_mode & 0o777 if checkpoint_path.exists() else None
+            checkpoint_stat_before = _identity_stat(checkpoint_path)
             retained = json.loads(checkpoint_before) if checkpoint_before else {}
             if (omit_execution_mode or mode == "execute") and "preflight" not in retained.get("completed_phases", []):
                 primary.preflight_inventory = take_preflight_inventory(vars_payload, "primary")
@@ -385,11 +398,13 @@ def run_distinct_hub_playbook(tmp_path):
             ]
             if native_check:
                 command.append("--check")
+            command.extend(cli_args)
             if checkpoint_dir_read_only:
                 # Every checkpoint write fails; reads still succeed.
                 checkpoint_store.chmod(0o555)
             try:
                 env = _ansible_env(repo_root, tmp_path)
+                env.update(env_update or {})
                 if fail_directory_fsync_after_marker:
                     # First on the path: it chains to the compatibility sitecustomize it shadows.
                     env["PYTHONPATH"] = f"{_FSYNC_FAULT_PATH}:{env['PYTHONPATH']}"
@@ -417,6 +432,7 @@ def run_distinct_hub_playbook(tmp_path):
             )
             checkpoint_after = checkpoint_path.read_bytes() if checkpoint_path.exists() else None
             checkpoint_mode_after = checkpoint_path.stat().st_mode & 0o777 if checkpoint_path.exists() else None
+            checkpoint_stat_after = _identity_stat(checkpoint_path)
             checkpoint = json.loads(checkpoint_after) if checkpoint_after is not None else {}
             return DistinctHubPlaybookRun(
                 completed=completed,
@@ -432,6 +448,8 @@ def run_distinct_hub_playbook(tmp_path):
                 checkpoint_mode_before=checkpoint_mode_before,
                 checkpoint_mode_after=checkpoint_mode_after,
                 checkpoint_path=str(checkpoint_path),
+                checkpoint_stat_before=checkpoint_stat_before,
+                checkpoint_stat_after=checkpoint_stat_after,
             )
         finally:
             primary.close()

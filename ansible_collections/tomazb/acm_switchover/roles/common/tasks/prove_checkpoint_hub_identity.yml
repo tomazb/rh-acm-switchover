@@ -1,0 +1,66 @@
+---
+# #681: the read-only physical identity proof at a direct phase role entry
+# (docs/variable-reference.md). It reads each hub's kube-system Namespace UID and compares
+# it, with the operation, against the identity the enabled checkpoint is bound to, before
+# the caller's checkpoint enter, Argo CD re-pause recovery, or any hub read or write that
+# trusts the checkpoint. The ordinary enter and the journal update keep the identity on
+# disk without reading the hubs, so without this a changed hub context would be mutated
+# while the checkpoint stays bound to the old hub. The shipped playbooks have run the
+# preflight barrier already; this second comparison writes nothing.
+#
+# checkpoint.enabled must be a real boolean: the checkpoint action accepts padded or
+# stringified booleans that Ansible's bool filter and conditionals read differently, so a
+# value the two could disagree on is refused here instead of skipping the comparison while
+# the checkpoint enter still treats the checkpoint as enabled.
+#
+# Reset directives never excuse a mismatch here, in any mode: they are neutralised, and the
+# comparison is against the checkpoint as recorded. A preview cannot be trusted to stay
+# non-mutating on this path (a caller-supplied write gate, a templated mode, a play-level
+# check_mode override), so it gets no reset exception either. Only the preflight identity
+# barrier of an executing run applies a reset.
+#
+# The shipped playbooks' failure rescue runs the same proof ahead of every recovery write
+# (Argo CD resume, checkpoint rewind, journal rescue), written out in the playbook so that it
+# can name the hubs its writers target as a literal proof_hubs list (#681 round 4): a refusal
+# there fails the rescue before any of them runs. That decision is the plugin's own live
+# reads, not a play variable an extra var could shadow. A refusal here also marks
+# _acm_role_entry_identity_refused; the rescue writers test it as well, but it can only ever
+# skip a write, never allow one.
+- name: Refuse a checkpoint.enabled that is not a boolean before the identity proof
+  ansible.builtin.assert:
+    that:
+      - (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(false)) is boolean
+    fail_msg: >-
+      acm_switchover_execution.checkpoint.enabled must be true or false, not
+      {{ (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(none)) | to_json }}.
+    quiet: true
+
+- name: Prove the hub physical identity against the enabled checkpoint
+  when: (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(false)) is sameas true
+  block:
+    - name: Prove the hub physical identity the checkpoint is bound to
+      tomazb.acm_switchover.checkpoint_phase:
+        identity_barrier: true
+        phase: preflight
+        status: enter
+        checkpoint: "{{ acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''}) }}"
+        hubs: "{{ acm_switchover_hubs | default({}) }}"
+        operation: "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}"
+        execution: "{{ acm_switchover_execution }}"
+        test_overrides: "{{ acm_switchover_test_overrides | default({}) }}"
+        collection_version: "{{ acm_switchover_collection_version | default('') }}"
+      check_mode: true
+  rescue:
+    - name: Mark the identity refusal for the playbook failure rescue
+      ansible.builtin.set_fact:
+        _acm_role_entry_identity_refused: true
+
+    - name: Refuse on the unproven hub identity
+      ansible.builtin.fail:
+        msg: >-
+          {{ ansible_failed_result.msg | default('The hub identity proof failed.', true) }}
+          Refused before any hub or checkpoint write that would trust the checkpoint. This
+          identity proof compares the hubs with the checkpoint as recorded and ignores
+          checkpoint.reset and checkpoint.reset_from in every mode, previews included: only the
+          preflight identity barrier of an executing switchover or restore-only run applies a
+          reset and rebinds the checkpoint.

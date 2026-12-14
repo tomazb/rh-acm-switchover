@@ -1,4 +1,10 @@
 ---
+# #681: a direct entry proves, read-only and in every mode, that the hubs are the ones the
+# checkpoint is bound to, before the checkpoint enter, the Argo CD re-pause recovery and any
+# hub read or write.
+- name: Prove the hub physical identity before activation entry or recovery
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/prove_checkpoint_hub_identity.yml"
+
 - name: Enter checkpointed phase
   tomazb.acm_switchover.checkpoint_phase:
     phase: activation

@@ -355,8 +355,9 @@ def test_post_barrier_failure_retains_recovery(run_distinct_hub_playbook):
     assert "Attempt Argo CD resume on secondary hub after failure" in output
     assert "Attempt Argo CD resume on primary hub after failure" in output
     assert "Reset primary prep checkpoint after Argo CD resume on failure" in output
-    assert len(_identity_gets(run.primary_requests)) == 1
-    assert len(_identity_gets(run.secondary_requests)) == 1
+    # The preflight barrier, then the failure rescue's own identity proof ahead of its writes.
+    assert len(_identity_gets(run.primary_requests)) == 2
+    assert len(_identity_gets(run.secondary_requests)) == 2
     assert run.primary_patches == [
         {
             "namespace": "argocd",
@@ -407,12 +408,11 @@ def test_post_barrier_failure_retains_recovery(run_distinct_hub_playbook):
             },
         }
     ]
-    assert run.primary_requests.index({"method": "GET", "path": IDENTITY_PATH}) < next(
-        index for index, request in enumerate(run.primary_requests) if request["method"] == "PATCH"
-    )
-    assert run.secondary_requests.index({"method": "GET", "path": IDENTITY_PATH}) < next(
-        index for index, request in enumerate(run.secondary_requests) if request["method"] == "PATCH"
-    )
+    for requests in (run.primary_requests, run.secondary_requests):
+        identity_reads = [
+            i for i, request in enumerate(requests) if request == {"method": "GET", "path": IDENTITY_PATH}
+        ]
+        assert identity_reads[-1] < next(i for i, request in enumerate(requests) if request["method"] == "PATCH")
     assert run.checkpoint["phase"] == "primary_prep"
     assert run.checkpoint["phase_status"] == "reset"
 
@@ -435,8 +435,9 @@ def test_execute_check_mode_uses_fresh_uids_without_mutation(
     output = _visible_output(run)
 
     # One preflight read per hub; a qualifying run also reaches the independent
-    # read-only finalization entry barrier. Equality refuses at preflight.
-    expected_reads = 1 if expect_refusal else 2
+    # read-only entry barriers of primary_prep, activation, post_activation (#681) and
+    # finalization. Equality refuses at preflight.
+    expected_reads = 1 if expect_refusal else 5
     assert len(_identity_gets(run.primary_requests)) == expected_reads
     assert len(_identity_gets(run.secondary_requests)) == expected_reads
     assert (EQUAL_UID_REFUSAL in output) is expect_refusal
@@ -514,8 +515,11 @@ def test_completed_preflight_rereads_before_using_skipped_phase(
     )
     output = _visible_output(run)
 
-    assert len(_identity_gets(run.primary_requests)) == 1
-    assert len(_identity_gets(run.secondary_requests)) == 1
+    # The preflight barrier rereads each hub before the skipped phase is used; the primary_prep
+    # and activation entries each repeat the read-only proof, and the failure rescue proves it
+    # once more before its recovery writes (#681).
+    assert len(_identity_gets(run.primary_requests)) == 4
+    assert len(_identity_gets(run.secondary_requests)) == 4
     barrier_task = "Enter checkpointed phase"
     skipped_validation_task = "Validate required checkpoint data when preflight is skipped"
     skipped_restore_task = "Restore operational facts from checkpoint when preflight is skipped"
@@ -544,3 +548,390 @@ def test_an_executing_run_without_checkpointing_is_refused_before_any_mutation(r
     assert "Attempt Argo CD resume" not in output
     assert _write_requests(run) == []
     assert run.checkpoint_after is None
+
+
+ARGOCD_RECOVERY_VARIABLES = {
+    "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": True}},
+    "acm_switchover_argocd": {"mode": "pause", "run_id": "controlled-recovery-run", "namespace": "argocd"},
+    "acm_switchover_argocd_discovery_namespaces": {"primary": ["argocd"], "secondary": ["argocd"]},
+}
+ROLE_ENTRY_RESCUE_TASKS = (
+    "Attempt Argo CD resume on secondary hub after failure",
+    "Attempt Argo CD resume on primary hub after failure",
+    "Reset primary prep checkpoint after Argo CD resume on failure",
+    "Resume Argo CD under the migration journal after failure",
+)
+
+
+def _play_task_status(stdout: str, task: str) -> str | None:
+    """First result line after a play task's header: 'ok', 'skipping', 'fatal', ... or None if never run."""
+    lines = stdout.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith(f"TASK [{task}]"):
+            for later in lines[index + 1 :]:
+                if later.startswith("TASK ["):
+                    return None
+                for status in ("ok", "skipping", "fatal", "changed", "failed", "included"):
+                    if later.startswith(f"{status}:"):
+                        return status
+            return None
+    return None
+
+
+def _secondary_changes_on_second_identity_read(monkeypatch) -> list[str]:
+    """The secondary answers its first kube-system read as itself and every later one as cluster C."""
+    from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub
+
+    observed: list[str] = []
+    original = FakeArgoCDHub._configured_kube_system_response
+
+    def changed(self, path):
+        if path == IDENTITY_PATH and self.cluster_uid in ("LIVE-SECONDARY", "C"):
+            if observed:
+                self.cluster_uid = "C"
+            observed.append(self.cluster_uid)
+        return original(self, path)
+
+    monkeypatch.setattr(FakeArgoCDHub, "_configured_kube_system_response", changed)
+    return observed
+
+
+RESCUE_GUARD_REFUSAL = "The failure rescue then proved the hub identity again and was refused"
+RESCUE_GUARD_TASK = "Refuse every failure-rescue write on the unproven hub identity"
+# Every tag selection that still runs the untagged phase roles and rescue writers: the default,
+# the two that drop the always-tagged pre_tasks, and the explicit selection of untagged tasks.
+TAG_SELECTIONS = {
+    "default": ((), {}),
+    "skip-always": ((), {"ANSIBLE_SKIP_TAGS": "always"}),
+    "skip-tagged": (("--skip-tags", "tagged"), {}),
+    "tags-untagged": (("--tags", "untagged"), {}),
+}
+MARKERS = {"marker-absent": {}, "marker-false": {"_acm_role_entry_identity_refused": False}}
+
+
+def _recovery_checkpoint(*, restore_only: bool) -> dict:
+    operational_data = {
+        "expected_managed_cluster_names": [],
+        "expected_managed_cluster_count": 0,
+        "primary_has_observability": False,
+        "secondary_has_observability": False,
+    }
+    if restore_only:
+        checkpoint = _schema_2_checkpoint(
+            primary_uid="",
+            secondary_uid="LIVE-SECONDARY",
+            completed_phases=["preflight"],
+            operational_data=operational_data,
+        )
+        checkpoint["operation_identity"].update(
+            primary_context="", method="full", restore_only=True, old_hub_action="none"
+        )
+        return checkpoint
+    return _schema_2_checkpoint(
+        primary_uid="LIVE-PRIMARY",
+        secondary_uid="LIVE-SECONDARY",
+        completed_phases=["preflight", "primary_prep"],
+        operational_data=operational_data,
+    )
+
+
+def _drifting_recovery_run(run_distinct_hub_playbook, *, restore_only: bool, variables=None, **kwargs):
+    """The review's C3 fixture: a journal-free checkpoint, a paused secondary Application, Argo
+    CD recovery on, and a secondary that answers as cluster C from its second identity read."""
+    return run_distinct_hub_playbook(
+        restore_only=restore_only,
+        checkpoint_record=_recovery_checkpoint(restore_only=restore_only),
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables={**ARGOCD_RECOVERY_VARIABLES, **(variables or {})},
+        **kwargs,
+    )
+
+
+def _assert_no_recovery_write(run, *, pause_run_id_persisted: bool = False) -> None:
+    assert run.completed.returncode != 0
+    assert run.secondary_patches == []
+    assert run.primary_patches == []
+    assert _write_requests(run) == []
+    if not pause_run_id_persisted:
+        assert run.checkpoint_after == run.checkpoint_before
+        assert run.checkpoint_stat_after == run.checkpoint_stat_before
+    else:
+        _assert_only_the_pause_run_id_was_persisted(run)
+    # The rescue stopped at its identity proof: no writer task was even evaluated.
+    for task in ROLE_ENTRY_RESCUE_TASKS:
+        assert _play_task_status(run.completed.stdout, task) is None, task
+
+
+def _assert_only_the_pause_run_id_was_persisted(run) -> None:
+    # restore_only.yml records the Argo CD pause run_id before activation, while the secondary
+    # still answers as itself. That is the checkpoint's one write: no rewind, no rescue marker.
+    assert _play_task_status(
+        run.completed.stdout, "Persist Argo CD pause run_id in checkpoint for standalone resume"
+    ) in (
+        "ok",
+        "changed",
+    )
+    expected = json.loads(run.checkpoint_before)
+    expected["operational_data"].update(
+        argocd_run_id="controlled-recovery-run",
+        argocd_discovery_namespaces={"primary": ["argocd"], "secondary": ["argocd"]},
+    )
+    after = json.loads(run.checkpoint_after)
+    assert {**after, "updated_at": None} == {**expected, "updated_at": None}
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_a_role_entry_identity_refusal_is_only_reported_by_the_failure_rescue(
+    run_distinct_hub_playbook, monkeypatch, restore_only
+):
+    """C3: a phase role entry refuses cluster C; the rescue proves the identity again, is refused
+    too, and resumes nothing and rewinds nothing."""
+    observed = _secondary_changes_on_second_identity_read(monkeypatch)
+    run = _drifting_recovery_run(run_distinct_hub_playbook, restore_only=restore_only)
+
+    _assert_no_recovery_write(run, pause_run_id_persisted=restore_only)
+    # The preflight barrier reads B; the role entry and the rescue's proof read C.
+    assert observed == ["LIVE-SECONDARY", "C", "C"]
+    assert CHECKPOINT_MISMATCH in _visible_output(run)
+    assert RESCUE_GUARD_REFUSAL in _visible_output(run)
+
+
+@pytest.mark.parametrize("marker", tuple(MARKERS))
+@pytest.mark.parametrize("selection", tuple(TAG_SELECTIONS))
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_no_tag_selection_or_supplied_marker_lets_the_rescue_write_to_a_rejected_hub(
+    run_distinct_hub_playbook, monkeypatch, restore_only, selection, marker
+):
+    """C3 round 3: the review's reproduction is skip-always with marker-false. Skipping the
+    always-tagged rejection and supplying the marker as false must still leave the rescue unable
+    to write to cluster C, because the rescue proves the identity from live reads itself."""
+    observed = _secondary_changes_on_second_identity_read(monkeypatch)
+    cli_args, env_update = TAG_SELECTIONS[selection]
+    run = _drifting_recovery_run(
+        run_distinct_hub_playbook,
+        restore_only=restore_only,
+        variables=MARKERS[marker],
+        cli_args=cli_args,
+        env_update=env_update,
+    )
+
+    rejected_up_front = marker == "marker-false" and selection in ("default", "tags-untagged")
+    _assert_no_recovery_write(run, pause_run_id_persisted=restore_only and not rejected_up_front)
+    output = _visible_output(run)
+    if rejected_up_front:
+        # The always-tagged rejection still runs and refuses before any hub read.
+        assert "_acm_role_entry_identity_refused is an internal variable" in output
+        assert observed == []
+    else:
+        assert observed == ["LIVE-SECONDARY", "C", "C"]
+        assert CHECKPOINT_MISMATCH in output
+        assert RESCUE_GUARD_REFUSAL in output
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_a_hub_that_changes_during_an_ordinary_phase_failure_gets_no_recovery_write(
+    run_distinct_hub_playbook, monkeypatch, restore_only
+):
+    """No role entry refuses here, so no marker is ever set: the phase fails on its own, and the
+    secondary answers as cluster C only when the rescue proves the identity again."""
+    observed = _secondary_changes_on_second_identity_read(monkeypatch)
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        primary_applications=(
+            []
+            if restore_only
+            else [application("argocd", "primary-owned", automated=False, run_id="controlled-recovery-run")]
+        ),
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables={**ARGOCD_RECOVERY_VARIABLES, "_checkpoint_enter": {"skipped_phase": True, "facts": {}}},
+    )
+    output = _visible_output(run)
+
+    assert run.completed.returncode != 0
+    assert run.primary_patches == []
+    assert run.secondary_patches == []
+    assert run.checkpoint.get("phase_status") != "reset"
+    identity_reads = [i for i, r in enumerate(run.secondary_requests) if r["path"] == IDENTITY_PATH]
+    assert [r for r in run.secondary_requests[identity_reads[1] :] if r["method"] in WRITE_METHODS] == []
+    assert observed == ["LIVE-SECONDARY", "C"]
+    assert "Skipped preflight checkpoint is missing required operational metadata" in output
+    assert CHECKPOINT_MISMATCH in output
+    assert RESCUE_GUARD_REFUSAL in output
+    for task in ROLE_ENTRY_RESCUE_TASKS:
+        assert _play_task_status(run.completed.stdout, task) is None, task
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_starting_at_the_activation_task_still_proves_the_hub_before_any_rescue_write(
+    run_distinct_hub_playbook, restore_only
+):
+    """--start-at-task skips the pre_tasks, the Backup continuity assessment and the preflight
+    barrier. Supplying the assessment's result as an extra var lets the run reach activation; the
+    activation entry and the rescue's own proof still refuse a hub that answers as cluster C."""
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        secondary_uid="C",
+        checkpoint_record=_recovery_checkpoint(restore_only=restore_only),
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables={
+            **ARGOCD_RECOVERY_VARIABLES,
+            **MARKERS["marker-false"],
+            "acm_switchover_backup_completed_assessed": False,
+        },
+        cli_args=("--start-at-task", "Run activation"),
+    )
+
+    _assert_no_recovery_write(run)
+    output = _visible_output(run)
+    assert "is undefined" not in output
+    assert CHECKPOINT_MISMATCH in output
+    assert RESCUE_GUARD_REFUSAL in output
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_an_externally_supplied_role_entry_refusal_marker_is_rejected(run_distinct_hub_playbook, restore_only):
+    """A supplied marker is refused before any hub read; it could only confuse the report."""
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        variables={"_acm_role_entry_identity_refused": False},
+    )
+    assert run.completed.returncode != 0
+    assert "_acm_role_entry_identity_refused is an internal variable" in _visible_output(run)
+    assert _identity_gets(run.primary_requests) == []
+    assert _identity_gets(run.secondary_requests) == []
+    assert _write_requests(run) == []
+    assert run.checkpoint_after == run.checkpoint_before
+
+
+# #681 round 4.
+UNRECORDED_PRIMARY = "The checkpoint records no primary hub identity"
+C2_REFUSAL = "primary_prep refuses a restore-only operation"
+RESUME_GUIDANCE = (
+    "No Application was resumed; they stay paused.",
+    "Resume them manually with playbooks/argocd_resume.yml after review.",
+)
+RESTORE_ONLY_OPERATION = {
+    "restore_only": True,
+    "method": "full",
+    "activation_method": "patch",
+    "old_hub_action": "none",
+}
+
+
+def _restore_only_checkpoint_under_switchover(run_distinct_hub_playbook, **kwargs):
+    """C3b: switchover.yml with a restore-only operation and a restore-only checkpoint bound to
+    the secondary alone, a configured primary C, and paused Applications on both hubs."""
+    return run_distinct_hub_playbook(
+        primary_uid="C",
+        checkpoint_record=_recovery_checkpoint(restore_only=True),
+        primary_applications=[
+            application("argocd", "primary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables={
+            **ARGOCD_RECOVERY_VARIABLES,
+            "acm_switchover_operation": RESTORE_ONLY_OPERATION,
+            "acm_switchover_backup_completed_assessed": False,
+        },
+        **kwargs,
+    )
+
+
+def test_switchover_recovery_never_trusts_a_secondary_only_identity_for_a_primary_write(run_distinct_hub_playbook):
+    """C3b: primary_prep refuses the restore-only operation, and the switchover rescue, whose
+    writers resume both hubs, must not accept a proof of the secondary alone. The checkpoint
+    records no primary identity, so the rescue refuses before any read of the primary."""
+    run = _restore_only_checkpoint_under_switchover(
+        run_distinct_hub_playbook, cli_args=("--start-at-task", "Run primary prep")
+    )
+
+    _assert_no_recovery_write(run)
+    output = _visible_output(run)
+    assert C2_REFUSAL in output
+    assert UNRECORDED_PRIMARY in output
+    assert RESCUE_GUARD_REFUSAL in output
+    assert _identity_gets(run.primary_requests) == []
+
+
+def test_a_restore_only_operation_is_refused_from_the_top_of_switchover_before_any_read(run_distinct_hub_playbook):
+    """C3b reachability: from the top of switchover.yml the untagged pre_task refuses the
+    restore-only operation before the phase block, so neither the role nor the rescue runs."""
+    run = _restore_only_checkpoint_under_switchover(run_distinct_hub_playbook)
+
+    assert run.completed.returncode != 0
+    assert "restore_only mode must use playbooks/restore_only.yml" in _visible_output(run)
+    assert _identity_gets(run.primary_requests) == []
+    assert _identity_gets(run.secondary_requests) == []
+    assert _write_requests(run) == []
+    assert run.checkpoint_after == run.checkpoint_before
+    assert run.checkpoint_stat_after == run.checkpoint_stat_before
+
+
+def _secondary_unavailable_on_second_identity_read(monkeypatch) -> list[int]:
+    """The secondary answers its first kube-system read as itself and every later one with 503."""
+    from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub
+
+    statuses: list[int] = []
+    original = FakeArgoCDHub._configured_kube_system_response
+
+    def unavailable(self, path):
+        if path == IDENTITY_PATH and self.cluster_uid == "LIVE-SECONDARY":
+            status = 503 if statuses else 200
+            statuses.append(status)
+            if status == 503:
+                return 503, {
+                    "apiVersion": "v1",
+                    "kind": "Status",
+                    "status": "Failure",
+                    "message": "identity read unavailable",
+                    "reason": "ServiceUnavailable",
+                    "code": 503,
+                }
+        return original(self, path)
+
+    monkeypatch.setattr(FakeArgoCDHub, "_configured_kube_system_response", unavailable)
+    return statuses
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_an_unavailable_rescue_identity_read_keeps_the_error_and_names_the_standalone_resume(
+    run_distinct_hub_playbook, monkeypatch, restore_only
+):
+    """H4: the rescue's identity read fails (503, not a mismatch). It resumes and rewinds
+    nothing, keeps the original phase error, and tells the operator how to resume the
+    Applications this run paused once the hubs answer again."""
+    statuses = _secondary_unavailable_on_second_identity_read(monkeypatch)
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        primary_applications=(
+            []
+            if restore_only
+            else [application("argocd", "primary-owned", automated=False, run_id="controlled-recovery-run")]
+        ),
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables={**ARGOCD_RECOVERY_VARIABLES, "_checkpoint_enter": {"skipped_phase": True, "facts": {}}},
+    )
+    output = " ".join(_visible_output(run).split())
+
+    assert run.completed.returncode == 2
+    assert run.primary_patches == []
+    assert run.secondary_patches == []
+    assert run.checkpoint.get("phase_status") != "reset"
+    assert statuses == [200, 503]
+    assert "Skipped preflight checkpoint is missing required operational metadata" in output
+    assert RESCUE_GUARD_REFUSAL in output
+    assert "Unable to verify the secondary hub physical identity" in output
+    for sentence in RESUME_GUIDANCE:
+        assert sentence in output
+    for task in ROLE_ENTRY_RESCUE_TASKS:
+        assert _play_task_status(run.completed.stdout, task) is None, task
