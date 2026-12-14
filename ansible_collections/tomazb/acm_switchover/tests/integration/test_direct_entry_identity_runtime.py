@@ -335,7 +335,7 @@ def _restore_only_checkpoint(record: dict) -> None:
 
 
 RESTORE_ONLY_SOURCES: dict[str, dict[str, Any]] = {
-    # The configured operation, as Astra's fixture supplied it.
+    # The configured operation, as the review's fixture supplied it.
     "operation": {"operation_update": {"restore_only": True, "old_hub_action": "none"}},
     # The internal effective operation as restore_only.yml builds it: the configured operation
     # with its pins, while the configured operation itself stays a full switchover.
