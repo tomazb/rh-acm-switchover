@@ -133,6 +133,8 @@ def run_direct_role(tmp_path):
         play_update: dict | None = None,
         patches_served: bool = False,
         execution_mode_override: str | None = None,
+        cli_args: tuple[str, ...] = (),
+        env_update: dict[str, str] | None = None,
     ) -> Run:
         execution_mode, native_check = MODES[mode]
         if execution_mode_override is not None:
@@ -221,9 +223,11 @@ def run_direct_role(tmp_path):
             command = ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"]
             if native_check:
                 command.append("--check")
+            command.extend(cli_args)
             env = _ansible_env(_repo_root(), tmp_path)
             # Each lane's own conditional policy (H1 reproduces on the 2.16 floor's default).
             env.pop("ANSIBLE_ALLOW_BROKEN_CONDITIONALS", None)
+            env.update(env_update or {})
             completed = subprocess.run(
                 command,
                 cwd=_repo_root(),
@@ -422,6 +426,35 @@ def _assert_refused_before_any_write(run: Run, role: str) -> None:
     # The checkpoint is byte-identical and was not rewritten.
     assert run.after == run.before
     assert run.unwritten
+
+
+# Round 3: the tag selections a direct caller can make around the role. The proof's include
+# carries the same tags as the role's writers (the role's own, inherited), so none of them runs
+# a writer without it: a statically imported role tagged and selected, and the two selections
+# that drop always-tagged tasks.
+DIRECT_TAG_SELECTIONS = {
+    "imported-role-tag-selected": "roles",
+    "skip-always": ("--skip-tags", "always"),
+    "skip-tagged": ("--skip-tags", "tagged"),
+}
+
+
+@pytest.mark.parametrize("selection", tuple(DIRECT_TAG_SELECTIONS))
+@pytest.mark.parametrize("role", ROLES)
+def test_no_tag_selection_separates_the_entry_proof_from_the_role(run_direct_role, role, selection):
+    if selection == "imported-role-tag-selected":
+        run = run_direct_role(
+            role,
+            mode="execute",
+            drifted=DRIFTED_ROLE[role],
+            play_update={"roles": [{"role": f"tomazb.acm_switchover.{role}", "tags": ["phase"]}]},
+            cli_args=("--tags", "phase"),
+        )
+    else:
+        run = run_direct_role(
+            role, mode="execute", drifted=DRIFTED_ROLE[role], cli_args=DIRECT_TAG_SELECTIONS[selection]
+        )
+    _assert_refused_before_any_write(run, role)
 
 
 @pytest.mark.parametrize("mode", tuple(MODES))

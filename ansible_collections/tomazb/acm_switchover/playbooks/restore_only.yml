@@ -27,10 +27,10 @@
       }}
 
   pre_tasks:
-    # #681: a phase role entry sets _acm_role_entry_identity_refused when its identity proof
-    # refuses, and the failure rescue then reports without resuming Argo CD or rewinding the
-    # checkpoint against the refused hubs. Extra vars outrank set_fact, so an externally
-    # supplied value could turn those writes back on.
+    # #681: _acm_role_entry_identity_refused is set only by a refused hub identity proof. The
+    # failure rescue's writers skip on it, but it never allows a write: the rescue proves the
+    # identity again before any of them. A supplied value would only confuse what the run
+    # reports, so it is refused here.
     - name: Reject externally supplied internal role-entry identity refusal marker
       ansible.builtin.assert:
         that:
@@ -274,6 +274,28 @@
                 _acm_restore_only_failure: "{{ ansible_failed_result.msg | default('Restore-only workflow failed') }}"
                 _argocd_rescue_outcome: ""
 
+            # #681 round 3: no recovery write follows a hub identity that is not proven. Before
+            # the Argo CD resume, the checkpoint rewind or the journal rescue below, the rescue
+            # proves the hub identity again with the shared role-entry proof (resets
+            # neutralised, live kube-system reads, an unreadable hub refused). A refusal fails
+            # the rescue here, so none of those writers runs: the decision is control flow from
+            # the plugin's own reads, not a play variable an extra var could shadow. It carries
+            # the writers' tags (none) and no condition, so no tag selection runs a writer
+            # without it. This also covers a hub that changes during an ordinary phase failure.
+            - name: Prove the hub identity again before any failure-rescue write
+              block:
+                - name: Prove the checkpoint-bound hub identity before the failure-rescue writes
+                  ansible.builtin.include_role:
+                    name: tomazb.acm_switchover.common
+                    tasks_from: prove_checkpoint_hub_identity
+              rescue:
+                - name: Refuse every failure-rescue write on the unproven hub identity
+                  ansible.builtin.fail:
+                    msg: >-
+                      {{ _acm_restore_only_failure }} The failure rescue then proved the hub identity again
+                      and was refused, so it resumed no Argo CD Application and rewound no
+                      checkpoint. {{ ansible_failed_result.msg | default('The hub identity proof failed.', true) }}
+
             - name: Read the checkpoint the failure left
               when: acm_switchover_execution.checkpoint.enabled | default(false)
               block:
@@ -302,8 +324,9 @@
                     and (((_argocd_rescue_checkpoint | default({})).get('facts') or {}).get('migration_journal_present', true) | bool)
                   }}
 
-            # #681: after a phase role entry refused its hub identity proof, the rescue only
-            # reports: no Argo CD resume and no checkpoint rewind against the refused hubs.
+            # #681: a refused identity proof also marks _acm_role_entry_identity_refused. The
+            # writers below skip on it as well, but it only ever removes a write: the guard above
+            # is what allows one.
             - name: Attempt Argo CD resume on secondary hub after failure
               ansible.builtin.include_role:
                 name: tomazb.acm_switchover.argocd_manage

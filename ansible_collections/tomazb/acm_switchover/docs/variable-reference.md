@@ -74,11 +74,24 @@ checkpoint with completed phases), is refused at the first phase role entry with
 In `dry_run` and `validate`, `acm_switchover_test_overrides.non_live_hub_identities` stands in
 for the live reads, as at the preflight barrier. The shipped playbooks have proved the identity
 at preflight already, so a playbook run repeats this read-only comparison at each of these role
-entries; when one refuses, the playbook's failure rescue only reports it, without resuming
-Argo CD or rewinding the checkpoint. With the checkpoint disabled there is no recorded identity
-and no comparison. `checkpoint.enabled` must be the boolean `true` or `false` at these role
-entries: another value, such as the string `"true"`, is refused before any hub read. A direct
-`primary_prep` entry refuses a restore-only operation, which skips primary preparation.
+entries. Their failure rescue runs the same comparison again before any recovery write: the
+Argo CD resume, the checkpoint rewind to `primary_prep` and the migration-journal rescue. If it
+is refused, the rescue fails at that point and makes none of those writes, on either hub,
+whether a role entry refused or an ordinary phase failure met a hub that has since changed.
+The rescue decides from its own live reads, not from a play variable, so an extra var such as
+`_acm_role_entry_identity_refused` cannot re-enable those writes (in `dry_run` and `validate`,
+`non_live_hub_identities` stands in for the live reads here as well; internal preview variables
+are tracked in #517), and it is untagged like the writers, so no `--tags` or `--skip-tags`
+selection runs a writer without it. An unreadable hub or checkpoint at that point also refuses
+every recovery write. Writes made before the refusal, while the hub still answered as the
+bound cluster, are not undone: `restore_only.yml`, for example, records the Argo CD pause
+`run_id` in the checkpoint before activation. With the checkpoint disabled there is no recorded
+identity and no comparison, at a role entry or in the rescue; an executing playbook run is
+refused without a checkpoint before it reaches either. A checkpoint whose `schema_version` is
+not `"2.0"` and that has no completed phases is not compared (#646). `checkpoint.enabled` must
+be the boolean `true` or `false` at these role entries and in the rescue: another value, such
+as the string `"true"`, is refused before any hub read. A direct `primary_prep` entry refuses a
+restore-only operation, which skips primary preparation.
 
 ### `acm_switchover_managed_clusters`
 

@@ -138,8 +138,13 @@ before checkpoint entry, Argo CD recovery or any other hub read or write, in eve
 execution mode and in native check mode (#681). The finalization entry repeats it when
 executing, before checkpoint entry, Argo CD recovery or cleanup, including direct role
 invocation. Reset directives cannot excuse a mismatch during that comparison in any mode;
-only the executing preflight barrier applies them, and a refused role entry is only reported
-by the playbook failure rescue. The Python CLI has no direct phase entry.
+only the executing preflight barrier applies them. The `switchover` and `restore_only`
+playbooks' failure rescue repeats the comparison before any Argo CD resume, checkpoint rewind
+or journal rescue and makes none of them when it is refused, under any tag selection, deciding
+from its own live reads rather than a play variable. The Python CLI has no direct phase entry. The Python CLI refuses `--dry-run` combined
+with `--reset-state`; the collection accepts `checkpoint.reset` or `checkpoint.reset_from` in a
+`dry_run` or `validate` run whose hubs match the recorded identity, writes nothing, and refuses
+it at the first phase role entry otherwise.
 Execute-mode Collection preflight reads the applicable resource inventories
 from the configured hubs and uses those results for validation. Native check
 mode with execution mode `execute` follows the same read path. Restore-only

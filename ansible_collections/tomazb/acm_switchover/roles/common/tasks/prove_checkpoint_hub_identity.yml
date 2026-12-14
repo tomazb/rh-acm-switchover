@@ -19,8 +19,11 @@
 # check_mode override), so it gets no reset exception either. Only the preflight identity
 # barrier of an executing run applies a reset.
 #
-# A refusal marks _acm_role_entry_identity_refused, so the shipped playbooks' failure rescue
-# reports it without resuming Argo CD or rewinding the checkpoint against the refused hubs.
+# The shipped playbooks' failure rescue includes this file too, ahead of every recovery write
+# (Argo CD resume, checkpoint rewind, journal rescue): a refusal there fails the rescue before
+# any of them runs. That decision is the plugin's own live reads, not a play variable an extra
+# var could shadow. A refusal also marks _acm_role_entry_identity_refused; the rescue writers
+# test it as well, but it can only ever skip a write, never allow one.
 - name: Refuse a checkpoint.enabled that is not a boolean before the identity proof
   ansible.builtin.assert:
     that:
@@ -46,15 +49,16 @@
         collection_version: "{{ acm_switchover_collection_version | default('') }}"
       check_mode: true
   rescue:
-    - name: Mark the role-entry identity refusal for the playbook failure rescue
+    - name: Mark the identity refusal for the playbook failure rescue
       ansible.builtin.set_fact:
         _acm_role_entry_identity_refused: true
 
-    - name: Refuse the phase role entry on the unproven hub identity
+    - name: Refuse on the unproven hub identity
       ansible.builtin.fail:
         msg: >-
           {{ ansible_failed_result.msg | default('The hub identity proof failed.', true) }}
-          The phase role entry refused before any hub or checkpoint write. It compares the hubs
-          with the checkpoint as recorded and ignores checkpoint.reset and checkpoint.reset_from
-          in every mode, previews included: only the preflight identity barrier of an executing
-          switchover or restore-only run applies a reset and rebinds the checkpoint.
+          Refused before any hub or checkpoint write that would trust the checkpoint. This
+          identity proof compares the hubs with the checkpoint as recorded and ignores
+          checkpoint.reset and checkpoint.reset_from in every mode, previews included: only the
+          preflight identity barrier of an executing switchover or restore-only run applies a
+          reset and rebinds the checkpoint.

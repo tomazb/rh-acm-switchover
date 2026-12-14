@@ -741,10 +741,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record that needs rebinding (such as a schema 1.0 checkpoint) now fails at the first phase
   role entry and says why, where it previously passed. Only the executing preflight barrier
   applies a reset. Finalization uses the same shared task file
-  (`roles/common/tasks/prove_checkpoint_hub_identity.yml`) under its existing conditions. When
-  one of these entries refuses inside the shipped `switchover` or `restore_only` playbook, the
-  failure rescue only reports it: it no longer resumes Argo CD or rewinds the checkpoint
-  against the refused hub, and an externally supplied `_acm_role_entry_identity_refused` is
+  (`roles/common/tasks/prove_checkpoint_hub_identity.yml`) under its existing conditions. The
+  shipped `switchover` and `restore_only` playbooks' failure rescue now runs the same
+  comparison before any recovery write (Argo CD resume, checkpoint rewind, journal rescue) and,
+  when it is refused, fails there with none of them made, on either hub. This holds under any
+  `--tags`/`--skip-tags` selection, and a supplied play variable cannot override it, because the
+  decision is the rescue's own live read (previews keep their `non_live_hub_identities` test
+  override); it also covers a hub that changes during an ordinary phase failure. An unreadable hub or checkpoint at that point now refuses every
+  recovery write as well. An externally supplied `_acm_role_entry_identity_refused` is
   rejected. `checkpoint.enabled` must be a real boolean at these entries (a padded or quoted
   value, which the checkpoint action and Ansible's `bool` filter read differently, is refused
   before any hub read), and a direct `primary_prep` entry refuses a restore-only operation,

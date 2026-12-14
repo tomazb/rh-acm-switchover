@@ -89,32 +89,62 @@ PLAYBOOKS = Path(__file__).resolve().parents[2] / "playbooks"
 MARKER_GATE = "not (_acm_role_entry_identity_refused | default(false) | bool)"
 
 
-def _rescue_tasks(playbook: str) -> tuple[list[dict], dict]:
+GUARD = "Prove the hub identity again before any failure-rescue write"
+
+
+def _walk(tasks):
+    for task in tasks:
+        yield task
+        for key in ("block", "rescue", "always"):
+            yield from _walk(task.get(key) or [])
+
+
+def _rescue(playbook: str) -> tuple[list[dict], dict]:
     (play,) = yaml.safe_load((PLAYBOOKS / playbook).read_text(encoding="utf-8"))
-
-    def walk(tasks):
-        for task in tasks:
-            yield task
-            for key in ("block", "rescue", "always"):
-                yield from walk(task.get(key) or [])
-
     (outer,) = [task for task in play["tasks"] if "block" in task]
     (phases,) = [task for task in outer["block"] if task.get("rescue")]
-    return list(walk(phases["rescue"])), play
+    return phases["rescue"], play
+
+
+def _writes(task: dict) -> bool:
+    role = (task.get("ansible.builtin.include_role") or {}).get("name", "")
+    checkpoint = task.get(CHECKPOINT)
+    return role == "tomazb.acm_switchover.argocd_manage" or (
+        checkpoint is not None and not (checkpoint or {}).get("read_facts")
+    )
 
 
 @pytest.mark.parametrize("playbook", ["switchover.yml", "restore_only.yml"])
-def test_the_play_rescue_only_reports_a_role_entry_identity_refusal(playbook):
-    """C3: every rescue task that writes to a hub or the checkpoint is gated on the marker."""
-    rescue, play = _rescue_tasks(playbook)
-    writers = [
-        task
-        for task in rescue
-        if "ansible.builtin.include_role" in task
-        or (CHECKPOINT in task and not (task[CHECKPOINT] or {}).get("read_facts"))
-    ]
+def test_the_play_rescue_proves_the_hub_identity_before_any_recovery_write(playbook):
+    """C3 round 3: the rescue's own identity proof comes before every Argo CD resume, checkpoint
+    rewind and journal rescue. It has no condition and no tags, like the writers, and it refuses
+    by failing the rescue: no play variable decides whether a writer may run."""
+    rescue, play = _rescue(playbook)
+    names = [task["name"] for task in rescue]
+    guard_at = names.index(GUARD)
+    guard = rescue[guard_at]
+    assert set(guard) == {"name", "block", "rescue"}
+    (prove,) = guard["block"]
+    assert prove == {
+        "name": prove["name"],
+        "ansible.builtin.include_role": {
+            "name": "tomazb.acm_switchover.common",
+            "tasks_from": "prove_checkpoint_hub_identity",
+        },
+    }
+    (refuse,) = guard["rescue"]
+    assert set(refuse) == {"name", "ansible.builtin.fail"}
+    # Only the failure record comes first; it reads nothing and writes nothing.
+    assert [set(task) - {"name"} for task in rescue[:guard_at]] == [{"ansible.builtin.set_fact"}]
+    writers = [index for index, task in enumerate(_walk(rescue)) if _writes(task)]
     assert writers
-    for task in writers:
-        assert MARKER_GATE in task["when"], task["name"]
+    flat = list(_walk(rescue))
+    assert min(writers) > flat.index(guard)
+    # No rescue task carries tags, so every tag selection runs the guard with the writers.
+    for task in flat:
+        assert "tags" not in task, task["name"]
+    # The marker may still skip a writer; it never allows one.
+    for index in writers:
+        assert MARKER_GATE in flat[index]["when"], flat[index]["name"]
     (reject,) = [task for task in play["pre_tasks"] if "role-entry identity refusal marker" in task.get("name", "")]
     assert reject["ansible.builtin.assert"]["that"] == ["_acm_role_entry_identity_refused is not defined"]
