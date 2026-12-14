@@ -67,6 +67,12 @@ file such as `kubeconfigs/admin_api-prod.example.com_6443-operator.yaml`.
 Use an absolute kubeconfig path in JSON extra-vars; shell shortcuts such as `~`
 are not expanded inside quoted JSON values.
 
+Both `acm_switchover_hubs.primary.kubeconfig` and `acm_switchover_hubs.primary.context` are
+required. Without either, or with an empty value, the playbook refuses before any cluster
+request and names the missing field; it never applies RBAC to the kubeconfig's
+`current-context` (#714), just as `setup-rbac.sh` and `acm_switchover.py --setup` require
+`--admin-kubeconfig` and `--context` / `--primary-context`.
+
 Set `acm_switchover_rbac_bootstrap.role` to `operator`, `validator`, or `both`.
 The `both` profile applies both role-specific manifest sets and generates both
 `<context>-operator.yaml` and `<context>-validator.yaml` when kubeconfig

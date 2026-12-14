@@ -30,8 +30,8 @@
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `primary.context` | str | required for switchover, decommission, and Argo CD requests targeting primary | Primary hub kubeconfig context |
-| `primary.kubeconfig` | str | required for decommission and Argo CD requests targeting primary | Primary hub kubeconfig path |
+| `primary.context` | str | required for switchover, decommission, RBAC bootstrap, and Argo CD requests targeting primary | Primary hub kubeconfig context |
+| `primary.kubeconfig` | str | required for decommission, RBAC bootstrap, and Argo CD requests targeting primary | Primary hub kubeconfig path |
 | `secondary.context` | str | required for switchover, restore-only, and Argo CD requests targeting secondary | Secondary or restore target hub kubeconfig context |
 | `secondary.kubeconfig` | str | required for Argo CD requests targeting secondary | Secondary or restore target hub kubeconfig path |
 
@@ -417,6 +417,16 @@ RBAC. When the namespace is absent, the role reports the skip and omits the
 Observability Roles and RoleBindings. If enabled, permission validation skips the
 Observability checks. A failed read stops bootstrap. On a hub without Observability,
 leave the namespace absent so switchover can correctly detect that topology.
+
+`rbac_bootstrap` requires `acm_switchover_hubs.primary.kubeconfig` and
+`acm_switchover_hubs.primary.context`, the hub every read and write of the role targets (#714).
+Unless both are non-empty strings (a vaulted string counts), the role refuses at its entry,
+before any cluster read or write, in every mode and under native check mode, and the refusal
+names the field, never its value. It never falls back to the kubeconfig's `current-context` or
+to the default kubeconfig discovery, as `scripts/setup-rbac.sh` and `acm_switchover.py --setup`
+never do. The entry check is untagged, like every task that reaches a cluster call, and each
+call re-checks its own kubeconfig and context, so no tag selection skips it. A direct
+`include_role` of `tomazb.acm_switchover.rbac_bootstrap` is refused the same way.
 
 ### `acm_switchover_discovery` / input facts
 
