@@ -11,6 +11,11 @@ description:
     summarizes denied permissions into a structured validation result. Does not make
     Kubernetes API calls; callers supply the C(denied_permissions) list from
     SelfSubjectAccessReview results.
+  - Each entry of the returned C(permissions) list is C([api_group, resource, verb, namespace]).
+    An entry the shipped rule grants on one named object, the C(thanos-object-storage) Secret
+    read in the observability namespace, carries the object name as a fifth element; the
+    access review must name it, because Kubernetes denies an unnamed review against a rule
+    with C(resourceNames).
 author:
   - ACM Switchover Contributors (@tomazb)
 options:
@@ -128,6 +133,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants im
     OBSERVABILITY_OPEN_CLUSTER_MANAGEMENT_IO,
     OPERATOR_OPEN_CLUSTER_MANAGEMENT_IO,
     ROUTE_OPENSHIFT_IO,
+    THANOS_OBJECT_STORAGE_SECRET,
     VELERO_IO,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.result import (
@@ -172,9 +178,9 @@ VALIDATOR_CLUSTER_PERMISSIONS = [
 
 # Hub namespace-scoped permissions for operator role
 OPERATOR_HUB_NAMESPACE_PERMISSIONS: dict[str, list[tuple[str, str, list[str]]]] = {
+    # No Secret or ConfigMap row: nothing reads either in the backup namespace, which holds
+    # the Velero/OADP cloud credentials (#694).
     BACKUP_NAMESPACE: [
-        ("", "configmaps", ["get", "list", "create", "patch", "delete"]),
-        ("", "secrets", ["get"]),
         ("", "pods", ["get", "list"]),
         (
             CLUSTER_OPEN_CLUSTER_MANAGEMENT_IO,
@@ -196,7 +202,7 @@ OPERATOR_HUB_NAMESPACE_PERMISSIONS: dict[str, list[tuple[str, str, list[str]]]] 
     ],
     OBSERVABILITY_NAMESPACE: [
         ("", "pods", ["get", "list"]),
-        ("", "secrets", ["get"]),
+        ("", "secrets", ["get"]),  # thanos-object-storage only (NAMED_OBJECT_PERMISSIONS)
         (APPS, "deployments", ["get", "patch"]),
         (APPS, "statefulsets", ["get", "patch"]),
         (APPS, "statefulsets/scale", ["get", "patch"]),
@@ -209,9 +215,7 @@ OPERATOR_HUB_NAMESPACE_PERMISSIONS: dict[str, list[tuple[str, str, list[str]]]] 
 
 # Hub namespace-scoped permissions for validator role (read-only)
 VALIDATOR_HUB_NAMESPACE_PERMISSIONS: dict[str, list[tuple[str, str, list[str]]]] = {
-    BACKUP_NAMESPACE: [
-        ("", "configmaps", ["get", "list"]),
-        ("", "secrets", ["get"]),
+    BACKUP_NAMESPACE: [  # No Secret or ConfigMap row (#694)
         ("", "pods", ["get", "list"]),
         (CLUSTER_OPEN_CLUSTER_MANAGEMENT_IO, "backupschedules", ["get", "list"]),
         (CLUSTER_OPEN_CLUSTER_MANAGEMENT_IO, "restores", ["get", "list"]),
@@ -225,7 +229,7 @@ VALIDATOR_HUB_NAMESPACE_PERMISSIONS: dict[str, list[tuple[str, str, list[str]]]]
     ],
     OBSERVABILITY_NAMESPACE: [
         ("", "pods", ["get", "list"]),
-        ("", "secrets", ["get"]),
+        ("", "secrets", ["get"]),  # thanos-object-storage only (NAMED_OBJECT_PERMISSIONS)
         (APPS, "deployments", ["get", "list"]),
         (APPS, "statefulsets", ["get", "list"]),
         (ROUTE_OPENSHIFT_IO, "routes", ["get"]),
@@ -233,6 +237,14 @@ VALIDATOR_HUB_NAMESPACE_PERMISSIONS: dict[str, list[tuple[str, str, list[str]]]]
     MCE_NAMESPACE: [
         ("", "configmaps", ["get", "list"]),
     ],
+}
+
+# Hub rows whose shipped rule names the one object it grants, keyed by
+# (namespace, api_group, resource) (#694). Mirrors RBACValidator.NAMED_OBJECT_PERMISSIONS in
+# lib/rbac_validator.py. The expansion appends the name to such a row, and the access review
+# names the object: Kubernetes denies an unnamed review against a rule with resourceNames.
+NAMED_OBJECT_PERMISSIONS: dict[tuple[str, str, str], str] = {
+    (OBSERVABILITY_NAMESPACE, "", "secrets"): THANOS_OBJECT_STORAGE_SECRET,
 }
 
 # Managed-cluster namespace permissions for operator role
@@ -327,25 +339,33 @@ ARGOCD_MANAGE_EXTRA_CLUSTER_PERMISSIONS = [
 def _expand_permission_list(
     entries: list[tuple[str, str, list[str]]],
     namespace: str | None = None,
-) -> list[tuple[str, str, str, str | None]]:
-    """Expand (api_group, resource, [verbs]) entries into flat (group, resource, verb, ns) tuples."""
-    result = []
+    *,
+    name_objects: bool = False,
+) -> list[tuple]:
+    """Expand (api_group, resource, [verbs]) entries into flat (group, resource, verb, ns) tuples.
+
+    With name_objects, a row in NAMED_OBJECT_PERMISSIONS gets the object name as a fifth element.
+    Only the hub namespace rows (and the integrated decommission rows checked with them) pass it,
+    as RBACValidator.validate_namespace_permissions names only those. The import Secret read,
+    managed-cluster and standalone decommission reviews stay unnamed whatever the namespace: a
+    managed cluster whose namespace matches a named row must not borrow its name (#694).
+    """
+    result: list[tuple] = []
     for api_group, resource, verbs in entries:
-        for verb in verbs:
-            result.append((api_group, resource, verb, namespace))
+        name = NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource)) if name_objects else None
+        named = (name,) if name else ()
+        result.extend((api_group, resource, verb, namespace, *named) for verb in verbs)
     return result
 
 
 def _deduplicate_permissions(
-    permissions: list[tuple[str, str, str, str | None]],
-) -> list[tuple[str, str, str, str | None]]:
+    permissions: list[tuple],
+) -> list[tuple]:
     """Preserve expansion order while removing duplicate permission checks."""
     return list(dict.fromkeys(permissions))
 
 
-def _expand_import_secret_read(
-    role: str, hub_options: bool, argocd_mode: str, namespaces: list[str]
-) -> list[tuple[str, str, str, str | None]]:
+def _expand_import_secret_read(role: str, hub_options: bool, argocd_mode: str, namespaces: list[str]) -> list[tuple]:
     """`get` on Secrets in each mapped cluster's namespace: the post-activation import reads (#628)."""
     if role != "operator":
         raise ValueError("scope import_secret_read is only valid for the operator role")
@@ -353,7 +373,7 @@ def _expand_import_secret_read(
         raise ValueError("scope import_secret_read takes no hub options")
     if argocd_mode != "none":
         raise ValueError("argocd_mode is only valid for hub scope")
-    permissions: list[tuple[str, str, str, str | None]] = []
+    permissions: list[tuple] = []
     for namespace in namespaces:
         permissions.extend(_expand_permission_list(IMPORT_SECRET_READ_PERMISSIONS, namespace=namespace))
     return permissions
@@ -370,8 +390,10 @@ def expand_rbac_requirements(
     scope: str = "hub",
     include_import_secret_read: bool = False,
     managed_cluster_namespaces: list[str] | None = None,
-) -> list[tuple[str, str, str, str | None]]:
+) -> list[tuple]:
     """Return the full flat list of (api_group, resource, verb, namespace) tuples for a given configuration.
+
+    A tuple for a NAMED_OBJECT_PERMISSIONS row carries the object name as a fifth element.
 
     This mirrors the permission matrix from lib/rbac_validator.py and is used by
     the role's RBAC validation tasks to enumerate what to check via SelfSubjectAccessReview.
@@ -405,7 +427,7 @@ def expand_rbac_requirements(
             if role == "operator"
             else VALIDATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS
         )
-        managed_permissions: list[tuple[str, str, str, str | None]] = []
+        managed_permissions: list[tuple] = []
         for namespace, ns_perms in managed_ns_perms.items():
             managed_permissions.extend(_expand_permission_list(ns_perms, namespace=namespace))
         return _deduplicate_permissions(managed_permissions)
@@ -417,7 +439,7 @@ def expand_rbac_requirements(
             # The standalone decommission matrix would otherwise drop the requested read silently.
             raise ValueError("include_import_secret_read is not valid with decommission_only")
 
-        decommission_permissions: list[tuple[str, str, str, str | None]] = []
+        decommission_permissions: list[tuple] = []
         filtered_cluster = [
             (g, r, v)
             for g, r, v in DECOMMISSION_CLUSTER_PERMISSIONS
@@ -447,7 +469,7 @@ def expand_rbac_requirements(
     cluster_perms = OPERATOR_CLUSTER_PERMISSIONS if role == "operator" else VALIDATOR_CLUSTER_PERMISSIONS
     hub_ns_perms = OPERATOR_HUB_NAMESPACE_PERMISSIONS if role == "operator" else VALIDATOR_HUB_NAMESPACE_PERMISSIONS
 
-    permissions: list[tuple[str, str, str, str | None]] = []
+    permissions: list[tuple] = []
 
     # Cluster-scoped
     filtered_cluster = [
@@ -461,7 +483,7 @@ def expand_rbac_requirements(
     for namespace, ns_perms in hub_ns_perms.items():
         if skip_observability and namespace == OBSERVABILITY_NAMESPACE:
             continue
-        permissions.extend(_expand_permission_list(ns_perms, namespace=namespace))
+        permissions.extend(_expand_permission_list(ns_perms, namespace=namespace, name_objects=True))
 
     # Argo CD
     if argocd_mode in {"check", "manage"}:
@@ -486,7 +508,7 @@ def expand_rbac_requirements(
         for namespace, ns_perms in DECOMMISSION_NAMESPACE_PERMISSIONS.items():
             if skip_observability and namespace == OBSERVABILITY_NAMESPACE:
                 continue
-            permissions.extend(_expand_permission_list(ns_perms, namespace=namespace))
+            permissions.extend(_expand_permission_list(ns_perms, namespace=namespace, name_objects=True))
 
     if include_import_secret_read:
         permissions.extend(_expand_permission_list(IMPORT_SECRET_READ_PERMISSIONS))

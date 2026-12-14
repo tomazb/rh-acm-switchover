@@ -59,6 +59,7 @@ This document summarizes the comprehensive RBAC (Role-Based Access Control) impl
   - `generate_permission_report()` - Detailed validation report
 - **Integration**: Integrated into pre-flight validation workflow
 - **Subresource handling**: Access reviews split resources such as `statefulsets/scale` into Kubernetes `resource` and `subresource` fields.
+- **Named-object reviews**: `NAMED_OBJECT_PERMISSIONS` lists the hub rows whose shipped rule carries `resourceNames` — today only `get` on the `thanos-object-storage` Secret in `open-cluster-management-observability` (#694). The review for such a row sets `resourceAttributes.name`, because Kubernetes denies an unnamed review against a named rule. The collection's `acm_rbac_validate` mirrors the table and appends the name as a fifth element of the expanded permission; `run_ssar.yml` and the `rbac_bootstrap` SubjectAccessReview pass it on, and the release certification's `PermissionCheck` carries it too.
 
 ### 6. Standalone RBAC Checker (check_rbac.py)
 - **Purpose**: Validate RBAC permissions without running full switchover

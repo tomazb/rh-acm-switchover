@@ -442,6 +442,8 @@ class TestRBACManifestConsistency:
         )
 
         assert secrets_rule is not None, "Expected secrets rule in observability operator role"
+        # #694: the rule grants only the Thanos object-storage Secret.
+        assert secrets_rule.get("resourceNames") == ["thanos-object-storage"]
 
     def test_kustomize_acm_role_has_namespaced_multiclusterhub_discovery_rule(self, kustomize_roles):
         """Baseline ACM namespace Role must keep MCH access non-destructive."""
@@ -920,9 +922,13 @@ class TestRBACValidatorRoleAware:
                 )
 
     def test_operator_hub_permissions_include_write_verbs(self):
-        """Test that operator hub permissions include write verbs where needed."""
-        backup_perms = RBACValidator.OPERATOR_HUB_NAMESPACE_PERMISSIONS.get(BACKUP_NAMESPACE, [])
-        configmaps_perm = next((p for p in backup_perms if p[1] == "configmaps"), None)
+        """Test that operator hub permissions include write verbs where needed.
+
+        The ConfigMap writes are the auto-import strategy in multicluster-engine; the backup
+        namespace has no ConfigMap row since #694.
+        """
+        mce_perms = RBACValidator.OPERATOR_HUB_NAMESPACE_PERMISSIONS.get(MCE_NAMESPACE, [])
+        configmaps_perm = next((p for p in mce_perms if p[1] == "configmaps"), None)
 
         assert configmaps_perm is not None
         assert "create" in configmaps_perm[2], "Operator should have create on configmaps"
@@ -934,13 +940,25 @@ class TestRBACValidatorRoleAware:
         assert MANAGED_CLUSTER_AGENT_NAMESPACE in RBACValidator.OPERATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS
         assert MANAGED_CLUSTER_AGENT_NAMESPACE in RBACValidator.VALIDATOR_MANAGED_CLUSTER_NAMESPACE_PERMISSIONS
 
-    def test_validator_backup_namespace_has_secrets_get(self):
-        """Test that validator backup namespace includes secrets get permission."""
-        backup_perms = RBACValidator.VALIDATOR_HUB_NAMESPACE_PERMISSIONS.get(BACKUP_NAMESPACE, [])
-        secrets_perm = next((p for p in backup_perms if p[1] == "secrets"), None)
+    @pytest.mark.parametrize("table", ["OPERATOR_HUB_NAMESPACE_PERMISSIONS", "VALIDATOR_HUB_NAMESPACE_PERMISSIONS"])
+    def test_backup_namespace_requires_no_secret_or_configmap(self, table):
+        """#694: nothing reads a Secret or ConfigMap in the backup namespace, so neither role requires one.
 
-        assert secrets_perm is not None, "Validator should have secrets permission in backup namespace"
-        assert "get" in secrets_perm[2], "Validator should have 'get' verb for secrets"
+        Replaces the pre-#694 test that required validator `get` on Secrets there.
+        """
+        backup_perms = getattr(RBACValidator, table)[BACKUP_NAMESPACE]
+        assert {resource for _, resource, _ in backup_perms} & {"secrets", "configmaps"} == set()
+
+    def test_observability_secret_review_names_the_thanos_secret(self):
+        """#694: the one hub Secret row is named, for both roles' observability tables."""
+        assert RBACValidator.NAMED_OBJECT_PERMISSIONS == {
+            (OBSERVABILITY_NAMESPACE, "", "secrets"): "thanos-object-storage",
+        }
+        for table in (
+            RBACValidator.OPERATOR_HUB_NAMESPACE_PERMISSIONS,
+            RBACValidator.VALIDATOR_HUB_NAMESPACE_PERMISSIONS,
+        ):
+            assert [row for row in table[OBSERVABILITY_NAMESPACE] if row[1] == "secrets"] == [("", "secrets", ["get"])]
 
     def test_namespace_permission_maps_cover_centralized_namespaces(self):
         """RBAC namespace permission maps should align with the shared constants module."""
@@ -1098,15 +1116,17 @@ def _permission_tuples(rules) -> frozenset:
     Helm groups some resources into a single rule where the raw manifests use one
     rule per resource; only the expanded triples are comparable across forms.
 
-    Limitation: ``resourceNames`` is not part of the triple. No shipped manifest uses it
-    today, so a name-restricted rule would compare equal to the unrestricted one.
+    A rule with ``resourceNames`` expands to (apiGroup, resource, verb, name) for each name
+    (#694), so a name-restricted rule never compares equal to the unrestricted one and every
+    cross-surface comparison also compares the names.
     """
     return frozenset(
-        (group, resource, verb)
+        (group, resource, verb, *named)
         for rule in rules or []
         for group in rule.get("apiGroups", [])
         for resource in rule.get("resources", [])
         for verb in rule.get("verbs", [])
+        for named in ([(name,) for name in rule["resourceNames"]] if "resourceNames" in rule else [()])
     )
 
 
@@ -1248,7 +1268,7 @@ class TestMeasuredDecommissionReadSurface:
     def test_baseline_clusterroles_stay_clear_of_the_decommission_surface(self, rbac_objects, clusterrole_key):
         """Operator identity reads are namespace-scoped; MCH delete stays in the extension."""
         granted = _permission_tuples(rbac_objects[clusterrole_key]["rules"])
-        assert not {resource for _, resource, _ in granted} & _E7_OPERATOR_ONLY_RESOURCES
+        assert not {resource for _, resource, *_ in granted} & _E7_OPERATOR_ONLY_RESOURCES
         assert ("operator.open-cluster-management.io", "multiclusterhubs", "delete") not in granted
 
     def test_no_wildcard_grants_anywhere(self, rbac_objects):
@@ -1291,7 +1311,65 @@ class TestDecommissionExtensionMultiClusterHubVerbs:
     def test_extension_grants_no_operator_identity_reads(self, decommission_clusterrole):
         """Operator identity capture is namespace-scoped; the extension must not grow it."""
         granted = _permission_tuples(decommission_clusterrole["rules"])
-        assert not {resource for _, resource, _ in granted} & _E7_OPERATOR_ONLY_RESOURCES
+        assert not {resource for _, resource, *_ in granted} & _E7_OPERATOR_ONLY_RESOURCES
+
+
+_THANOS_OBJECT_STORAGE = "thanos-object-storage"
+_UNUSED_BACKUP_RESOURCES = frozenset({"secrets", "configmaps"})
+
+
+def _matrix_permission_tuples(role: str, namespace: str) -> frozenset:
+    """The Python hub matrix row set for one Role, in `_permission_tuples` form, names included."""
+    table = (
+        RBACValidator.OPERATOR_HUB_NAMESPACE_PERMISSIONS
+        if role == "operator"
+        else RBACValidator.VALIDATOR_HUB_NAMESPACE_PERMISSIONS
+    )
+    tuples = set()
+    for group, resource, verbs in table[namespace]:
+        name = RBACValidator.NAMED_OBJECT_PERMISSIONS.get((namespace, group, resource))
+        named = (name,) if name else ()
+        tuples.update((group, resource, verb, *named) for verb in verbs)
+    return frozenset(tuples)
+
+
+class TestIssue694HubSecretAndConfigMapGrants:
+    """#694 on every shipped form: raw manifests, the collection's bundled copy, Helm and the ACM policy."""
+
+    @pytest.mark.parametrize("role", ["operator", "validator"])
+    @pytest.mark.parametrize("namespace", [BACKUP_NAMESPACE, OBSERVABILITY_NAMESPACE, MCE_NAMESPACE])
+    def test_hub_role_grants_exactly_the_matrix(self, rbac_objects, role, namespace):
+        """Role == RBAC matrix, resource names included: no extra grant, no missing grant."""
+        granted = _permission_tuples(rbac_objects[("Role", namespace, f"acm-switchover-{role}")]["rules"])
+        assert granted == _matrix_permission_tuples(role, namespace)
+
+    @pytest.mark.parametrize("role", ["operator", "validator"])
+    def test_backup_role_grants_no_secret_or_configmap(self, rbac_objects, role):
+        """The backup namespace holds the Velero/OADP cloud credentials; neither Role reaches them."""
+        role_obj = rbac_objects[("Role", BACKUP_NAMESPACE, f"acm-switchover-{role}")]
+        resources = {resource for rule in role_obj["rules"] for resource in rule.get("resources", [])}
+        assert not resources & _UNUSED_BACKUP_RESOURCES
+
+    @pytest.mark.parametrize("role", ["operator", "validator"])
+    def test_observability_secret_rule_names_only_the_thanos_secret(self, rbac_objects, role):
+        """One Secret rule there, `get` on `thanos-object-storage` only."""
+        role_obj = rbac_objects[("Role", OBSERVABILITY_NAMESPACE, f"acm-switchover-{role}")]
+        secret_rules = [rule for rule in role_obj["rules"] if "secrets" in rule.get("resources", [])]
+        assert secret_rules == [
+            {
+                "apiGroups": [""],
+                "resources": ["secrets"],
+                "resourceNames": [_THANOS_OBJECT_STORAGE],
+                "verbs": ["get"],
+            }
+        ]
+
+    def test_default_helm_render_grants_no_backup_secret_or_configmap(self, helm_default_objects):
+        """The chart's default values grant neither, too."""
+        for role in ("operator", "validator"):
+            role_obj = helm_default_objects[("Role", BACKUP_NAMESPACE, f"acm-switchover-{role}")]
+            resources = {resource for rule in role_obj["rules"] for resource in rule.get("resources", [])}
+            assert not resources & _UNUSED_BACKUP_RESOURCES
 
 
 class TestHelmRenderMatchesRawManifests:

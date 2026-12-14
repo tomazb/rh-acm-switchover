@@ -42,6 +42,7 @@ from lib.constants import (
     OBSERVABILITY_NAMESPACE,
     RBAC_CACHE_KEY_ALL_PERMISSIONS,
     RBAC_CACHE_KEY_DECOMMISSION_PERMISSIONS,
+    THANOS_OBJECT_STORAGE_OBJECT_NAME,
 )
 from lib.exceptions import ValidationError
 from lib.kube_client import _call_sdk
@@ -64,7 +65,7 @@ VALID_ARGOCD_MODES = ("none", "check", "manage")
 
 
 def _build_access_review(
-    api_group: str, resource: str, verb: str, namespace: Optional[str]
+    api_group: str, resource: str, verb: str, namespace: Optional[str], name: Optional[str] = None
 ) -> k8s_client.V1SelfSubjectAccessReview:
     resource_name, separator, subresource = resource.partition("/")
     attributes = k8s_client.V1ResourceAttributes(
@@ -74,6 +75,9 @@ def _build_access_review(
         group=api_group or None,
         namespace=namespace,
     )
+    if name:
+        # A rule with resourceNames grants only a review that names the object (#694).
+        attributes.name = name
     return k8s_client.V1SelfSubjectAccessReview(
         spec=k8s_client.V1SelfSubjectAccessReviewSpec(resource_attributes=attributes)
     )
@@ -228,9 +232,9 @@ class RBACValidator:
 
     # Required namespace-scoped permissions for OPERATOR role on HUB clusters
     OPERATOR_HUB_NAMESPACE_PERMISSIONS = {
+        # No Secret or ConfigMap row: nothing reads either in the backup namespace, which holds
+        # the Velero/OADP cloud credentials (#694).
         BACKUP_NAMESPACE: [
-            ("", "configmaps", ["get", "list", "create", "patch", "delete"]),
-            ("", "secrets", ["get"]),
             ("", "pods", ["get", "list"]),  # For Velero pod health checks
             (
                 "cluster.open-cluster-management.io",
@@ -256,7 +260,7 @@ class RBACValidator:
         ],
         OBSERVABILITY_NAMESPACE: [
             ("", "pods", ["get", "list"]),
-            ("", "secrets", ["get"]),  # For Thanos object storage config
+            ("", "secrets", ["get"]),  # thanos-object-storage only (NAMED_OBJECT_PERMISSIONS)
             ("apps", "deployments", ["get", "patch"]),
             ("apps", "statefulsets", ["get", "patch"]),
             (
@@ -273,9 +277,7 @@ class RBACValidator:
 
     # Required namespace-scoped permissions for VALIDATOR role on HUB clusters (read-only)
     VALIDATOR_HUB_NAMESPACE_PERMISSIONS = {
-        BACKUP_NAMESPACE: [
-            ("", "configmaps", ["get", "list"]),
-            ("", "secrets", ["get"]),  # For Thanos config validation
+        BACKUP_NAMESPACE: [  # No Secret or ConfigMap row (#694)
             ("", "pods", ["get", "list"]),
             ("cluster.open-cluster-management.io", "backupschedules", ["get", "list"]),
             ("cluster.open-cluster-management.io", "restores", ["get", "list"]),
@@ -289,7 +291,7 @@ class RBACValidator:
         ],
         OBSERVABILITY_NAMESPACE: [
             ("", "pods", ["get", "list"]),
-            ("", "secrets", ["get"]),
+            ("", "secrets", ["get"]),  # thanos-object-storage only (NAMED_OBJECT_PERMISSIONS)
             ("apps", "deployments", ["get", "list"]),  # No patch for validator
             ("apps", "statefulsets", ["get", "list"]),  # No patch for validator
             ("route.openshift.io", "routes", ["get"]),
@@ -321,6 +323,14 @@ class RBACValidator:
     # Alias for backwards compatibility - combines hub permissions only
     # (agent namespace is on managed clusters, not hubs)
     NAMESPACE_PERMISSIONS = OPERATOR_HUB_NAMESPACE_PERMISSIONS
+
+    # Hub rows whose shipped rule names the one object it grants, keyed by
+    # (namespace, api_group, resource) (#694). The review for such a row names the object too:
+    # Kubernetes denies an unnamed review against a rule that carries resourceNames.
+    # Mirrored as NAMED_OBJECT_PERMISSIONS in the collection's acm_rbac_validate.
+    NAMED_OBJECT_PERMISSIONS = {
+        (OBSERVABILITY_NAMESPACE, "", "secrets"): THANOS_OBJECT_STORAGE_OBJECT_NAME,
+    }
 
     # Permissions required for decommission operation (operator only)
     DECOMMISSION_PERMISSIONS = [
@@ -424,7 +434,9 @@ class RBACValidator:
             raise ValueError(f"Invalid role '{role}'. Must be one of: {VALID_ROLES}")
         self.client = client
         self.role = role
-        self._permission_cache: Dict[Tuple[str, str, str, Optional[str]], Union[Tuple[bool, str], str]] = {}
+        self._permission_cache: Dict[
+            Tuple[str, str, str, Optional[str], Optional[str]], Union[Tuple[bool, str], str]
+        ] = {}
         self._namespace_exists_cache: Dict[str, bool] = {}
         self._validation_result_cache: Dict[Tuple[Any, ...], Tuple[bool, Dict[str, List[str]]]] = {}
 
@@ -499,7 +511,12 @@ class RBACValidator:
         return permissions
 
     def check_permission(
-        self, api_group: str, resource: str, verb: str, namespace: Optional[str] = None
+        self,
+        api_group: str,
+        resource: str,
+        verb: str,
+        namespace: Optional[str] = None,
+        name: Optional[str] = None,
     ) -> Tuple[bool, str]:
         """
         Check if current user/service account has specific permission.
@@ -509,6 +526,7 @@ class RBACValidator:
             resource: Resource type (plural form)
             verb: Permission verb (get, list, create, patch, delete, etc.)
             namespace: Namespace for namespaced resources, None for cluster-scoped
+            name: Object name, for a permission the shipped rule grants on one named object
 
         Returns:
             Tuple of (has_permission, error_message)
@@ -516,7 +534,7 @@ class RBACValidator:
         Raises:
             ValidationError: If the permission self-check itself cannot be completed
         """
-        cache_key = (api_group, resource, verb, namespace)
+        cache_key = (api_group, resource, verb, namespace, name)
         cached = self._permission_cache.get(cache_key)
         if cached is not None:
             if isinstance(cached, str):
@@ -525,11 +543,12 @@ class RBACValidator:
 
         group_name = api_group if api_group else "core"
         scope = f"namespace '{namespace}'" if namespace else "cluster scope"
+        target = f"{resource} '{name}'" if name else resource
         try:
             # Use kubectl auth can-i equivalent via Kubernetes API
             # SelfSubjectAccessReview to check permissions
             api_instance = k8s_client.AuthorizationV1Api(self.client.core_v1.api_client)
-            body = _build_access_review(api_group, resource, verb, namespace)
+            body = _build_access_review(api_group, resource, verb, namespace, name)
 
             # Check permission
             response = api_instance.create_self_subject_access_review(body)
@@ -543,13 +562,11 @@ class RBACValidator:
             return result
 
         except ApiException as e:
-            error_message = (
-                f"Unable to check permission {verb} {group_name}/{resource} on {scope}: {e.status} {e.reason}"
-            )
+            error_message = f"Unable to check permission {verb} {group_name}/{target} on {scope}: {e.status} {e.reason}"
             self._permission_cache[cache_key] = error_message
             raise ValidationError(error_message) from e
         except Exception as e:
-            error_message = f"Unable to check permission {verb} {group_name}/{resource} on {scope}: {e}"
+            error_message = f"Unable to check permission {verb} {group_name}/{target} on {scope}: {e}"
             self._permission_cache[cache_key] = error_message
             raise ValidationError(error_message) from e
 
@@ -786,12 +803,15 @@ class RBACValidator:
                         required_permissions.append((api_group, resource, extra_verbs))
 
             for api_group, resource, verbs in required_permissions:
+                name = self.NAMED_OBJECT_PERMISSIONS.get((namespace, api_group, resource))
+                named = (name,) if name else ()
+                target = f"{resource} '{name}'" if name else resource
                 for verb in verbs:
-                    has_perm, error = self.check_permission(api_group, resource, verb, namespace)
+                    has_perm, error = self.check_permission(api_group, resource, verb, namespace, *named)
                     if not has_perm:
                         all_valid = False
                         group_name = api_group if api_group else "core"
-                        error_msg = f"Missing permission in {namespace}: " f"{verb} {group_name}/{resource}"
+                        error_msg = f"Missing permission in {namespace}: {verb} {group_name}/{target}"
                         if error:
                             error_msg += f" - {error}"
                         errors.append(error_msg)
@@ -870,7 +890,8 @@ class RBACValidator:
 
         Post-activation reads ``<cluster>-import`` in namespace ``<cluster>`` on the new hub.
         An access review answers before that namespace exists, so no namespace is looked up.
-        No namespaces, no reviews.
+        No namespaces, no reviews. The reviews never name an object, even for a namespace that
+        matches a NAMED_OBJECT_PERMISSIONS row: the extension grants Secrets unnamed (#694).
 
         Raises:
             ValueError: For the validator role, which never makes this read.
