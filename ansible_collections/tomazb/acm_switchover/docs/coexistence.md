@@ -139,11 +139,15 @@ execution mode and in native check mode (#681). The finalization entry repeats i
 executing, before checkpoint entry, Argo CD recovery or cleanup, including direct role
 invocation. Reset directives cannot excuse a mismatch during that comparison in any mode;
 only the executing preflight barrier applies them. The `switchover` and `restore_only`
-playbooks' failure rescue repeats the comparison, for every hub its recovery writers target,
-before any Argo CD resume, checkpoint rewind or journal rescue, and makes none of them when it
-is refused. Under any tag selection and any static supplied value it decides from its own live
-reads rather than a play variable; a time-varying templated value, `--start-at-task` and a
-user-written `tasks_from` entry can skip these checks and are tracked in #515. When it is
+playbooks' failure rescue repeats the comparison, for the hubs the playbook's own routing sends
+its recovery writers to, before any Argo CD resume, checkpoint rewind or journal rescue, and
+makes none of them when it is refused. Under any tag selection and any static value of a public
+input it decides from its own live reads rather than a play variable. It runs only when
+checkpointing is enabled. A supplied internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`)
+can reroute a recovery writer to a hub the proof did not cover, for example
+`-e _argocd_discover_hub=primary` in `restore_only.yml`; that predates #681 and is tracked in
+#517 and #515. A time-varying templated value, `--start-at-task` and a user-written
+`tasks_from` entry can skip these checks and are tracked in #515. When it is
 refused it keeps the original error and names `playbooks/argocd_resume.yml` for the
 Applications that stay paused. The Python CLI has no direct phase entry. The Python CLI refuses
 `--dry-run` combined with `--reset-state`; the collection accepts `checkpoint.reset` or

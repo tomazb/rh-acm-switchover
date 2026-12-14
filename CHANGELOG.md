@@ -745,17 +745,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`roles/common/tasks/prove_checkpoint_hub_identity.yml`) under its existing conditions. The
   shipped `switchover` and `restore_only` playbooks' failure rescue now runs the same
   comparison before any recovery write (Argo CD resume, checkpoint rewind, journal rescue), for
-  every hub those writers target, named as a literal list in the rescue task, and, when it is
-  refused, fails there with none of them made, on either hub. `switchover.yml`'s rescue proves
+  the hubs the playbook's own routing sends those writers to, named as a literal list in the
+  rescue task, and, when it is refused, fails there with none of them made, on either hub. `switchover.yml`'s rescue proves
   both hubs, so a restore-only operation, whose checkpoint records no primary identity, can no
   longer authorise a primary resume, and an enabled checkpoint that records no identity yet is
   refused too. The refusal keeps the original error and says that Applications paused earlier
   stay paused, naming `playbooks/argocd_resume.yml` for resuming them once the hubs answer
-  again. This holds under any `--tags`/`--skip-tags` selection, and a static supplied value
-  cannot override it, because the decision is the rescue's own live read (previews keep their
-  `non_live_hub_identities` test override); it also covers a hub that changes during an
-  ordinary phase failure. A time-varying templated value, `--start-at-task` and a user-written
-  `tasks_from` entry can skip these checks; they are tracked in #515. An unreadable hub or
+  again. This holds under any `--tags`/`--skip-tags` selection, and a static value of a public
+  input cannot override it, because the decision is the rescue's own live read (previews keep
+  their `non_live_hub_identities` test override); it also covers a hub that changes during an
+  ordinary phase failure. The proof runs only when checkpointing is enabled. A supplied
+  internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`) can still reroute a recovery writer
+  to a hub the proof did not cover, for example `-e _argocd_discover_hub=primary` in
+  `restore_only.yml`; this predates the change and is tracked in #517 and #515. A time-varying
+  templated value, `--start-at-task` and a user-written `tasks_from` entry can skip these
+  checks; they are tracked in #515. An unreadable hub or
   checkpoint at that point now refuses every recovery write as well. An externally supplied
   `_acm_role_entry_identity_refused` is rejected. `checkpoint.enabled` must be a real boolean at these entries (a padded or quoted
   value, which the checkpoint action and Ansible's `bool` filter read differently, is refused
