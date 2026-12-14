@@ -19,11 +19,13 @@
 # check_mode override), so it gets no reset exception either. Only the preflight identity
 # barrier of an executing run applies a reset.
 #
-# The shipped playbooks' failure rescue includes this file too, ahead of every recovery write
-# (Argo CD resume, checkpoint rewind, journal rescue): a refusal there fails the rescue before
-# any of them runs. That decision is the plugin's own live reads, not a play variable an extra
-# var could shadow. A refusal also marks _acm_role_entry_identity_refused; the rescue writers
-# test it as well, but it can only ever skip a write, never allow one.
+# The shipped playbooks' failure rescue runs the same proof ahead of every recovery write
+# (Argo CD resume, checkpoint rewind, journal rescue), written out in the playbook so that it
+# can name the hubs its writers target as a literal proof_hubs list (#681 round 4): a refusal
+# there fails the rescue before any of them runs. That decision is the plugin's own live
+# reads, not a play variable an extra var could shadow. A refusal here also marks
+# _acm_role_entry_identity_refused; the rescue writers test it as well, but it can only ever
+# skip a write, never allow one.
 - name: Refuse a checkpoint.enabled that is not a boolean before the identity proof
   ansible.builtin.assert:
     that:

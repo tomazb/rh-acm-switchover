@@ -276,25 +276,54 @@
 
             # #681 round 3: no recovery write follows a hub identity that is not proven. Before
             # the Argo CD resume, the checkpoint rewind or the journal rescue below, the rescue
-            # proves the hub identity again with the shared role-entry proof (resets
+            # proves the hub identity again with the role entries' identity proof (resets
             # neutralised, live kube-system reads, an unreadable hub refused). A refusal fails
             # the rescue here, so none of those writers runs: the decision is control flow from
             # the plugin's own reads, not a play variable an extra var could shadow. It carries
             # the writers' tags (none) and no condition, so no tag selection runs a writer
             # without it. This also covers a hub that changes during an ordinary phase failure.
+            #
+            # #681 round 4: the proof covers the hubs these writers target, not the hubs the
+            # operation binds. The writers below (the secondary resume and the journal rescue
+            # over [secondary]) touch only the secondary, so proof_hubs lists the secondary as a
+            # literal in the task: an include var or a set_fact could be shadowed by an extra
+            # var, a task argument cannot. The refusal keeps the original error and gives the
+            # same manual resume guidance as the journal rescue.
             - name: Prove the hub identity again before any failure-rescue write
               block:
-                - name: Prove the checkpoint-bound hub identity before the failure-rescue writes
-                  ansible.builtin.include_role:
-                    name: tomazb.acm_switchover.common
-                    tasks_from: prove_checkpoint_hub_identity
+                - name: Refuse a checkpoint.enabled that is not a boolean before the failure-rescue proof
+                  ansible.builtin.assert:
+                    that:
+                      - (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(false)) is boolean
+                    fail_msg: >-
+                      acm_switchover_execution.checkpoint.enabled must be true or false, not
+                      {{ (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(none)) | to_json }}.
+                    quiet: true
+
+                - name: Prove the checkpoint-bound identity of the secondary hub before the failure-rescue writes
+                  tomazb.acm_switchover.checkpoint_phase:
+                    identity_barrier: true
+                    phase: preflight
+                    status: enter
+                    proof_hubs:
+                      - secondary
+                    checkpoint: "{{ acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''}) }}"
+                    hubs: "{{ acm_switchover_hubs | default({}) }}"
+                    operation: "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}"
+                    execution: "{{ acm_switchover_execution }}"
+                    test_overrides: "{{ acm_switchover_test_overrides | default({}) }}"
+                    collection_version: "{{ acm_switchover_collection_version | default('') }}"
+                  check_mode: true
+                  when: (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(false)) is sameas true
               rescue:
                 - name: Refuse every failure-rescue write on the unproven hub identity
                   ansible.builtin.fail:
                     msg: >-
                       {{ _acm_restore_only_failure }} The failure rescue then proved the hub identity again
-                      and was refused, so it resumed no Argo CD Application and rewound no
-                      checkpoint. {{ ansible_failed_result.msg | default('The hub identity proof failed.', true) }}
+                      and was refused, so it rewound no checkpoint. No Application was resumed; they stay
+                      paused. Restore access to the hubs the checkpoint records first. Resume them manually
+                      with playbooks/argocd_resume.yml after review.
+                      {{ ansible_failed_result.msg | default('The hub identity proof failed.', true) }}
 
             - name: Read the checkpoint the failure left
               when: acm_switchover_execution.checkpoint.enabled | default(false)

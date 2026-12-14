@@ -139,12 +139,17 @@ execution mode and in native check mode (#681). The finalization entry repeats i
 executing, before checkpoint entry, Argo CD recovery or cleanup, including direct role
 invocation. Reset directives cannot excuse a mismatch during that comparison in any mode;
 only the executing preflight barrier applies them. The `switchover` and `restore_only`
-playbooks' failure rescue repeats the comparison before any Argo CD resume, checkpoint rewind
-or journal rescue and makes none of them when it is refused, under any tag selection, deciding
-from its own live reads rather than a play variable. The Python CLI has no direct phase entry. The Python CLI refuses `--dry-run` combined
-with `--reset-state`; the collection accepts `checkpoint.reset` or `checkpoint.reset_from` in a
-`dry_run` or `validate` run whose hubs match the recorded identity, writes nothing, and refuses
-it at the first phase role entry otherwise.
+playbooks' failure rescue repeats the comparison, for every hub its recovery writers target,
+before any Argo CD resume, checkpoint rewind or journal rescue, and makes none of them when it
+is refused. Under any tag selection and any static supplied value it decides from its own live
+reads rather than a play variable; a time-varying templated value, `--start-at-task` and a
+user-written `tasks_from` entry can skip these checks and are tracked in #515. When it is
+refused it keeps the original error and names `playbooks/argocd_resume.yml` for the
+Applications that stay paused. The Python CLI has no direct phase entry. The Python CLI refuses
+`--dry-run` combined with `--reset-state`; the collection accepts `checkpoint.reset` or
+`checkpoint.reset_from` in a `dry_run` or `validate` run whose hubs match the recorded identity
+and writes nothing. Over a changed hub it refuses them at a phase role entry, which a direct
+role entry reaches; a shipped `validate` run ends after preflight and reaches none.
 Execute-mode Collection preflight reads the applicable resource inventories
 from the configured hubs and uses those results for validation. Native check
 mode with execution mode `execute` follows the same read path. Restore-only

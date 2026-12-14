@@ -739,22 +739,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   neutralised in every mode, previews included, so `checkpoint.reset` and
   `checkpoint.reset_from` cannot excuse a mismatch; a preview reset over a changed hub or a
   record that needs rebinding (such as a schema 1.0 checkpoint) now fails at the first phase
-  role entry and says why, where it previously passed. Only the executing preflight barrier
+  role entry and says why, where it previously passed (a shipped `validate` run ends after
+  preflight and reaches no phase role entry). Only the executing preflight barrier
   applies a reset. Finalization uses the same shared task file
   (`roles/common/tasks/prove_checkpoint_hub_identity.yml`) under its existing conditions. The
   shipped `switchover` and `restore_only` playbooks' failure rescue now runs the same
-  comparison before any recovery write (Argo CD resume, checkpoint rewind, journal rescue) and,
-  when it is refused, fails there with none of them made, on either hub. This holds under any
-  `--tags`/`--skip-tags` selection, and a supplied play variable cannot override it, because the
-  decision is the rescue's own live read (previews keep their `non_live_hub_identities` test
-  override); it also covers a hub that changes during an ordinary phase failure. An unreadable hub or checkpoint at that point now refuses every
-  recovery write as well. An externally supplied `_acm_role_entry_identity_refused` is
-  rejected. `checkpoint.enabled` must be a real boolean at these entries (a padded or quoted
+  comparison before any recovery write (Argo CD resume, checkpoint rewind, journal rescue), for
+  every hub those writers target, named as a literal list in the rescue task, and, when it is
+  refused, fails there with none of them made, on either hub. `switchover.yml`'s rescue proves
+  both hubs, so a restore-only operation, whose checkpoint records no primary identity, can no
+  longer authorise a primary resume, and an enabled checkpoint that records no identity yet is
+  refused too. The refusal keeps the original error and says that Applications paused earlier
+  stay paused, naming `playbooks/argocd_resume.yml` for resuming them once the hubs answer
+  again. This holds under any `--tags`/`--skip-tags` selection, and a static supplied value
+  cannot override it, because the decision is the rescue's own live read (previews keep their
+  `non_live_hub_identities` test override); it also covers a hub that changes during an
+  ordinary phase failure. A time-varying templated value, `--start-at-task` and a user-written
+  `tasks_from` entry can skip these checks; they are tracked in #515. An unreadable hub or
+  checkpoint at that point now refuses every recovery write as well. An externally supplied
+  `_acm_role_entry_identity_refused` is rejected. `checkpoint.enabled` must be a real boolean at these entries (a padded or quoted
   value, which the checkpoint action and Ansible's `bool` filter read differently, is refused
   before any hub read), and a direct `primary_prep` entry refuses a restore-only operation,
   whose checkpoint binds no primary hub. The shipped playbooks repeat this read-only comparison
   at each of these role entries after their preflight barrier. No checkpoint field, persisted
-  state or option is added. The Python CLI has no direct phase entry, so nothing changes there.
+  state or user-facing option is added; the checkpoint action gains an internal `proof_hubs`
+  argument, used only by the rescue. The Python CLI has no direct phase entry, so nothing changes there.
   Refs
   [#681](https://github.com/tomazb/rh-acm-switchover/issues/681).
 

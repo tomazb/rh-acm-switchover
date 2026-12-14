@@ -109,36 +109,79 @@ def _rescue(playbook: str) -> tuple[list[dict], dict]:
 def _writes(task: dict) -> bool:
     role = (task.get("ansible.builtin.include_role") or {}).get("name", "")
     checkpoint = task.get(CHECKPOINT)
+    # The read-only reads are not writers: read_facts, and the guard's own check-mode proof.
     return role == "tomazb.acm_switchover.argocd_manage" or (
-        checkpoint is not None and not (checkpoint or {}).get("read_facts")
+        checkpoint is not None
+        and not (checkpoint or {}).get("read_facts")
+        and not ((checkpoint or {}).get("identity_barrier") and task.get("check_mode") is True)
     )
 
 
-@pytest.mark.parametrize("playbook", ["switchover.yml", "restore_only.yml"])
-def test_the_play_rescue_proves_the_hub_identity_before_any_recovery_write(playbook):
-    """C3 round 3: the rescue's own identity proof comes before every Argo CD resume, checkpoint
-    rewind and journal rescue. It has no condition and no tags, like the writers, and it refuses
-    by failing the rescue: no play variable decides whether a writer may run."""
+ROLES = Path(__file__).resolve().parents[2] / "roles"
+# The journal rescue's manual resume guidance, reused word for word by the guard's refusal (H4).
+RESUME_GUIDANCE = (
+    "No Application was resumed; they stay paused.",
+    "Resume them manually with playbooks/argocd_resume.yml after review.",
+)
+
+
+def _writer_hubs(task: dict) -> list[str]:
+    """The hubs one rescue writer names: its _argocd_discover_hub or its _argocd_rescue_hubs."""
+    variables = task.get("vars") or {}
+    if "_argocd_rescue_hubs" in variables:
+        return list(variables["_argocd_rescue_hubs"])
+    if "_argocd_discover_hub" in variables:
+        return [variables["_argocd_discover_hub"]]
+    return []
+
+
+def _role_entry_proof() -> dict:
+    tasks = yaml.safe_load((ROLES / "common/tasks/prove_checkpoint_hub_identity.yml").read_text(encoding="utf-8"))
+    (enabled_assert,) = [task for task in tasks if "ansible.builtin.assert" in task]
+    (block,) = [task for task in tasks if "block" in task]
+    (prove,) = block["block"]
+    return {"assert": enabled_assert, "block": block, "prove": prove}
+
+
+@pytest.mark.parametrize(
+    ("playbook", "hubs"),
+    [("switchover.yml", ["primary", "secondary"]), ("restore_only.yml", ["secondary"])],
+    ids=["switchover.yml", "restore_only.yml"],
+)
+def test_the_play_rescue_proves_the_hub_identity_before_any_recovery_write(playbook, hubs):
+    """C3 rounds 3 and 4: the rescue's own identity proof comes before every Argo CD resume,
+    checkpoint rewind and journal rescue. It has no tags, like the writers, and it refuses by
+    failing the rescue: no play variable decides whether a writer may run. It names the hubs
+    the writers target as a literal list, never a variable an extra var could shrink."""
     rescue, play = _rescue(playbook)
     names = [task["name"] for task in rescue]
     guard_at = names.index(GUARD)
     guard = rescue[guard_at]
     assert set(guard) == {"name", "block", "rescue"}
-    (prove,) = guard["block"]
-    assert prove == {
-        "name": prove["name"],
-        "ansible.builtin.include_role": {
-            "name": "tomazb.acm_switchover.common",
-            "tasks_from": "prove_checkpoint_hub_identity",
-        },
-    }
-    (refuse,) = guard["rescue"]
-    assert set(refuse) == {"name", "ansible.builtin.fail"}
-    # Only the failure record comes first; it reads nothing and writes nothing.
-    assert [set(task) - {"name"} for task in rescue[:guard_at]] == [{"ansible.builtin.set_fact"}]
+    enabled_assert, prove = guard["block"]
+    entry = _role_entry_proof()
+    # The same boolean refusal and the same comparison as the role entries.
+    assert enabled_assert["ansible.builtin.assert"] == entry["assert"]["ansible.builtin.assert"]
+    assert set(prove) == {"name", CHECKPOINT, "check_mode", "when"}
+    assert prove["check_mode"] is True
+    assert prove["when"] == entry["block"]["when"]
+    arguments = dict(prove[CHECKPOINT])
+    assert arguments.pop("proof_hubs") == hubs
+    assert arguments == entry["prove"][CHECKPOINT]
+    # Every hub a writer names is in the literal list, and nothing else is.
     writers = [index for index, task in enumerate(_walk(rescue)) if _writes(task)]
     assert writers
     flat = list(_walk(rescue))
+    assert sorted({hub for index in writers for hub in _writer_hubs(flat[index])}) == hubs
+    (refuse,) = guard["rescue"]
+    assert set(refuse) == {"name", "ansible.builtin.fail"}
+    message = " ".join(refuse["ansible.builtin.fail"]["msg"].split())
+    journal = (ROLES / "argocd_manage/tasks/journal_rescue.yml").read_text(encoding="utf-8")
+    for sentence in RESUME_GUIDANCE:
+        assert sentence in " ".join(journal.split())
+        assert sentence in message
+    # Only the failure record comes first; it reads nothing and writes nothing.
+    assert [set(task) - {"name"} for task in rescue[:guard_at]] == [{"ansible.builtin.set_fact"}]
     assert min(writers) > flat.index(guard)
     # No rescue task carries tags, so every tag selection runs the guard with the writers.
     for task in flat:

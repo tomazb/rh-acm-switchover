@@ -807,3 +807,131 @@ def test_an_externally_supplied_role_entry_refusal_marker_is_rejected(run_distin
     assert _identity_gets(run.secondary_requests) == []
     assert _write_requests(run) == []
     assert run.checkpoint_after == run.checkpoint_before
+
+
+# #681 round 4.
+UNRECORDED_PRIMARY = "The checkpoint records no primary hub identity"
+C2_REFUSAL = "primary_prep refuses a restore-only operation"
+RESUME_GUIDANCE = (
+    "No Application was resumed; they stay paused.",
+    "Resume them manually with playbooks/argocd_resume.yml after review.",
+)
+RESTORE_ONLY_OPERATION = {
+    "restore_only": True,
+    "method": "full",
+    "activation_method": "patch",
+    "old_hub_action": "none",
+}
+
+
+def _restore_only_checkpoint_under_switchover(run_distinct_hub_playbook, **kwargs):
+    """C3b: switchover.yml with a restore-only operation and a restore-only checkpoint bound to
+    the secondary alone, a configured primary C, and paused Applications on both hubs."""
+    return run_distinct_hub_playbook(
+        primary_uid="C",
+        checkpoint_record=_recovery_checkpoint(restore_only=True),
+        primary_applications=[
+            application("argocd", "primary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables={
+            **ARGOCD_RECOVERY_VARIABLES,
+            "acm_switchover_operation": RESTORE_ONLY_OPERATION,
+            "acm_switchover_backup_completed_assessed": False,
+        },
+        **kwargs,
+    )
+
+
+def test_switchover_recovery_never_trusts_a_secondary_only_identity_for_a_primary_write(run_distinct_hub_playbook):
+    """C3b: primary_prep refuses the restore-only operation, and the switchover rescue, whose
+    writers resume both hubs, must not accept a proof of the secondary alone. The checkpoint
+    records no primary identity, so the rescue refuses before any read of the primary."""
+    run = _restore_only_checkpoint_under_switchover(
+        run_distinct_hub_playbook, cli_args=("--start-at-task", "Run primary prep")
+    )
+
+    _assert_no_recovery_write(run)
+    output = _visible_output(run)
+    assert C2_REFUSAL in output
+    assert UNRECORDED_PRIMARY in output
+    assert RESCUE_GUARD_REFUSAL in output
+    assert _identity_gets(run.primary_requests) == []
+
+
+def test_a_restore_only_operation_is_refused_from_the_top_of_switchover_before_any_read(run_distinct_hub_playbook):
+    """C3b reachability: from the top of switchover.yml the untagged pre_task refuses the
+    restore-only operation before the phase block, so neither the role nor the rescue runs."""
+    run = _restore_only_checkpoint_under_switchover(run_distinct_hub_playbook)
+
+    assert run.completed.returncode != 0
+    assert "restore_only mode must use playbooks/restore_only.yml" in _visible_output(run)
+    assert _identity_gets(run.primary_requests) == []
+    assert _identity_gets(run.secondary_requests) == []
+    assert _write_requests(run) == []
+    assert run.checkpoint_after == run.checkpoint_before
+    assert run.checkpoint_stat_after == run.checkpoint_stat_before
+
+
+def _secondary_unavailable_on_second_identity_read(monkeypatch) -> list[int]:
+    """The secondary answers its first kube-system read as itself and every later one with 503."""
+    from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub
+
+    statuses: list[int] = []
+    original = FakeArgoCDHub._configured_kube_system_response
+
+    def unavailable(self, path):
+        if path == IDENTITY_PATH and self.cluster_uid == "LIVE-SECONDARY":
+            status = 503 if statuses else 200
+            statuses.append(status)
+            if status == 503:
+                return 503, {
+                    "apiVersion": "v1",
+                    "kind": "Status",
+                    "status": "Failure",
+                    "message": "identity read unavailable",
+                    "reason": "ServiceUnavailable",
+                    "code": 503,
+                }
+        return original(self, path)
+
+    monkeypatch.setattr(FakeArgoCDHub, "_configured_kube_system_response", unavailable)
+    return statuses
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_an_unavailable_rescue_identity_read_keeps_the_error_and_names_the_standalone_resume(
+    run_distinct_hub_playbook, monkeypatch, restore_only
+):
+    """H4: the rescue's identity read fails (503, not a mismatch). It resumes and rewinds
+    nothing, keeps the original phase error, and tells the operator how to resume the
+    Applications this run paused once the hubs answer again."""
+    statuses = _secondary_unavailable_on_second_identity_read(monkeypatch)
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        primary_applications=(
+            []
+            if restore_only
+            else [application("argocd", "primary-owned", automated=False, run_id="controlled-recovery-run")]
+        ),
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables={**ARGOCD_RECOVERY_VARIABLES, "_checkpoint_enter": {"skipped_phase": True, "facts": {}}},
+    )
+    output = " ".join(_visible_output(run).split())
+
+    assert run.completed.returncode == 2
+    assert run.primary_patches == []
+    assert run.secondary_patches == []
+    assert run.checkpoint.get("phase_status") != "reset"
+    assert statuses == [200, 503]
+    assert "Skipped preflight checkpoint is missing required operational metadata" in output
+    assert RESCUE_GUARD_REFUSAL in output
+    assert "Unable to verify the secondary hub physical identity" in output
+    for sentence in RESUME_GUIDANCE:
+        assert sentence in output
+    for task in ROLE_ENTRY_RESCUE_TASKS:
+        assert _play_task_status(run.completed.stdout, task) is None, task
