@@ -52,6 +52,12 @@ flowchart TD
 requires only a secondary UID. `reset` and `reset_from` behavior remains owned
 by the checkpoint contract and is unchanged by this barrier.
 
+The phase role entries, the completed-finalization assessment and the playbooks' failure rescue
+use the same argument with a later `phase` on a `check_mode: true` task. That form only compares
+the hubs with the identity the checkpoint records: it ignores reset directives and is not refused
+over a migration journal that no completed preflight precedes. Entering preflight, and
+`primary_prep`'s own checkpoint entry, still are.
+
 ## Parity Notes
 
 - Preflight, activation, post-activation, finalization, RBAC validation, Argo CD management, discovery classification, decommission, reports, and checkpoint behavior are dual-supported.

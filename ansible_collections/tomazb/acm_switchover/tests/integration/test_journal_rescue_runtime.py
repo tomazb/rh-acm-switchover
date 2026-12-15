@@ -833,3 +833,33 @@ def test_repause_rejects_conflicting_explicit_run_id_without_clearing_marker(run
     assert run.checkpoint["operational_data"]["argocd_repause_required"] == _marker()
     assert _writes(run.primary_requests) == []
     assert _writes(run.secondary_requests) == []
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_the_rescue_identity_proof_passes_over_a_journal_without_a_preflight_marker(
+    run_distinct_hub_playbook, restore_only
+):
+    """#681 round 9: --start-at-task is the one way past a playbook's preflight barrier, which
+    refuses this record itself. The hubs match, so the rescue's proof must not be refused for a
+    preflight nobody asks to run again; the journal rules then govern the resume as always."""
+    journal = _journal()
+    checkpoint = (_restore_only_checkpoint if restore_only else _checkpoint)(migration_backups=journal)
+    checkpoint.update(phase="activation", phase_status="fail", completed_phases=[])
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        primary_applications=[] if restore_only else [_paused("primary-owned")],
+        secondary_applications=[_paused("secondary-owned")],
+        checkpoint_record=checkpoint,
+        variables={**_variables(), "acm_switchover_backup_completed_assessed": False},
+        cli_args=("--start-at-task", "Run activation"),
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "Refusing to run phase 'preflight' again" not in output
+    assert "The failure rescue then proved the hub identity again and was refused" not in output
+    data = run.checkpoint["operational_data"]
+    assert data["argocd_repause_required"]["failed_phase"] == "activation"
+    assert data["migration_backups"] == journal
+    assert [patch["name"] for patch in run.secondary_patches] == ["secondary-owned"]
+    assert [patch["name"] for patch in run.primary_patches] == ([] if restore_only else ["primary-owned"])

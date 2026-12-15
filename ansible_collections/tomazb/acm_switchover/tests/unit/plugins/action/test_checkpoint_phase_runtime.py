@@ -2482,24 +2482,35 @@ def test_stale_cached_sentinel_from_other_process_does_not_fence(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("phase", "status"),
+    ("phase", "status", "check_mode"),
     [
-        ("activation", "enter"),
-        ("preflight", "pass"),
-        ("primary_prep", "reset"),
+        ("activation", "enter", False),
+        ("post_activation", "enter", False),
+        ("finalization", "enter", False),
+        ("activation", "pass", True),
+        ("preflight", "pass", False),
+        ("primary_prep", "reset", False),
+        ("primary_prep", "enter", True),
+        ("decommission", "enter", True),
+        ("unknown", "enter", True),
+        ("", "enter", True),
     ],
 )
-def test_identity_barrier_rejects_non_literal_phase_or_status_before_discovery(tmp_path, phase, status):
+def test_identity_barrier_rejects_any_other_phase_or_status_before_discovery(tmp_path, phase, status, check_mode):
     args = _identity_barrier_args(tmp_path)
     args.update({"phase": phase, "status": status})
     action = _make_checkpoint_action(args)
+    action._play_context.check_mode = check_mode
     action._execute_module = MagicMock()
 
     result = action.run(task_vars={"acm_switchover_execution": {"mode": "validate"}})
 
     assert result == {
         "failed": True,
-        "msg": "identity_barrier requires phase=preflight and status=enter.",
+        "msg": (
+            "identity_barrier requires status=enter and phase=preflight, or, only to compare read-only with "
+            "check_mode: true on the task, phase=activation, post_activation or finalization."
+        ),
     }
     action._execute_module.assert_not_called()
 
@@ -3412,7 +3423,7 @@ def test_the_two_hub_identity_barrier_remains_invalid_for_the_decommission_phase
     action._execute_module = MagicMock()
     result = action.run(task_vars=_standalone_task_vars())
     assert result["failed"] is True
-    assert "identity_barrier requires phase=preflight and status=enter" in result["msg"]
+    assert "identity_barrier requires status=enter and phase=preflight" in result["msg"]
     action._execute_module.assert_not_called()
 
 
@@ -5238,3 +5249,129 @@ def test_proof_hubs_compares_nothing_with_checkpointing_off(tmp_path):
         "primary": {"cluster_uid": "LIVE-PRIMARY"},
         "secondary": {"cluster_uid": "LIVE-SECONDARY"},
     }
+
+
+# #681 round 9: a proof compares the identity; it does not ask to run preflight, or any phase, again.
+
+
+def _journal_without_a_preflight_marker(tmp_path, args, uids, **record_update) -> pathlib.Path:
+    """What an identity_barrier entry followed by the activation role records: a bound identity and
+    a migration journal, and no completed preflight."""
+    _bound_checkpoint(tmp_path, args, uids)
+    path = tmp_path / "checkpoint.json"
+    record = json.loads(path.read_text())
+    record.update(phase="activation", phase_status="pass", completed_phases=["activation"])
+    record["operational_data"]["migration_backups"] = _first_journal()
+    record.update(record_update)
+    path.write_text(json.dumps(record))
+    return path
+
+
+_BOUND_UIDS = {"primary": "LIVE-PRIMARY", "secondary": "LIVE-SECONDARY"}
+
+
+@pytest.mark.parametrize("mode", ["execute", "dry_run", "validate"])
+@pytest.mark.parametrize("completed", [[], ["activation"]], ids=["activation-failed", "activation-completed"])
+@pytest.mark.parametrize("phase", ["activation", "post_activation", "finalization"])
+def test_an_identity_proof_passes_over_a_journal_without_a_preflight_marker(tmp_path, phase, completed, mode):
+    args = {**_identity_barrier_args(tmp_path, mode=mode), "phase": phase}
+    path = _journal_without_a_preflight_marker(tmp_path, args, _BOUND_UIDS, completed_phases=completed)
+    before = (path.read_bytes(), path.stat().st_mtime_ns)
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = True
+
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode(mode))
+
+    assert result.get("failed") is not True, result
+    assert result["changed"] is False
+    assert result["hub_identities"]["secondary"] == {"cluster_uid": "LIVE-SECONDARY"}
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("mode", ["execute", "dry_run", "validate"])
+@pytest.mark.parametrize("journal", [True, False], ids=["journal", "no-journal"])
+@pytest.mark.parametrize(
+    "directives", [{}, {"reset": True}, {"reset_from": "activation"}], ids=["plain", "reset", "rewind"]
+)
+@pytest.mark.parametrize("fault", ["primary", "secondary", "unreadable", "operation"])
+def test_an_identity_proof_for_a_later_phase_loses_nothing_of_the_comparison(
+    tmp_path, fault, directives, journal, mode
+):
+    """The directives reach the plugin itself here: a literal phase must not let one skip the comparison."""
+    args = {**_identity_barrier_args(tmp_path, mode=mode), "phase": "activation"}
+    recorded = {**_BOUND_UIDS, fault: "OTHER-CLUSTER"} if fault in _BOUND_UIDS else _BOUND_UIDS
+    if journal:
+        path = _journal_without_a_preflight_marker(tmp_path, args, recorded)
+    else:
+        _bound_checkpoint(tmp_path, args, recorded)
+        path = tmp_path / "checkpoint.json"
+    args["checkpoint"].update(directives)
+    if fault == "operation":
+        args["operation"]["old_hub_action"] = "none"
+    before = (path.read_bytes(), path.stat().st_mtime_ns)
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = True
+
+    uids = {"secondary_uid": None} if fault == "unreadable" else {}
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode(mode), **uids)
+
+    assert result.get("failed") is True, result
+    expected = (
+        "Unable to verify the secondary hub physical identity"
+        if fault == "unreadable"
+        else "Checkpoint operation identity does not match the current execution."
+    )
+    assert expected in result["msg"]
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("check_mode", [False, True], ids=["live", "check"])
+def test_the_preflight_barrier_still_refuses_to_run_preflight_over_a_journal(tmp_path, check_mode):
+    args = _identity_barrier_args(tmp_path)
+    path = _journal_without_a_preflight_marker(tmp_path, args, _BOUND_UIDS)
+    before = (path.read_bytes(), path.stat().st_mtime_ns)
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = check_mode
+
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode("execute"))
+
+    assert result.get("failed") is True, result
+    assert "Refusing to run phase 'preflight' again" in result["msg"]
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("mode", ["execute", "dry_run", "validate"])
+@pytest.mark.parametrize("drifted", [True, False], ids=["drifted", "matching"])
+@pytest.mark.parametrize(
+    "schema", ["3.0", "1.0", 2.0, None, "absent"], ids=["unknown", "legacy", "number", "null", "absent"]
+)
+def test_proof_hubs_refuses_a_checkpoint_schema_it_cannot_compare(tmp_path, schema, drifted, mode):
+    """The comparison is skipped for any schema_version other than "2.0", so success would prove nothing."""
+    args = {**_identity_barrier_args(tmp_path, mode=mode), "phase": "activation"}
+    args["proof_hubs"] = ["primary", "secondary"]
+    _bound_checkpoint(tmp_path, args, {**_BOUND_UIDS, "secondary": "OTHER-CLUSTER"} if drifted else _BOUND_UIDS)
+    path = tmp_path / "checkpoint.json"
+    record = {**json.loads(path.read_text()), "schema_version": schema, "completed_phases": []}
+    if schema == "absent":
+        del record["schema_version"]
+    path.write_text(json.dumps(record))
+    before = (path.read_bytes(), path.stat().st_mtime_ns)
+
+    def prove(arguments):
+        action = _make_checkpoint_action(arguments)
+        action._play_context.check_mode = True
+        return _run_barrier_with_live_uids(action, _task_vars_for_mode(mode))
+
+    result = prove(args)
+    assert result == {
+        "failed": True,
+        "msg": (
+            'The checkpoint schema_version is not "2.0", so its hub identity was not compared and the hubs this '
+            "failure rescue writes to cannot be proven. Refused."
+        ),
+    }
+    # A role entry names no proof_hubs and is left as it is: #646 item 2.
+    del args["proof_hubs"]
+    assert prove(args).get("failed") is not True
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before

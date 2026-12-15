@@ -664,7 +664,9 @@ def _assert_no_recovery_write(run, *, pause_run_id_persisted: bool = False) -> N
         assert _play_task_status(run.completed.stdout, task) is None, task
 
 
-def _assert_retry_keeps_the_pause(run, *, restore_only: bool) -> None:
+def _assert_retry_keeps_the_pause(
+    run, *, restore_only: bool, resumed: str = "No Application was resumed; they stay paused."
+) -> None:
     """The refusal separates a retry, which needs the pause, from abandoning the operation, the
     only case that names the standalone resume."""
     output = " ".join(_visible_output(run).split())
@@ -672,7 +674,7 @@ def _assert_retry_keeps_the_pause(run, *, restore_only: bool) -> None:
     retry = f"To retry the {operation}, do not resume them"
     verify = f"verify that auto-sync is still off on {hubs} for every Application the {operation} paused"
     abandon = f"Only to abandon the {operation}, resume them with playbooks/argocd_resume.yml after review."
-    for sentence in ("No Application was resumed; they stay paused.", "restore the pause where it is not"):
+    for sentence in (resumed, "restore the pause where it is not"):
         assert sentence in output
     assert output.index(retry) < output.index(verify) < output.index(abandon)
     assert "Resume them manually" not in output
@@ -891,8 +893,9 @@ def test_a_restore_only_operation_is_refused_from_the_top_of_switchover_before_a
     assert run.checkpoint_stat_after == run.checkpoint_stat_before
 
 
-def _secondary_unavailable_on_second_identity_read(monkeypatch) -> list[int]:
-    """The secondary answers its first kube-system read as itself and every later one with 503."""
+def _secondary_unavailable_on_second_identity_read(monkeypatch, *, recovers: bool = False) -> list[int]:
+    """The secondary answers its first kube-system read as itself and every later one with 503, or
+    only the second one when it recovers."""
     from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub
 
     statuses: list[int] = []
@@ -900,7 +903,7 @@ def _secondary_unavailable_on_second_identity_read(monkeypatch) -> list[int]:
 
     def unavailable(self, path):
         if path == IDENTITY_PATH and self.cluster_uid == "LIVE-SECONDARY":
-            status = 503 if statuses else 200
+            status = 503 if len(statuses) == 1 or (statuses and not recovers) else 200
             statuses.append(status)
             if status == 503:
                 return 503, {
@@ -950,3 +953,48 @@ def test_an_unavailable_rescue_identity_read_keeps_the_error_and_separates_retry
     _assert_retry_keeps_the_pause(run, restore_only=restore_only)
     for task in ROLE_ENTRY_RESCUE_TASKS:
         assert _play_task_status(run.completed.stdout, task) is None, task
+
+
+@pytest.mark.parametrize("managed", [True, False], ids=["argocd-managed", "argocd-unmanaged"])
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_a_role_entry_refusal_the_rescue_proof_does_not_repeat_still_tells_how_to_keep_the_pause(
+    run_distinct_hub_playbook, monkeypatch, restore_only, managed
+):
+    """#681 round 9: the secondary's identity read fails only at the role entry. The rescue's own
+    proof passes, its writers still stay off, and the report says what that leaves paused."""
+    statuses = _secondary_unavailable_on_second_identity_read(monkeypatch, recovers=True)
+    variables = (
+        {} if managed else {"acm_switchover_features": {"argocd": {"manage": False, "resume_on_failure": False}}}
+    )
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        checkpoint_record=_recovery_checkpoint(restore_only=restore_only),
+        secondary_applications=[
+            application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
+        ],
+        variables={**ARGOCD_RECOVERY_VARIABLES, **variables},
+    )
+    output = " ".join(_visible_output(run).split())
+
+    assert run.completed.returncode == 2
+    assert statuses[:3] == [200, 503, 200]
+    assert _write_requests(run) == []
+    if restore_only and managed:
+        _assert_only_the_pause_run_id_was_persisted(run)
+    else:
+        assert run.checkpoint_after == run.checkpoint_before
+    # The original refusal is kept, the rescue's proof passed, and every writer was skipped.
+    assert "Unable to verify the secondary hub physical identity" in output
+    assert RESCUE_GUARD_REFUSAL not in output
+    for task in ROLE_ENTRY_RESCUE_TASKS:
+        assert _play_task_status(run.completed.stdout, task) in (
+            (None, "skipping") if restore_only else ("skipping",)
+        ), task
+    if managed:
+        operation = "restore" if restore_only else "switchover"
+        resumed = f"No Application was resumed; any the {operation} paused stay paused."
+        assert "the failure rescue rewound no checkpoint" in output
+        _assert_retry_keeps_the_pause(run, restore_only=restore_only, resumed=resumed)
+    else:
+        assert "No Application was resumed" not in output
+        assert "argocd_resume.yml" not in output

@@ -273,6 +273,12 @@
               ansible.builtin.set_fact:
                 _acm_restore_only_failure: "{{ ansible_failed_result.msg | default('Restore-only workflow failed') }}"
                 _argocd_rescue_outcome: ""
+                # Shared by the two reports below that no Application was resumed.
+                _acm_rescue_keep_pause_guidance: >-
+                  To retry the restore, do not resume them: a retry does not always pause them again.
+                  Before the retry, verify that auto-sync is still off on the secondary hub for every
+                  Application the restore paused, and restore the pause where it is not. Only to abandon the
+                  restore, resume them with playbooks/argocd_resume.yml after review.
 
             # #681 round 3: no recovery write follows a hub identity that is not proven. Before
             # the Argo CD resume, the checkpoint rewind or the journal rescue below, the rescue
@@ -290,6 +296,10 @@
             # var, a task argument cannot. The refusal keeps the original error. A retry under a
             # migration journal does not run the ordinary pause, so the standalone resume is only
             # for abandoning the run.
+            #
+            # #681 round 9: phase: activation asks for the comparison alone, as at the role entries.
+            # --start-at-task can reach this rescue over a migration journal with no completed
+            # preflight, where asking to enter preflight is refused although the hubs match.
             - name: Prove the hub identity again before any failure-rescue write
               block:
                 - name: Refuse a checkpoint.enabled that is not a boolean before the failure-rescue proof
@@ -304,7 +314,7 @@
                 - name: Prove the checkpoint-bound identity of the secondary hub before the failure-rescue writes
                   tomazb.acm_switchover.checkpoint_phase:
                     identity_barrier: true
-                    phase: preflight
+                    phase: activation
                     status: enter
                     proof_hubs:
                       - secondary
@@ -322,11 +332,8 @@
                     msg: >-
                       {{ _acm_restore_only_failure }} The failure rescue then proved the hub identity again
                       and was refused, so it rewound no checkpoint. No Application was resumed; they stay
-                      paused. Restore access to the hubs the checkpoint records first. To retry the restore, do
-                      not resume them: a retry does not always pause them again. Before the retry, verify that
-                      auto-sync is still off on the secondary hub for every Application the restore paused, and
-                      restore the pause where it is not. Only to abandon the restore, resume them with
-                      playbooks/argocd_resume.yml after review.
+                      paused. Restore access to the hubs the checkpoint records first.
+                      {{ _acm_rescue_keep_pause_guidance }}
                       {{ ansible_failed_result.msg | default('The hub identity proof failed.', true) }}
 
             - name: Read the checkpoint the failure left
@@ -356,6 +363,18 @@
                     (acm_switchover_execution.checkpoint.enabled | default(false) | bool)
                     and (((_argocd_rescue_checkpoint | default({})).get('facts') or {}).get('migration_journal_present', true) | bool)
                   }}
+
+            # #681 round 9: the hubs can answer again for the guard above. The writers below stay off
+            # after a refused role entry, so the report says what that leaves paused.
+            - name: Report the Argo CD pause a refused role entry leaves in place
+              ansible.builtin.set_fact:
+                _argocd_rescue_outcome: >-
+                  A role entry could not prove the hub identity, so the failure rescue rewound no checkpoint.
+                  No Application was resumed; any the restore paused stay paused.
+                  {{ _acm_rescue_keep_pause_guidance }}
+              when:
+                - _acm_role_entry_identity_refused | default(false) | bool
+                - acm_switchover_features.argocd.manage | default(false) | bool
 
             # #681: a refused identity proof also marks _acm_role_entry_identity_refused. The
             # writers below skip on it as well, but it only ever removes a write: the guard above

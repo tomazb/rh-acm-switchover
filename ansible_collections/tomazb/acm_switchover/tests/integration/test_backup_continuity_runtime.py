@@ -334,6 +334,37 @@ def test_completed_positive_is_current_read_only_noop(run_backup_entry, route, r
     assert "rescued=0" in output
 
 
+@pytest.mark.parametrize("wrong_identity", [False, True], ids=["bound", "changed-hub"])
+@pytest.mark.parametrize("route", ["role", "playbook"])
+@pytest.mark.parametrize("restore", [False, True])
+@pytest.mark.parametrize("mode,check", [("execute", False), ("execute", True), ("dry_run", False)])
+def test_a_completed_direct_entry_flow_without_a_preflight_marker_is_assessed(
+    run_backup_entry, route, restore, mode, check, wrong_identity
+):
+    """#681 round 9: user plays that enter the roles directly never complete preflight, so a
+    finalization completed that way leaves a journal without that marker. The assessment's own
+    identity proof compares the hubs all the same and does not ask to run preflight again."""
+
+    def direct_entry(state):
+        state["completed_phases"] = ["activation", "post_activation", "finalization"]
+
+    result, p, s, path, before, _ = run_backup_entry(
+        route=route,
+        restore=restore,
+        good=True,
+        mode=mode,
+        check=check,
+        state_edit=direct_entry,
+        wrong_identity=wrong_identity,
+    )
+    output = result.stdout + result.stderr
+    assert "Refusing to run phase 'preflight' again" not in output
+    assert (result.returncode == 0) is (not wrong_identity), output
+    assert ("Checkpoint operation identity does not match the current execution." in output) is wrong_identity
+    assert path.read_bytes() == before
+    assert not p.writes and not s.writes
+
+
 @pytest.mark.parametrize("route", ["role", "playbook"])
 @pytest.mark.parametrize("restore", [False, True])
 @pytest.mark.parametrize("reset", [None, {"reset": True}, {"reset_from": "preflight"}])

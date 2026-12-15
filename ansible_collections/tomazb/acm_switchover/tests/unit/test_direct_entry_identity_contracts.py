@@ -35,7 +35,9 @@ def test_the_shared_proof_is_a_read_only_identity_comparison_with_resets_neutral
     (task,) = proof["block"]
     args = task[CHECKPOINT]
     assert args["identity_barrier"] is True
-    assert (args["phase"], args["status"]) == ("preflight", "enter")
+    # Round 9: the comparison does not ask to run preflight again. The phase is a literal, so no
+    # extra var can name another; each role's own checkpoint enter applies the journal policy.
+    assert (args["phase"], args["status"]) == ("activation", "enter")
     # Round 2 (C1/H2/H3): reset directives are neutralised in every mode, previews included.
     assert (
         args["checkpoint"] == "{{ acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''}) }}"
@@ -117,9 +119,6 @@ def _writes(task: dict) -> bool:
     )
 
 
-ROLES = Path(__file__).resolve().parents[2] / "roles"
-
-
 def _writer_hubs(task: dict) -> list[str]:
     """The hubs one rescue writer names: its _argocd_discover_hub or its _argocd_rescue_hubs."""
     variables = task.get("vars") or {}
@@ -170,7 +169,17 @@ def test_the_play_rescue_proves_the_hub_identity_before_any_recovery_write(playb
     assert sorted({hub for index in writers for hub in _writer_hubs(flat[index])}) == hubs
     (refuse,) = guard["rescue"]
     assert set(refuse) == {"name", "ansible.builtin.fail"}
-    message = " ".join(refuse["ansible.builtin.fail"]["msg"].split())
+    # Round 9: both reports that nothing was resumed carry the one guidance text.
+    guidance = rescue[0]["ansible.builtin.set_fact"]["_acm_rescue_keep_pause_guidance"]
+    (report,) = [task for task in flat if "refused role entry leaves in place" in task["name"]]
+    placeholder = "{{ _acm_rescue_keep_pause_guidance }}"
+    outcome = report["ansible.builtin.set_fact"]["_argocd_rescue_outcome"]
+    assert placeholder in refuse["ansible.builtin.fail"]["msg"] and placeholder in outcome
+    assert report["when"] == [
+        "_acm_role_entry_identity_refused | default(false) | bool",
+        "acm_switchover_features.argocd.manage | default(false) | bool",
+    ]
+    message = " ".join(refuse["ansible.builtin.fail"]["msg"].replace(placeholder, guidance).split())
     # A retry needs the pause, so the standalone resume is named once, for abandoning only.
     retry, abandon = message.split(f"Only to abandon the {operation}, ")
     assert f"To retry the {operation}, do not resume them" in retry

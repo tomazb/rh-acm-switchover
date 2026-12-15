@@ -771,7 +771,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first: fresh `kube-system` Namespace UIDs and the operation against the checkpoint's
   operation identity. It runs before the checkpoint enter, Argo CD re-pause recovery and any
   other hub read or write, in `execute`, `dry_run`, `validate` and native check mode, and a
-  mismatch is refused with nothing written to a hub or the checkpoint. Reset directives are
+  mismatch is refused with nothing written to a hub or the checkpoint. The comparison passes over
+  a migration journal without a completed `preflight`, which direct entries through
+  `identity_barrier` record; executing finalization, and the assessment of a completed one,
+  refused that record before. `primary_prep` and the preflight barrier still refuse to run over a
+  journal without their own completed marker. Reset directives are
   neutralised in every mode, previews included, so `checkpoint.reset` and
   `checkpoint.reset_from` cannot excuse a mismatch; a preview reset over a changed hub or a
   record that needs rebinding (such as a schema 1.0 checkpoint) now fails at the first phase
@@ -788,7 +792,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused too. The refusal keeps the original error and says that Applications paused earlier
   stay paused. Once the hubs answer again, a retry needs that pause: it can skip a completed
   `primary_prep` without pausing them again, so the refusal says to verify or restore the pause
-  first, and names `playbooks/argocd_resume.yml` only for abandoning the operation. This holds
+  first, and names `playbooks/argocd_resume.yml` only for abandoning the operation. When only the
+  role entry refused and the rescue's own comparison passes, the rescue still makes none of those
+  writes and, with Argo CD management on, the reported failure gives the same guidance. This holds
   under any `--tags`/`--skip-tags` selection, and a static value of a public input cannot override it, because the decision is the rescue's own live read (previews keep
   their `non_live_hub_identities` test override); it also covers a hub that changes during an
   ordinary phase failure. The proof runs only when checkpointing is enabled. A supplied
@@ -805,8 +811,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at each of these role entries after their preflight barrier. No checkpoint field, persisted
   state or user-facing option is added; the checkpoint action gains an internal `proof_hubs`
   argument, used only by the rescue. Against an enabled checkpoint it refuses to run outside check
-  mode, before any transition or write; with checkpointing disabled there is no record to compare
-  with. The Python CLI has no direct phase entry, so nothing changes there.
+  mode, before any transition or write, and refuses a `schema_version` other than `"2.0"`, which is
+  not compared; with checkpointing disabled there is no record to compare with. The Python CLI
+  has no direct phase entry, so nothing changes there.
   Refs
   [#681](https://github.com/tomazb/rh-acm-switchover/issues/681).
 

@@ -225,10 +225,20 @@ class ActionModule(ActionBase):
             }
 
         if identity_barrier:
-            if phase != self.INITIAL_PHASE or status != "enter":
+            # #681 round 9: entering preflight over a migration journal is refused unless preflight
+            # completed, which a direct role entry need not have done. A phase a journal can exist in
+            # asks for the comparison alone, so it is accepted only where nothing can be written.
+            is_check_mode = getattr(self._play_context, "check_mode", False) is True
+            if status != "enter" or not (
+                phase == self.INITIAL_PHASE or (phase in JOURNAL_RESCUE_PHASES and is_check_mode)
+            ):
                 return {
                     "failed": True,
-                    "msg": "identity_barrier requires phase=preflight and status=enter.",
+                    "msg": (
+                        "identity_barrier requires status=enter and phase=preflight, or, only to compare "
+                        "read-only with check_mode: true on the task, phase=activation, post_activation or "
+                        "finalization."
+                    ),
                 }
             return self._run_identity_barrier(tmp=tmp, task_vars=task_vars)
 
@@ -572,19 +582,20 @@ class ActionModule(ActionBase):
             }
 
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
-        if proof_hubs is not None:
-            # Outside check mode the transition below can bind the live identity it just read, so the
-            # proof would accept its own record instead of an earlier binding.
-            if not is_check_mode:
-                return {
-                    "failed": True,
-                    "msg": "proof_hubs compares with the checkpoint read-only: set check_mode: true on the task.",
-                }
-            # An explicit reset skips the identity comparison, which is all a proof consists of.
+        # Outside check mode the transition below can bind the live identity it just read, so the
+        # proof would accept its own record instead of an earlier binding.
+        if proof_hubs is not None and not is_check_mode:
+            return {
+                "failed": True,
+                "msg": "proof_hubs compares with the checkpoint read-only: set check_mode: true on the task.",
+            }
+        phase = args["phase"]
+        # An explicit reset skips the identity comparison, which is all a proof consists of.
+        if proof_hubs is not None or phase != self.INITIAL_PHASE:
             checkpoint_config = {**checkpoint_config, "reset": False, "reset_from": ""}
 
         result = self._run_checkpoint_transition(
-            phase=self.INITIAL_PHASE,
+            phase=phase,
             checkpoint_config=checkpoint_config,
             status="enter",
             error=None,
@@ -622,10 +633,19 @@ class ActionModule(ActionBase):
 
     @classmethod
     def _unrecorded_proof_hub_failure(cls, result: Mapping, proof_hubs: list) -> dict | None:
-        """The transition compared the live hubs with the identity the checkpoint records. A
-        listed hub must also be recorded there: a checkpoint that binds no identity for it yet
-        proves nothing about the hub the rescue would write to."""
-        recorded = (result.get("checkpoint") or {}).get("operation_identity")
+        """The transition compared the live hubs with the identity the checkpoint records, but only
+        under the current schema. A listed hub must also be recorded there: a checkpoint that binds
+        no identity for it yet proves nothing about the hub the rescue would write to."""
+        checkpoint = result.get("checkpoint") or {}
+        if checkpoint.get("schema_version") != SCHEMA_VERSION:
+            return {
+                "failed": True,
+                "msg": (
+                    f'The checkpoint schema_version is not "{SCHEMA_VERSION}", so its hub identity was not '
+                    "compared and the hubs this failure rescue writes to cannot be proven. Refused."
+                ),
+            }
+        recorded = checkpoint.get("operation_identity")
         if not isinstance(recorded, Mapping):
             recorded = {}
         for role in proof_hubs:

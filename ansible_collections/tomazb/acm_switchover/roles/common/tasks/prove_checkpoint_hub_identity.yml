@@ -19,6 +19,12 @@
 # check_mode override), so it gets no reset exception either. Only the preflight identity
 # barrier of an executing run applies a reset.
 #
+# Round 9: phase: activation asks for the comparison alone. Asking to enter preflight is refused
+# over a migration journal when preflight never completed, which is what plays that include the
+# phase roles directly record. Whether the calling role may run over that journal is decided by
+# its own checkpoint enter, which follows this file: it still refuses primary_prep. The phase is
+# a literal for every caller, so no extra var can name another one.
+#
 # The shipped playbooks' failure rescue runs the same proof ahead of every recovery write
 # (Argo CD resume, checkpoint rewind, journal rescue), written out in the playbook so that it
 # can name the hubs its writers target as a literal proof_hubs list (#681 round 4): a refusal
@@ -41,7 +47,7 @@
     - name: Prove the hub physical identity the checkpoint is bound to
       tomazb.acm_switchover.checkpoint_phase:
         identity_barrier: true
-        phase: preflight
+        phase: activation
         status: enter
         checkpoint: "{{ acm_switchover_execution.checkpoint | combine({'reset': false, 'reset_from': ''}) }}"
         hubs: "{{ acm_switchover_hubs | default({}) }}"
