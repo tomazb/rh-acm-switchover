@@ -551,13 +551,16 @@ class ActionModule(ActionBase):
             }
 
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
-        # Outside check mode the transition below can bind the live identity it just read, so the
-        # proof would accept its own record instead of an earlier binding.
-        if proof_hubs is not None and not is_check_mode:
-            return {
-                "failed": True,
-                "msg": "proof_hubs compares with the checkpoint read-only: set check_mode: true on the task.",
-            }
+        if proof_hubs is not None:
+            # Outside check mode the transition below can bind the live identity it just read, so the
+            # proof would accept its own record instead of an earlier binding.
+            if not is_check_mode:
+                return {
+                    "failed": True,
+                    "msg": "proof_hubs compares with the checkpoint read-only: set check_mode: true on the task.",
+                }
+            # An explicit reset skips the identity comparison, which is all a proof consists of.
+            checkpoint_config = {**checkpoint_config, "reset": False, "reset_from": ""}
 
         result = self._run_checkpoint_transition(
             phase=self.INITIAL_PHASE,

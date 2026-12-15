@@ -5119,6 +5119,54 @@ def test_proof_hubs_still_compares_a_listed_hub_with_its_recorded_identity(tmp_p
     assert "Checkpoint operation identity does not match the current execution." in result["msg"]
 
 
+@pytest.mark.parametrize("mode", ["execute", "dry_run", "validate"])
+@pytest.mark.parametrize("drift_role", [None, "primary", "secondary"], ids=["matching", "primary", "secondary"])
+@pytest.mark.parametrize(
+    "directives",
+    [{"reset": True}, {"reset_from": "preflight"}, {"reset": True, "reset_from": "preflight"}],
+    ids=["reset", "reset_from", "both"],
+)
+def test_proof_hubs_compares_the_recorded_identity_whatever_the_reset_directives(
+    tmp_path, directives, drift_role, mode
+):
+    """#681 round 7: an explicit reset skips the comparison, so a proof must not honour one."""
+    args = _identity_barrier_args(tmp_path, mode=mode)
+    args["proof_hubs"] = ["primary", "secondary"]
+    args["checkpoint"].update(directives)
+    supplied = dict(args["checkpoint"])
+    live = {"primary": "LIVE-PRIMARY", "secondary": "LIVE-SECONDARY"}
+    _bound_checkpoint(tmp_path, args, {**live, drift_role: "OTHER-CLUSTER"} if drift_role else live)
+    checkpoint = tmp_path / "checkpoint.json"
+    before = (checkpoint.read_bytes(), checkpoint.stat().st_mtime_ns)
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = True
+
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode(mode))
+
+    if drift_role:
+        assert result.get("failed") is True, result
+        assert "Checkpoint operation identity does not match the current execution." in result["msg"]
+    else:
+        assert result.get("failed") is not True, result
+        assert result["changed"] is False
+    assert (checkpoint.read_bytes(), checkpoint.stat().st_mtime_ns) == before
+    assert list(tmp_path.iterdir()) == [checkpoint]
+    assert args["checkpoint"] == supplied
+
+
+def test_the_executing_preflight_barrier_without_proof_hubs_still_applies_a_full_reset(tmp_path):
+    args = _identity_barrier_args(tmp_path)
+    args["checkpoint"]["reset"] = True
+    _bound_checkpoint(tmp_path, args, {"primary": "OTHER-CLUSTER", "secondary": "LIVE-SECONDARY"})
+
+    result = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
+
+    assert result.get("failed") is not True, result
+    saved = json.loads((tmp_path / "checkpoint.json").read_text())
+    assert saved["operation_identity"]["primary_cluster_uid"] == "LIVE-PRIMARY"
+    assert saved["completed_phases"] == []
+
+
 def test_proof_hubs_compares_nothing_with_checkpointing_off(tmp_path):
     """No checkpoint, no recorded identity and no comparison, as without proof_hubs: success
     carries no checkpoint and proves no earlier binding. An executing run without checkpointing

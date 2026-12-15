@@ -42,6 +42,7 @@ options:
         otherwise the proof is refused. Write it as a literal list in the task, never from a variable.
       - The comparison is read-only. With an enabled checkpoint the task must set C(check_mode=true);
         otherwise it fails before any checkpoint transition or write.
+      - The comparison ignores C(checkpoint.reset) and C(checkpoint.reset_from), so neither can excuse a mismatch.
       - With a disabled checkpoint there is no recorded identity to compare with. The task still reads and
         validates the hubs, and its success, without a RV(checkpoint), does not prove an earlier binding.
   standalone_decommission_identity:
