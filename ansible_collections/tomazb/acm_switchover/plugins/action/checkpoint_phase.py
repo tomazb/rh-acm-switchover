@@ -11,7 +11,6 @@ import sys
 from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
-from typing import Any
 
 from ansible.plugins.action import ActionBase
 
@@ -152,35 +151,6 @@ class ActionModule(ActionBase):
         "standalone_decommission_identity",
     )
 
-    @staticmethod
-    def _resolve_operation_mapping(value: Any, *, templar: Any = None) -> dict[str, Any]:
-        """Resolve an operation mapping from task vars, templating play-scoped strings."""
-        # Play-level vars (e.g. restore_only.yml _acm_effective_operation) arrive in
-        # task_vars as untemplated Jinja expressions rather than eager set_fact dicts.
-        if isinstance(value, str) and templar is not None:
-            value = templar.template(value)
-        if isinstance(value, Mapping):
-            return dict(value)
-        return {}
-
-    @staticmethod
-    def _resolve_effective_operation(
-        task_vars: Mapping[str, Any],
-        *,
-        templar: Any = None,
-    ) -> dict[str, Any]:
-        """Return pinned play operation overrides when present, otherwise caller operation."""
-        effective = ActionModule._resolve_operation_mapping(
-            task_vars.get("_acm_effective_operation"),
-            templar=templar,
-        )
-        if effective:
-            return effective
-        return ActionModule._resolve_operation_mapping(
-            task_vars.get("acm_switchover_operation"),
-            templar=templar,
-        )
-
     def run(self, tmp=None, task_vars=None):
         super().run(tmp, task_vars)
         task_vars = task_vars or {}
@@ -319,7 +289,7 @@ class ActionModule(ActionBase):
         if is_non_mutating:
             return {"changed": False, "checkpoint": checkpoint_data}
         if not checkpoint_data.get("operation_identity"):
-            return self._missing_operation_identity_failure()
+            return self._missing_operation_identity_failure(checkpoint_data)
         previous = deepcopy(checkpoint_data)
         try:
             changed = clear_argocd_repause_required(checkpoint_data)
@@ -391,7 +361,7 @@ class ActionModule(ActionBase):
 
         if not enabled:
             if has_record and not is_non_mutating:
-                return self._missing_operation_identity_failure()
+                return self._missing_operation_identity_failure({})
             return {"changed": False, "checkpoint": {}, "facts": checkpoint_facts({})}
 
         backend = checkpoint_config.get("backend", CHECKPOINT_BACKEND_FILE)
@@ -421,7 +391,7 @@ class ActionModule(ActionBase):
             return {"changed": False, "checkpoint": checkpoint_data, "facts": facts}
 
         if not checkpoint_data.get("operation_identity"):
-            return self._missing_operation_identity_failure()
+            return self._missing_operation_identity_failure(checkpoint_data)
         record = args.get("teardown_record")
         if not isinstance(record, Mapping):
             return {"failed": True, "msg": "teardown_record must be a mapping."}
@@ -1095,13 +1065,6 @@ class ActionModule(ActionBase):
 
         has_explicit_reset = reset or bool(reset_from)
         should_reset = reset and status == "enter" and phase == self.INITIAL_PHASE
-        if expected_operation_identity is None and has_explicit_reset:
-            expected_operation_identity = build_operation_identity(
-                hubs=task_vars.get("acm_switchover_hubs") or {},
-                operation=self._resolve_effective_operation(task_vars, templar=self._templar),
-                collection_version=task_vars.get("acm_switchover_collection_version"),
-                hub_identities=task_vars.get("acm_switchover_hub_identities") or {},
-            )
 
         if should_reset and not is_check_mode:
             checkpoint_data = build_checkpoint_record(
@@ -1115,25 +1078,30 @@ class ActionModule(ActionBase):
             return checkpoint_data
 
         if expected_operation_identity is None:
+            # Only the preflight identity barrier and a standalone decommission pass an identity,
+            # read from the live hubs. Every other transition uses the recorded one, whatever
+            # checkpoint.reset or checkpoint.reset_from says, and never writes another (#681).
             established_identity = checkpoint_data.get("operation_identity")
-            if is_unsafe_legacy_checkpoint(checkpoint_data):
-                # Preserve the existing, more specific unsafe legacy refusal
-                # in _normalize_checkpoint_data.
-                expected_operation_identity = {}
-            elif established_identity is None and (
-                checkpoint_data.get("schema_version") == SCHEMA_VERSION and checkpoint_data.get("completed_phases")
-            ):
-                # Preserve the existing, more specific missing identity
-                # refusal in _normalize_checkpoint_data.
-                expected_operation_identity = {}
-            elif established_identity is None:
-                if enabled and execution_mode == "execute" and not is_check_mode:
-                    return self._missing_operation_identity_failure()
-                expected_operation_identity = {}
-            else:
-                expected_operation_identity = self._canonical_established_operation_identity(established_identity)
-                if expected_operation_identity is None:
-                    return self._missing_operation_identity_failure()
+            executing = enabled and execution_mode == "execute" and not is_check_mode
+            expected_operation_identity = self._canonical_established_operation_identity(established_identity)
+            if expected_operation_identity is None:
+                if has_explicit_reset and not executing:
+                    # A previewed reset persists nothing; the entry proof compared the record.
+                    expected_operation_identity = {}
+                elif is_unsafe_legacy_checkpoint(checkpoint_data) and not has_explicit_reset:
+                    # Preserve the existing, more specific unsafe legacy refusal
+                    # in _normalize_checkpoint_data.
+                    expected_operation_identity = {}
+                elif established_identity is not None:
+                    return self._missing_operation_identity_failure(checkpoint_data)
+                elif checkpoint_data.get("schema_version") == SCHEMA_VERSION and checkpoint_data.get(
+                    "completed_phases"
+                ):
+                    return self._unbound_completed_phases_failure(checkpoint_data)
+                elif executing:
+                    return self._missing_operation_identity_failure(checkpoint_data)
+                else:
+                    expected_operation_identity = {}
 
         if is_check_mode:
             read_only_failure = self._validate_checkpoint_read_only(
@@ -1157,9 +1125,6 @@ class ActionModule(ActionBase):
                 identity = checkpoint_data.get("operation_identity")
                 if identity is None or normalize_operation_identity(identity) != identity:
                     return self._update_identity_failure()
-                identity_failure = self._update_operation_identity_failure(checkpoint_data, expected_operation_identity)
-                if identity_failure is not None:
-                    return identity_failure
                 update_failure = self._apply_migration_update(deepcopy(checkpoint_data), phase, operational_data)
                 if update_failure is not None:
                     return update_failure
@@ -1207,7 +1172,6 @@ class ActionModule(ActionBase):
                 phase=phase,
                 operational_data=operational_data,
                 operation_identity_changed=operation_identity_changed,
-                expected_operation_identity=expected_operation_identity,
                 is_non_mutating=is_non_mutating,
                 is_check_mode=is_check_mode,
                 execution_mode=execution_mode,
@@ -1408,16 +1372,12 @@ class ActionModule(ActionBase):
         phase: str,
         operational_data,
         operation_identity_changed: bool,
-        expected_operation_identity: dict,
         is_non_mutating: bool,
         is_check_mode: bool,
         execution_mode,
     ) -> dict:
-        if operation_identity_changed:
+        if operation_identity_changed or checkpoint_data.get("operation_identity") is None:
             return self._update_identity_failure()
-        identity_failure = self._update_operation_identity_failure(checkpoint_data, expected_operation_identity)
-        if identity_failure is not None:
-            return identity_failure
         candidate = deepcopy(checkpoint_data)
         failure = self._apply_migration_update(candidate, phase, operational_data)
         if failure is not None:
@@ -1436,15 +1396,6 @@ class ActionModule(ActionBase):
             if save_result is not None and save_result.get("failed"):
                 return save_result
         return {"changed": changed, "checkpoint": candidate}
-
-    @staticmethod
-    def _update_operation_identity_failure(checkpoint_data: dict, expected_operation_identity: dict) -> dict | None:
-        """status: update never resets, so the reset options' identity carve-out does not apply."""
-        try:
-            validate_operation_identity(checkpoint_data, expected_operation_identity)
-        except CheckpointIdentityMismatch as exc:
-            return {"failed": True, "msg": f"Refusing status: update: {exc}"}
-        return None
 
     @staticmethod
     def _update_identity_failure() -> dict:
@@ -1499,11 +1450,43 @@ class ActionModule(ActionBase):
         return None
 
     @staticmethod
-    def _missing_operation_identity_failure() -> dict:
+    def _new_execution_advice(checkpoint_data: Mapping) -> str:
+        """The way out of an identity refusal that works at every phase: only preflight binds a
+        checkpoint, and over a migration journal a rewind or a plain preflight is refused."""
+        advice = "To start a new execution, run preflight with checkpoint.reset: true"
+        if has_migration_backups(checkpoint_data):
+            return f"{advice}, which discards the recorded migration journal."
+        return f"{advice}."
+
+    @classmethod
+    def _missing_operation_identity_failure(cls, checkpoint_data: Mapping) -> dict:
+        msg = "Checkpoint has no established operation identity; run the preflight identity barrier first."
+        if has_migration_backups(checkpoint_data):
+            msg = (
+                "Checkpoint holds a migration journal but no established operation identity, so nothing shows "
+                f"which hubs the journal belongs to. {cls._new_execution_advice(checkpoint_data)}"
+            )
+        return {"failed": True, "msg": msg}
+
+    @classmethod
+    def _unbound_completed_phases_failure(cls, checkpoint_data: Mapping) -> dict:
         return {
             "failed": True,
-            "msg": "Checkpoint has no established operation identity; run the preflight identity barrier first.",
+            "msg": (
+                "Checkpoint has completed phases but no operation identity — cannot verify hub binding. "
+                f"{cls._new_execution_advice(checkpoint_data)}"
+            ),
         }
+
+    @classmethod
+    def _operation_identity_mismatch_failure(cls, checkpoint_data: Mapping, exc: CheckpointIdentityMismatch) -> dict:
+        recorded = checkpoint_data["operation_identity"]
+        if recorded.get("primary_cluster_uid") or recorded.get("secondary_cluster_uid"):
+            retry = "Run again with the hubs and the operation the checkpoint records."
+        else:
+            # Left by a rewind at a later phase in an earlier build: the hubs may well be the right ones.
+            retry = "It records no cluster UID for either hub, so no hub can match it."
+        return {"failed": True, "msg": f"{exc} {retry} {cls._new_execution_advice(checkpoint_data)}"}
 
     @staticmethod
     def _canonical_established_operation_identity(identity) -> dict | None:
@@ -1570,22 +1553,13 @@ class ActionModule(ActionBase):
         operation_identity = checkpoint_data.get("operation_identity")
         if operation_identity is None:
             if checkpoint_data.get("completed_phases") and not has_explicit_reset:
-                return {
-                    "failed": True,
-                    "msg": (
-                        "Checkpoint has completed phases but no operation identity — cannot verify hub binding. "
-                        "Use checkpoint.reset or checkpoint.reset_from to start a new execution safely."
-                    ),
-                }
+                return self._unbound_completed_phases_failure(checkpoint_data)
             return None
         if not has_explicit_reset:
             try:
                 validate_operation_identity(checkpoint_data, expected_operation_identity)
             except CheckpointIdentityMismatch as exc:
-                return {
-                    "failed": True,
-                    "msg": f"{exc} Use checkpoint.reset or checkpoint.reset_from to start a new execution safely.",
-                }
+                return self._operation_identity_mismatch_failure(checkpoint_data, exc)
         return None
 
     def _normalize_checkpoint_data(
@@ -1643,17 +1617,7 @@ class ActionModule(ActionBase):
             and checkpoint_data.get("operation_identity") is None
         ):
             if checkpoint_data.get("completed_phases") and not has_explicit_reset:
-                return (
-                    {
-                        "failed": True,
-                        "msg": (
-                            "Checkpoint has completed phases but no operation identity — "
-                            "cannot verify hub binding. Use checkpoint.reset or "
-                            "checkpoint.reset_from to start a new execution safely."
-                        ),
-                    },
-                    False,
-                )
+                return self._unbound_completed_phases_failure(checkpoint_data), False
             checkpoint_data["operation_identity"] = expected_operation_identity
             backfilled_operation_identity = True
 
@@ -1661,15 +1625,7 @@ class ActionModule(ActionBase):
             try:
                 validate_operation_identity(checkpoint_data, expected_operation_identity)
             except CheckpointIdentityMismatch as exc:
-                return (
-                    {
-                        "failed": True,
-                        "msg": (
-                            f"{exc} Use checkpoint.reset or checkpoint.reset_from to " "start a new execution safely."
-                        ),
-                    },
-                    False,
-                )
+                return self._operation_identity_mismatch_failure(checkpoint_data, exc), False
 
         if (
             checkpoint_data.get("schema_version") == SCHEMA_VERSION

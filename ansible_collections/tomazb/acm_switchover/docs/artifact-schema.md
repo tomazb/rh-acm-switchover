@@ -210,7 +210,12 @@ Schema `2.0` checkpoints written by older collection builds may contain legacy
 ignored for identity comparison and removed from the checkpoint on the next
 execute-mode resume when the remaining context and cluster UID identity matches.
 
-Use `acm_switchover_execution.checkpoint.reset: true` to start from a fresh checkpoint.
+Only the preflight identity barrier of an executing run writes `operation_identity` (a
+standalone decommission binds its own checkpoint). Every later transition keeps the recorded
+value, with or without a reset option, and an executing one is refused when none is recorded.
+
+Use `acm_switchover_execution.checkpoint.reset: true` to start from a fresh checkpoint. It
+applies at that barrier and does nothing at a later phase.
 Use `acm_switchover_execution.checkpoint.reset_from` to remove the named phase and
 all downstream phases from `completed_phases`. For example,
 `checkpoint.reset_from: primary_prep` keeps `preflight` complete and reruns
@@ -228,8 +233,8 @@ transition at a time. An executing `activation` therefore requires
 `checkpoint.enabled: true`. Only `checkpoint_phase` `status: update` writes it: that
 status needs checkpointing enabled and an existing checkpoint whose current phase is
 the requested one, accepts only `migration_backups` in `operational_data` (no other
-key, no `error` or `report_ref`), always proves the operation identity even when
-`checkpoint.reset` or `reset_from` is set,
+key, no `error` or `report_ref`), requires a recorded operation identity and keeps it whether
+or not `checkpoint.reset` or `reset_from` is set,
 validates the complete journal and its transition from the stored one, and changes
 only `operational_data` and `updated_at`. Other statuses refuse the key, and the
 standalone decommission path refuses `status: update` outright. While a journal is

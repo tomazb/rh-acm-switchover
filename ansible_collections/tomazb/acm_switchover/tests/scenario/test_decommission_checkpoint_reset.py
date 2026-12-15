@@ -38,6 +38,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
     teardown_records,
 )
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub, write_kubeconfig
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[5]
 _UNIT_TESTS_DIR = _REPO_ROOT / "ansible_collections/tomazb/acm_switchover/tests/unit"
@@ -105,7 +106,9 @@ def _seed_checkpoint(path: pathlib.Path, record: dict) -> None:
     )
 
 
-def _run_checkpoint_enter(tmp_path: pathlib.Path, checkpoint_config: dict) -> subprocess.CompletedProcess[str]:
+def _run_checkpoint_enter(
+    tmp_path: pathlib.Path, checkpoint_config: dict, **barrier
+) -> subprocess.CompletedProcess[str]:
     playbook = tmp_path / "checkpoint-reset.yml"
     playbook.write_text(
         yaml.safe_dump(
@@ -128,6 +131,7 @@ def _run_checkpoint_enter(tmp_path: pathlib.Path, checkpoint_config: dict) -> su
                                 "phase": "preflight",
                                 "status": "enter",
                                 "checkpoint": "{{ checkpoint_config }}",
+                                **barrier,
                             },
                         }
                     ],
@@ -168,10 +172,22 @@ def test_full_checkpoint_reset_drops_the_decommission_teardown_records(tmp_path)
     checkpoint_path = tmp_path / "checkpoint.json"
     _seed_checkpoint(checkpoint_path, _VALID_RECORD)
 
-    completed = _run_checkpoint_enter(
-        tmp_path,
-        {"enabled": True, "backend": "file", "path": str(checkpoint_path), "reset": True},
-    )
+    # A full reset replaces the recorded identity, so it applies at the identity barrier only.
+    hubs = {role: FakeArgoCDHub(cluster_uid=f"live-{role}", applications=[]) for role in _HUBS}
+    try:
+        for role, hub in hubs.items():
+            write_kubeconfig(tmp_path / role, context=f"{role}-hub", server=hub.url, token="fixture-token")
+        completed = _run_checkpoint_enter(
+            tmp_path,
+            {"enabled": True, "backend": "file", "path": str(checkpoint_path), "reset": True},
+            identity_barrier=True,
+            hubs={role: {"context": f"{role}-hub", "kubeconfig": str(tmp_path / role)} for role in hubs},
+            operation={"method": "passive", "activation_method": "patch", "old_hub_action": "secondary"},
+            execution={"mode": "execute"},
+        )
+    finally:
+        for hub in hubs.values():
+            hub.close()
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
     reloaded = json.loads(checkpoint_path.read_text(encoding="utf-8"))

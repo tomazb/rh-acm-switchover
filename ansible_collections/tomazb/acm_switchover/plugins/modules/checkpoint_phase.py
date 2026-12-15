@@ -21,6 +21,7 @@ options:
   checkpoint:
     type: dict
     description: Checkpoint settings from C(acm_switchover_execution.checkpoint), including enablement, backend, path, and reset controls.
+        Outside the executing preflight identity barrier the reset controls never change the recorded operation identity.
   error:
     type: str
     description: Failure message to record for the phase.

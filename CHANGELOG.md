@@ -812,7 +812,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state or user-facing option is added; the checkpoint action gains an internal `proof_hubs`
   argument, used only by the rescue. Against an enabled checkpoint it refuses to run outside check
   mode, before any transition or write, and refuses a `schema_version` other than `"2.0"`, which is
-  not compared; with checkpointing disabled there is no record to compare with. The Python CLI
+  not compared; with checkpointing disabled there is no record to compare with. Only the executing
+  preflight identity barrier now writes the recorded identity. Before, `checkpoint.reset` or
+  `checkpoint.reset_from` at a direct later role entry rebuilt it from the run's variables, which hold
+  no cluster UID in a new invocation: a rewind emptied the recorded UIDs, and a journal update was
+  refused as another operation's. A rewind now removes completion markers and keeps the identity.
+  **Changed:** a direct `primary_prep`, `activation`, `post_activation` or `finalization` entry with
+  `checkpoint.reset: true` or `reset_from`, over no checkpoint or one that records no identity, was
+  accepted and is now refused before any write; run `preflight` (`tasks_from: identity_barrier`) first. A checkpoint whose
+  UIDs an earlier build emptied is refused too; start again at `preflight` with `checkpoint.reset:
+  true`. The identity refusals no longer advise `checkpoint.reset_from`, and over a migration journal
+  they say that the reset discards it. The Python CLI
   has no direct phase entry, so nothing changes there.
   Refs
   [#681](https://github.com/tomazb/rh-acm-switchover/issues/681).

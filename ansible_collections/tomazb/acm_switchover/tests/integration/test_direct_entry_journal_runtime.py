@@ -1,11 +1,13 @@
-"""#681 round 9: role entries over a migration journal that no completed preflight precedes.
+"""#681: role entries over a migration journal that no completed preflight precedes.
 
 docs/variable-reference.md supports entering the phase roles without the playbooks: a user play
 binds the checkpoint with ``preflight`` (``tasks_from: identity_barrier``), then includes
 ``activation``, and later plays include ``post_activation`` and ``finalization``. ``preflight``
 is never marked complete there, and activation records the migration journal. The checkpoints
 below are the ones those roles write, never hand-written, because a fixture that lists
-``preflight`` as completed hides the refusal this file is about.
+``preflight`` as completed hides the refusal this file is about. The flows read the identity the
+checkpoint records after every play and enter again on that file, because a directive that damages
+the binding only shows at the next entry.
 """
 
 from __future__ import annotations
@@ -18,6 +20,9 @@ import pytest
 import yaml
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.integration import (
+    test_backup_continuity_runtime as backup_continuity,
+)
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import (
     FakeMigrationHub,
@@ -34,6 +39,8 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.test_backup_con
 RESTORES = "/apis/cluster.open-cluster-management.io/v1beta1/namespaces/open-cluster-management-backup/restores"
 WRITE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 CHECKPOINT_MISMATCH = "Checkpoint operation identity does not match the current execution."
+run_backup_entry = backup_continuity.run_backup_entry  # the shared fixture, registered here
+
 BARRIER = ("preflight", {"tasks_from": "identity_barrier"})
 BOUND = {"primary": "uid-primary", "secondary": "uid-secondary"}
 MODES = {"execute": ("execute", False), "dry_run": ("dry_run", False), "check": ("execute", True)}
@@ -57,11 +64,16 @@ def flow(tmp_path):
         write_kubeconfig(tmp_path / f"{role}.kubeconfig", context=f"{role}-hub", server=hub.url, token="fixture-token")
     checkpoint = tmp_path / "checkpoint.json"
 
-    def play(*entries, mode="execute", directive=None, operation=None, variables=None):
+    def play(*entries, mode="execute", directive=None, operation=None, variables=None, hub_fields=None):
         execution_mode, native_check = MODES[mode]
         payload = {
             "acm_switchover_hubs": {
-                role: {"context": f"{role}-hub", "kubeconfig": str(tmp_path / f"{role}.kubeconfig")} for role in hubs
+                role: {
+                    "context": f"{role}-hub",
+                    "kubeconfig": str(tmp_path / f"{role}.kubeconfig"),
+                    **(hub_fields or {}),
+                }
+                for role in hubs
             },
             "acm_switchover_operation": {
                 "restore_only": False,
@@ -215,3 +227,148 @@ def test_a_journal_still_refuses_the_phases_before_its_freeze_and_a_changed_hub(
     refused("activation", message=CHECKPOINT_MISMATCH)
     flow.hubs["secondary"].failures[("GET", "/api/v1/namespaces/kube-system")] = 503
     refused("post_activation", message="Unable to verify the secondary hub physical identity")
+
+
+# Round 10: a reset directive at a later phase leaves the recorded identity alone.
+
+REFUSED_UNBOUND = "Checkpoint has no established operation identity; run the preflight identity barrier first."
+
+
+def _identity(flow) -> str:
+    """The recorded identity as it is serialized in the file."""
+    return json.dumps(json.loads(flow.checkpoint.read_text(encoding="utf-8"))["operation_identity"])
+
+
+def _steps(flow, *steps):
+    """Run each (entry, directive) in its own invocation over the file the previous one left."""
+    recorded = _identity(flow)
+    for role, directive in steps:
+        run = flow.play(role, directive=directive)
+        assert run.returncode == 0, (role, directive, run.output)
+        assert _identity(flow) == recorded, (role, directive)
+        assert role in run.record["completed_phases"]
+        assert run.record["operational_data"]["migration_backups"]
+    uids = json.loads(recorded)
+    assert {role: uids[f"{role}_cluster_uid"] for role in BOUND} == BOUND
+
+
+@pytest.mark.parametrize("phase", ["activation", "post_activation"])
+@pytest.mark.parametrize("directive", ["reset", "reset_from"])
+def test_a_directive_keeps_the_binding_for_every_later_entry(flow, phase, directive):
+    _enter_activation(flow)
+    config = {"reset": True} if directive == "reset" else {"reset_from": phase}
+    following = "post_activation" if phase == "activation" else "activation"
+    if phase == "post_activation":
+        _steps(flow, (phase, None))
+    # With the directive, with it again, without it, and the other role with and without it.
+    _steps(flow, (phase, config), (phase, config), (phase, None), (following, config), (following, None))
+    _save_backup_schedule(flow)
+    _steps(flow, ("finalization", None), ("finalization", None))
+
+
+@pytest.mark.parametrize("config", [{"reset": True}, {"reset_from": "finalization"}], ids=["reset", "reset_from"])
+def test_a_directive_at_finalization_keeps_the_binding(flow, config):
+    """A completed finalization refuses both directives itself, so the second entry has none."""
+    _enter_activation(flow)
+    _steps(flow, ("post_activation", None))
+    _save_backup_schedule(flow)
+    _steps(flow, ("finalization", config))
+    again = flow.play("finalization", directive=config)
+    assert "completed assessment cannot reset or rewind the checkpoint" in again.output
+    assert again.unwritten and again.writes == []
+    _steps(flow, ("finalization", None))
+
+
+def test_a_reset_left_in_the_config_does_not_stop_the_next_role(flow):
+    """One config for every play: the reset applies at the barrier and is inert after it."""
+    run = flow.play(BARRIER, "activation", directive={"reset": True})
+    assert run.returncode == 0, run.output
+    _steps(flow, ("post_activation", {"reset": True}), ("post_activation", {"reset": True}))
+
+
+@pytest.mark.parametrize("config", [None, {"reset": True}, {"reset_from": "activation"}])
+@pytest.mark.parametrize("supplied", [False, True], ids=["fresh", "supplied-uids"])
+def test_activation_without_a_recorded_binding_is_refused_before_any_write(flow, config, supplied):
+    refused = flow.play("activation", directive=config, **(_supplied_uids() if supplied else {}))
+
+    assert refused.returncode != 0, refused.output
+    assert REFUSED_UNBOUND in " ".join(refused.output.split()), refused.output
+    assert refused.writes == [] and not flow.checkpoint.exists()
+
+    # The advice works: the barrier binds, with the same directive still set.
+    bound = flow.play(BARRIER, "activation", directive=config)
+    assert bound.returncode == 0, bound.output
+    identity = bound.record["operation_identity"]
+    assert {role: identity[f"{role}_cluster_uid"] for role in BOUND} == BOUND
+
+
+def _supplied_uids() -> dict:
+    """Every public place a caller could name another cluster in."""
+    return {
+        "hub_fields": {"cluster_uid": "uid-supplied"},
+        "variables": {"acm_switchover_hub_identities": {role: {"cluster_uid": "uid-supplied"} for role in BOUND}},
+    }
+
+
+@pytest.mark.parametrize("config", [{"reset": True}, {"reset_from": "activation"}], ids=["reset", "reset_from"])
+def test_a_supplied_uid_never_becomes_the_binding_at_a_later_phase(flow, config):
+    _enter_activation(flow)
+    recorded = _identity(flow)
+    for role in ("activation", "post_activation"):
+        run = flow.play(role, directive=config, **_supplied_uids())
+        assert run.returncode == 0, run.output
+        assert _identity(flow) == recorded
+
+
+@pytest.mark.parametrize(
+    "config", [None, {"reset": True}, {"reset_from": "finalization"}], ids=["plain", "reset", "reset_from"]
+)
+@pytest.mark.parametrize("completed", [[], ["activation", "post_activation"]], ids=["nothing-completed", "completed"])
+def test_a_journal_that_names_no_hub_gets_no_recovery_write(run_backup_entry, config, completed):
+    """Edited by hand: no shipped flow records a journal without an identity, because
+    status: update refuses to write one. Recovery would PATCH an Application on each hub."""
+
+    def unbind(state):
+        state.update(completed_phases=completed, phase_status="fail", operation_identity=None)
+        state["operational_data"].update(
+            argocd_repause_required={"failed_phase": "finalization", "recorded_at": "2026-10-01T00:00:00Z"},
+            argocd_run_id="backup-retry-fixture",
+            argocd_discovery_namespaces={"primary": ["argocd"], "secondary": ["argocd"]},
+        )
+
+    result, primary, secondary, path, before, _ = run_backup_entry(
+        completed=False,
+        state_edit=unbind,
+        actual_argocd=True,
+        reset=config,
+        extra={"acm_switchover_argocd": {"namespace": "argocd", "run_id": "backup-retry-fixture"}},
+    )
+
+    output = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode != 0, output
+    assert "run preflight with checkpoint.reset: true, which discards the recorded migration journal." in output
+    assert "barrier first" not in output
+    assert primary.writes == [] and secondary.writes == []
+    assert path.read_bytes() == before and b"argocd_repause_required" in before
+
+
+def test_a_record_an_earlier_build_emptied_is_refused_with_the_way_out(flow):
+    """Edited to what a rewind at a later phase left behind before this change."""
+    _enter_activation(flow)
+    record = json.loads(flow.checkpoint.read_text(encoding="utf-8"))
+    record["operation_identity"].update(primary_cluster_uid="", secondary_cluster_uid="")
+    flow.checkpoint.write_text(json.dumps(record), encoding="utf-8")
+
+    for directive in (None, {"reset": True}, {"reset_from": "post_activation"}):
+        refused = flow.play("post_activation", directive=directive)
+        output = " ".join(refused.output.split())
+        assert refused.returncode != 0, output
+        assert "It records no cluster UID for either hub, so no hub can match it." in output
+        assert "Run again with the hubs" not in output
+        assert refused.unwritten and refused.writes == []
+
+    restarted = flow.play(BARRIER, directive={"reset": True})
+    assert restarted.returncode == 0, restarted.output
+    uids = restarted.record["operation_identity"]
+    assert {role: uids[f"{role}_cluster_uid"] for role in BOUND} == BOUND
+    assert "migration_backups" not in restarted.record["operational_data"]

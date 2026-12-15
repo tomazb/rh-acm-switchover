@@ -195,6 +195,13 @@ def _run_barrier_with_live_uids(action, task_vars, primary_uid="LIVE-PRIMARY", s
     return action.run(task_vars=task_vars)
 
 
+def _run_full_reset_at_the_barrier(tmp_path):
+    """checkpoint.reset: true where it applies: the executing preflight barrier (#681 round 10)."""
+    args = _identity_barrier_args(tmp_path)
+    args["checkpoint"]["reset"] = True
+    return _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
+
+
 def test_data_only_read_returns_validated_teardown_records_without_changing_lifecycle(
     tmp_path,
 ):
@@ -872,11 +879,6 @@ def test_action_module_reset_discards_previous_checkpoint_state_on_preflight_ent
     tmp_path,
 ):
     import json
-    from unittest.mock import MagicMock
-
-    from ansible_collections.tomazb.acm_switchover.plugins.action.checkpoint_phase import (
-        ActionModule,
-    )
 
     checkpoint_file = tmp_path / "checkpoint.json"
     checkpoint_file.write_text(
@@ -899,34 +901,15 @@ def test_action_module_reset_discards_previous_checkpoint_state_on_preflight_ent
         )
     )
 
-    task = MagicMock()
-    task.async_val = 0
-    task.args = {
-        "phase": "preflight",
-        "checkpoint": {
-            "enabled": True,
-            "backend": "file",
-            "path": str(checkpoint_file),
-            "reset": True,
-        },
-        "status": "enter",
-    }
-
-    action = ActionModule(
-        task=task,
-        connection=MagicMock(),
-        play_context=MagicMock(),
-        loader=MagicMock(),
-        templar=MagicMock(),
-        shared_loader_obj=MagicMock(),
-    )
-
-    result = action.run(task_vars=_task_vars_with_operation_identity())
+    result = _run_full_reset_at_the_barrier(tmp_path)
     assert result["checkpoint"]["phase"] == "preflight"
     assert result["checkpoint"]["completed_phases"] == []
+    args = _identity_barrier_args(tmp_path)
     assert result["checkpoint"]["operation_identity"] == build_operation_identity(
-        hubs=_task_vars_with_operation_identity()["acm_switchover_hubs"],
-        operation=_task_vars_with_operation_identity()["acm_switchover_operation"],
+        hubs={role: {"context": hub["context"]} for role, hub in args["hubs"].items()},
+        operation=args["operation"],
+        collection_version="9.8.7",
+        hub_identities={"primary": {"cluster_uid": "LIVE-PRIMARY"}, "secondary": {"cluster_uid": "LIVE-SECONDARY"}},
     )
     assert result["skipped_phase"] is False
 
@@ -1063,27 +1046,7 @@ def test_action_module_reset_is_not_reapplied_after_initial_preflight_enter(tmp_
         )
     )
 
-    enter_task = MagicMock()
-    enter_task.async_val = 0
-    enter_task.args = {
-        "phase": "preflight",
-        "checkpoint": {
-            "enabled": True,
-            "backend": "file",
-            "path": str(checkpoint_file),
-            "reset": True,
-        },
-        "status": "enter",
-    }
-    enter_action = ActionModule(
-        task=enter_task,
-        connection=MagicMock(),
-        play_context=MagicMock(),
-        loader=MagicMock(),
-        templar=MagicMock(),
-        shared_loader_obj=MagicMock(),
-    )
-    enter_result = enter_action.run(task_vars=_task_vars_for_mode("execute"))
+    enter_result = _run_full_reset_at_the_barrier(tmp_path)
     assert enter_result["checkpoint"]["completed_phases"] == []
 
     pass_task = MagicMock()
@@ -1748,31 +1711,10 @@ def test_action_module_preserves_corrupt_checkpoint_json_with_a_forensic_copy(tm
     assert pathlib.Path(forensic_path).read_text() == corrupt_text
 
 
-def test_action_module_operation_identity_includes_collection_version_when_available(
-    tmp_path,
-):
-    checkpoint_file = tmp_path / "checkpoint.json"
-    action = _make_checkpoint_action(
-        {
-            "phase": "preflight",
-            "checkpoint": {
-                "enabled": True,
-                "backend": "file",
-                "path": str(checkpoint_file),
-                "reset": True,
-            },
-            "status": "enter",
-        }
-    )
-    task_vars = _task_vars_with_operation_identity(collection_version="1.2.3")
+def test_action_module_operation_identity_includes_collection_version_when_available(tmp_path):
+    result = _run_full_reset_at_the_barrier(tmp_path)
 
-    result = action.run(task_vars=task_vars)
-
-    assert result["checkpoint"]["operation_identity"] == build_operation_identity(
-        hubs=task_vars["acm_switchover_hubs"],
-        operation=task_vars["acm_switchover_operation"],
-        collection_version="1.2.3",
-    )
+    assert result["checkpoint"]["operation_identity"]["collection_version"] == "9.8.7"
 
 
 def test_action_module_rejects_unsafe_checkpoint_path_before_file_access():
@@ -1852,25 +1794,13 @@ def test_action_module_returns_actionable_error_for_unwritable_checkpoint_path(
     tmp_path,
 ):
     checkpoint_file = tmp_path / "checkpoint.json"
-    action = _make_checkpoint_action(
-        {
-            "phase": "preflight",
-            "checkpoint": {
-                "enabled": True,
-                "backend": "file",
-                "path": str(checkpoint_file),
-                "reset": True,
-            },
-            "status": "enter",
-        }
-    )
 
     with patch(
         "ansible_collections.tomazb.acm_switchover.plugins.action.checkpoint_phase.open",
         side_effect=PermissionError("Permission denied"),
         create=True,
     ):
-        result = action.run(task_vars=_task_vars_with_operation_identity())
+        result = _run_full_reset_at_the_barrier(tmp_path)
 
     assert result["failed"] is True
     assert "cannot write checkpoint file" in result["msg"].lower()
@@ -3937,7 +3867,7 @@ def test_an_unreadable_checkpoint_blocks_without_a_forensic_copy(tmp_path):
 def test_the_full_reset_still_recovers_a_corrupt_checkpoint(tmp_path):
     path = tmp_path / "checkpoint.json"
     path.write_text("{not json")
-    result = _enter_action(path, phase="preflight", reset=True).run(task_vars=_task_vars_with_operation_identity())
+    result = _run_full_reset_at_the_barrier(tmp_path)
     assert result.get("failed") is not True
     stored = json.loads(path.read_text())
     assert stored["phase"] == "preflight"
@@ -4285,7 +4215,7 @@ def test_the_full_reset_is_the_path_that_drops_a_journal(tmp_path):
     path = _write_phase_checkpoint(
         tmp_path, completed=("preflight", "primary_prep", "activation"), data={"migration_backups": _first_journal()}
     )
-    result = _enter_action(path, phase="preflight", reset=True).run(task_vars=_task_vars_with_operation_identity())
+    result = _run_full_reset_at_the_barrier(tmp_path)
     assert result.get("failed") is not True
     assert "migration_backups" not in _stored(path)["operational_data"]
 
@@ -4320,7 +4250,14 @@ def test_a_legacy_rebuild_refuses_a_journal_bearing_checkpoint(tmp_path):
         task_vars=_task_vars_with_operation_identity()
     )
     assert result["failed"] is True
-    assert "migration journal" in result["msg"]
+    assert "holds a migration journal but no established operation identity" in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+    args = _identity_barrier_args(tmp_path)
+    args["checkpoint"]["reset_from"] = "activation"
+    result = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
+    assert result["failed"] is True
+    assert "Refusing to rebuild a schema 1.0 checkpoint that carries a migration journal" in result["msg"]
     assert _dir_snapshot(tmp_path) == before
 
 
@@ -4347,13 +4284,14 @@ def test_a_journal_free_legacy_rebuild_is_unchanged(tmp_path):
     path.write_text(
         json.dumps({"schema_version": "1.0", "completed_phases": ["preflight"], "operational_data": {"x": "y"}})
     )
-    result = _enter_action(path, phase="activation", reset_from="activation").run(
-        task_vars=_task_vars_with_operation_identity()
-    )
+    args = _identity_barrier_args(tmp_path)
+    args["checkpoint"]["reset_from"] = "activation"
+    result = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
     assert result.get("failed") is not True
     assert _stored(path)["schema_version"] == "2.0"
     assert _stored(path)["completed_phases"] == []
     assert "x" not in _stored(path)["operational_data"]
+    assert _stored(path)["operation_identity"]["primary_cluster_uid"] == "LIVE-PRIMARY"
 
 
 def test_the_full_reset_still_replaces_a_journal_bearing_legacy_checkpoint(tmp_path):
@@ -4363,7 +4301,7 @@ def test_the_full_reset_still_replaces_a_journal_bearing_legacy_checkpoint(tmp_p
             {"schema_version": "1.0", "completed_phases": ["preflight"], "operational_data": {"migration_backups": {}}}
         )
     )
-    result = _enter_action(path, phase="preflight", reset=True).run(task_vars=_task_vars_with_operation_identity())
+    result = _run_full_reset_at_the_barrier(tmp_path)
     assert result.get("failed") is not True
     assert _stored(path)["operational_data"] == {}
 
@@ -4571,7 +4509,10 @@ def test_every_mode_refuses_a_journal_bearing_legacy_rebuild(tmp_path, mode, che
     action._play_context.check_mode = check_mode
     result = action.run(task_vars=_task_vars_with_operation_identity(mode=mode))
     assert result["failed"] is True
-    assert "migration journal" in result["msg"]
+    if mode == "execute" and not check_mode:
+        assert "holds a migration journal but no established operation identity" in result["msg"]
+    else:
+        assert "Refusing to rebuild a schema 1.0 checkpoint that carries a migration journal" in result["msg"]
     assert _dir_snapshot(tmp_path) == before
 
 
@@ -4665,12 +4606,14 @@ def test_a_journal_free_pre_freeze_fail_is_unchanged(tmp_path, phase):
     assert after["operational_data"] == {"argocd_run_id": "run-1"}
 
 
-# --- status: update never resets, so it always proves the operation identity -----------------
+# --- status: update never resets, so a reset option changes nothing about it -----------------
 
 
-@pytest.mark.parametrize("config", [{"reset_from": "primary_prep"}, {"reset_from": "activation"}, {"reset": True}])
+@pytest.mark.parametrize("config", [{}, {"reset_from": "primary_prep"}, {"reset_from": "activation"}, {"reset": True}])
 @pytest.mark.parametrize("mode, check_mode", [("execute", False), ("dry_run", False), ("execute", True)])
-def test_update_refuses_another_operations_checkpoint_even_with_reset_options(tmp_path, config, mode, check_mode):
+def test_update_uses_the_recorded_identity_whatever_the_reset_options(tmp_path, config, mode, check_mode):
+    """#681 round 10: the task variables below name other hubs, as a fresh invocation may. The
+    role entry compared the live hubs before this; an update only reads the recorded binding."""
     path = _write_phase_checkpoint(tmp_path)
     stored = _stored(path)
     stored["operation_identity"]["secondary_cluster_uid"] = "uid-elsewhere"
@@ -4680,9 +4623,12 @@ def test_update_refuses_another_operations_checkpoint_even_with_reset_options(tm
     action._task.args["checkpoint"].update(config)
     action._play_context.check_mode = check_mode
     result = action.run(task_vars=_task_vars_with_operation_identity(mode=mode, collection_version="9.8.7"))
-    assert result["failed"] is True
-    assert "identity" in result["msg"]
-    assert _dir_snapshot(tmp_path) == before
+    assert result.get("failed") is not True, result
+    if mode == "execute" and not check_mode:
+        assert _stored(path)["operational_data"]["migration_backups"] == _first_journal()
+        assert json.dumps(_stored(path)["operation_identity"]) == json.dumps(stored["operation_identity"])
+    else:
+        assert _dir_snapshot(tmp_path) == before
 
 
 def test_update_with_reset_options_still_writes_for_the_same_operation(tmp_path):
@@ -4812,182 +4758,6 @@ def test_checkpoint_flags_reject_non_boolean_values(tmp_path, flag, bad_value):
 
     assert result["failed"] is True
     assert f"Invalid checkpoint.{flag}" in result["msg"]
-
-
-def test_resolve_effective_operation_prefers_effective_mapping_and_falls_back():
-    conflicting_extra = {
-        "restore_only": False,
-        "method": "passive",
-        "old_hub_action": "decommission",
-    }
-    pinned = {
-        "restore_only": True,
-        "method": "full",
-        "old_hub_action": "none",
-        "allow_zero_managed_clusters": True,
-    }
-    assert (
-        ActionModule._resolve_effective_operation(
-            {"_acm_effective_operation": pinned, "acm_switchover_operation": conflicting_extra}
-        )
-        == pinned
-    )
-    fallback_values: tuple[Any, ...] = (None, {}, "invalid", ["not-a-dict"])
-    for fallback_value in fallback_values:
-        assert (
-            ActionModule._resolve_effective_operation(
-                {"_acm_effective_operation": fallback_value, "acm_switchover_operation": conflicting_extra}
-            )
-            == conflicting_extra
-        )
-    assert ActionModule._resolve_effective_operation({"acm_switchover_operation": conflicting_extra}) == (
-        conflicting_extra
-    )
-    assert ActionModule._resolve_effective_operation({"acm_switchover_operation": "invalid"}) == {}
-    assert ActionModule._resolve_effective_operation({}) == {}
-
-
-def test_checkpoint_reset_identity_uses_effective_operation_over_conflicting_extra_var(tmp_path):
-    checkpoint_file = _write_phase_checkpoint(tmp_path)
-    task_vars = _task_vars_with_operation_identity(collection_version="9.8.7")
-    task_vars["acm_switchover_operation"] = {
-        "method": "passive",
-        "activation_method": "patch",
-        "restore_only": False,
-        "old_hub_action": "decommission",
-    }
-    task_vars["_acm_effective_operation"] = {
-        "method": "full",
-        "activation_method": "patch",
-        "restore_only": True,
-        "old_hub_action": "none",
-    }
-    action = _make_checkpoint_action(
-        {
-            "phase": "preflight",
-            "checkpoint": {
-                "enabled": True,
-                "backend": "file",
-                "path": str(checkpoint_file),
-                "reset": True,
-            },
-            "status": "enter",
-        }
-    )
-
-    result = action.run(task_vars=task_vars)
-
-    assert result.get("failed") is not True
-    assert _stored(checkpoint_file)["operation_identity"] == build_operation_identity(
-        hubs=task_vars["acm_switchover_hubs"],
-        operation=task_vars["_acm_effective_operation"],
-        collection_version="9.8.7",
-        hub_identities=task_vars["acm_switchover_hub_identities"],
-    )
-
-
-def _load_play_effective_operation_expr(tmp_path: pathlib.Path) -> tuple[Any, Any]:
-    from ansible.parsing.dataloader import DataLoader
-    from ansible.playbook import Playbook
-
-    loader = DataLoader()
-    playbook_path = tmp_path / "play.yml"
-    playbook_path.write_text(
-        """---
-- hosts: localhost
-  gather_facts: false
-  vars:
-    _acm_effective_operation: >-
-      {{
-        (acm_switchover_operation | default({}, true))
-        | combine({
-            'restore_only': true,
-            'method': 'full',
-            'old_hub_action': 'none',
-            'allow_zero_managed_clusters': (acm_switchover_operation | default({}, true)).allow_zero_managed_clusters | default(false)
-          })
-      }}
-  tasks: []
-""",
-        encoding="utf-8",
-    )
-    pb = Playbook.load(str(playbook_path), loader=loader)
-    return loader, pb.get_plays()[0].get_vars()["_acm_effective_operation"]
-
-
-def test_resolve_effective_operation_templates_play_vars_with_real_templar(tmp_path):
-    from ansible.template import Templar
-
-    loader, raw_expr = _load_play_effective_operation_expr(tmp_path)
-    conflicting_extra = {
-        "restore_only": False,
-        "method": "passive",
-        "old_hub_action": "decommission",
-        "allow_zero_managed_clusters": True,
-    }
-    templar = Templar(loader=loader, variables={"acm_switchover_operation": conflicting_extra})
-    resolved = ActionModule._resolve_effective_operation(
-        {"_acm_effective_operation": raw_expr, "acm_switchover_operation": conflicting_extra},
-        templar=templar,
-    )
-    assert resolved == {
-        "restore_only": True,
-        "method": "full",
-        "old_hub_action": "none",
-        "allow_zero_managed_clusters": True,
-    }
-
-    fallback = ActionModule._resolve_effective_operation(
-        {"_acm_effective_operation": "invalid", "acm_switchover_operation": conflicting_extra},
-        templar=templar,
-    )
-    assert fallback == conflicting_extra
-
-
-def test_checkpoint_reset_identity_templates_play_vars_effective_operation(tmp_path):
-    from ansible.template import Templar
-
-    loader, raw_expr = _load_play_effective_operation_expr(tmp_path)
-    checkpoint_file = _write_phase_checkpoint(tmp_path)
-    task_vars = _task_vars_with_operation_identity(collection_version="9.8.7")
-    conflicting_extra = {
-        "method": "passive",
-        "activation_method": "patch",
-        "restore_only": False,
-        "old_hub_action": "decommission",
-    }
-    task_vars["acm_switchover_operation"] = conflicting_extra
-    task_vars["_acm_effective_operation"] = raw_expr
-
-    action = _make_checkpoint_action(
-        {
-            "phase": "preflight",
-            "checkpoint": {
-                "enabled": True,
-                "backend": "file",
-                "path": str(checkpoint_file),
-                "reset": True,
-            },
-            "status": "enter",
-        }
-    )
-    action._templar = Templar(loader=loader, variables=task_vars)
-
-    result = action.run(task_vars=task_vars)
-
-    assert result.get("failed") is not True
-    assert _stored(checkpoint_file)["operation_identity"] == build_operation_identity(
-        hubs=task_vars["acm_switchover_hubs"],
-        operation={
-            "method": "full",
-            "activation_method": "patch",
-            "restore_only": True,
-            "old_hub_action": "none",
-            "allow_zero_managed_clusters": False,
-        },
-        collection_version="9.8.7",
-        hub_identities=task_vars["acm_switchover_hub_identities"],
-    )
 
 
 # #681 round 4: proof_hubs, the literal list of hubs a failure rescue writes to.
@@ -5375,3 +5145,220 @@ def test_proof_hubs_refuses_a_checkpoint_schema_it_cannot_compare(tmp_path, sche
     del args["proof_hubs"]
     assert prove(args).get("failed") is not True
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
+# #681 round 10: only the barrier binds. Every other transition keeps the recorded identity,
+# whatever the reset directives and the task variables say.
+
+_DIRECTIVES: dict[str, dict[str, Any]] = {
+    "plain": {},
+    "reset": {"reset": True},
+    "rewind": {"reset_from": "activation"},
+    "both": {"reset": True, "reset_from": "activation"},
+}
+_OTHER_HUBS = {
+    **_task_vars_with_operation_identity(),
+    "acm_switchover_hubs": {
+        role: {"context": "supplied", "cluster_uid": "SUPPLIED-HUB"} for role in ("primary", "secondary")
+    },
+    "acm_switchover_hub_identities": {role: {"cluster_uid": "SUPPLIED-FACT"} for role in ("primary", "secondary")},
+}
+
+
+@pytest.mark.parametrize("task_vars", [_task_vars_for_mode("execute"), _OTHER_HUBS], ids=["fresh", "supplied"])
+@pytest.mark.parametrize("directive", _DIRECTIVES)
+@pytest.mark.parametrize("status", ["enter", "pass", "fail", "reset"])
+@pytest.mark.parametrize("phase", ["activation", "post_activation", "finalization"])
+def test_a_later_transition_never_changes_the_recorded_identity(tmp_path, phase, status, directive, task_vars):
+    path = _write_phase_checkpoint(
+        tmp_path,
+        completed=("activation", "post_activation"),
+        data={"migration_backups": _first_journal()},
+    )
+    recorded = json.dumps(_stored(path)["operation_identity"])
+
+    result = _enter_action(path, phase=phase, status=status, **_DIRECTIVES[directive]).run(task_vars=task_vars)
+
+    assert result.get("failed") is not True, result
+    assert json.dumps(_stored(path)["operation_identity"]) == recorded
+    assert json.dumps(result["checkpoint"]["operation_identity"]) == recorded
+    if status in ("enter", "reset") and "reset_from" in _DIRECTIVES[directive]:
+        assert _stored(path)["completed_phases"] == []
+
+
+def test_the_rescue_rewind_to_primary_prep_keeps_the_recorded_identity(tmp_path):
+    """switchover.yml's "Reset primary prep checkpoint after Argo CD resume on failure"."""
+    path = _write_phase_checkpoint(tmp_path, completed=("preflight", "primary_prep", "activation"))
+    recorded = json.dumps(_stored(path)["operation_identity"])
+
+    result = _enter_action(path, phase="primary_prep", status="reset", reset_from="primary_prep").run(
+        task_vars=_OTHER_HUBS
+    )
+
+    assert result.get("failed") is not True, result
+    assert _stored(path)["completed_phases"] == ["preflight"]
+    assert json.dumps(_stored(path)["operation_identity"]) == recorded
+
+
+@pytest.mark.parametrize("directive", _DIRECTIVES)
+@pytest.mark.parametrize("status", ["enter", "pass", "fail", "reset"])
+@pytest.mark.parametrize("journal", [True, False], ids=["journal", "journal-free"])
+@pytest.mark.parametrize("completed", [(), ("activation",)], ids=["nothing-completed", "completed"])
+@pytest.mark.parametrize("identity", [None, "emptied"])
+def test_a_later_transition_never_binds_an_unbound_record(tmp_path, identity, completed, journal, status, directive):
+    """ "emptied" is what a rewind at a later phase left behind before #681 round 10."""
+    path = _write_phase_checkpoint(
+        tmp_path,
+        phase="finalization",
+        completed=completed,
+        data={"migration_backups": _first_journal()} if journal else {},
+    )
+    record = _stored(path)
+    if identity == "emptied":
+        record["operation_identity"].update(primary_cluster_uid="", secondary_cluster_uid="")
+    else:
+        record["operation_identity"] = None
+    path.write_text(json.dumps(record))
+    before = _dir_snapshot(tmp_path)
+
+    result = _enter_action(path, phase="finalization", status=status, **_DIRECTIVES[directive]).run(
+        task_vars=_OTHER_HUBS
+    )
+
+    assert result.get("failed") is True, result
+    assert _dir_snapshot(tmp_path) == before
+    if journal:
+        # The barrier refuses to run over the journal and a rewind keeps the record unbound.
+        assert "run preflight with checkpoint.reset: true, which discards" in result["msg"]
+        assert "reset_from" not in result["msg"] and "barrier first" not in result["msg"]
+
+
+@pytest.mark.parametrize("directive", _DIRECTIVES)
+@pytest.mark.parametrize("phase", ["preflight", "activation"])
+def test_no_transition_but_the_barrier_creates_a_checkpoint(tmp_path, phase, directive):
+    path = tmp_path / "checkpoint.json"
+
+    result = _enter_action(path, phase=phase, **_DIRECTIVES[directive]).run(task_vars=_OTHER_HUBS)
+
+    assert result["failed"] is True
+    assert result["msg"] == (
+        "Checkpoint has no established operation identity; run the preflight identity barrier first."
+    )
+    assert _dir_snapshot(tmp_path) == {}
+
+
+def test_a_full_reset_outside_the_barrier_replaces_nothing(tmp_path):
+    path = _write_phase_checkpoint(tmp_path, data={"migration_backups": _first_journal()})
+    before = _dir_snapshot(tmp_path)
+
+    result = _enter_action(path, phase="preflight", reset=True).run(task_vars=_OTHER_HUBS)
+
+    assert result["failed"] is True
+    assert "run the preflight identity barrier first" in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("journal", [True, False], ids=["journal", "journal-free"])
+@pytest.mark.parametrize("directives", [{"reset": True}, {"reset_from": "activation"}], ids=["reset", "rewind"])
+def test_the_executing_barrier_still_rebinds_under_a_directive(tmp_path, directives, journal):
+    """The journal policy lets a completed preflight rewind to activation."""
+    args = _identity_barrier_args(tmp_path)
+    args["checkpoint"].update(directives)
+    _bound_checkpoint(tmp_path, args, {"primary": "OLD-PRIMARY", "secondary": "OLD-SECONDARY"})
+    path = tmp_path / "checkpoint.json"
+    record = _stored(path)
+    record["completed_phases"] = ["preflight", "activation"]
+    if journal:
+        record["operational_data"]["migration_backups"] = _first_journal()
+    path.write_text(json.dumps(record))
+
+    result = _run_barrier_with_live_uids(_make_checkpoint_action(args), _OTHER_HUBS)
+
+    assert result.get("failed") is not True, result
+    identity = _stored(path)["operation_identity"]
+    assert (identity["primary_cluster_uid"], identity["secondary_cluster_uid"]) == ("LIVE-PRIMARY", "LIVE-SECONDARY")
+
+
+@pytest.mark.parametrize("journal", [True, False], ids=["journal", "journal-free"])
+def test_a_mismatch_names_only_steps_that_work_at_a_role_entry(tmp_path, journal):
+    """The entry proof ignores both directives, so advising one there would send the operator in a circle."""
+    args = {**_identity_barrier_args(tmp_path), "phase": "activation"}
+    path = _journal_without_a_preflight_marker(tmp_path, args, {**_BOUND_UIDS, "secondary": "OTHER-CLUSTER"})
+    if not journal:
+        record = _stored(path)
+        del record["operational_data"]["migration_backups"]
+        path.write_text(json.dumps(record))
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = True
+
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode("execute"))
+
+    advice = "Run again with the hubs and the operation the checkpoint records. To start a new execution, run preflight"
+    assert result["msg"] == (
+        "Checkpoint operation identity does not match the current execution. "
+        f"{advice} with checkpoint.reset: true{', which discards the recorded migration journal' if journal else ''}."
+    )
+
+
+@pytest.mark.parametrize("schema", ["1.0", "3.0"])
+@pytest.mark.parametrize("completed", [(), ("activation",)], ids=["nothing-completed", "completed"])
+@pytest.mark.parametrize("directive", ["reset", "rewind"])
+def test_a_directive_does_not_bind_a_record_of_another_schema(tmp_path, directive, completed, schema):
+    """Rebuilding one here recorded an identity without cluster UIDs, which the phase's own
+    later transitions refuse: after its hub work. The barrier can still rebuild it (#646)."""
+    path = _write_phase_checkpoint(tmp_path, completed=completed, data={})
+    path.write_text(json.dumps({**_stored(path), "schema_version": schema, "operation_identity": None}))
+    before = _dir_snapshot(tmp_path)
+
+    result = _enter_action(path, **_DIRECTIVES[directive]).run(task_vars=_OTHER_HUBS)
+
+    assert result["failed"] is True
+    assert "run the preflight identity barrier first" in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("mode, check_mode", [("dry_run", False), ("validate", False), ("execute", True)])
+@pytest.mark.parametrize("identity", [None, "emptied"])
+def test_a_previewed_full_reset_passes_preflight_over_an_unbound_record(tmp_path, identity, mode, check_mode):
+    """Execution replaces this record at the barrier, so its preview must not fail at preflight."""
+    path = _write_phase_checkpoint(tmp_path)
+    record = _stored(path)
+    if identity == "emptied":
+        record["operation_identity"].update(primary_cluster_uid="", secondary_cluster_uid="")
+    else:
+        record["operation_identity"] = None
+    path.write_text(json.dumps(record))
+    before = _dir_snapshot(tmp_path)
+    args = _identity_barrier_args(tmp_path, mode=mode)
+    args["checkpoint"]["reset"] = True
+    barrier = _make_checkpoint_action(args)
+    barrier._play_context.check_mode = check_mode
+    completion = _enter_action(path, phase="preflight", status="pass", reset=True)
+    completion._play_context.check_mode = check_mode
+
+    assert _run_barrier_with_live_uids(barrier, _task_vars_for_mode(mode)).get("failed") is not True
+    assert completion.run(task_vars=_task_vars_for_mode(mode)).get("failed") is not True
+    assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("journal", [True, False], ids=["journal", "journal-free"])
+@pytest.mark.parametrize("phase", ["preflight", "activation"])
+def test_a_record_with_emptied_uids_is_not_blamed_on_the_hubs(tmp_path, phase, journal):
+    """The hubs are the right ones here: asking for the recorded hubs would be a circle."""
+    args = {**_identity_barrier_args(tmp_path), "phase": phase}
+    path = _journal_without_a_preflight_marker(tmp_path, args, {"primary": "", "secondary": ""})
+    record = _stored(path)
+    record["completed_phases"] = ["preflight", "activation"]
+    if not journal:
+        del record["operational_data"]["migration_backups"]
+    path.write_text(json.dumps(record))
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = phase != "preflight"
+
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode("execute"))
+
+    assert result["msg"] == (
+        "Checkpoint operation identity does not match the current execution. It records no cluster UID for either hub, "
+        "so no hub can match it. To start a new execution, run preflight with checkpoint.reset: true"
+        f"{', which discards the recorded migration journal' if journal else ''}."
+    )

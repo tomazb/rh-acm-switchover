@@ -415,6 +415,9 @@ def test_post_barrier_failure_retains_recovery(run_distinct_hub_playbook):
         assert identity_reads[-1] < next(i for i, request in enumerate(requests) if request["method"] == "PATCH")
     assert run.checkpoint["phase"] == "primary_prep"
     assert run.checkpoint["phase_status"] == "reset"
+    # The rewind leaves the binding the barrier recorded (#681).
+    identity = run.checkpoint["operation_identity"]
+    assert (identity["primary_cluster_uid"], identity["secondary_cluster_uid"]) == ("LIVE-PRIMARY", "LIVE-SECONDARY")
 
 
 @pytest.mark.parametrize(
