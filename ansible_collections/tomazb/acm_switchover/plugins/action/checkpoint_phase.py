@@ -145,6 +145,12 @@ class ActionModule(ActionBase):
 
     TRANSFERS_FILES = False
     INITIAL_PHASE = "preflight"
+    PROOF_HUBS_EXCLUDES = (
+        "clear_argocd_repause",
+        "read_facts",
+        "teardown_record",
+        "standalone_decommission_identity",
+    )
 
     @staticmethod
     def _resolve_operation_mapping(value: Any, *, templar: Any = None) -> dict[str, Any]:
@@ -180,6 +186,21 @@ class ActionModule(ActionBase):
         task_vars = task_vars or {}
 
         args = self._task.args
+        # #681 round 8: checked before any dispatch, so a task that names proof_hubs either runs the
+        # read-only comparison or is refused, whatever else it asks for.
+        if "proof_hubs" in args and (
+            args["proof_hubs"] is None
+            or args.get("identity_barrier") is not True
+            or not isinstance(args.get("checkpoint"), Mapping)
+            or any(name in args for name in self.PROOF_HUBS_EXCLUDES)
+        ):
+            return {
+                "failed": True,
+                "msg": (
+                    "proof_hubs must be a list of hub roles on a task with identity_barrier: true, "
+                    "a checkpoint mapping and no other checkpoint operation."
+                ),
+            }
         if "clear_argocd_repause" in args:
             return self._run_clear_argocd_repause(task_vars=task_vars)
         if args.get("read_facts") is True or "teardown_record" in args:

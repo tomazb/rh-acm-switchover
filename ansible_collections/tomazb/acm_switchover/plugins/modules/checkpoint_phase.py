@@ -40,6 +40,8 @@ options:
       - With O(identity_barrier), the hub roles (V(primary), V(secondary)) a failure rescue writes to.
       - Each listed hub must be in the operation identity and already recorded in an enabled checkpoint;
         otherwise the proof is refused. Write it as a literal list in the task, never from a variable.
+      - The task must also set O(identity_barrier=true) and O(checkpoint), and none of O(clear_argocd_repause),
+        O(read_facts), O(teardown_record) and O(standalone_decommission_identity); otherwise it is refused.
       - The comparison is read-only. With an enabled checkpoint the task must set C(check_mode=true);
         otherwise it fails before any checkpoint transition or write.
       - The comparison ignores C(checkpoint.reset) and C(checkpoint.reset_from), so neither can excuse a mismatch.

@@ -5045,6 +5045,60 @@ def test_proof_hubs_refuses_a_malformed_list_before_any_read(tmp_path, proof_hub
     action._execute_module.assert_not_called()
 
 
+_DATA_OPERATION = {"phase", "status"}  # the checkpoint data operations refuse a task that sets these
+
+
+@pytest.mark.parametrize("check_mode", [False, True], ids=["live", "check"])
+@pytest.mark.parametrize(
+    "changes,removed",
+    [
+        pytest.param({"clear_argocd_repause": True}, _DATA_OPERATION, id="clear-argocd-repause"),
+        pytest.param({"read_facts": True}, _DATA_OPERATION, id="read-facts"),
+        pytest.param(
+            {"teardown_record": {"key": _MCO_KEY, "expected_uid": "mco-uid-1", "phase": "delete_started"}},
+            _DATA_OPERATION,
+            id="teardown-record",
+        ),
+        pytest.param({"standalone_decommission_identity": True}, set(), id="standalone"),
+        pytest.param({}, {"identity_barrier"}, id="barrier-absent"),
+        pytest.param({"identity_barrier": False}, set(), id="barrier-false"),
+        pytest.param({"identity_barrier": "true"}, set(), id="barrier-string"),
+        pytest.param({"proof_hubs": None}, set(), id="null-list"),
+        pytest.param({}, {"checkpoint"}, id="checkpoint-absent"),
+        pytest.param({"checkpoint": "enabled"}, set(), id="checkpoint-not-a-mapping"),
+    ],
+)
+def test_proof_hubs_is_refused_on_a_task_that_would_not_run_the_comparison(tmp_path, changes, removed, check_mode):
+    """#681 round 8: the secondary has drifted, so any success here would be a false proof."""
+    args = _identity_barrier_args(tmp_path)
+    args["proof_hubs"] = ["primary", "secondary"]
+    _bound_checkpoint(tmp_path, args, {"primary": "LIVE-PRIMARY", "secondary": "OTHER-CLUSTER"})
+    checkpoint = tmp_path / "checkpoint.json"
+    record = json.loads(checkpoint.read_text())
+    record["operational_data"]["argocd_repause_required"] = {
+        "failed_phase": "activation",
+        "recorded_at": "2026-10-01T00:00:00+00:00",
+    }
+    checkpoint.write_text(json.dumps(record))
+    before = (json.loads(checkpoint.read_text()), checkpoint.read_bytes(), checkpoint.stat().st_mtime_ns)
+    args.update(changes)
+    action = _make_checkpoint_action({name: value for name, value in args.items() if name not in removed})
+    action._play_context.check_mode = check_mode
+
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode("execute"))
+
+    assert (json.loads(checkpoint.read_text()), checkpoint.read_bytes(), checkpoint.stat().st_mtime_ns) == before
+    assert list(tmp_path.iterdir()) == [checkpoint]
+    assert result == {
+        "failed": True,
+        "msg": (
+            "proof_hubs must be a list of hub roles on a task with identity_barrier: true, "
+            "a checkpoint mapping and no other checkpoint operation."
+        ),
+    }
+    action._execute_module.assert_not_called()
+
+
 def test_proof_hubs_refuses_an_enabled_checkpoint_that_records_no_identity_yet(tmp_path):
     args = _identity_barrier_args(tmp_path)
     args["proof_hubs"] = ["primary", "secondary"]
