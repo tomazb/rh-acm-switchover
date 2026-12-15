@@ -664,6 +664,20 @@ def _assert_no_recovery_write(run, *, pause_run_id_persisted: bool = False) -> N
         assert _play_task_status(run.completed.stdout, task) is None, task
 
 
+def _assert_retry_keeps_the_pause(run, *, restore_only: bool) -> None:
+    """The refusal separates a retry, which needs the pause, from abandoning the operation, the
+    only case that names the standalone resume."""
+    output = " ".join(_visible_output(run).split())
+    operation, hubs = ("restore", "the secondary hub") if restore_only else ("switchover", "both hubs")
+    retry = f"To retry the {operation}, do not resume them"
+    verify = f"verify that auto-sync is still off on {hubs} for every Application the {operation} paused"
+    abandon = f"Only to abandon the {operation}, resume them with playbooks/argocd_resume.yml after review."
+    for sentence in ("No Application was resumed; they stay paused.", "restore the pause where it is not"):
+        assert sentence in output
+    assert output.index(retry) < output.index(verify) < output.index(abandon)
+    assert "Resume them manually" not in output
+
+
 def _assert_only_the_pause_run_id_was_persisted(run) -> None:
     # restore_only.yml records the Argo CD pause run_id before activation, while the secondary
     # still answers as itself. That is the checkpoint's one write: no rewind, no rescue marker.
@@ -696,6 +710,12 @@ def test_a_role_entry_identity_refusal_is_only_reported_by_the_failure_rescue(
     assert observed == ["LIVE-SECONDARY", "C", "C"]
     assert CHECKPOINT_MISMATCH in _visible_output(run)
     assert RESCUE_GUARD_REFUSAL in _visible_output(run)
+    # The switchover case is a journal-free checkpoint that keeps primary_prep complete, so a
+    # retry skips the pause: the refusal must not send the operator to a resume first.
+    if not restore_only:
+        assert "primary_prep" in run.checkpoint["completed_phases"]
+        assert "migration_backups" not in run.checkpoint["operational_data"]
+    _assert_retry_keeps_the_pause(run, restore_only=restore_only)
 
 
 @pytest.mark.parametrize("marker", tuple(MARKERS))
@@ -812,10 +832,6 @@ def test_an_externally_supplied_role_entry_refusal_marker_is_rejected(run_distin
 # #681 round 4.
 UNRECORDED_PRIMARY = "The checkpoint records no primary hub identity"
 C2_REFUSAL = "primary_prep refuses a restore-only operation"
-RESUME_GUIDANCE = (
-    "No Application was resumed; they stay paused.",
-    "Resume them manually with playbooks/argocd_resume.yml after review.",
-)
 RESTORE_ONLY_OPERATION = {
     "restore_only": True,
     "method": "full",
@@ -902,12 +918,12 @@ def _secondary_unavailable_on_second_identity_read(monkeypatch) -> list[int]:
 
 
 @pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
-def test_an_unavailable_rescue_identity_read_keeps_the_error_and_names_the_standalone_resume(
+def test_an_unavailable_rescue_identity_read_keeps_the_error_and_separates_retry_from_abandon(
     run_distinct_hub_playbook, monkeypatch, restore_only
 ):
     """H4: the rescue's identity read fails (503, not a mismatch). It resumes and rewinds
-    nothing, keeps the original phase error, and tells the operator how to resume the
-    Applications this run paused once the hubs answer again."""
+    nothing, keeps the original phase error, and tells the operator to keep the pause for a
+    retry and to resume the Applications only when abandoning the operation."""
     statuses = _secondary_unavailable_on_second_identity_read(monkeypatch)
     run = run_distinct_hub_playbook(
         restore_only=restore_only,
@@ -931,7 +947,6 @@ def test_an_unavailable_rescue_identity_read_keeps_the_error_and_names_the_stand
     assert "Skipped preflight checkpoint is missing required operational metadata" in output
     assert RESCUE_GUARD_REFUSAL in output
     assert "Unable to verify the secondary hub physical identity" in output
-    for sentence in RESUME_GUIDANCE:
-        assert sentence in output
+    _assert_retry_keeps_the_pause(run, restore_only=restore_only)
     for task in ROLE_ENTRY_RESCUE_TASKS:
         assert _play_task_status(run.completed.stdout, task) is None, task

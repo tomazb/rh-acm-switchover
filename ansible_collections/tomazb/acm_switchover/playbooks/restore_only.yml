@@ -287,8 +287,9 @@
             # operation binds. The writers below (the secondary resume and the journal rescue
             # over [secondary]) touch only the secondary, so proof_hubs lists the secondary as a
             # literal in the task: an include var or a set_fact could be shadowed by an extra
-            # var, a task argument cannot. The refusal keeps the original error and gives the
-            # same manual resume guidance as the journal rescue.
+            # var, a task argument cannot. The refusal keeps the original error. A retry under a
+            # migration journal does not run the ordinary pause, so the standalone resume is only
+            # for abandoning the run.
             - name: Prove the hub identity again before any failure-rescue write
               block:
                 - name: Refuse a checkpoint.enabled that is not a boolean before the failure-rescue proof
@@ -321,8 +322,11 @@
                     msg: >-
                       {{ _acm_restore_only_failure }} The failure rescue then proved the hub identity again
                       and was refused, so it rewound no checkpoint. No Application was resumed; they stay
-                      paused. Restore access to the hubs the checkpoint records first. Resume them manually
-                      with playbooks/argocd_resume.yml after review.
+                      paused. Restore access to the hubs the checkpoint records first. To retry the restore, do
+                      not resume them: a retry does not always pause them again. Before the retry, verify that
+                      auto-sync is still off on the secondary hub for every Application the restore paused, and
+                      restore the pause where it is not. Only to abandon the restore, resume them with
+                      playbooks/argocd_resume.yml after review.
                       {{ ansible_failed_result.msg | default('The hub identity proof failed.', true) }}
 
             - name: Read the checkpoint the failure left

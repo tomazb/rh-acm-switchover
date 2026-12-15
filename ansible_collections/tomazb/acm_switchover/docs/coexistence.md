@@ -148,9 +148,10 @@ can reroute a recovery writer to a hub the proof did not cover, for example
 `-e _argocd_discover_hub=primary` in `restore_only.yml`; that predates #681 and is tracked in
 #517 and #515. A time-varying templated value, `--start-at-task` and a user-written
 `tasks_from` entry can skip these checks and are tracked in #515. When it is
-refused it keeps the original error and names `playbooks/argocd_resume.yml` for the
-Applications that stay paused. The Python CLI has no direct phase entry. The Python CLI refuses
-`--dry-run` combined with `--reset-state`; the collection accepts `checkpoint.reset` or
+refused it keeps the original error and the Applications stay paused. A retry needs that pause and
+does not always restore it, so the refusal tells the operator to verify or restore it before a
+retry, and names `playbooks/argocd_resume.yml` only for abandoning the operation. The Python CLI
+has no direct phase entry. The Python CLI refuses `--dry-run` combined with `--reset-state`; the collection accepts `checkpoint.reset` or
 `checkpoint.reset_from` in a `dry_run` or `validate` run whose hubs match the recorded identity
 and writes nothing. Over a changed hub it refuses them at a phase role entry, which a direct
 role entry reaches; a shipped `validate` run ends after preflight and reaches none.

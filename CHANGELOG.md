@@ -786,9 +786,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both hubs, so a restore-only operation, whose checkpoint records no primary identity, can no
   longer authorise a primary resume, and an enabled checkpoint that records no identity yet is
   refused too. The refusal keeps the original error and says that Applications paused earlier
-  stay paused, naming `playbooks/argocd_resume.yml` for resuming them once the hubs answer
-  again. This holds under any `--tags`/`--skip-tags` selection, and a static value of a public
-  input cannot override it, because the decision is the rescue's own live read (previews keep
+  stay paused. Once the hubs answer again, a retry needs that pause: it can skip a completed
+  `primary_prep` without pausing them again, so the refusal says to verify or restore the pause
+  first, and names `playbooks/argocd_resume.yml` only for abandoning the operation. This holds
+  under any `--tags`/`--skip-tags` selection, and a static value of a public input cannot override it, because the decision is the rescue's own live read (previews keep
   their `non_live_hub_identities` test override); it also covers a hub that changes during an
   ordinary phase failure. The proof runs only when checkpointing is enabled. A supplied
   internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`) can still reroute a recovery writer
@@ -803,7 +804,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose checkpoint binds no primary hub. The shipped playbooks repeat this read-only comparison
   at each of these role entries after their preflight barrier. No checkpoint field, persisted
   state or user-facing option is added; the checkpoint action gains an internal `proof_hubs`
-  argument, used only by the rescue. The Python CLI has no direct phase entry, so nothing changes there.
+  argument, used only by the rescue. Against an enabled checkpoint it refuses to run outside check
+  mode, before any transition or write; with checkpointing disabled there is no record to compare
+  with. The Python CLI has no direct phase entry, so nothing changes there.
   Refs
   [#681](https://github.com/tomazb/rh-acm-switchover/issues/681).
 

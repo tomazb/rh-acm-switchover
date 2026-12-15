@@ -5058,6 +5058,37 @@ def test_proof_hubs_refuses_an_enabled_checkpoint_that_records_no_identity_yet(t
     assert not (tmp_path / "checkpoint.json").exists()
 
 
+@pytest.mark.parametrize("mode", ["execute", "dry_run", "validate"])
+@pytest.mark.parametrize("stored", ["missing", "unbound", "bound", "corrupt"])
+def test_proof_hubs_outside_check_mode_is_refused_before_the_transition(tmp_path, stored, mode):
+    """Outside check mode the preflight enter can bind the live identity and save it, so the
+    proof would then accept what it had just recorded."""
+    args = _identity_barrier_args(tmp_path, mode=mode)
+    args["proof_hubs"] = ["primary", "secondary"]
+    checkpoint = tmp_path / "checkpoint.json"
+    if stored in ("unbound", "bound"):
+        _bound_checkpoint(tmp_path, args, {"primary": "LIVE-PRIMARY", "secondary": "LIVE-SECONDARY"})
+    if stored == "unbound":
+        record = json.loads(checkpoint.read_text())
+        del record["operation_identity"]
+        record["completed_phases"] = []
+        checkpoint.write_text(json.dumps(record))
+    if stored == "corrupt":
+        checkpoint.write_text("{")
+    before = {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in tmp_path.iterdir()}
+    action = _make_checkpoint_action(args)
+    action._run_checkpoint_transition = MagicMock(wraps=action._run_checkpoint_transition)
+
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode(mode))
+
+    assert result == {
+        "failed": True,
+        "msg": "proof_hubs compares with the checkpoint read-only: set check_mode: true on the task.",
+    }
+    action._run_checkpoint_transition.assert_not_called()
+    assert {path.name: (path.read_bytes(), path.stat().st_mtime_ns) for path in tmp_path.iterdir()} == before
+
+
 def test_proof_hubs_accepts_both_hubs_the_checkpoint_records(tmp_path):
     args = _identity_barrier_args(tmp_path)
     args["proof_hubs"] = ["primary", "secondary"]
@@ -5089,8 +5120,9 @@ def test_proof_hubs_still_compares_a_listed_hub_with_its_recorded_identity(tmp_p
 
 
 def test_proof_hubs_compares_nothing_with_checkpointing_off(tmp_path):
-    """No checkpoint, no recorded identity and no comparison, as without proof_hubs; an
-    executing run without checkpointing is refused before any mutation elsewhere."""
+    """No checkpoint, no recorded identity and no comparison, as without proof_hubs: success
+    carries no checkpoint and proves no earlier binding. An executing run without checkpointing
+    is refused before any mutation elsewhere."""
     args = _identity_barrier_args(tmp_path, enabled=False)
     args["proof_hubs"] = ["primary", "secondary"]
     action = _make_checkpoint_action(args)
@@ -5098,6 +5130,8 @@ def test_proof_hubs_compares_nothing_with_checkpointing_off(tmp_path):
     result = _run_barrier_with_live_uids(action, {})
 
     assert result.get("failed") is not True, result
+    assert "checkpoint" not in result
+    assert list(tmp_path.iterdir()) == []
     assert result["hub_identities"] == {
         "primary": {"cluster_uid": "LIVE-PRIMARY"},
         "secondary": {"cluster_uid": "LIVE-SECONDARY"},

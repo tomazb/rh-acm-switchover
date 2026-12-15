@@ -138,8 +138,9 @@
             # lists both as a literal in the task: an include var or a set_fact could be
             # shadowed by an extra var, a task argument cannot. A restore-only operation binds
             # no primary identity, so this proof refuses it rather than let a proof of the
-            # secondary alone authorise a primary write. The refusal keeps the original error
-            # and gives the same manual resume guidance as the journal rescue.
+            # secondary alone authorise a primary write. The refusal keeps the original error.
+            # A journal-free retry skips a completed primary_prep, and with it the pause this
+            # rescue did not rewind to, so the standalone resume is only for abandoning the run.
             - name: Prove the hub identity again before any failure-rescue write
               block:
                 - name: Refuse a checkpoint.enabled that is not a boolean before the failure-rescue proof
@@ -173,8 +174,11 @@
                     msg: >-
                       {{ _acm_switchover_failure }} The failure rescue then proved the hub identity again
                       and was refused, so it rewound no checkpoint. No Application was resumed; they stay
-                      paused. Restore access to the hubs the checkpoint records first. Resume them manually
-                      with playbooks/argocd_resume.yml after review.
+                      paused. Restore access to the hubs the checkpoint records first. To retry the switchover,
+                      do not resume them: a retry skips a completed primary_prep and does not always pause them
+                      again. Before the retry, verify that auto-sync is still off on both hubs for every
+                      Application the switchover paused, and restore the pause where it is not. Only to abandon
+                      the switchover, resume them with playbooks/argocd_resume.yml after review.
                       {{ ansible_failed_result.msg | default('The hub identity proof failed.', true) }}
 
             - name: Read the checkpoint the failure left

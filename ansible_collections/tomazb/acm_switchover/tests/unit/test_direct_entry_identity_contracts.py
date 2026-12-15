@@ -118,11 +118,6 @@ def _writes(task: dict) -> bool:
 
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
-# The journal rescue's manual resume guidance, reused word for word by the guard's refusal (H4).
-RESUME_GUIDANCE = (
-    "No Application was resumed; they stay paused.",
-    "Resume them manually with playbooks/argocd_resume.yml after review.",
-)
 
 
 def _writer_hubs(task: dict) -> list[str]:
@@ -144,11 +139,11 @@ def _role_entry_proof() -> dict:
 
 
 @pytest.mark.parametrize(
-    ("playbook", "hubs"),
-    [("switchover.yml", ["primary", "secondary"]), ("restore_only.yml", ["secondary"])],
+    ("playbook", "hubs", "operation"),
+    [("switchover.yml", ["primary", "secondary"], "switchover"), ("restore_only.yml", ["secondary"], "restore")],
     ids=["switchover.yml", "restore_only.yml"],
 )
-def test_the_play_rescue_proves_the_hub_identity_before_any_recovery_write(playbook, hubs):
+def test_the_play_rescue_proves_the_hub_identity_before_any_recovery_write(playbook, hubs, operation):
     """C3 rounds 3 and 4: the rescue's own identity proof comes before every Argo CD resume,
     checkpoint rewind and journal rescue. It has no tags, like the writers, and it refuses by
     failing the rescue: no play variable decides whether a writer may run. It names the hubs
@@ -176,10 +171,12 @@ def test_the_play_rescue_proves_the_hub_identity_before_any_recovery_write(playb
     (refuse,) = guard["rescue"]
     assert set(refuse) == {"name", "ansible.builtin.fail"}
     message = " ".join(refuse["ansible.builtin.fail"]["msg"].split())
-    journal = (ROLES / "argocd_manage/tasks/journal_rescue.yml").read_text(encoding="utf-8")
-    for sentence in RESUME_GUIDANCE:
-        assert sentence in " ".join(journal.split())
-        assert sentence in message
+    # A retry needs the pause, so the standalone resume is named once, for abandoning only.
+    retry, abandon = message.split(f"Only to abandon the {operation}, ")
+    assert f"To retry the {operation}, do not resume them" in retry
+    assert "restore the pause where it is not" in retry
+    assert "argocd_resume.yml" not in retry
+    assert abandon.startswith("resume them with playbooks/argocd_resume.yml after review.")
     # Only the failure record comes first; it reads nothing and writes nothing.
     assert [set(task) - {"name"} for task in rescue[:guard_at]] == [{"ansible.builtin.set_fact"}]
     assert min(writers) > flat.index(guard)

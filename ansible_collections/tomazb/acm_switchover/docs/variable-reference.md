@@ -86,9 +86,17 @@ identity, is refused there, and so is an enabled checkpoint that records no iden
 is refused, the rescue fails at that point and makes none of those writes, on either hub,
 whether a role entry refused or an ordinary phase failure met a hub that has since changed or
 cannot be read. The refusal keeps the original error and says that Argo CD Applications paused
-earlier in the run stay paused: restore access to the hubs the checkpoint records, then resume
-them with `playbooks/argocd_resume.yml` after review. The refusal comes from the rescue's own
-live reads, not from a play variable, so a static value of a public input (an
+earlier in the run stay paused. Restore access to the hubs the checkpoint records first, then choose:
+
+- **Retry the operation.** Do not resume the Applications. The refused rescue did not rewind the
+  checkpoint, so a retry skips a completed `primary_prep`, where the switchover pause runs, and a
+  retry under a migration journal pauses them only when a re-pause marker is recorded. Before the
+  retry, verify that auto-sync is still off for every Application the run paused (both hubs for a
+  switchover, the secondary for restore-only), and restore the pause where it is not. Do not rely
+  on the retry to check this.
+- **Abandon the operation.** Only then resume them with `playbooks/argocd_resume.yml` after review.
+
+The refusal comes from the rescue's own live reads, not from a play variable, so a static value of a public input (an
 `acm_switchover_*` extra var, an inventory or vars-file value) cannot re-enable those writes,
 and the playbooks reject a supplied `_acm_role_entry_identity_refused` (in `dry_run` and
 `validate`, `non_live_hub_identities` stands in for the live reads here as well; internal
@@ -104,7 +112,9 @@ these roles. Writes made before the refusal, while the hub still answered as the
 are not undone: `restore_only.yml`, for example, records the Argo CD pause `run_id` in the
 checkpoint before activation. The comparison runs only when checkpointing is enabled: with the
 checkpoint disabled there is no recorded identity and no comparison, at a role entry or in the
-rescue. A checkpoint whose `schema_version` is
+rescue. The checkpoint action's `proof_hubs` argument, which the rescue uses, refuses to run against
+an enabled checkpoint outside check mode, before any checkpoint transition or write; with the
+checkpoint disabled its success proves no earlier binding. A checkpoint whose `schema_version` is
 not `"2.0"` and that has no completed phases is not compared at a role entry (#646). `checkpoint.enabled` must
 be the boolean `true` or `false` at these role entries and in the rescue: another value, such
 as the string `"true"`, is refused before any hub read. A direct `primary_prep` entry refuses a
