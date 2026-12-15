@@ -1,0 +1,17 @@
+---
+# #714: enter rbac_bootstrap through a direct include_role rather than the shipped playbook.
+# The include carries the tag rbac_bootstrap and applies it to every task of the role, so
+# a --tags rbac_bootstrap selection reaches the role's writes.
+- name: Include the rbac_bootstrap role directly
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Include rbac_bootstrap
+      ansible.builtin.include_role:
+        name: tomazb.acm_switchover.rbac_bootstrap
+        apply:
+          tags:
+            - rbac_bootstrap
+      tags:
+        - rbac_bootstrap

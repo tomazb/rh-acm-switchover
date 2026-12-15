@@ -177,6 +177,10 @@ def test_required_permissions_match_python_rbac_validator(
         include_decommission=include_decommission,
         include_old_hub_finalization=include_old_hub_finalization,
     )
+    # #694: each check carries the name the Python matrix gives its row, and only that one.
+    assert {p.name for p in perms if p.name} <= set(RBACValidator.NAMED_OBJECT_PERMISSIONS.values())
+    for p in perms:
+        assert p.name == RBACValidator.NAMED_OBJECT_PERMISSIONS.get((p.namespace, p.api_group, p.resource))
 
 
 def test_get_required_permissions_validator_readonly():
@@ -496,3 +500,30 @@ def test_evaluate_permissions_polarity_matrix(
     assert a.message == exp_message.format(sa=sa)
     assert unexpected == exp_unexpected
     assert errors == exp_errors
+
+
+@pytest.mark.parametrize("role", ["operator", "validator"])
+def test_certification_reviews_the_thanos_secret_by_name_and_nothing_in_backup(role):
+    """#694: the narrowed observability rule is certified with a named SAR; backup Secrets and ConfigMaps are not required."""
+    perms = _get_required_permissions(role=role, include_decommission=False, include_old_hub_finalization=False)
+    secret_checks = [p for p in perms if p.resource == "secrets"]
+    assert secret_checks == [
+        PermissionCheck(
+            api_group="",
+            resource="secrets",
+            verb="get",
+            namespace="open-cluster-management-observability",
+            name="thanos-object-storage",
+        )
+    ]
+    assert secret_checks[0].as_sar_spec() == {
+        "resourceAttributes": {
+            "verb": "get",
+            "resource": "secrets",
+            "namespace": "open-cluster-management-observability",
+            "name": "thanos-object-storage",
+        }
+    }
+    assert not [
+        p for p in perms if p.namespace == "open-cluster-management-backup" and p.resource in {"secrets", "configmaps"}
+    ]

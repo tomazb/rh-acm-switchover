@@ -10,12 +10,8 @@ metadata:
     {{- include "acm-switchover-rbac.labels" . | nindent 4 }}
     app.kubernetes.io/component: operator
 rules:
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list", "create", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
+  # No Secret or ConfigMap rule in the backup namespace: it holds the Velero/OADP cloud
+  # credentials, and no code path reads a Secret or ConfigMap there (#694).
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
@@ -49,6 +45,7 @@ rules:
     verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["secrets"]
+    resourceNames: ["thanos-object-storage"]
     verbs: ["get"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
@@ -114,12 +111,8 @@ metadata:
     {{- include "acm-switchover-rbac.labels" . | nindent 4 }}
     app.kubernetes.io/component: validator
 rules:
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
+  # No Secret or ConfigMap rule in the backup namespace: it holds the Velero/OADP cloud
+  # credentials, and no code path reads a Secret or ConfigMap there (#694).
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
@@ -153,6 +146,7 @@ rules:
     verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["secrets"]
+    resourceNames: ["thanos-object-storage"]
     verbs: ["get"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]

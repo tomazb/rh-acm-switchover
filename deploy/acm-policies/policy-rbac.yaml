@@ -201,12 +201,6 @@ spec:
                     app.kubernetes.io/role: operator
                 rules:
                   - apiGroups: [""]
-                    resources: ["configmaps"]
-                    verbs: ["get", "list", "create", "patch", "delete"]
-                  - apiGroups: [""]
-                    resources: ["secrets"]
-                    verbs: ["get"]
-                  - apiGroups: [""]
                     resources: ["pods"]
                     verbs: ["get", "list"]
                   - apiGroups: ["cluster.open-cluster-management.io"]
@@ -281,12 +275,6 @@ spec:
                     app.kubernetes.io/component: validator
                     app.kubernetes.io/role: validator
                 rules:
-                  - apiGroups: [""]
-                    resources: ["configmaps"]
-                    verbs: ["get", "list"]
-                  - apiGroups: [""]
-                    resources: ["secrets"]
-                    verbs: ["get"]
                   - apiGroups: [""]
                     resources: ["pods"]
                     verbs: ["get", "list"]
@@ -480,6 +468,7 @@ spec:
                     verbs: ["get", "list"]
                   - apiGroups: [""]
                     resources: ["secrets"]
+                    resourceNames: ["thanos-object-storage"]
                     verbs: ["get"]
                   - apiGroups: ["apps"]
                     resources: ["deployments"]
@@ -510,6 +499,7 @@ spec:
                     verbs: ["get", "list"]
                   - apiGroups: [""]
                     resources: ["secrets"]
+                    resourceNames: ["thanos-object-storage"]
                     verbs: ["get"]
                   - apiGroups: ["apps"]
                     resources: ["deployments"]
