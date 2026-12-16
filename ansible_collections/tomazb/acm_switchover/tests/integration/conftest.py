@@ -261,6 +261,8 @@ def run_distinct_hub_playbook(tmp_path):
         checkpoint_dir_read_only: bool = False,
         restore_only: bool = False,
         mode_text: str | None = None,
+        execution_text: str | None = None,
+        playbook: str | None = None,
         fail_directory_fsync_after_marker: bool = False,
         checkpoint_report_alias: str = "",
         cli_args: tuple[str, ...] = (),
@@ -366,6 +368,9 @@ def run_distinct_hub_playbook(tmp_path):
             if mode_text is not None:  # after the defaults, which depend on the mode
                 vars_payload["run_mode"] = mode
                 vars_payload["acm_switchover_execution"]["mode"] = mode_text
+            if execution_text is not None:  # one template for the whole mapping
+                vars_payload["supplied_execution"] = vars_payload["acm_switchover_execution"]
+                vars_payload["acm_switchover_execution"] = execution_text
 
             if checkpoint_record is not None:
                 checkpoint_path.write_text(
@@ -391,7 +396,7 @@ def run_distinct_hub_playbook(tmp_path):
                 yaml.safe_dump(vars_payload, sort_keys=False),
                 encoding="utf-8",
             )
-            playbook_name = "restore_only.yml" if restore_only else "switchover.yml"
+            playbook_name = playbook or ("restore_only.yml" if restore_only else "switchover.yml")
             command = [
                 "ansible-playbook",
                 f"ansible_collections/tomazb/acm_switchover/playbooks/{playbook_name}",

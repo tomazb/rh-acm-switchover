@@ -840,9 +840,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mode, so a templated preview saves nothing and a templated `execute`, a real standalone
   decommission included, behaves like a literal one. Any mode other than `execute`, `validate` or
   `dry_run` now fails the checkpoint task, which saves nothing. That covers a template that cannot be
-  rendered and one that renders to `omit`. Before, such a mode could save checkpoint transitions although
-  `finalization` proves the hub identity only for `execute`. An `acm_switchover_execution` that is not a
-  mapping fails the task too. Reading checkpoint facts needs no mode, so the preflight report still names
+  rendered and one that renders to `omit`, also inside a template for the whole mapping. Before, such a
+  mode could save checkpoint transitions although `finalization` proves the hub identity only for
+  `execute`, and the preflight identity barrier ran an omitted one as `execute`. An
+  `acm_switchover_execution` that is not a mapping, empty values such as `""` and `[]` included, fails
+  the task too. Reading checkpoint facts needs no mode, so the preflight report still names
   a mistyped one. The Python CLI takes its mode from its arguments, so nothing changes there. Refs
   [#718](https://github.com/tomazb/rh-acm-switchover/issues/718).
 

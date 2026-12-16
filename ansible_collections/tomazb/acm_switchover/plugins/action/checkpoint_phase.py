@@ -55,6 +55,14 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation i
     validate_report_artifact_path,
 )
 
+try:
+    from ansible.template import trust_as_template
+except ImportError:  # ansible-core < 2.19 renders every string
+
+    def trust_as_template(value):
+        return value
+
+
 # The fact that fences an applied reset_from for the rest of the invocation.
 REWIND_FENCE_FACT = "_acm_switchover_rewind_consumed"
 
@@ -262,13 +270,25 @@ class ActionModule(ActionBase):
             except AnsibleError as exc:
                 raise AnsibleActionFail(f"acm_switchover_execution.mode cannot be rendered: {exc}") from exc
 
-        execution = rendered(task_vars.get("acm_switchover_execution")) or {}
+        supplied = task_vars.get("acm_switchover_execution")
+        execution = rendered(supplied)
+        if execution is None:
+            execution = {}
         if not isinstance(execution, Mapping):
             raise AnsibleActionFail("acm_switchover_execution must be a mapping.")
+        # ansible-core 2.19 and later drop an omitted key from a mapping they render, so it would pass
+        # for an absent one. The expression sees the key that the roles see.
+        if isinstance(supplied, str) and "mode" not in execution:
+            if rendered(trust_as_template("{{ 'mode' in (acm_switchover_execution or {}) }}")):
+                raise self._mode_failure("an omitted value")
         return self._known_mode(rendered(execution.get("mode", "dry_run")))
 
     @staticmethod
-    def _known_mode(mode) -> str:
+    def _mode_failure(given: str) -> AnsibleActionFail:
+        return AnsibleActionFail(f"acm_switchover_execution.mode must be execute, validate or dry_run, not {given}.")
+
+    @classmethod
+    def _known_mode(cls, mode) -> str:
         """Refuse any other value, whatever the caller checked.
 
         It is no preview: the decommission role deletes in every mode but dry_run. Nor may it save:
@@ -277,8 +297,7 @@ class ActionModule(ActionBase):
         if mode in VALIDATION_EXECUTION_MODE_CHOICES:
             return mode
         # ansible-core 2.16 renders omit to a placeholder text; later releases refuse to render it.
-        given = "an omitted value" if "__omit_place_holder__" in str(mode) else f"'{mode}'"
-        raise AnsibleActionFail(f"acm_switchover_execution.mode must be execute, validate or dry_run, not {given}.")
+        raise cls._mode_failure("an omitted value" if "__omit_place_holder__" in str(mode) else f"'{mode}'")
 
     def _run_clear_argocd_repause(self, *, task_vars: dict) -> dict:
         """Discharge the Argo CD re-pause marker after the retry re-paused (amendment 2.2 rule 3).

@@ -34,7 +34,11 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation i
 
 try:
     from ansible.template import trust_as_template
+
+    OMIT: dict[str, str] = {}  # the templar knows the real omit, and drops a key that renders to it
 except ImportError:  # ansible-core < 2.19
+    # Every task gets omit as this text, and a key that renders to it is dropped from module arguments only.
+    OMIT = {"omit": "__omit_place_holder__0123456789abcdef"}
 
     def trust_as_template(value):
         return value
@@ -47,15 +51,20 @@ def _controller_module_task_vars(task_vars: dict | None = None) -> dict:
     return effective
 
 
-OMITTED_TEXT = "__omit_place_holder__0123456789abcdef"
-
-
 def _templated(mode: str) -> str:
     """A mode supplied as a template, as extra vars hold it: the action gets this text, not the value."""
     return trust_as_template("{{ rendered_%s }}" % mode)
 
 
-def _mode_templar() -> Templar:
+_OMITTED = trust_as_template("{{ nowhere_defined | default(omit) }}")
+# The whole mapping as one template: an alias, and a mapping the template builds.
+_OMITTED_IN_WHOLE = [
+    trust_as_template("{{ execution_omitted }}"),
+    trust_as_template("{{ execution_without_mode | combine({'mode': nowhere_defined | default(omit)}) }}"),
+]
+
+
+def _mode_templar(**supplied) -> Templar:
     """Ansible's own templar, knowing the variables the templated modes of this file name."""
     modes = ("execute", "dry_run", "validate")
     return Templar(
@@ -67,8 +76,10 @@ def _mode_templar() -> Templar:
             "rendered_empty": "",
             "rendered_null": None,
             "rendered_list": ["dry_run"],
-            # ansible-core 2.16 gives every task this text, and drops it from module arguments.
-            "omit": OMITTED_TEXT,
+            "execution_omitted": {"mode": _OMITTED},
+            "execution_without_mode": {"report_dir": "./artifacts"},
+            **OMIT,
+            **supplied,
         },
     )
 
@@ -5572,8 +5583,12 @@ def test_a_templated_mode_does_what_the_mode_it_renders_does(tmp_path, operation
         trust_as_template("{{ nowhere_defined }}"),
         "dry_run",
         ["dry_run"],
+        "",
+        [],
+        0,
+        False,
     ],
-    ids=["undefined", "syntax-error", "whole-execution-undefined", "string", "list"],
+    ids=["undefined", "syntax-error", "whole-undefined", "string", "list", "empty", "empty-list", "zero", "false"],
 )
 @_OPERATIONS
 def test_a_mode_that_cannot_be_read_fails_the_task(tmp_path, operation, execution):
@@ -5587,24 +5602,78 @@ def test_a_mode_that_cannot_be_read_fails_the_task(tmp_path, operation, executio
     assert _dir_snapshot(tmp_path) == before
 
 
-_OMITTED = trust_as_template("{{ nowhere_defined | default(omit) }}")
 _UNKNOWN_MODES = ["Execute", "", ["dry_run"], None, True, *map(_templated, ("typo", "empty", "null", "list"))]
 
 
-@pytest.mark.parametrize("mode", [*_UNKNOWN_MODES, _OMITTED])
+@pytest.mark.parametrize("mode", _UNKNOWN_MODES)
 @_OPERATIONS
 def test_an_unknown_mode_is_refused(tmp_path, operation, mode):
     """Neither a preview nor a run that can save, whatever the role checked before."""
     action = _mode_reader(tmp_path, operation)
     before = _dir_snapshot(tmp_path)
 
-    with pytest.raises(AnsibleActionFail, match="must be execute, validate or dry_run") as refused:
+    with pytest.raises(AnsibleActionFail, match="must be execute, validate or dry_run, not '"):
         action.run(task_vars=_standalone_task_vars(mode=mode))
 
-    assert ("an omitted value" in str(refused.value)) is (mode is _OMITTED)
+    action._execute_module.assert_not_called()
+    assert _dir_snapshot(tmp_path) == before
+
+
+def _supply(action, execution) -> dict:
+    """Task variables with this execution setting, which the templar of a real task knows as well."""
+    action._templar = _mode_templar(acm_switchover_execution=execution)
+    return {"acm_switchover_execution": execution, "acm_switchover_hubs": _STANDALONE_HUBS}
+
+
+_OMITTED_MODES = pytest.mark.parametrize(
+    "execution", [{"mode": _OMITTED}, *_OMITTED_IN_WHOLE], ids=["mode", "alias", "combine"]
+)
+# The first text is ours. ansible-core 2.19 and later refuse by themselves to render an omitted mode.
+_OMITTED_REFUSAL = "not an omitted value|resolved to an Omit"
+
+
+@_OMITTED_MODES
+@_OPERATIONS
+def test_an_omitted_mode_is_refused(tmp_path, operation, execution):
+    action = _mode_reader(tmp_path, operation)
+    before = _dir_snapshot(tmp_path)
+
+    with pytest.raises(AnsibleActionFail, match=_OMITTED_REFUSAL) as refused:
+        action.run(task_vars=_supply(action, execution))
+
     assert "place_holder" not in str(refused.value)
     action._execute_module.assert_not_called()
     assert _dir_snapshot(tmp_path) == before
+
+
+@_OMITTED_MODES
+def test_the_identity_barrier_refuses_an_omitted_mode(tmp_path, execution):
+    """Ansible drops it from the argument, which would leave the default, execute."""
+    args = _identity_barrier_args(tmp_path)
+    del args["execution"]["mode"]
+    args["checkpoint"]["reset"] = True
+    _bound_checkpoint(tmp_path, args, _BOUND_UIDS)
+    before = _dir_snapshot(tmp_path)
+    action = _make_checkpoint_action(args)
+    action._execute_module = MagicMock(return_value=_namespace_result("uid"))
+
+    with pytest.raises(AnsibleActionFail, match=_OMITTED_REFUSAL):
+        action.run(task_vars=_supply(action, execution))
+
+    action._execute_module.assert_not_called()
+    assert _dir_snapshot(tmp_path) == before
+
+
+@_OPERATIONS
+def test_a_whole_mapping_template_without_a_mode_keeps_the_default(tmp_path, operation):
+    literal = _run_in_mode(tmp_path, operation, {"report_dir": "./artifacts"})
+    action = _mode_reader(tmp_path, operation)
+    before = _dir_snapshot(tmp_path)
+
+    result = action.run(task_vars=_supply(action, trust_as_template("{{ execution_without_mode }}")))
+
+    assert result.get("failed") is not True and literal[0].get("failed") is not True
+    assert literal[2] is False and _dir_snapshot(tmp_path) == before
 
 
 def test_reading_facts_does_not_need_the_mode(tmp_path):
@@ -5620,13 +5689,12 @@ def test_reading_facts_does_not_need_the_mode(tmp_path):
 
 
 @pytest.mark.parametrize("check_mode", [False, True], ids=["barrier", "comparison"])
-@pytest.mark.parametrize("mode", [*_UNKNOWN_MODES, _OMITTED])
+@pytest.mark.parametrize("mode", _UNKNOWN_MODES)
 @pytest.mark.parametrize("read_from", ["argument", "task-variable"])
 def test_the_identity_barrier_refuses_an_unknown_mode(tmp_path, mode, check_mode, read_from):
-    """Its mode is an argument. Ansible drops an omitted one, which would leave the default, execute."""
     args = _identity_barrier_args(tmp_path)
     if read_from == "argument":
-        args["execution"] = {"mode": "Execute" if mode is _OMITTED else _mode_templar().template(mode)}
+        args["execution"] = {"mode": _mode_templar().template(mode)}
     else:
         del args["execution"]["mode"]
     args["checkpoint"]["reset"] = True
