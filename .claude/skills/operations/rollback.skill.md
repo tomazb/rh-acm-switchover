@@ -93,15 +93,17 @@ replicas within minutes.
    pause it there first and keep it paused until Git no longer defines the resource
    for that hub. Otherwise the resource and its compactor come back after the check
    below has passed.
-2. Confirm that the original hub still has its own resource, and save the
-   destination's copy. Require a successful exit and check both addresses. If the
-   original hub has none, for example because it was kept as a secondary, do not
-   delete anything: move the service back with Red Hat's
+2. Confirm that the original hub still has its own resource and compactor
+   StatefulSet, and save the destination's copy. Require a successful exit and
+   check both addresses. If the original hub has none, for example because it was
+   kept as a secondary, do not delete anything: move the service back with Red Hat's
    [Back up and restore the observability service](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.17/html-single/backup_and_restore/index#backup-restore-obs).
-   If only the destination has none, there is nothing to delete: run only the last
-   command.
-3. Delete the resource on the destination, then repeat the last command until it
-   returns `true`. Stop if the read fails.
+   If only the destination has none, there is nothing to delete: run only the
+   verification command below.
+3. Delete the resource on the destination and require a successful exit. Stop if
+   the delete fails. Then repeat the verification command below until it confirms
+   no `MultiClusterObservability` resource and no compactor or Observatorium API
+   pods remain (returns `true`). Stop if any read fails.
 
 Metrics already in object storage stay there. Recent metrics that the destination
 has not uploaded yet can be lost.
@@ -117,6 +119,8 @@ DESTINATION_API=$(oc whoami --show-server --context "$SECONDARY_CONTEXT") &&
 [ -n "$ORIGINAL_API" ] && [ -n "$DESTINATION_API" ] &&
 oc get multiclusterobservability.observability.open-cluster-management.io observability \
   --context "$PRIMARY_CONTEXT" -o name &&
+oc get statefulset observability-thanos-compact -n open-cluster-management-observability \
+  --context "$PRIMARY_CONTEXT" -o name &&
 MCO_COPY="mco-cr-backup-$(date -u +%Y%m%dT%H%M%SZ).yaml" &&
 oc get multiclusterobservability.observability.open-cluster-management.io observability \
   --context "$SECONDARY_CONTEXT" -o yaml > "$MCO_COPY" && [ -s "$MCO_COPY" ] &&
@@ -127,11 +131,15 @@ printf 'Remove Observability from: %s\nKeep it on:                %s\nSaved copy
 
 ```bash
 oc delete multiclusterobservability.observability.open-cluster-management.io observability \
-  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" --ignore-not-found
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" --ignore-not-found ||
+{ echo 'STOP: destination Observability deletion failed' >&2; false; }
 ```
 
 ```bash
 set -o pipefail
+oc get multiclusterobservability.observability.open-cluster-management.io \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e '.items | type == "array" and length == 0' &&
 oc get pods -n open-cluster-management-observability --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
   -l 'app.kubernetes.io/name in (thanos-compact,observatorium-api)' -o json |
   jq -e '.items | type == "array" and length == 0'

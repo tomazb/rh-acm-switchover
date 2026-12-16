@@ -99,17 +99,27 @@ NAME                       PHASE     MESSAGE
 restore-acm-passive-sync   Enabled   Velero restores have run to completion, restore will continue to sync with new backups
 ```
 
-### Check last restored backup timestamps
+### Check Velero child Restores used by passive sync
 
 ```bash
-# Get restored backup names
-oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync \
-  -n open-cluster-management-backup --context <secondary> \
-  -o jsonpath='{.status.veleroCredentialsRestoreName}'
-
-oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync \
-  -n open-cluster-management-backup --context <secondary> \
-  -o jsonpath='{.status.veleroResourcesRestoreName}'
+(
+  set -o pipefail
+  names=$(oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync \
+    -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+    jq -er '[
+      ["credentials", (.status.veleroCredentialsRestoreName // "")],
+      ["resources", (.status.veleroResourcesRestoreName // "")],
+      ["generic-resources", (.status.veleroGenericResourcesRestoreName // "")]
+    ][] | if (.[1] | type) == "string" then @tsv else error("Malformed restore status") end') || exit 1
+  printf '%s\n' "$names" | while IFS=$'\t' read -r kind rname; do
+    if [ -z "$rname" ]; then
+      printf '%s\tNONE\tNONE\tNONE\n' "$kind"
+    else
+      oc get restore.velero.io "$rname" -n open-cluster-management-backup --context "$SECONDARY_CONTEXT" -o json |
+        jq -er --arg k "$kind" '[ $k, .metadata.name, (.spec.backupName // "MISSING_BACKUP"), (.status.phase // "UNKNOWN") ] | @tsv' || exit 1
+    fi
+  done
+)
 ```
 
 ### Compare with latest backups from primary
@@ -126,7 +136,7 @@ oc get backup.velero.io -n open-cluster-management-backup --context "${PRIMARY_C
 ```
 
 **Decision Tree:**
-- ✅ Match the latest started, completed Backup per required schedule to passive sync. Stop on missing or ambiguous results or any unstarted or incomplete required Backup.
+- ✅ Each required child Restore (`credentials`, `resources`, and `generic-resources`) is `Completed` and its `spec.backupName` matches the latest started, `Completed` Backup in the corresponding primary schedule (`acm-credentials-schedule`, `acm-resources-schedule`, `acm-resources-generic-schedule`). Stop on any `NONE` or non-`Completed` child Restore, missing or ambiguous results, or any unstarted or incomplete required Backup.
 - ⚠️ Sync is behind → Wait 5-10 minutes, recheck
 - ❌ Passive sync not running → Consider [activate-full-restore.skill.md](activate-full-restore.skill.md)
 

@@ -251,10 +251,12 @@ oc delete restore.cluster.open-cluster-management.io restore-acm-full \
 
 **If Observability runs on the destination, remove it first.** Two running compactors corrupt the
 shared object storage, and scaling down is reverted within minutes. First do the runbook's Rollback
-checks: GitOps must be paused for this resource, and the original hub must still have its own. If it
-has none, do not delete anything. Require a successful exit and check that both addresses are the hubs
-you expect. If only the destination has none, run only the last command. After the delete, repeat
-that command until it returns `true`. Stop if the read fails.
+checks: GitOps must be paused for this resource, and the original hub must still have its own
+resource and compactor StatefulSet. If it has none, do not delete anything. Require a successful exit
+and check that both addresses are the hubs you expect. If only the destination has none, run only the
+verification command below. Require a successful exit from the delete (stop if it fails), then repeat
+the verification command until it confirms no `MultiClusterObservability` resource and no compactor
+or Observatorium API pods remain (returns `true`). Stop if any read fails.
 
 ```bash
 ORIGINAL_ID=$(oc get clusterversion version --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
@@ -267,6 +269,8 @@ DESTINATION_API=$(oc whoami --show-server --context "$SECONDARY_CONTEXT") &&
 [ -n "$ORIGINAL_API" ] && [ -n "$DESTINATION_API" ] &&
 oc get multiclusterobservability.observability.open-cluster-management.io observability \
   --context "$PRIMARY_CONTEXT" -o name &&
+oc get statefulset observability-thanos-compact -n open-cluster-management-observability \
+  --context "$PRIMARY_CONTEXT" -o name &&
 MCO_COPY="mco-cr-backup-$(date -u +%Y%m%dT%H%M%SZ).yaml" &&
 oc get multiclusterobservability.observability.open-cluster-management.io observability \
   --context "$SECONDARY_CONTEXT" -o yaml > "$MCO_COPY" && [ -s "$MCO_COPY" ] &&
@@ -277,11 +281,15 @@ printf 'Remove Observability from: %s\nKeep it on:                %s\nSaved copy
 
 ```bash
 oc delete multiclusterobservability.observability.open-cluster-management.io observability \
-  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" --ignore-not-found
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" --ignore-not-found ||
+{ echo 'STOP: destination Observability deletion failed' >&2; false; }
 ```
 
 ```bash
 set -o pipefail
+oc get multiclusterobservability.observability.open-cluster-management.io \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e '.items | type == "array" and length == 0' &&
 oc get pods -n open-cluster-management-observability --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
   -l 'app.kubernetes.io/name in (thanos-compact,observatorium-api)' -o json |
   jq -e '.items | type == "array" and length == 0'
