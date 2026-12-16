@@ -115,17 +115,18 @@ oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync \
 ### Compare with latest backups from primary
 
 ```bash
-for s in $(oc get backup.velero.io -n open-cluster-management-backup --context <primary> -o json \
-  | jq -r '.items[].metadata.labels["velero.io/schedule-name"]' | sort -u); do
-  echo -n "$s: "
-  oc get backup.velero.io -n open-cluster-management-backup --context <primary> \
-    -l velero.io/schedule-name="$s" \
-    --sort-by=.metadata.creationTimestamp --no-headers | tail -n1 | awk '{print $1 " (" $2 ")"}'
-done
+set -o pipefail
+oc get backup.velero.io -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -er '
+    .items | group_by(.metadata.labels["velero.io/schedule-name"])[] |
+    sort_by(.status.startTimestamp // .metadata.creationTimestamp)[] |
+    [(.metadata.labels["velero.io/schedule-name"] // "NO_SCHEDULE"), .metadata.name,
+     (.status.startTimestamp // "NOT_STARTED"), (.status.phase // "UNKNOWN"),
+     (.metadata.labels["cluster.open-cluster-management.io/backup-cluster"] // "UNKNOWN_HUB")] | @tsv'
 ```
 
 **Decision Tree:**
-- ✅ Passive sync shows latest backups → Proceed to activation
+- ✅ Match the latest started, completed Backup per required schedule to passive sync. Stop on missing or ambiguous results or any unstarted or incomplete required Backup.
 - ⚠️ Sync is behind → Wait 5-10 minutes, recheck
 - ❌ Passive sync not running → Consider [activate-full-restore.skill.md](activate-full-restore.skill.md)
 

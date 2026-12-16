@@ -8,7 +8,7 @@ Extract procedural knowledge from the runbook into conversational Claude SKILLS 
 
 2. **Create 8 operational SKILLS** with conversational guidance and decision trees:
    - `preflight-validation.skill.md` — Interactive checklist with go/no-go decision points, links to runbook Step 0
-   - `pause-backups.skill.md` — Guides user through ACM version detection, then shows 2.11 vs 2.12+ commands in conditional sections
+   - `pause-backups.skill.md` — Verify the supported ACM version and pause the schedule by patching it in place.
    - `activate-passive-restore.skill.md` — Decision tree: "Is passive restore already running?" → branch to verify or create, references runbook Steps 2-5
    - `activate-full-restore.skill.md` — Decision tree for Method 2 prerequisites, references runbook Steps F1-F5
    - `verify-switchover.skill.md` — Conversational flow checking clusters, observability, with "what if X fails" branches

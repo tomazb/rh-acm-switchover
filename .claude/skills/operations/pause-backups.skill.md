@@ -1,6 +1,6 @@
 # Pause Backups on Primary Hub
 
-Guide the operator through pausing BackupSchedule on the primary hub, with version-specific instructions for ACM 2.11 vs 2.12+.
+Guide the operator through pausing the primary hub's BackupSchedule without deleting it.
 
 > **Reference**: [docs/ACM_SWITCHOVER_RUNBOOK.md — Step 1](../../../docs/ACM_SWITCHOVER_RUNBOOK.md#step-1-pause-backupschedule-on-primary-hub)
 
@@ -18,91 +18,45 @@ Ask: **"What ACM version is running on your primary hub?"**
 oc get multiclusterhub -A -o jsonpath='{.items[0].status.currentVersion}' --context <primary>
 ```
 
-**Decision Tree:**
-- ACM 2.12+ → Use patch method (simpler, reversible)
-- ACM 2.11 → Use delete method (save YAML first)
+Continue only for ACM 2.14 (2.14.2 or later in that stream), 2.15, 2.16, 2.17 and 5.0. Stop on an unknown or unsupported version.
 
 ---
 
-## ACM 2.12+ Instructions
+## Pause and verify the schedule
 
-### Step 1: Find BackupSchedule Name
-
-```bash
-# List BackupSchedules
-oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup --context <primary>
-
-# Set the BackupSchedule name from the list above
-BACKUP_SCHEDULE_NAME="<paste-backupschedule-name-here>"
-
-echo "BackupSchedule name: $BACKUP_SCHEDULE_NAME"
-```
-
-### Step 2: Pause BackupSchedule
+Look up exactly one BackupSchedule on the original primary. Stop if the
+lookup fails. Confirm the name and record the spec, including `veleroSchedule`
+and `veleroTtl`, for Step 11.
 
 ```bash
-oc patch backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --context <primary> \
-  --type='merge' -p '{"spec":{"paused":true}}'
+set -o pipefail
+PRIMARY_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+oc get backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Check the original schedule}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o yaml
 ```
 
-### Step 3: Verify
+Pause that schedule in place. Require `true` from the read-back and check for
+Backups still running. Wait for them to finish before proceeding.
 
 ```bash
-oc get backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --context <primary> \
-  -o jsonpath='{.spec.paused}'
-# Should return: true
+oc patch backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  --type=merge -p '{"spec":{"paused":true}}' &&
+oc get backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -e '.spec.paused == true'
 ```
-
-**Decision Tree:**
-- ✅ Returns `true` → Proceed to next step
-- ❌ Returns `false` or empty → Retry patch command
-
----
-
-## ACM 2.11 Instructions
-
-### Step 1: Save BackupSchedule YAML First
-
-> ⚠️ **IMPORTANT**: Save before deleting — you'll need this to recreate later
 
 ```bash
-# Set the BackupSchedule name from the list above
-BACKUP_SCHEDULE_NAME="<paste-backupschedule-name-here>"
-
-# Save to file
-oc get backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --context <primary> \
-  -o yaml > "${BACKUP_SCHEDULE_NAME}.yaml"
-
-echo "Saved to: ${BACKUP_SCHEDULE_NAME}.yaml"
+oc get backup.velero.io -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,START:.status.startTimestamp,ERRORS:.status.errors
 ```
 
-### Step 2: Delete BackupSchedule
-
-```bash
-oc delete backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --context <primary>
-```
-
-### Step 3: Verify Deletion
-
-```bash
-oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup --context <primary>
-# Should return: No resources found
-```
-
-### To Restore Later (if rollback needed)
-
-```bash
-# Option 1: Using yq
-yq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.managedFields, .status)' \
-  "${BACKUP_SCHEDULE_NAME}.yaml" | oc apply -f -
-
-# Option 2: Without yq
-oc create -f "${BACKUP_SCHEDULE_NAME}.yaml" --dry-run=client -o yaml | oc apply -f -
-```
+No Backup is in `New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`. Stop if the phase is missing or unknown.
 
 ---
 
@@ -118,14 +72,14 @@ oc get backupschedule.cluster.open-cluster-management.io -A --context <primary>
 If none exist:
 - Backups may be disabled on this hub
 - Check if using external backup mechanism
-- Proceed to next step (no action needed here)
+- Stop and confirm the backup plan before proceeding.
 
 ### "BackupSchedule shows error status"
 
 Check events:
 ```bash
-oc describe backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --context <primary>
+oc describe backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the original schedule}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}"
 ```
 
 Common issues:
@@ -135,27 +89,19 @@ Common issues:
 ### "I need to verify no backups are running"
 
 ```bash
-oc get backup.velero.io -n open-cluster-management-backup --context <primary> \
-  --field-selector=status.phase=InProgress
-# Should return: No resources found
+oc get backup.velero.io -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,START:.status.startTimestamp,ERRORS:.status.errors
 ```
 
-If backup in progress:
-- Wait for completion (typically 5-15 minutes)
-- If urgent, delete the backup CR (this removes only the CR; the backup will NOT be restorable):
-  ```bash
-  oc delete backup.velero.io <name> -n open-cluster-management-backup --context <primary>
-  ```
-- After switchover stabilizes, take a fresh backup on the new primary hub
+Wait for active backups to finish. Stop on a failed read, a missing phase or an unsuccessful required Backup.
 
 ---
 
 ## Confirmation
 
 Before proceeding, confirm:
-- [ ] BackupSchedule is paused (2.12+) or deleted with YAML saved (2.11)
-- [ ] No backups currently in progress
-- [ ] YAML file saved securely (for potential rollback)
+- [ ] The primary BackupSchedule reports `spec.paused: true`.
+- [ ] No Backup is in `New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`. Stop if the phase is missing or unknown.
 
 ---
 

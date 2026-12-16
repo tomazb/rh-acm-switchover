@@ -3490,7 +3490,13 @@ def test_container_build_signing_probes(old, new, rejected):
 
 # Operator documents whose CLI examples must get past the argument parser (#543). Globs are
 # relative to the repository root, and each must match at least one file.
-CLI_EXAMPLE_DOCS = ("README.md", "docs/getting-started/*.md", "docs/operations/*.md")
+CLI_EXAMPLE_DOCS = (
+    "README.md",
+    "docs/getting-started/*.md",
+    "docs/operations/*.md",
+    "docs/ACM_SWITCHOVER_RUNBOOK.md",
+    ".claude/skills/operations/preflight-validation.skill.md",
+)
 # 85 examples on 2026-12-06. The floor stops the guard passing while it parses nothing.
 CLI_EXAMPLE_MIN_CHECKED = 80
 

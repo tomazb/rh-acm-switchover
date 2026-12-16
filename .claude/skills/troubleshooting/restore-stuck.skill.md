@@ -271,9 +271,8 @@ If restore fails repeatedly:
    # ACM backup controller logs
    oc logs -n open-cluster-management-backup deployment/cluster-backup-chart-clusterbackup --context <secondary> > backup-controller-logs.txt
    
-   # Full must-gather (use ACM version-specific tag, e.g., 2.12.0, 2.13.0)
-   # Find available tags: skopeo list-tags docker://quay.io/stolostron/must-gather | head
-   oc adm must-gather --image=quay.io/stolostron/must-gather:2.12.0 --context <secondary>
+   # Use the must-gather image documented for the installed ACM version.
+   oc adm must-gather --image="${ACM_MUST_GATHER_IMAGE:?Set the verified version-specific image}" --context "${SECONDARY_CONTEXT:?Set the verified destination context}"
    ```
 
 2. **Check Velero troubleshooting docs:**

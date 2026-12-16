@@ -13,145 +13,129 @@ Guide the operator through enabling BackupSchedule on the newly activated hub to
 Ask: **"What ACM version is running on your new primary hub?"**
 
 ```bash
-oc get multiclusterhub -A -o jsonpath='{.items[0].status.currentVersion}' --context <secondary>
+oc get multiclusterhub -A -o jsonpath='{.items[0].status.currentVersion}' --context "${SECONDARY_CONTEXT:?Set the verified destination context}"
 ```
 
-**Decision Tree:**
-- ACM 2.12+ → Use unpause method
-- ACM 2.11 → Re-apply saved YAML
+Continue only for ACM 2.14 (2.14.2 or later in that stream), 2.15, 2.16, 2.17 and 5.0. Record the UTC time before enabling backups.
 
 ---
 
-## ACM 2.12+ Instructions
+## Enable backups on the new primary
 
-### Check if BackupSchedule exists
+Keep `SECONDARY_CONTEXT` bound to the destination throughout. Verify the old
+hub is paused or fenced. Stop if both hubs could write. Inspect the destination.
 
 ```bash
-BACKUP_SCHEDULE_NAME=$(oc get backupschedule.cluster.open-cluster-management.io \
-  -n open-cluster-management-backup --context <secondary> \
-  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
-
-if [ -z "$BACKUP_SCHEDULE_NAME" ]; then
-  echo "No BackupSchedule found - need to create one"
-else
-  echo "Found BackupSchedule: $BACKUP_SCHEDULE_NAME"
-fi
+oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o yaml
 ```
 
-**Decision Tree:**
-- BackupSchedule exists → Unpause it
-- No BackupSchedule → Create new one
+Stop on a read error or multiple schedules. Compare the name, cadence
+(`veleroSchedule`), retention (`veleroTtl`) and other settings with the original
+plan. Choose **one** path. Record `ENABLED_AT` in UTC with the change record.
+Never reset this time when retrying verification.
 
-### Unpause existing BackupSchedule
+**One paused schedule.** Verify its name and settings, then unpause it.
+If already active, establish the actual enablement time from reliable records
+and skip both writes. Stop if that time is unknown.
 
 ```bash
-oc patch backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --context <secondary> \
-  --type='merge' -p '{"spec":{"paused":false}}'
+set -o pipefail
+DESTINATION_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+ENABLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) &&
+echo "$ENABLED_AT" &&
+oc patch backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  --type=merge -p '{"spec":{"paused":false}}' &&
+oc get backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e '(.spec | type == "object") and (.spec | (has("paused") | not) or .paused == false)'
 ```
 
-### Verify unpaused
+**Successful lookup with no schedule.** Prepare `backupschedule.yaml` from
+the approved original settings. Copy cadence, retention and other applicable
+spec fields. Omit server metadata and status, and leave the new schedule
+unpaused. The example values below are illustrative.
 
-```bash
-oc get backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --context <secondary> \
-  -o jsonpath='{.spec.paused}'
-# Should return: false (or empty)
-```
-
----
-
-## ACM 2.11 Instructions
-
-### Re-apply saved BackupSchedule YAML
-
-If you saved the YAML from the old hub in [pause-backups.skill.md](pause-backups.skill.md):
-
-```bash
-# Option 1: Using yq
-yq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.managedFields, .status)' \
-  "${BACKUP_SCHEDULE_NAME}.yaml" | oc apply --context <secondary> -f -
-
-# Option 2: Without yq
-oc create -f "${BACKUP_SCHEDULE_NAME}.yaml" --context <secondary> --dry-run=client -o yaml | oc apply -f -
-```
-
----
-
-## Create New BackupSchedule (If None Exists)
-
-### Example BackupSchedule
-
-```bash
-oc apply --context <secondary> -f - <<EOF
+```yaml
 apiVersion: cluster.open-cluster-management.io/v1beta1
 kind: BackupSchedule
 metadata:
   name: schedule-rhacm
   namespace: open-cluster-management-backup
 spec:
-  # Schedule in cron format (every 4 hours)
+  # Schedule in cron format (this example: every 4 hours)
   veleroSchedule: "0 */4 * * *"
-  
+
   # Retention policy - keep backups for 7 days
   veleroTtl: 168h
-  
-  # Use managed service account for backup operations (ACM 2.11+)
+
+  # Use a managed service account for backup operations
   useManagedServiceAccount: true
-EOF
 ```
 
-Ask: **"What backup schedule do you want?"**
+Only on the creation path, check the manifest name and namespace first.
 
-Common options:
-- Every 4 hours: `"0 */4 * * *"`
-- Every 6 hours: `"0 */6 * * *"`
-- Daily at midnight: `"0 0 * * *"`
-- Every 12 hours: `"0 0,12 * * *"`
+```bash
+ENABLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) &&
+echo "$ENABLED_AT" &&
+oc create -f backupschedule.yaml -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}"
+```
 
----
+**Both paths.** Confirm the single name matches the intended schedule and
+the schedule is enabled (unpaused, with no collision or error). Stop on a failed or ambiguous lookup.
+If PHASE is `BackupCollision`, follow
+[BackupSchedule collision repair](../../../docs/operations/usage.md#backupschedule-collision-repair).
+
+```bash
+set -o pipefail
+DESTINATION_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+oc get backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the destination schedule}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o custom-columns=NAME:.metadata.name,PAUSED:.spec.paused,PHASE:.status.phase,CADENCE:.spec.veleroSchedule
+```
+
+Check after 5–10 minutes. If a scheduled run is pending, recheck up to one
+schedule interval plus 10 minutes from enablement. Stop at that deadline if
+any required result is missing or incomplete. Stop immediately on read errors,
+failed runs or uncertain provenance.
+
+```bash
+set -o pipefail
+oc get backup.velero.io -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -er '
+    .items | group_by(.metadata.labels["velero.io/schedule-name"])[] |
+    sort_by(.status.startTimestamp // .metadata.creationTimestamp)[] |
+    [(.metadata.labels["velero.io/schedule-name"] // "NO_SCHEDULE"), .metadata.name,
+     (.status.startTimestamp // "NOT_STARTED"), (.status.phase // "UNKNOWN"),
+     (.metadata.labels["cluster.open-cluster-management.io/backup-cluster"] // "UNKNOWN_HUB")] | @tsv'
+```
+
+Columns show schedule, Backup name, start, phase and source hub label.
+Velero can sync an old Backup with a new creation time. Creation time only
+positions unstarted rows. Confirm the new hub produced each required Backup
+by comparing the source hub label with this hub's cluster ID, as shown in
+[Step 12](../../../docs/ACM_SWITCHOVER_RUNBOOK.md#step-12-verify-backup-integrity).
+Investigate missing or conflicting evidence.
 
 ## Step 12: Verify Backup Integrity
 
-### Wait for first backup
-
-```bash
-# Wait 5-10 minutes, then check newest backups
-oc get backup.velero.io -n open-cluster-management-backup --context <secondary> \
-  --sort-by=.metadata.creationTimestamp | tail -5
-```
-
-### Verify backup completed successfully
-
-```bash
-BACKUP_NAME=$(oc get backup.velero.io -n open-cluster-management-backup --context <secondary> \
-  --sort-by=.metadata.creationTimestamp -o name | tail -n1 | cut -d/ -f2)
-
-oc get backup.velero.io "$BACKUP_NAME" -n open-cluster-management-backup --context <secondary> \
-  -o jsonpath='{.status.phase}'
-# Should return: Completed
-```
-
-### Verify backup timestamp is recent
-
-```bash
-oc get backup.velero.io "$BACKUP_NAME" -n open-cluster-management-backup --context <secondary> \
-  -o jsonpath='{.metadata.creationTimestamp}'
-# Should be recent relative to your schedule (for example, within the last 10 minutes on frequent schedules,
-# or within one full schedule interval plus a small buffer after you have seen at least one new backup
-# created since re-enabling the BackupSchedule)
-```
-
-**Decision Tree:**
-- ✅ Phase=Completed → Backups working
-- ❌ Phase=Failed or PartiallyFailed → Check Velero logs
-
-### Check backup logs if issues
-
-```bash
-oc logs -n open-cluster-management-backup deployment/velero -c velero --context <secondary> --since=10m | \
-  grep "$BACKUP_NAME" | grep -iE "error|failed"
-```
+Run [Step 12](../../../docs/ACM_SWITCHOVER_RUNBOOK.md#step-12-verify-backup-integrity)
+with the recorded `ENABLED_AT` and verified `INTERVAL_MINUTES`. Require a
+recent, error-free `Completed` Backup from the new primary at or after enablement
+for each of `acm-credentials-schedule`, `acm-resources-schedule`,
+`acm-resources-generic-schedule` and `acm-managed-clusters-schedule`.
+Confirm the latest starts, producer and logs for all four. Stop if any evidence
+is missing or uncertain. `acm-validation-policy-schedule` never counts.
 
 ---
 
@@ -179,8 +163,8 @@ Both hubs share the same object storage. Re-enabling on old hub will cause:
 
 Check events for error details:
 ```bash
-oc describe backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --context <secondary>
+oc describe backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the destination schedule}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}"
 ```
 
 Common issues:
@@ -191,20 +175,20 @@ Common issues:
 ### "Velero pod not running"
 
 ```bash
-oc get pods -n open-cluster-management-backup --context <secondary> | grep velero
+oc get pods -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" | grep velero
 ```
 
 If not running, check OADP operator:
 ```bash
-oc get pods -n openshift-adp --context <secondary>
-oc get dataprotectionapplication -n open-cluster-management-backup --context <secondary> -o yaml
+oc get pods -n openshift-adp --context "${SECONDARY_CONTEXT:?Set the verified destination context}"
+oc get dataprotectionapplication -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o yaml
 ```
 
 ### "First backup is taking very long"
 
 Check backup progress:
 ```bash
-oc describe backup.velero.io "$BACKUP_NAME" -n open-cluster-management-backup --context <secondary>
+oc describe backup.velero.io "${BACKUP_NAME:?Set the verified Backup name}" -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}"
 ```
 
 First backup after switchover may take longer due to volume of changed resources.
@@ -213,10 +197,10 @@ First backup after switchover may take longer due to volume of changed resources
 
 ## Confirmation
 
-Before proceeding, confirm:
+- [ ] The expected schedule is active with no collision or error.
 - [ ] BackupSchedule is enabled (not paused)
 - [ ] BackupSchedule shows Phase=Enabled
-- [ ] First backup completed successfully
+- [ ] All four data schedules passed Step 12 with verified start times, source and logs.
 - [ ] Old hub Observability: MCO deleted (if keeping as secondary) or scaled to 0 during decommission window
 
 ---

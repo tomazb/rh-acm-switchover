@@ -32,7 +32,9 @@ oc get backupstoragelocation -n open-cluster-management-backup --context <new-hu
 
 **Check for available backups:**
 ```bash
-oc get backup -n open-cluster-management-backup --context <new-hub>
+oc get backup.velero.io -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,START:.status.startTimestamp,ERRORS:.status.errors
+# Require recent, completed Backups. A fresh creation time can reflect a sync.
 ```
 
 ---
@@ -68,7 +70,7 @@ Review the planned actions. The tool will:
 3. Verify klusterlet agents on managed clusters
 4. Attempt to enable BackupSchedule on the new hub (warns if none found — see Post-Restore section)
 
-> **Default expectation (`[Unreleased]`):** restore-only now expects at
+> **Default expectation (release 2.0):** restore-only now expects at
 > least **1 restored non-local ManagedCluster** by default. If the
 > post-restore count is zero, the tool **fails closed**. This is a
 > behavior change from earlier wording that treated `0` as informational.

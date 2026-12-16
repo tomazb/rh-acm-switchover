@@ -50,13 +50,14 @@ oc get clusterdeployment.hive.openshift.io --all-namespaces \
 ### Backup Verification (Primary Hub)
 
 ```bash
-oc get backup.velero.io -n open-cluster-management-backup --context <primary>
+oc get backup.velero.io -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,START:.status.startTimestamp,ERRORS:.status.errors
 ```
 
 **Check:**
-- [ ] Most recent backup shows `Completed`
-- [ ] No backups in `InProgress` state
-- [ ] Backup timestamp is recent (within expected schedule)
+- [ ] The latest required Backups show `Completed` with no errors and have start times. Stop on missing data or failed reads.
+- [ ] No Backup is in `New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`. Stop if the phase is missing or unknown.
+- [ ] Verify freshness from `status.startTimestamp`. A copy synchronized from storage can have a new creation time.
 
 **If backups are failing:** See [troubleshooting/restore-stuck.skill.md](../troubleshooting/restore-stuck.skill.md)
 
@@ -66,16 +67,22 @@ oc get backup.velero.io -n open-cluster-management-backup --context <primary>
 
 ```bash
 # On primary
-oc get multiclusterhub -A -o jsonpath='{.items[0].status.currentVersion}' --context <primary>
+oc get multiclusterhub -A --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o custom-columns=NAME:.metadata.name,VERSION:.status.currentVersion
 
 # On secondary
-oc get multiclusterhub -A -o jsonpath='{.items[0].status.currentVersion}' --context <secondary>
+oc get multiclusterhub -A --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o custom-columns=NAME:.metadata.name,VERSION:.status.currentVersion
 ```
 
 **Decision Tree:**
-- ✅ Versions match exactly → Proceed
-- ⚠️ Minor version differs → Proceed with caution, document
-- ❌ Major version differs → **STOP** — Upgrade secondary first
+Stop on a missing or ambiguous version.
+
+Release 2.0 accepts ACM 2.14 (2.14.2 or later), 2.15, 2.16, 2.17 and 5.0.
+**Stop unless both hubs run identical versions, including the patch level.**
+Check the 2.14.2 minimum manually. Before fix #1449, full restore recovered
+only credentials labelled for activation. These versions are upstream-compatible.
+The controller contracts were tested with fixtures against pinned source.
+Lab validation is pending, and later patches released after 2026-12-01 may
+change behavior without detection. See the [compatibility matrix](../../../ansible_collections/tomazb/acm_switchover/docs/compatibility.md).
 
 ---
 
@@ -125,13 +132,14 @@ If Argo CD or OpenShift GitOps manages ACM resources (BackupSchedule, Restore, M
 ./scripts/preflight-check.sh --primary-context <primary> --secondary-context <secondary> --method passive
 
 # Python validation-only (Argo CD detection is automatic)
-python acm_switchover.py --validate-only --primary-context <primary> --secondary-context <secondary>
+# Set PRIMARY_CONTEXT and SECONDARY_CONTEXT to the verified hub contexts.
+python acm_switchover.py --validate-only --primary-context "$PRIMARY_CONTEXT" --secondary-context "$SECONDARY_CONTEXT" --method passive --old-hub-action secondary
 ```
 
 > **Note:** GitOps marker detection is heuristic. The label `app.kubernetes.io/instance` is flagged as `UNRELIABLE` and must not be treated as a definitive GitOps signal. Marker collection or reporting issues should surface as warnings in the report rather than hard blockers, but the presence of GitOps-managed resources is still important for planning the switchover.
 
 **Pause (before starting switchover steps):**
-- **Automated (Python):** Run switchover with `--argocd-manage`; pauses ACM-touching Applications during primary prep. (Note: cannot be used with `--validate-only`)
+- **Automated (Python)** — During primary preparation, `--argocd-manage` pauses auto-sync on ACM-touching Applications on both hubs. Run it separately from `--validate-only`.
 - **Ansible:** Enable Argo CD management in the collection switchover or restore-only workflow so `argocd_manage` runs before activation.
 
 **Resume (only after Git/desired state reflects the new hub):**
@@ -172,7 +180,7 @@ Present summary to operator:
 |-------|--------|-------|
 | preserveOnDelete | ✅/❌ | |
 | Backups complete | ✅/❌ | |
-| ACM versions match | ✅/⚠️/❌ | |
+| Identical supported ACM versions including patch | ✅/❌ | |
 | OADP ready (both hubs) | ✅/❌ | |
 | Passive sync (Method 1) | ✅/⚠️/❌ | |
 

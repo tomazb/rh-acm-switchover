@@ -84,6 +84,61 @@ oc get managedcluster.cluster.open-cluster-management.io --context <primary> \
 
 ## Step 3: Restart Thanos Compactor on Primary
 
+**If Observability runs on the destination, remove it before restarting anything on
+the original hub.** Both hubs use the same object storage, and two running
+compactors corrupt it. Scaling down is not enough: the operator restores the
+replicas within minutes.
+
+1. If GitOps manages the `MultiClusterObservability` resource on the destination,
+   pause it there first and keep it paused until Git no longer defines the resource
+   for that hub. Otherwise the resource and its compactor come back after the check
+   below has passed.
+2. Confirm that the original hub still has its own resource, and save the
+   destination's copy. Require a successful exit and check both addresses. If the
+   original hub has none, for example because it was kept as a secondary, do not
+   delete anything: move the service back with Red Hat's
+   [Back up and restore the observability service](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.17/html-single/backup_and_restore/index#backup-restore-obs).
+   If only the destination has none, there is nothing to delete: run only the last
+   command.
+3. Delete the resource on the destination, then repeat the last command until it
+   returns `true`. Stop if the read fails.
+
+Metrics already in object storage stay there. Recent metrics that the destination
+has not uploaded yet can be lost.
+
+```bash
+ORIGINAL_ID=$(oc get clusterversion version --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  -o jsonpath='{.spec.clusterID}') &&
+FAILED_HUB_ID=$(oc get clusterversion version --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o jsonpath='{.spec.clusterID}') &&
+[ -n "$ORIGINAL_ID" ] && [ -n "$FAILED_HUB_ID" ] && [ "$ORIGINAL_ID" != "$FAILED_HUB_ID" ] &&
+ORIGINAL_API=$(oc whoami --show-server --context "$PRIMARY_CONTEXT") &&
+DESTINATION_API=$(oc whoami --show-server --context "$SECONDARY_CONTEXT") &&
+[ -n "$ORIGINAL_API" ] && [ -n "$DESTINATION_API" ] &&
+oc get multiclusterobservability.observability.open-cluster-management.io observability \
+  --context "$PRIMARY_CONTEXT" -o name &&
+MCO_COPY="mco-cr-backup-$(date -u +%Y%m%dT%H%M%SZ).yaml" &&
+oc get multiclusterobservability.observability.open-cluster-management.io observability \
+  --context "$SECONDARY_CONTEXT" -o yaml > "$MCO_COPY" && [ -s "$MCO_COPY" ] &&
+printf 'Remove Observability from: %s\nKeep it on:                %s\nSaved copy:                %s\n' \
+  "$DESTINATION_API" "$ORIGINAL_API" "$MCO_COPY" ||
+{ echo 'STOP: do not delete anything' >&2; false; }
+```
+
+```bash
+oc delete multiclusterobservability.observability.open-cluster-management.io observability \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" --ignore-not-found
+```
+
+```bash
+set -o pipefail
+oc get pods -n open-cluster-management-observability --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -l 'app.kubernetes.io/name in (thanos-compact,observatorium-api)' -o json |
+  jq -e '.items | type == "array" and length == 0'
+```
+
+Then restart the original hub's compactor.
+
 ```bash
 oc scale statefulset observability-thanos-compact \
   -n open-cluster-management-observability --context <primary> --replicas=1
@@ -118,32 +173,66 @@ oc get pods -n open-cluster-management-observability --context <primary> \
 
 ## Step 5: Unpause BackupSchedule on Primary
 
-### For ACM 2.12+:
+If backups were enabled on the destination, pause its single schedule first.
+Require `true` from the read-back and wait for every active Backup to finish.
+Stop if you cannot confirm that the destination has stopped writing.
 
 ```bash
-BACKUP_SCHEDULE_NAME=$(oc get backupschedule.cluster.open-cluster-management.io \
-  -n open-cluster-management-backup --context <primary> \
-  -o jsonpath='{.items[0].metadata.name}')
-
-oc patch backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --context <primary> \
-  --type='merge' -p '{"spec":{"paused":false}}'
+set -o pipefail
+DESTINATION_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+oc patch backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  --type=merge -p '{"spec":{"paused":true}}' &&
+oc get backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e '.spec.paused == true'
 ```
 
-### For ACM 2.11:
-
-Set the BackupSchedule name (if not already set):
 ```bash
-BACKUP_SCHEDULE_NAME=$(oc get backupschedule.cluster.open-cluster-management.io \
-  -n open-cluster-management-backup --context <primary> \
-  -o jsonpath='{.items[0].metadata.name}')
+oc get backup.velero.io -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,START:.status.startTimestamp,ERRORS:.status.errors
 ```
 
-Re-apply saved YAML:
+Only then resume the original primary. Look up its own schedule again.
+Require `true` from the check that `spec.paused` is now false.
+
 ```bash
-yq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.managedFields, .status)' \
-  "${BACKUP_SCHEDULE_NAME}.yaml" | oc apply --context <primary> -f -
+set -o pipefail
+PRIMARY_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+oc patch backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  --type=merge -p '{"spec":{"paused":false}}' &&
+oc get backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -e '(.spec | type == "object") and (.spec | (has("paused") | not) or .paused == false)'
 ```
+
+That only confirms the request. Now read the controller's result and require
+`Enabled` with a successful exit.
+
+```bash
+set -o pipefail
+oc get backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -e '{paused: .spec.paused, phase: .status.phase, message: .status.lastMessage}, (.status.phase == "Enabled")'
+```
+
+`New` or `Paused` can appear briefly. Check again after 5–10 minutes.
+`BackupCollision` means that this hub makes no Backups. Expect it on ACM 2.15
+and later if the destination wrote Backups or finished an activation. Keep the
+destination paused, save this BackupSchedule's spec, delete the BackupSchedule
+and create it again from that spec. See
+[BackupSchedule collision repair](../../../docs/operations/usage.md#backupschedule-collision-repair).
+Rollback is complete only when this hub reports `Enabled` and has completed a
+new Backup.
 
 ---
 
@@ -255,7 +344,7 @@ Common issues:
 | Annotations removed | ✅/❌ | |
 | Thanos compactor running | ✅/❌ | |
 | Observatorium API running | ✅/❌ | |
-| BackupSchedule unpaused | ✅/❌ | |
+| BackupSchedule `Enabled` on the original hub, with a new completed Backup | ✅/❌ | |
 | Clusters connected | ✅/❌ | |
 | Metrics flowing | ✅/❌ | |
 | Passive sync recreated (optional) | ✅/N/A | |

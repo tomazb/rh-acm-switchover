@@ -853,7 +853,8 @@ activation. List the Restores on each hub first (once per hub context):
 
 ```bash
 oc get restore.cluster.open-cluster-management.io -n open-cluster-management-backup \
-  -o custom-columns=NAME:.metadata.name,SYNC:.spec.syncRestoreWithNewBackups,PHASE:.status.phase
+  --context "${HUB_CONTEXT:?Set the verified context for this hub}" \
+  -o custom-columns=NAME:.metadata.name,SYNC:.spec.syncRestoreWithNewBackups,PHASE:.status.phase,CREATED:.metadata.creationTimestamp
 ```
 
 1. **Activation, one-shot paths** (`--method full`, `--restore-only`, and `--method passive

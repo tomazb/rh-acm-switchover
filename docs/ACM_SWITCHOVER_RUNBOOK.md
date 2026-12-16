@@ -1,8 +1,21 @@
-# ACM 2.11+ Switchover Runbook
+# ACM 2.14, 2.15, 2.16, 2.17 and 5.0 Switchover Runbook
 
 **Passive (Continuous) and One-Time Full Restore**
 
 **Last Updated:** 2026-02-20
+
+Release 2.0 accepts ACM 2.14 (2.14.2 or later), 2.15, 2.16, 2.17 and 5.0.
+**Stop unless both hubs run identical versions, including the patch level.**
+Check the 2.14.2 minimum manually. Before fix #1449, full restore recovered
+only credentials labelled for activation. These versions are upstream-compatible.
+The controller contracts were tested with fixtures against pinned source.
+Lab validation is pending, and later patches released after 2026-12-01 may
+change behavior without detection. See the [compatibility matrix](../ansible_collections/tomazb/acm_switchover/docs/compatibility.md).
+
+Use Bash with `jq`. Set `PRIMARY_CONTEXT` and `SECONDARY_CONTEXT` to the
+verified, distinct original primary and destination contexts. Keep these
+assignments through rollback even when the roles change. Run one step at a time.
+Stop on any failed command, unexpected result or uncertain hub identity.
 
 ---
 
@@ -96,7 +109,7 @@ graph TD
     P -->|Yes| Q[Optional: Disable Observability Permanently<br/>on Old Hub]
     P -->|No| R[Step 11: Enable BackupSchedule<br/>on New Active Hub]
     Q --> R
-    R --> S[Step 12: Verify Backup Integrity]
+    R --> S[Step 12: Verify All Four Backup Schedules]
     S --> T[Step 13: Inform Stakeholders]
     T --> U{Decommission<br/>old primary?}
     U -->|Yes| V[Step 14: Decommission<br/>Old Primary Hub]
@@ -128,7 +141,7 @@ graph TD
     P -->|Yes| Q[Optional: Disable Observability Permanently<br/>on Old Hub]
     P -->|No| R[Step 11: Enable BackupSchedule<br/>on New Active Hub]
     Q --> R
-    R --> S[Step 12: Verify Backup Integrity]
+    R --> S[Step 12: Verify All Four Backup Schedules]
     S --> T[Step 13: Inform Stakeholders]
     T --> U{Decommission<br/>old primary?}
     U -->|Yes| V[Step 14: Decommission<br/>Old Primary Hub]
@@ -180,12 +193,13 @@ graph TD
 
 ### Pre-Switchover Verification
 
-- [ ] Most recent backup completed successfully
+- [ ] Verify the latest required Backups completed without errors. Check freshness by start time. Stop if a start time is missing.
   ```bash
-  oc get backup.velero.io -n open-cluster-management-backup
+  oc get backup.velero.io -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+    -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,START:.status.startTimestamp,ERRORS:.status.errors
   ```
-- [ ] Confirm no backups are in "InProgress" state
-- [ ] Verify secondary hub has same ACM version as primary
+- [ ] No Backup is in `New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`. Stop if the phase is missing or unknown.
+- [ ] Confirm identical ACM versions on both hubs, including the patch level.
 - [ ] Confirm OADP operator installed on both hubs
 - [ ] Verify DataProtectionApplication configured on both hubs
 - [ ] Check access to same S3 storage location from both hubs
@@ -260,7 +274,7 @@ done
 
 The Python CLI persists a state file per switchover (e.g.
 `.state/switchover-<primary>__<secondary>.json`) so it can resume from the
-last successful phase. As of `[Unreleased]`, the state file records each
+last successful phase. In 2.0, the state file records each
 hub's live cluster UID (the `kube-system` namespace UID) alongside its
 context name.
 
@@ -277,6 +291,16 @@ Recovery:
 
 See `docs/operations/usage.md` "Hub identity binding on resume".
 
+If an earlier build recorded a migration journal for a minor that 2.0 no longer
+accepts, stop. Recover with the original build only while the destination is still
+on the recorded minor. Otherwise inspect the Restores, schedules and cluster
+placement before considering a full reset. Never edit the journal by hand.
+Follow [Migration Evidence](operations/usage.md#migration-evidence).
+
+Before switching between manual and automated recovery, review
+[which Restores the automation deletes or replaces](operations/usage.md#restores-the-tool-deletes-or-replaces).
+Inventory both hubs and check names, sync settings and creation times before proceeding.
+
 ---
 
 ### Optional: Pause Argo CD Auto-Sync (when GitOps manages ACM resources)
@@ -289,13 +313,14 @@ If Argo CD (or OpenShift GitOps) manages ACM resources (BackupSchedule, Restore,
 ./scripts/preflight-check.sh --primary-context <primary> --secondary-context <secondary> --method passive
 
 # Python: validation-only (Argo CD detection is automatic)
-python acm_switchover.py --validate-only --primary-context <primary> --secondary-context <secondary>
+# Set PRIMARY_CONTEXT and SECONDARY_CONTEXT to the verified hub contexts.
+python acm_switchover.py --validate-only --primary-context "$PRIMARY_CONTEXT" --secondary-context "$SECONDARY_CONTEXT" --method passive --old-hub-action secondary
 ```
 
 Note: GitOps marker detection is heuristic. The generic label `app.kubernetes.io/instance` is flagged as `UNRELIABLE` when present and should not be treated as a definitive GitOps signal.
 
 **Pause (before starting switchover steps):**
-- **Automated (Python):** Run switchover with `--argocd-manage`; the tool pauses ACM-touching Applications on primary (and optionally secondary) during primary prep.
+- **Automated (Python)** — During primary preparation, `--argocd-manage` pauses auto-sync on ACM-touching Applications on both hubs. Run it separately from `--validate-only`.
 - **Ansible:** Enable Argo CD management in the collection workflow so `argocd_manage` runs during `switchover.yml` or `restore_only.yml` before activation.
 
 **Resume (only after Git/desired state reflects the new hub):**
@@ -314,56 +339,39 @@ If you do not pause, GitOps may re-apply Git state and undo pause-backup, disabl
 
 Pause the BackupSchedule resources on the current primary hub to prevent new backups during switchover.
 
-**Find the BackupSchedule:**
+Look up exactly one BackupSchedule on the original primary. Stop if the
+lookup fails. Confirm the name and record the spec, including `veleroSchedule`
+and `veleroTtl`, for Step 11.
+
 ```bash
-# Use full API group to avoid ambiguity
-oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup
-
-# Get the BackupSchedule name (common names: schedule-rhacm, acm-backup-schedule)
-BACKUP_SCHEDULE_NAME=$(oc get backupschedule.cluster.open-cluster-management.io \
-  -n open-cluster-management-backup -o jsonpath='{.items[0].metadata.name}')
-
-echo "BackupSchedule name: $BACKUP_SCHEDULE_NAME"
+set -o pipefail
+PRIMARY_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+oc get backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Check the original schedule}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o yaml
 ```
 
-#### For ACM 2.12+:
+Pause that schedule in place. Require `true` from the read-back and check for
+Backups still running. Wait for them to finish before proceeding.
+
 ```bash
-# Use the variable set above or replace $BACKUP_SCHEDULE_NAME with actual name
-oc patch backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --type='merge' -p '{"spec":{"paused":true}}'
+oc patch backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  --type=merge -p '{"spec":{"paused":true}}' &&
+oc get backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -e '.spec.paused == true'
 ```
 
-**Verify:**
 ```bash
-oc get backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup -o jsonpath='{.spec.paused}'
-# Should return: true
+oc get backup.velero.io -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,START:.status.startTimestamp,ERRORS:.status.errors
 ```
 
-#### For ACM 2.11:
-
-Save the BackupSchedule first:
-```bash
-# Use the variable set above or replace $BACKUP_SCHEDULE_NAME with actual name
-oc get backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup -o yaml > "${BACKUP_SCHEDULE_NAME}.yaml"
-```
-
-Delete it:
-```bash
-oc delete backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup
-```
-
-**To restore later:** Clean up status and certain metadata fields (uid, resourceVersion, managedFields, status), then re-apply. Example:
-```bash
-# Option 1: Using yq (install via: pip install yq, or brew install yq)
-yq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.managedFields, .status)' \
-  "${BACKUP_SCHEDULE_NAME}.yaml" | oc apply -f -
-
-# Option 2: Using oc/kubectl only (no yq required)
-oc create -f "${BACKUP_SCHEDULE_NAME}.yaml" --dry-run=client -o yaml | oc apply -f -
-```
+No Backup is in `New`, `Queued`, `ReadyToStart`, `InProgress`, `WaitingForPluginOperations` or `Finalizing`. Stop if the phase is missing or unknown.
 
 ---
 
@@ -412,7 +420,7 @@ oc get pods -n open-cluster-management-observability -l app.kubernetes.io/name=t
 # Should return: 0
 ```
 
-> **Automation note (`[Unreleased]`):** when scaling Thanos via the Python
+> **Automation note (2.0)** — When scaling Thanos via the Python
 > CLI or the Ansible collection, the scale-down is followed by **bounded
 > polling** until the rollout is stable (no Running compact pods within
 > the configured timeout budget). A normal polling delay is expected;
@@ -475,17 +483,17 @@ oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync -n op
 
 **Verify these match recent backups from primary:**
 ```bash
-# Replace <primary> with your primary hub kubeconfig context name (e.g., "hub1-admin")
-for s in $(oc get backup.velero.io -n open-cluster-management-backup --context <primary> -o json \
-  | jq -r '.items[].metadata.labels["velero.io/schedule-name"]' | sort -u); do
-  echo -n "$s: "
-  oc get backup.velero.io -n open-cluster-management-backup --context <primary> \
-    -l velero.io/schedule-name="$s" \
-    --sort-by=.metadata.creationTimestamp --no-headers | tail -n1 | awk '{print $1 " (" $2 ")"}'
-done
+set -o pipefail
+oc get backup.velero.io -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -er '
+    .items | group_by(.metadata.labels["velero.io/schedule-name"])[] |
+    sort_by(.status.startTimestamp // .metadata.creationTimestamp)[] |
+    [(.metadata.labels["velero.io/schedule-name"] // "NO_SCHEDULE"), .metadata.name,
+     (.status.startTimestamp // "NOT_STARTED"), (.status.phase // "UNKNOWN"),
+     (.metadata.labels["cluster.open-cluster-management.io/backup-cluster"] // "UNKNOWN_HUB")] | @tsv'
 ```
 
-> **IMPORTANT:** Do not proceed until passive sync shows latest data has been restored.
+> Compare the latest **started** Backup in each required schedule with passive sync. Stop on lag, missing or tied latest results, incomplete Backups or any `NOT_STARTED` row for a required schedule. Creation time only positions unstarted rows. A synchronized old Backup can have a new creation time.
 
 #### ACM 2.14+: Immediate Import Annotation for ManagedClusters
 
@@ -661,8 +669,7 @@ oc describe restore.cluster.open-cluster-management.io restore-acm-activate -n o
 Use when passive sync was NOT running. If the primary hub is still accessible, you may still perform steps 1–3 on the primary (pause backups, disable auto-import, stop Thanos compactor) as pre-restore safety measures.
 
 ### F1. (Optional, primary reachable) Pause BackupSchedule on primary hub
-- **2.12+:** Use variable-based approach from Step 1 to pause BackupSchedule
-- **2.11:** Save YAML then delete BackupSchedule (same commands as step 1)
+Use the patch and verification steps in Step 1. Keep the BackupSchedule in place.
 
 ### F2. (Optional) Prevent auto-import on primary hub
 Same as [Step 2](#step-2-prevent-auto-import-on-primary-hub)
@@ -710,17 +717,61 @@ oc describe restore.cluster.open-cluster-management.io restore-acm-full -n open-
 
 ### Step 6: Verify ManagedClusters Are Connected
 
+After the Restore finishes, confirm `SECONDARY_CONTEXT` still points to the
+destination. Leave protection on the demoted hub. Even an empty
+`disable-auto-import` annotation blocks `immediate-import`. List blocked clusters.
+
+```bash
+set -o pipefail
+oc get managedcluster.cluster.open-cluster-management.io \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e '[.items[] | select(.metadata.name != "local-cluster")
+    | select((.metadata.annotations // {}) | has("import.open-cluster-management.io/disable-auto-import"))
+    | .metadata.name]'
+```
+
+An empty array means no blocks. Stop on any error or uncertain placement.
+For each non-local cluster that belongs here and still needs import, set
+`CLUSTER_NAME` to its verified name. **Only for a listed, confirmed stale
+block**, remove the annotation. Never clear an intentional block.
+
+```bash
+oc annotate managedcluster.cluster.open-cluster-management.io "${CLUSTER_NAME:?Verify the non-local cluster}" \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  import.open-cluster-management.io/disable-auto-import-
+```
+
+Read back the cluster even if no removal was necessary. Require `true`.
+
+```bash
+oc get managedcluster.cluster.open-cluster-management.io "${CLUSTER_NAME:?Verify the non-local cluster}" \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e --arg name "$CLUSTER_NAME" '.metadata.name == $name and $name != "local-cluster" and
+    ((.metadata.annotations // {}) | has("import.open-cluster-management.io/disable-auto-import") | not)'
+```
+
+Only under `ImportOnly`, for a cluster this destination previously imported
+(`ManagedClusterImportSucceeded=True`) that still needs to reconnect, reapply
+the empty value after this check. Restore can remove a pre-activation annotation.
+Verify availability and join status below before continuing.
+
+```bash
+oc annotate managedcluster.cluster.open-cluster-management.io "${CLUSTER_NAME:?Verify the non-local cluster}" \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  import.open-cluster-management.io/immediate-import='' --overwrite
+```
+
 After activation completes, verify that ManagedClusters are connecting to the new hub.
 
 **Check ManagedCluster status:**
 ```bash
-oc get managedcluster.cluster.open-cluster-management.io \
+oc get --context "${SECONDARY_CONTEXT:?Set the verified destination context}" managedcluster.cluster.open-cluster-management.io \
   -o custom-columns='NAME:.metadata.name,AVAILABLE:.status.conditions[?(@.type=="ManagedClusterConditionAvailable")].status'
 ```
 
 **Check for clusters in Pending Import state:**
 ```bash
-oc get managedcluster.cluster.open-cluster-management.io | grep "Pending Import"
+oc get --context "${SECONDARY_CONTEXT:?Set the verified destination context}" managedcluster.cluster.open-cluster-management.io | grep "Pending Import"
 # Hive-provisioned clusters should auto-connect
 # Manually imported clusters may require reimport
 ```
@@ -729,12 +780,12 @@ oc get managedcluster.cluster.open-cluster-management.io | grep "Pending Import"
 ```bash
 # The auto-import mechanism should handle this automatically
 # If issues persist after 10-15 minutes, check cluster import secrets:
-oc get secrets -n <cluster-namespace> | grep import
+oc get --context "${SECONDARY_CONTEXT:?Set the verified destination context}" secrets -n "${CLUSTER_NAMESPACE:?Set the verified cluster namespace}" | grep import
 ```
 
 **Verify cluster join status:**
 ```bash
-oc get managedcluster.cluster.open-cluster-management.io \
+oc get --context "${SECONDARY_CONTEXT:?Set the verified destination context}" managedcluster.cluster.open-cluster-management.io \
   -o custom-columns='NAME:.metadata.name,JOINED:.status.conditions[?(@.type=="ManagedClusterJoined")].status'
 ```
 
@@ -763,7 +814,7 @@ oc delete configmap import-controller-config -n multicluster-engine --ignore-not
 
 ### Step 8: Restart Observatorium API Gateway Pods
 
-> **Version Note:** This fix addresses a known issue in ACM 2.12 where Observatorium API gateway pods contain stale tenant data after restore. While this issue was identified in ACM 2.12, the fix (restarting the pods) is recommended for all ACM versions to ensure proper metrics collection after switchover, as Kubernetes doesn't automatically refresh mounted ConfigMaps.
+> If you use Observability, restart the Observatorium API gateway after restore on every supported version. Verify metrics collection afterwards.
 
 The Observatorium API gateway pods contain stale tenant data after restore because Kubernetes doesn't automatically refresh mounted ConfigMaps. This causes metrics to be rejected and Grafana dashboards to show no data.
 
@@ -857,16 +908,20 @@ If you keep the old primary hub as a warm secondary/DR hub (that is, you **do no
 - **Delete the MCO resource on the secondary hub:**
   ```bash
   # On the OLD/secondary hub
-  oc get multiclusterobservability.observability.open-cluster-management.io -A
+  oc get multiclusterobservability.observability.open-cluster-management.io -A \
+    --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 
-  oc delete multiclusterobservability.observability.open-cluster-management.io observability
+  oc delete multiclusterobservability.observability.open-cluster-management.io observability \
+    --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 
   # Wait for Observability pods to terminate (may take 2-5 minutes):
-  oc get pods -n open-cluster-management-observability
+  oc get pods -n open-cluster-management-observability \
+    --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
   ```
 - **Verify no Observability pods remain:**
   ```bash
-  oc get pods -n open-cluster-management-observability
+  oc get pods -n open-cluster-management-observability \
+    --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
   # Should show: No resources found (or only terminating pods)
   ```
 
@@ -880,27 +935,44 @@ If you keep the old primary hub as a warm secondary/DR hub (that is, you **do no
 
 Now that the secondary hub is the active primary, enable the BackupSchedule to resume regular backups.
 
-> **NOTE:** This step applies to ACM 2.12+ when using the patch method. For ACM 2.11, see note below.
+Keep `SECONDARY_CONTEXT` bound to the destination throughout. Verify the old
+hub is paused or fenced. Stop if both hubs could write. Inspect the destination.
 
 ```bash
-# Use the BackupSchedule name from Step 1, or find it dynamically
-BACKUP_SCHEDULE_NAME=$(oc get backupschedule.cluster.open-cluster-management.io \
-  -n open-cluster-management-backup -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
-
-if [ -z "$BACKUP_SCHEDULE_NAME" ]; then
-  echo "No BackupSchedule found on this hub. Create one using the example YAML below."
-else
-  oc patch backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-    -n open-cluster-management-backup --type='merge' -p '{"spec":{"paused":false}}'
-fi
+oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o yaml
 ```
 
-> **Note (ACM 2.11):** If you deleted the BackupSchedule in step 1, re-apply the saved YAML (after cleaning metadata) instead of patching:
-> ```bash
-> oc apply -f "${BACKUP_SCHEDULE_NAME}.yaml"
-> ```
+Stop on a read error or multiple schedules. Compare the name, cadence
+(`veleroSchedule`), retention (`veleroTtl`) and other settings with the original
+plan. Choose **one** path. Record `ENABLED_AT` in UTC with the change record.
+Never reset this time when retrying verification.
 
-**If BackupSchedule does not exist on the new hub**, create one. Here's an example BackupSchedule configuration with `useManagedServiceAccount` option:
+**One paused schedule.** Verify its name and settings, then unpause it.
+If already active, establish the actual enablement time from reliable records
+and skip both writes. Stop if that time is unknown.
+
+```bash
+set -o pipefail
+DESTINATION_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+ENABLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) &&
+echo "$ENABLED_AT" &&
+oc patch backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  --type=merge -p '{"spec":{"paused":false}}' &&
+oc get backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e '(.spec | type == "object") and (.spec | (has("paused") | not) or .paused == false)'
+```
+
+**Successful lookup with no schedule.** Prepare `backupschedule.yaml` from
+the approved original settings. Copy cadence, retention and other applicable
+spec fields. Omit server metadata and status, and leave the new schedule
+unpaused. The example values below are illustrative.
 
 ```yaml
 apiVersion: cluster.open-cluster-management.io/v1beta1
@@ -915,29 +987,58 @@ spec:
   # Retention policy - keep backups for 7 days
   veleroTtl: 168h
   
-  # Use managed service account for backup operations (ACM 2.11+)
+  # Use a managed service account for backup operations
   useManagedServiceAccount: true
 ```
 
-Apply the BackupSchedule:
+Only on the creation path, check the manifest name and namespace first.
+
 ```bash
-oc apply -f backupschedule.yaml
+ENABLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) &&
+echo "$ENABLED_AT" &&
+oc create -f backupschedule.yaml -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}"
 ```
 
-**Verify backups resume:**
+**Both paths.** Confirm the single name matches the intended schedule and
+the schedule is enabled (unpaused, with no collision or error). Stop on a failed or ambiguous lookup.
+If PHASE is `BackupCollision`, follow
+[BackupSchedule collision repair](operations/usage.md#backupschedule-collision-repair).
+
 ```bash
-oc get backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup
-# Phase should be "Enabled"
+set -o pipefail
+DESTINATION_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+oc get backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the destination schedule}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o custom-columns=NAME:.metadata.name,PAUSED:.spec.paused,PHASE:.status.phase,CADENCE:.spec.veleroSchedule
 ```
 
-**Check that new backups are being created:**
+Check after 5–10 minutes. If a scheduled run is pending, recheck up to one
+schedule interval plus 10 minutes from enablement. Stop at that deadline if
+any required result is missing or incomplete. Stop immediately on read errors,
+failed runs or uncertain provenance.
+
 ```bash
-# Wait 5-10 minutes (or one full schedule interval), then check newest entries:
-oc get backup.velero.io -n open-cluster-management-backup \
-  --sort-by=.metadata.creationTimestamp | tail -n10
-# Should show new backups with recent timestamps
+set -o pipefail
+oc get backup.velero.io -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -er '
+    .items | group_by(.metadata.labels["velero.io/schedule-name"])[] |
+    sort_by(.status.startTimestamp // .metadata.creationTimestamp)[] |
+    [(.metadata.labels["velero.io/schedule-name"] // "NO_SCHEDULE"), .metadata.name,
+     (.status.startTimestamp // "NOT_STARTED"), (.status.phase // "UNKNOWN"),
+     (.metadata.labels["cluster.open-cluster-management.io/backup-cluster"] // "UNKNOWN_HUB")] | @tsv'
 ```
+
+Columns show schedule, Backup name, start, phase and source hub label.
+Velero can sync an old Backup with a new creation time. Creation time only
+positions unstarted rows. Confirm the new hub produced each required Backup
+by comparing the source hub label with this hub's cluster ID, as shown in
+[Step 12](#step-12-verify-backup-integrity).
+Investigate missing or conflicting evidence.
 
 > **⚠️ CRITICAL - OLD HUB THANOS/OBSERVATORIUM GUIDANCE:**
 >
@@ -961,57 +1062,85 @@ oc get backup.velero.io -n open-cluster-management-backup \
 ---
 ### Step 12: Verify Backup Integrity
 
-Before decommissioning the old hub, verify the backup integrity.
+One ACM BackupSchedule produces several Velero schedules. Before manual
+decommissioning, require **all four data schedules** listed below. A successful
+automated continuity check alone is insufficient. Neither
+`acm-validation-policy-schedule` nor an unrelated or on-demand Backup counts.
+
+Use the original `ENABLED_AT` from Step 11. Set `INTERVAL_MINUTES` to the
+verified interval in whole minutes for this run, based on the configured
+cadence. Stop if the interval or clock is uncertain. This read-only check
+selects the latest start per schedule and rejects missing, unstarted,
+ambiguous, stale, future, incomplete or errored results. An omitted Velero
+error count means zero. Require a start at or after enablement, no more than
+10 minutes old for intervals up to 10 minutes, or one interval plus 10 minutes
+old for longer intervals. Require a successful exit and four rows together.
+Only then does the check record the hub as proven, which Step 14 requires.
+
+Read the new primary's cluster ID first. ACM labels each Backup with the cluster
+ID of the hub that wrote it, and Backups from the old hub also appear here. The
+check rejects any other or missing ID.
 
 ```bash
-# Get the newest backup name by creationTimestamp
-BACKUP_NAME=$(oc get backup.velero.io -n open-cluster-management-backup \
-  --sort-by=.metadata.creationTimestamp -o name | tail -n1 | cut -d/ -f2)
-
-# Verify backup status:
-oc get backup.velero.io "$BACKUP_NAME" -n open-cluster-management-backup -o yaml | grep -A 5 "status:"
-
-# Check backup logs:
-oc logs -n open-cluster-management-backup deployment/velero -c velero | grep "$BACKUP_NAME"
+DESTINATION_ID=$(oc get clusterversion version --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o jsonpath='{.spec.clusterID}') && echo "${DESTINATION_ID:?Stop: no cluster ID}"
 ```
 
-**SUCCESS CRITERIA:**
-- Backup status shows "Completed" with no errors
-- No errors in backup logs
-- Backup timestamp is recent (within last 10 minutes, or within the schedule interval + 10 minutes for longer cadences) **after** a new backup has been observed since re-enabling the BackupSchedule
+```bash
+set -o pipefail
+unset PROVEN_HUB_ID
+oc get backup.velero.io -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e --arg since "${ENABLED_AT:?Use the recorded UTC enablement time}" \
+    --arg hub "${DESTINATION_ID:?Read the new primary cluster ID}" \
+    --arg minutes "${INTERVAL_MINUTES:?Set the verified schedule interval}" '
+    ($since | fromdateiso8601) as $enabled |
+    ($minutes | if test("^[1-9][0-9]*$") then tonumber else error("Invalid interval") end) as $interval |
+    now as $observed |
+    .items as $all |
+    ["acm-credentials-schedule", "acm-resources-schedule",
+     "acm-resources-generic-schedule", "acm-managed-clusters-schedule"] |
+    map(. as $schedule |
+      [$all[] | select(.metadata.labels["velero.io/schedule-name"] == $schedule)] as $runs |
+      if ($runs | length) == 0 or any($runs[]; .status.startTimestamp == null)
+      then error("Missing or unstarted Backup for \($schedule)") else . end |
+      ($runs | map(.status.startTimestamp | fromdateiso8601) | max) as $start |
+      [$runs[] | select((.status.startTimestamp | fromdateiso8601) == $start)] |
+      if length != 1 then error("Ambiguous latest Backup for \($schedule)") else .[0] end |
+      if .metadata.labels["cluster.open-cluster-management.io/backup-cluster"] != $hub
+      then error("Another hub wrote the latest Backup for \($schedule), or its source is missing")
+      elif $start < $enabled or $start > $observed
+        or $observed - $start > (if $interval <= 10 then 10 else $interval + 10 end) * 60
+        or .status.phase != "Completed" or ((.status | has("errors")) and .status.errors != 0)
+        or (.metadata.name | type != "string" or length == 0)
+      then error("Check time, phase and errors for \($schedule)")
+      else {schedule: $schedule, name: .metadata.name, start: .status.startTimestamp,
+            phase: .status.phase, errors: (.status.errors // 0),
+            source: .metadata.labels["cluster.open-cluster-management.io/backup-cluster"]}
+      end)' &&
+PROVEN_HUB_ID=$DESTINATION_ID
+```
 
-> **Note:** If the BackupSchedule runs less frequently (for example, hourly or daily) or was just re-enabled,
-> the latest backup can legitimately be older than 10 minutes. Wait for the first post-enable backup to complete,
-> then apply the recency check.
+For **each of the four names**, replace the placeholder and inspect the
+read-back and Velero logs for errors. Save all four results. A log line saying
+that Velero synced a Backup does not show that this hub wrote it; only the source
+ID checked above does. Confirm the old hub stayed paused or fenced. Stop on any
+uncertainty, missing logs, error, changed result or incomplete set.
 
-> **WARNING:** Do NOT decommission the old hub if backup integrity validation fails.
->
-> Proceed only after you have a recent, successful backup.
+```bash
+BACKUP_NAME="<verified-backup-name>"
+oc get backup.velero.io "${BACKUP_NAME:?Set the verified Backup name}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,ERRORS:.status.errors,START:.status.startTimestamp &&
+oc logs -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  deployment/velero -c velero | grep -F -- "$BACKUP_NAME"
+```
 
-**Remediation steps:**
-1. Check Velero pod logs for specific error messages.
-   ```bash
-   # Recent logs
-   oc logs -n open-cluster-management-backup deployment/velero -c velero --since=10m
-   # Filter for the failing backup (uses BACKUP_NAME set above)
-   oc logs -n open-cluster-management-backup deployment/velero -c velero | grep "$BACKUP_NAME"
-   ```
-2. Attempt a fresh backup and verify its status.
-   - Create an on-demand backup using your standard process (e.g., Velero Backup CR) targeting the same storage location.
-   - Monitor until it completes successfully:
-   ```bash
-   oc get backup.velero.io -n open-cluster-management-backup -w
-   ```
-3. Inspect storage backend connectivity and authentication.
-   ```bash
-   # BackupStorageLocation phase and messages
-   oc get backupstoragelocation.velero.io -n open-cluster-management-backup -o yaml | grep -E "phase:|message:"
-   ```
-4. Check capacity and quotas; free space or adjust quotas if needed.
-   ```bash
-   oc get resourcequota -n open-cluster-management-backup 2>/dev/null || true
-   ```
-5. Repeat verification until a successful backup with a recent timestamp exists. Only then proceed to decommission the old hub.
+**If verification fails**, keep the old hub intact. Check Step 11 progress,
+Velero logs, storage connectivity, authentication and capacity on the destination.
+After correcting the cause, repeat the four-schedule check and log review.
+A diagnostic backup cannot replace a scheduled run.
+
 ---
 
 ### Step 13: Inform Stakeholders
@@ -1034,7 +1163,7 @@ Provide new hub cluster details and any relevant access information.
 >   --new-hub-context <new-hub> \
 >   --old-hub-context <old-hub>
 > ```
-> This script will verify all critical components and provide a detailed report.
+> The automated checks supplement the manual four-schedule check in Step 12.
 
 ---
 
@@ -1042,25 +1171,55 @@ Provide new hub cluster details and any relevant access information.
 
 If the old primary hub will no longer be used, remove ACM components to free resources and prevent confusion.
 
+**Stop before Step 14.1 unless all four schedules still pass Step 12.**
+
 > **CRITICAL WARNING:** Step 14.3 requires that ALL Hive ClusterDeployments have `spec.preserveOnDelete=true` (which should have been done in Prerequisites). Without this, deleting ManagedClusters can DESTROY your production clusters.
+
+**Confirm which hub each context reaches.** `PRIMARY_CONTEXT` is the old hub that
+you are removing. `SECONDARY_CONTEXT` is the new primary that you are keeping.
+Run all of Step 12 again in this shell first, and continue only if its check
+passes. It proves that `SECONDARY_CONTEXT` is the hub writing the Backups. Then
+require a successful exit below and check that both addresses are the hubs you
+expect. Stop otherwise. Every command below names its hub, so the current context
+does not matter.
+
+```bash
+OLD_HUB_ID=$(oc get clusterversion version --context "${PRIMARY_CONTEXT:?Set the verified old primary context}" \
+  -o jsonpath='{.spec.clusterID}') &&
+NEW_HUB_ID=$(oc get clusterversion version --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o jsonpath='{.spec.clusterID}') &&
+[ -n "$OLD_HUB_ID" ] && [ "$OLD_HUB_ID" != "$NEW_HUB_ID" ] &&
+[ "$NEW_HUB_ID" = "${PROVEN_HUB_ID:?Step 12 has not passed in this shell}" ] &&
+OLD_HUB_API=$(oc whoami --show-server --context "$PRIMARY_CONTEXT") &&
+NEW_HUB_API=$(oc whoami --show-server --context "$SECONDARY_CONTEXT") &&
+[ -n "$OLD_HUB_API" ] && [ -n "$NEW_HUB_API" ] &&
+printf 'Delete from: %s\nKeep:        %s\n' "$OLD_HUB_API" "$NEW_HUB_API" ||
+{ echo 'STOP: do not delete anything' >&2; false; }
+```
 
 #### Step 14.1: Delete MultiClusterObservability resource
 
+If GitOps manages this resource, pause it for the old hub first and keep it paused.
+
 ```bash
 # Find MCO resource:
-oc get multiclusterobservability.observability.open-cluster-management.io -A
+oc get multiclusterobservability.observability.open-cluster-management.io -A \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 
 # Delete it:
-oc delete multiclusterobservability.observability.open-cluster-management.io observability
+oc delete multiclusterobservability.observability.open-cluster-management.io observability \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 
 # Wait for Observability pods to terminate (may take 2-5 minutes):
-oc get pods -n open-cluster-management-observability
+oc get pods -n open-cluster-management-observability \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 ```
 
 #### Step 14.2: Verify no Observability pods remain
 
 ```bash
-oc get pods -n open-cluster-management-observability
+oc get pods -n open-cluster-management-observability \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 # Should show: No resources found (or only terminating pods)
 ```
 
@@ -1068,7 +1227,7 @@ oc get pods -n open-cluster-management-observability
 
 **PREREQUISITE CHECK:** Verify ALL ClusterDeployments have `preserveOnDelete=true`
 ```bash
-oc get clusterdeployment.hive.openshift.io --all-namespaces \
+oc get clusterdeployment.hive.openshift.io --all-namespaces --context "${PRIMARY_CONTEXT:?Set the verified old primary context}" \
   -o custom-columns=NAME:.metadata.name,PRESERVE:.spec.preserveOnDelete
 # ALL must show "true" - if any show "false" or "<none>", STOP and fix them first!
 ```
@@ -1077,21 +1236,24 @@ oc get clusterdeployment.hive.openshift.io --all-namespaces \
 ```bash
 # On NEW HUB:
 oc get managedcluster.cluster.open-cluster-management.io \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
   -o custom-columns='NAME:.metadata.name,AVAILABLE:.status.conditions[?(@.type=="ManagedClusterConditionAvailable")].status'
 # All should show AVAILABLE=True on new hub before proceeding
 ```
 
 **On OLD HUB, check cluster status:**
 ```bash
-oc get managedcluster.cluster.open-cluster-management.io
+oc get managedcluster.cluster.open-cluster-management.io \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 # Clusters should be in "Unknown" state since they're connected to new hub
 ```
 
 **Delete ManagedClusters (keep local-cluster):**
 ```bash
-for cluster in $(oc get managedcluster.cluster.open-cluster-management.io -o name | grep -v local-cluster); do
+for cluster in $(oc get managedcluster.cluster.open-cluster-management.io -o name \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}" | grep -v local-cluster); do
   echo "Deleting $cluster"
-  oc delete $cluster
+  oc delete $cluster --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 done
 ```
 
@@ -1103,20 +1265,24 @@ done
 
 ```bash
 # Find MCH resource:
-oc get multiclusterhub.operator.open-cluster-management.io -A
+oc get multiclusterhub.operator.open-cluster-management.io -A \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 
 # Delete it:
-oc delete multiclusterhub.operator.open-cluster-management.io multiclusterhub -n open-cluster-management
+oc delete multiclusterhub.operator.open-cluster-management.io multiclusterhub -n open-cluster-management \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 
 # This process can take up to 20 minutes
 # Monitor deletion:
-oc get multiclusterhub.operator.open-cluster-management.io -A
+oc get multiclusterhub.operator.open-cluster-management.io -A \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 ```
 
 #### Step 14.5: Verify ACM instance pods are removed
 
 ```bash
-oc get pods -n open-cluster-management
+oc get pods -n open-cluster-management \
+  --context "${PRIMARY_CONTEXT:?Set the verified old primary context}"
 # Operator pods may remain until operator is uninstalled
 # Application/controller pods should be gone
 ```
@@ -1133,47 +1299,162 @@ If issues occur during switchover and you need to rollback to the primary hub:
 
 Delete or pause the activation restore:
 ```bash
-oc delete restore.cluster.open-cluster-management.io restore-acm-activate -n open-cluster-management-backup --ignore-not-found
+oc delete restore.cluster.open-cluster-management.io restore-acm-activate \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -n open-cluster-management-backup --ignore-not-found
 # OR
-oc delete restore.cluster.open-cluster-management.io restore-acm-passive-sync -n open-cluster-management-backup --ignore-not-found
+oc delete restore.cluster.open-cluster-management.io restore-acm-passive-sync \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -n open-cluster-management-backup --ignore-not-found
 ```
 
 > **Note:** If you used METHOD 2 (one-time full restore), delete the full restore instead:
 > ```bash
-> oc delete restore.cluster.open-cluster-management.io restore-acm-full -n open-cluster-management-backup --ignore-not-found
+> oc delete restore.cluster.open-cluster-management.io restore-acm-full \
+>   --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+>   -n open-cluster-management-backup --ignore-not-found
 > ```
-> Then proceed to step 2 on the PRIMARY hub to allow clusters to reconnect there.
+> Then continue below.
+
+**If Observability runs on the destination, remove it before restarting anything on
+the original hub.** Both hubs use the same object storage, and two running
+compactors corrupt it. Scaling down is not enough: the operator restores the
+replicas within minutes.
+
+1. If GitOps manages the `MultiClusterObservability` resource on the destination,
+   pause it there first and keep it paused until Git no longer defines the resource
+   for that hub. Otherwise the resource and its compactor come back after the check
+   below has passed.
+2. Confirm that the original hub still has its own resource, and save the
+   destination's copy. Require a successful exit and check both addresses. If the
+   original hub has none, for example because it was kept as a secondary, do not
+   delete anything: move the service back with Red Hat's
+   [Back up and restore the observability service](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.17/html-single/backup_and_restore/index#backup-restore-obs).
+   If only the destination has none, there is nothing to delete: run only the last
+   command.
+3. Delete the resource on the destination, then repeat the last command until it
+   returns `true`. Stop if the read fails.
+
+Metrics already in object storage stay there. Recent metrics that the destination
+has not uploaded yet can be lost.
+
+```bash
+ORIGINAL_ID=$(oc get clusterversion version --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  -o jsonpath='{.spec.clusterID}') &&
+FAILED_HUB_ID=$(oc get clusterversion version --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o jsonpath='{.spec.clusterID}') &&
+[ -n "$ORIGINAL_ID" ] && [ -n "$FAILED_HUB_ID" ] && [ "$ORIGINAL_ID" != "$FAILED_HUB_ID" ] &&
+ORIGINAL_API=$(oc whoami --show-server --context "$PRIMARY_CONTEXT") &&
+DESTINATION_API=$(oc whoami --show-server --context "$SECONDARY_CONTEXT") &&
+[ -n "$ORIGINAL_API" ] && [ -n "$DESTINATION_API" ] &&
+oc get multiclusterobservability.observability.open-cluster-management.io observability \
+  --context "$PRIMARY_CONTEXT" -o name &&
+MCO_COPY="mco-cr-backup-$(date -u +%Y%m%dT%H%M%SZ).yaml" &&
+oc get multiclusterobservability.observability.open-cluster-management.io observability \
+  --context "$SECONDARY_CONTEXT" -o yaml > "$MCO_COPY" && [ -s "$MCO_COPY" ] &&
+printf 'Remove Observability from: %s\nKeep it on:                %s\nSaved copy:                %s\n' \
+  "$DESTINATION_API" "$ORIGINAL_API" "$MCO_COPY" ||
+{ echo 'STOP: do not delete anything' >&2; false; }
+```
+
+```bash
+oc delete multiclusterobservability.observability.open-cluster-management.io observability \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" --ignore-not-found
+```
+
+```bash
+set -o pipefail
+oc get pods -n open-cluster-management-observability --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -l 'app.kubernetes.io/name in (thanos-compact,observatorium-api)' -o json |
+  jq -e '.items | type == "array" and length == 0'
+```
 
 ### 2. On PRIMARY hub (original):
 
 **Remove disable-auto-import annotations from ManagedClusters:**
 ```bash
-for cluster in $(oc get managedcluster.cluster.open-cluster-management.io -o name | grep -v local-cluster); do
-  oc annotate $cluster import.open-cluster-management.io/disable-auto-import-
+for cluster in $(oc get managedcluster.cluster.open-cluster-management.io -o name \
+  --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" | grep -v local-cluster); do
+  oc annotate $cluster import.open-cluster-management.io/disable-auto-import- \
+    --context "${PRIMARY_CONTEXT:?Set the verified original primary context}"
 done
 ```
 
-**Restart Thanos compactor:**
+**Restart Thanos compactor** (only after the destination check above returned `true`):
 ```bash
 oc scale statefulset observability-thanos-compact \
-  -n open-cluster-management-observability --replicas=1
+  -n open-cluster-management-observability --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  --replicas=1
 ```
 
 **Re-enable Observatorium API (only if you paused it in Step 3):**
 ```bash
 oc scale deployment observability-observatorium-api \
-  -n open-cluster-management-observability --replicas=2
+  -n open-cluster-management-observability --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  --replicas=2
 ```
 
 **Unpause BackupSchedule:**
-```bash
-# Find the BackupSchedule name dynamically
-BACKUP_SCHEDULE_NAME=$(oc get backupschedule.cluster.open-cluster-management.io \
-  -n open-cluster-management-backup -o jsonpath='{.items[0].metadata.name}')
+If backups were enabled on the destination, pause its single schedule first.
+Require `true` from the read-back and wait for every active Backup to finish.
+Stop if you cannot confirm that the destination has stopped writing.
 
-oc patch backupschedule.cluster.open-cluster-management.io "$BACKUP_SCHEDULE_NAME" \
-  -n open-cluster-management-backup --type='merge' -p '{"spec":{"paused":false}}'
+```bash
+set -o pipefail
+DESTINATION_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+oc patch backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  --type=merge -p '{"spec":{"paused":true}}' &&
+oc get backupschedule.cluster.open-cluster-management.io "${DESTINATION_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e '.spec.paused == true'
 ```
+
+```bash
+oc get backup.velero.io -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,START:.status.startTimestamp,ERRORS:.status.errors
+```
+
+Only then resume the original primary. Look up its own schedule again.
+Require `true` from the check that `spec.paused` is now false.
+
+```bash
+set -o pipefail
+PRIMARY_SCHEDULE=$(oc get backupschedule.cluster.open-cluster-management.io -n open-cluster-management-backup \
+  --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -er '.items | if type == "array" and length == 1 then
+    .[0].metadata.name | select(type == "string" and length > 0)
+    else error("Expected exactly one BackupSchedule") end') &&
+oc patch backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" \
+  --type=merge -p '{"spec":{"paused":false}}' &&
+oc get backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -e '(.spec | type == "object") and (.spec | (has("paused") | not) or .paused == false)'
+```
+
+That only confirms the request. Now read the controller's result and require
+`Enabled` with a successful exit.
+
+```bash
+set -o pipefail
+oc get backupschedule.cluster.open-cluster-management.io "${PRIMARY_SCHEDULE:?Verify the schedule name}" \
+  -n open-cluster-management-backup --context "${PRIMARY_CONTEXT:?Set the verified original primary context}" -o json |
+  jq -e '{paused: .spec.paused, phase: .status.phase, message: .status.lastMessage}, (.status.phase == "Enabled")'
+```
+
+`New` or `Paused` can appear briefly. Check again after 5–10 minutes.
+`BackupCollision` means that this hub makes no Backups. Expect it on ACM 2.15
+and later if the destination wrote Backups or finished an activation. Keep the
+destination paused, save this BackupSchedule's spec, delete the BackupSchedule
+and create it again from that spec. See
+[BackupSchedule collision repair](operations/usage.md#backupschedule-collision-repair).
+Rollback is complete only when this hub reports `Enabled` and has completed a
+new Backup.
 
 ### 3. Wait for managed clusters to reconnect to primary hub (5-10 minutes)
 
@@ -1201,15 +1482,18 @@ spec:
 EOF
 
 # Apply the passive restore
-oc apply -f restore-acm-passive-sync.yaml
+oc apply -f restore-acm-passive-sync.yaml \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}"
 
 # Monitor status - should reach Phase="Enabled"
-oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync -n open-cluster-management-backup -w
+oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -w
 ```
 
 **Verify passive sync is running:**
 ```bash
-oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync -n open-cluster-management-backup
+oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync -n open-cluster-management-backup \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}"
 # Expected: Phase="Enabled", Message="Velero restores have run to completion..."
 ```
 
@@ -1342,20 +1626,14 @@ The passive‑sync controller should recreate new `restore.velero.io` objects th
 - **Official Red Hat Documentation on ACM Custom Auto-Import Strategy:**  
   <https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.14/html-single/clusters/index#custom-auto-import-strat>
 
-- **Official Red Hat Documentation on ACM Uninstallation:**  
-  https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.11/html/install/installing#uninstalling
-
-- **Official Red Hat Documentation on ACM Backup and Restore:**  
-  https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.11/html/business_continuity/business-cont-overview#backup-intro
-
-- **Official Red Hat Documentation on ACM 2.11 Troubleshooting:**  
-  https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.11/html/troubleshooting/index
+- Installation and removal — [ACM 2.14](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.14/html/install) and [ACM 5.0](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/get_started)
+- Backup and restore — [ACM 2.14](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.14/html/business_continuity) and [ACM 5.0](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/backup_and_restore)
+- Troubleshooting — [ACM 2.14](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.14/html/troubleshooting) and [ACM 5.0](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/troubleshooting)
 
 - **Red Hat Blog - ACM HA and DR Part 3 (Active-Passive Configuration):**  
   https://www.redhat.com/en/blog/rhacm-high-availability-and-disaster-recovery-part-3
 
-- **ACM 2.12 Release Notes (Known Issues - Observatorium stale tenant data):**  
-  https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.12/html/release_notes/acm-release-notes
+- Release notes — [ACM 2.14](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.14/html/release_notes) and [ACM 5.0](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/release_notes)
 
 - **GitHub - Cluster Backup Operator:**  
   https://github.com/stolostron/cluster-backup-operator
