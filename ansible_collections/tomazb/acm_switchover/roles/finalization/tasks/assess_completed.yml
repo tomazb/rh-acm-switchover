@@ -45,10 +45,12 @@
 
     # Preview suppresses writes; execution mode forces fresh live Namespace reads.
     # Reset directives were refused above, so preview must compare the retained identity.
+    # phase: finalization compares only: a finalization reached through direct role entries
+    # leaves a migration journal and no completed preflight (#681).
     - name: Prove retained physical identity without normalization
       tomazb.acm_switchover.checkpoint_phase:
         identity_barrier: true
-        phase: preflight
+        phase: finalization
         status: enter
         checkpoint: "{{ acm_switchover_execution.checkpoint }}"
         hubs: "{{ acm_switchover_hubs | default({}) }}"

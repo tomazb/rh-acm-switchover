@@ -290,7 +290,11 @@ def test_each_phase_role_refuses_a_dropped_flag_after_its_recovery_and_outside_i
     if role != "primary_prep":
         assert names.index("Re-pause Argo CD recorded by a failure rescue") < refusal
     if role == "finalization":
-        identity = next(i for i, t in enumerate(tasks) if (t.get(CHECKPOINT) or {}).get("identity_barrier"))
+        identity = next(
+            i
+            for i, t in enumerate(tasks)
+            if str(t.get(INCLUDE_TASKS, "")).endswith("prove_checkpoint_hub_identity.yml")
+        )
         assert identity < enter
         assert "acm_switchover_backup_completed_assessed" in _when_text(tasks[refusal])
     when = _when_text(tasks[refusal])

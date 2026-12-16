@@ -11,8 +11,8 @@ import sys
 from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
-from typing import Any
 
+from ansible.errors import AnsibleActionFail, AnsibleError
 from ansible.plugins.action import ActionBase
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint import (
@@ -48,11 +48,20 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
     teardown_records,
     validate_operation_identity,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import VALIDATION_EXECUTION_MODE_CHOICES
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
     ValidationError,
     validate_context_name,
     validate_report_artifact_path,
 )
+
+try:
+    from ansible.template import trust_as_template
+except ImportError:  # ansible-core < 2.19 renders every string
+
+    def trust_as_template(value):
+        return value
+
 
 # The fact that fences an applied reset_from for the rest of the invocation.
 REWIND_FENCE_FACT = "_acm_switchover_rewind_consumed"
@@ -145,41 +154,33 @@ class ActionModule(ActionBase):
 
     TRANSFERS_FILES = False
     INITIAL_PHASE = "preflight"
-
-    @staticmethod
-    def _resolve_operation_mapping(value: Any, *, templar: Any = None) -> dict[str, Any]:
-        """Resolve an operation mapping from task vars, templating play-scoped strings."""
-        # Play-level vars (e.g. restore_only.yml _acm_effective_operation) arrive in
-        # task_vars as untemplated Jinja expressions rather than eager set_fact dicts.
-        if isinstance(value, str) and templar is not None:
-            value = templar.template(value)
-        if isinstance(value, Mapping):
-            return dict(value)
-        return {}
-
-    @staticmethod
-    def _resolve_effective_operation(
-        task_vars: Mapping[str, Any],
-        *,
-        templar: Any = None,
-    ) -> dict[str, Any]:
-        """Return pinned play operation overrides when present, otherwise caller operation."""
-        effective = ActionModule._resolve_operation_mapping(
-            task_vars.get("_acm_effective_operation"),
-            templar=templar,
-        )
-        if effective:
-            return effective
-        return ActionModule._resolve_operation_mapping(
-            task_vars.get("acm_switchover_operation"),
-            templar=templar,
-        )
+    PROOF_HUBS_EXCLUDES = (
+        "clear_argocd_repause",
+        "read_facts",
+        "teardown_record",
+        "standalone_decommission_identity",
+    )
 
     def run(self, tmp=None, task_vars=None):
         super().run(tmp, task_vars)
         task_vars = task_vars or {}
 
         args = self._task.args
+        # #681 round 8: checked before any dispatch, so a task that names proof_hubs either runs the
+        # read-only comparison or is refused, whatever else it asks for.
+        if "proof_hubs" in args and (
+            args["proof_hubs"] is None
+            or args.get("identity_barrier") is not True
+            or not isinstance(args.get("checkpoint"), Mapping)
+            or any(name in args for name in self.PROOF_HUBS_EXCLUDES)
+        ):
+            return {
+                "failed": True,
+                "msg": (
+                    "proof_hubs must be a list of hub roles on a task with identity_barrier: true, "
+                    "a checkpoint mapping and no other checkpoint operation."
+                ),
+            }
         if "clear_argocd_repause" in args:
             return self._run_clear_argocd_repause(task_vars=task_vars)
         if args.get("read_facts") is True or "teardown_record" in args:
@@ -204,10 +205,20 @@ class ActionModule(ActionBase):
             }
 
         if identity_barrier:
-            if phase != self.INITIAL_PHASE or status != "enter":
+            # #681 round 9: entering preflight over a migration journal is refused unless preflight
+            # completed, which a direct role entry need not have done. A phase a journal can exist in
+            # asks for the comparison alone, so it is accepted only where nothing can be written.
+            is_check_mode = getattr(self._play_context, "check_mode", False) is True
+            if status != "enter" or not (
+                phase == self.INITIAL_PHASE or (phase in JOURNAL_RESCUE_PHASES and is_check_mode)
+            ):
                 return {
                     "failed": True,
-                    "msg": "identity_barrier requires phase=preflight and status=enter.",
+                    "msg": (
+                        "identity_barrier requires status=enter and phase=preflight, or, only to compare "
+                        "read-only with check_mode: true on the task, phase=activation, post_activation or "
+                        "finalization."
+                    ),
                 }
             return self._run_identity_barrier(tmp=tmp, task_vars=task_vars)
 
@@ -219,8 +230,7 @@ class ActionModule(ActionBase):
                 task_vars=task_vars,
             )
 
-        execution = task_vars.get("acm_switchover_execution") or {}
-        execution_mode = execution.get("mode", "dry_run") if isinstance(execution, Mapping) else "dry_run"
+        execution_mode = self._execution_mode(task_vars)
         # Templated booleans reach an action as strings on older ansible-core releases.
         argocd_repause = coerce_bool(args.get("argocd_repause", False))
         if argocd_repause is None or (argocd_repause and (status != "fail" or phase not in JOURNAL_RESCUE_PHASES)):
@@ -245,6 +255,49 @@ class ActionModule(ActionBase):
             hub_identities=None,
             argocd_repause=argocd_repause,
         )
+
+    def _execution_mode(self, task_vars: Mapping) -> str:
+        """acm_switchover_execution.mode as the roles read it: rendered, and dry_run when absent.
+
+        Task variables hold the supplied text, so a template in the mode, or one that supplies the
+        whole mapping, is rendered here (#718). Only the mode is rendered, because another key may
+        name a variable this task has no use for.
+        """
+
+        def rendered(value):
+            try:
+                return self._templar.template(value) if isinstance(value, str) else value
+            except AnsibleError as exc:
+                raise AnsibleActionFail(f"acm_switchover_execution.mode cannot be rendered: {exc}") from exc
+
+        supplied = task_vars.get("acm_switchover_execution")
+        execution = rendered(supplied)
+        if execution is None:
+            execution = {}
+        if not isinstance(execution, Mapping):
+            raise AnsibleActionFail("acm_switchover_execution must be a mapping.")
+        # ansible-core 2.19 and later drop an omitted key from a mapping they render, so it would pass
+        # for an absent one. The expression sees the key that the roles see.
+        if isinstance(supplied, str) and "mode" not in execution:
+            if rendered(trust_as_template("{{ 'mode' in (acm_switchover_execution or {}) }}")):
+                raise self._mode_failure("an omitted value")
+        return self._known_mode(rendered(execution.get("mode", "dry_run")))
+
+    @staticmethod
+    def _mode_failure(given: str) -> AnsibleActionFail:
+        return AnsibleActionFail(f"acm_switchover_execution.mode must be execute, validate or dry_run, not {given}.")
+
+    @classmethod
+    def _known_mode(cls, mode) -> str:
+        """Refuse any other value, whatever the caller checked.
+
+        It is no preview: the decommission role deletes in every mode but dry_run. Nor may it save:
+        the finalization role proves its hubs only when the mode is execute.
+        """
+        if mode in VALIDATION_EXECUTION_MODE_CHOICES:
+            return mode
+        # ansible-core 2.16 renders omit to a placeholder text; later releases refuse to render it.
+        raise cls._mode_failure("an omitted value" if "__omit_place_holder__" in str(mode) else f"'{mode}'")
 
     def _run_clear_argocd_repause(self, *, task_vars: dict) -> dict:
         """Discharge the Argo CD re-pause marker after the retry re-paused (amendment 2.2 rule 3).
@@ -275,8 +328,7 @@ class ActionModule(ActionBase):
             validate_report_artifact_path(path)
         except ValidationError as exc:
             return {"failed": True, "msg": str(exc)}
-        execution = task_vars.get("acm_switchover_execution") or {}
-        execution_mode = execution.get("mode", "dry_run") if isinstance(execution, Mapping) else "dry_run"
+        execution_mode = self._execution_mode(task_vars)
         is_non_mutating = getattr(self._play_context, "check_mode", False) is True or execution_mode in {
             "dry_run",
             "validate",
@@ -288,7 +340,7 @@ class ActionModule(ActionBase):
         if is_non_mutating:
             return {"changed": False, "checkpoint": checkpoint_data}
         if not checkpoint_data.get("operation_identity"):
-            return self._missing_operation_identity_failure()
+            return self._missing_operation_identity_failure(checkpoint_data)
         previous = deepcopy(checkpoint_data)
         try:
             changed = clear_argocd_repause_required(checkpoint_data)
@@ -353,14 +405,15 @@ class ActionModule(ActionBase):
         enabled, enabled_error = self._coerce_checkpoint_flag(checkpoint_config, "enabled")
         if enabled_error is not None:
             return enabled_error
-        execution = task_vars.get("acm_switchover_execution") or {}
-        execution_mode = execution.get("mode", "dry_run") if isinstance(execution, Mapping) else "dry_run"
+        # Reading facts saves nothing in any mode, and the playbooks do it before their input check,
+        # which reports a wrong mode.
+        execution_mode = None if read_facts else self._execution_mode(task_vars)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
-        is_non_mutating = is_check_mode or execution_mode in {"dry_run", "validate"}
+        is_non_mutating = read_facts or is_check_mode or execution_mode in {"dry_run", "validate"}
 
         if not enabled:
             if has_record and not is_non_mutating:
-                return self._missing_operation_identity_failure()
+                return self._missing_operation_identity_failure({})
             return {"changed": False, "checkpoint": {}, "facts": checkpoint_facts({})}
 
         backend = checkpoint_config.get("backend", CHECKPOINT_BACKEND_FILE)
@@ -386,11 +439,11 @@ class ActionModule(ActionBase):
             facts = checkpoint_facts(checkpoint_data)
         except ValueError as exc:
             return {"failed": True, "msg": str(exc)}
-        if read_facts or is_non_mutating:
+        if is_non_mutating:
             return {"changed": False, "checkpoint": checkpoint_data, "facts": facts}
 
         if not checkpoint_data.get("operation_identity"):
-            return self._missing_operation_identity_failure()
+            return self._missing_operation_identity_failure(checkpoint_data)
         record = args.get("teardown_record")
         if not isinstance(record, Mapping):
             return {"failed": True, "msg": "teardown_record must be a mapping."}
@@ -462,8 +515,22 @@ class ActionModule(ActionBase):
         if not isinstance(checkpoint_config, Mapping):
             checkpoint_config = {}
 
+        execution_mode = self._known_mode(execution.get("mode", "execute"))
+        # Ansible drops an omitted mode from the argument, and the default above would hide it.
+        self._execution_mode(task_vars)
+
         restore_only = operation.get("restore_only") is True
         required_roles = ("secondary",) if restore_only else ("primary", "secondary")
+        # #681 round 4: a failure rescue passes the hubs its recovery writers target as a
+        # literal proof_hubs list. The operation alone decides which hubs its identity binds,
+        # so a rescue that writes to a hub outside that identity (switchover.yml's primary
+        # writers after a restore-only operation) would otherwise be authorised by a proof of
+        # the secondary alone. Such a hub has no recorded identity to prove: refused before any
+        # read.
+        proof_hubs = args.get("proof_hubs")
+        proof_hubs_failure = self._proof_hubs_failure(proof_hubs, required_roles)
+        if proof_hubs_failure is not None:
+            return proof_hubs_failure
         validated_hubs = {}
         for role in required_roles:
             hub = hubs.get(role)
@@ -487,7 +554,6 @@ class ActionModule(ActionBase):
                 "msg": "Primary and secondary Kubernetes context names must differ for a normal two-hub switchover.",
             }
 
-        execution_mode = execution.get("mode", "execute")
         override_configured = execution_mode in {"validate", "dry_run"} and "non_live_hub_identities" in test_overrides
         override_identities = test_overrides.get("non_live_hub_identities") if override_configured else None
         trusted_uids = {}
@@ -540,25 +606,86 @@ class ActionModule(ActionBase):
                 "hub_identities": identity_summary,
             }
 
-        return self._run_checkpoint_transition(
-            phase=self.INITIAL_PHASE,
+        is_check_mode = getattr(self._play_context, "check_mode", False) is True
+        # Outside check mode the transition below can bind the live identity it just read, so the
+        # proof would accept its own record instead of an earlier binding.
+        if proof_hubs is not None and not is_check_mode:
+            return {
+                "failed": True,
+                "msg": "proof_hubs compares with the checkpoint read-only: set check_mode: true on the task.",
+            }
+        phase = args["phase"]
+        compares_only = proof_hubs is not None or phase != self.INITIAL_PHASE
+        # An explicit reset skips the identity comparison, which is all a proof consists of.
+        if compares_only:
+            checkpoint_config = {**checkpoint_config, "reset": False, "reset_from": ""}
+
+        result = self._run_checkpoint_transition(
+            phase=phase,
             checkpoint_config=checkpoint_config,
             status="enter",
             error=None,
             report_ref=None,
             operational_data={},
             execution_mode=execution_mode,
-            is_check_mode=getattr(self._play_context, "check_mode", False) is True,
+            is_check_mode=is_check_mode,
             task_vars=task_vars,
             expected_operation_identity=expected_operation_identity,
             hub_identities=identity_summary,
         )
+        if not compares_only or result.get("failed"):
+            return result
+        # The transition compares the identity only under the current schema.
+        if result["checkpoint"].get("schema_version") != SCHEMA_VERSION:
+            return self._uncompared_schema_failure(result["checkpoint"])
+        if proof_hubs is not None:
+            return self._unrecorded_proof_hub_failure(result["checkpoint"], proof_hubs) or result
+        return result
+
+    @classmethod
+    def _proof_hubs_failure(cls, proof_hubs, required_roles) -> dict | None:
+        """Refuse a malformed proof_hubs, or a listed hub the operation identity does not bind."""
+        if proof_hubs is None:
+            return None
+        if (
+            not isinstance(proof_hubs, list)
+            or not proof_hubs
+            or any(role not in ("primary", "secondary") for role in proof_hubs)
+            or len(set(proof_hubs)) != len(proof_hubs)
+        ):
+            return {
+                "failed": True,
+                "msg": "proof_hubs must be a non-empty list of distinct hub roles: primary, secondary.",
+            }
+        for role in proof_hubs:
+            if role not in required_roles:
+                return cls._unrecorded_hub_failure(role)
+        return None
+
+    @classmethod
+    def _unrecorded_proof_hub_failure(cls, checkpoint: Mapping, proof_hubs: list) -> dict | None:
+        """The transition compared the live hubs with the identity the checkpoint records. A listed
+        hub must also be recorded there: a checkpoint that binds no identity for it yet proves
+        nothing about the hub the rescue would write to."""
+        recorded = checkpoint.get("operation_identity")
+        if not isinstance(recorded, Mapping):
+            recorded = {}
+        for role in proof_hubs:
+            if not recorded.get(f"{role}_cluster_uid"):
+                return cls._unrecorded_hub_failure(role)
+        return None
+
+    @staticmethod
+    def _unrecorded_hub_failure(role: str) -> dict:
+        return {
+            "failed": True,
+            "msg": (
+                f"The checkpoint records no {role} hub identity, so the {role} hub this failure rescue "
+                "writes to cannot be proven. Refused."
+            ),
+        }
 
     STANDALONE_PHASE = "decommission"
-
-    #: The execution modes a standalone decommission transition understands. Anything
-    #: else is refused rather than silently treated as a preview.
-    STANDALONE_KNOWN_MODES = frozenset({"execute", "dry_run", "validate"})
 
     def _run_standalone_decommission_transition(self, *, phase: str, status: str, tmp, task_vars: dict) -> dict:
         """Establish and re-prove a PRIMARY-ONLY operation identity for standalone decommission.
@@ -650,25 +777,8 @@ class ActionModule(ActionBase):
 
         validated_primary = {"context": context, "kubeconfig": kubeconfig}
 
-        execution = task_vars.get("acm_switchover_execution") or {}
-        execution_mode = execution.get("mode", "dry_run") if isinstance(execution, Mapping) else "dry_run"
+        execution_mode = self._execution_mode(task_vars)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
-
-        # An unrecognised mode is refused rather than treated as non-execute. Only
-        # `execute` performs the identity read, but every mode other than `dry_run`
-        # is treated as mutating downstream -- the role's delete guards fire on
-        # `mode != 'dry_run'` -- so a typo such as `Execute` would otherwise skip the
-        # identity read, skip the role's own gate, and still delete while persisting
-        # an empty operation identity.
-        if execution_mode not in self.STANDALONE_KNOWN_MODES:
-            known = ", ".join(sorted(self.STANDALONE_KNOWN_MODES))
-            return {
-                "failed": True,
-                "msg": (
-                    f"Unknown execution mode '{execution_mode}' for a standalone decommission "
-                    f"checkpoint transition. Expected one of: {known}."
-                ),
-            }
 
         # Non-mutating modes persist no authoritative identity and perform NO
         # identity read at all. Execute mode always reads live; the
@@ -986,13 +1096,6 @@ class ActionModule(ActionBase):
 
         has_explicit_reset = reset or bool(reset_from)
         should_reset = reset and status == "enter" and phase == self.INITIAL_PHASE
-        if expected_operation_identity is None and has_explicit_reset:
-            expected_operation_identity = build_operation_identity(
-                hubs=task_vars.get("acm_switchover_hubs") or {},
-                operation=self._resolve_effective_operation(task_vars, templar=self._templar),
-                collection_version=task_vars.get("acm_switchover_collection_version"),
-                hub_identities=task_vars.get("acm_switchover_hub_identities") or {},
-            )
 
         if should_reset and not is_check_mode:
             checkpoint_data = build_checkpoint_record(
@@ -1006,25 +1109,32 @@ class ActionModule(ActionBase):
             return checkpoint_data
 
         if expected_operation_identity is None:
+            # Only the preflight identity barrier and a standalone decommission pass an identity,
+            # read from the live hubs. Every other transition uses the recorded one, whatever
+            # checkpoint.reset or checkpoint.reset_from says, and never writes another (#681).
             established_identity = checkpoint_data.get("operation_identity")
-            if is_unsafe_legacy_checkpoint(checkpoint_data):
-                # Preserve the existing, more specific unsafe legacy refusal
-                # in _normalize_checkpoint_data.
-                expected_operation_identity = {}
-            elif established_identity is None and (
-                checkpoint_data.get("schema_version") == SCHEMA_VERSION and checkpoint_data.get("completed_phases")
-            ):
-                # Preserve the existing, more specific missing identity
-                # refusal in _normalize_checkpoint_data.
-                expected_operation_identity = {}
-            elif established_identity is None:
-                if enabled and execution_mode == "execute" and not is_check_mode:
-                    return self._missing_operation_identity_failure()
-                expected_operation_identity = {}
-            else:
-                expected_operation_identity = self._canonical_established_operation_identity(established_identity)
-                if expected_operation_identity is None:
-                    return self._missing_operation_identity_failure()
+            expected_operation_identity = self._canonical_established_operation_identity(established_identity)
+            if expected_operation_identity is None:
+                if has_explicit_reset and is_non_mutating:
+                    # A previewed reset persists nothing; the entry proof compared the record. The test is
+                    # the one that suppresses the saves, so a transition that can save never gets here.
+                    expected_operation_identity = {}
+                elif is_unsafe_legacy_checkpoint(checkpoint_data) and not has_explicit_reset:
+                    # Preserve the existing, more specific unsafe legacy refusal
+                    # in _normalize_checkpoint_data.
+                    expected_operation_identity = {}
+                elif established_identity is not None:
+                    return self._missing_operation_identity_failure(checkpoint_data)
+                elif checkpoint_data.get("schema_version") == SCHEMA_VERSION and checkpoint_data.get(
+                    "completed_phases"
+                ):
+                    return self._unbound_completed_phases_failure(checkpoint_data)
+                elif not is_non_mutating:
+                    return self._missing_operation_identity_failure(checkpoint_data)
+                else:
+                    expected_operation_identity = {}
+            if not is_non_mutating and self._rewrites_schema(checkpoint_data, reset_from, status, has_explicit_reset):
+                return self._uncompared_schema_failure(checkpoint_data)
 
         if is_check_mode:
             read_only_failure = self._validate_checkpoint_read_only(
@@ -1046,11 +1156,8 @@ class ActionModule(ActionBase):
                 # The execution path refuses an identity it would have to backfill or
                 # normalize; the preview refuses the same checkpoints.
                 identity = checkpoint_data.get("operation_identity")
-                if identity is None or normalize_operation_identity(identity) != identity:
+                if identity is None or self._canonical_established_operation_identity(identity) != identity:
                     return self._update_identity_failure()
-                identity_failure = self._update_operation_identity_failure(checkpoint_data, expected_operation_identity)
-                if identity_failure is not None:
-                    return identity_failure
                 update_failure = self._apply_migration_update(deepcopy(checkpoint_data), phase, operational_data)
                 if update_failure is not None:
                     return update_failure
@@ -1098,7 +1205,6 @@ class ActionModule(ActionBase):
                 phase=phase,
                 operational_data=operational_data,
                 operation_identity_changed=operation_identity_changed,
-                expected_operation_identity=expected_operation_identity,
                 is_non_mutating=is_non_mutating,
                 is_check_mode=is_check_mode,
                 execution_mode=execution_mode,
@@ -1299,16 +1405,13 @@ class ActionModule(ActionBase):
         phase: str,
         operational_data,
         operation_identity_changed: bool,
-        expected_operation_identity: dict,
         is_non_mutating: bool,
         is_check_mode: bool,
         execution_mode,
     ) -> dict:
-        if operation_identity_changed:
+        identity = checkpoint_data.get("operation_identity")
+        if operation_identity_changed or self._canonical_established_operation_identity(identity) is None:
             return self._update_identity_failure()
-        identity_failure = self._update_operation_identity_failure(checkpoint_data, expected_operation_identity)
-        if identity_failure is not None:
-            return identity_failure
         candidate = deepcopy(checkpoint_data)
         failure = self._apply_migration_update(candidate, phase, operational_data)
         if failure is not None:
@@ -1327,15 +1430,6 @@ class ActionModule(ActionBase):
             if save_result is not None and save_result.get("failed"):
                 return save_result
         return {"changed": changed, "checkpoint": candidate}
-
-    @staticmethod
-    def _update_operation_identity_failure(checkpoint_data: dict, expected_operation_identity: dict) -> dict | None:
-        """status: update never resets, so the reset options' identity carve-out does not apply."""
-        try:
-            validate_operation_identity(checkpoint_data, expected_operation_identity)
-        except CheckpointIdentityMismatch as exc:
-            return {"failed": True, "msg": f"Refusing status: update: {exc}"}
-        return None
 
     @staticmethod
     def _update_identity_failure() -> dict:
@@ -1390,11 +1484,69 @@ class ActionModule(ActionBase):
         return None
 
     @staticmethod
-    def _missing_operation_identity_failure() -> dict:
+    def _rewrites_schema(checkpoint_data: dict, reset_from, status: str, has_explicit_reset: bool) -> bool:
+        """Whether this transition would rebuild a record of another schema as the current one.
+
+        Its identity was never compared, and as the current schema every later proof would trust it.
+        The roles' entry proofs refuse such a record first. The rule is held here as well, because a
+        checkpoint task can run without one.
+        """
+        if checkpoint_data.get("schema_version") == SCHEMA_VERSION:
+            return False
+        if reset_from and status in {"enter", "reset"} and reset_from in checkpoint_data.get("completed_phases", []):
+            return True
+        return is_unsafe_legacy_checkpoint(checkpoint_data) and has_explicit_reset and status == "enter"
+
+    @classmethod
+    def _uncompared_schema_failure(cls, checkpoint_data: Mapping) -> dict:
         return {
             "failed": True,
-            "msg": "Checkpoint has no established operation identity; run the preflight identity barrier first.",
+            "msg": (
+                f'The checkpoint schema_version is not "{SCHEMA_VERSION}", so the hub identity it records cannot '
+                f"be compared with the live hubs. Refused. {cls._new_execution_advice(checkpoint_data)}"
+            ),
         }
+
+    @staticmethod
+    def _new_execution_advice(checkpoint_data: Mapping) -> str:
+        """The way out of an identity refusal that works for every record: the full reset binds the
+        live hubs, where a rewind or a plain preflight may be refused or bind nothing."""
+        advice = "To start a new execution, run preflight with checkpoint.reset: true"
+        if has_migration_backups(checkpoint_data):
+            return f"{advice}, which discards the recorded migration journal."
+        return f"{advice}."
+
+    @classmethod
+    def _missing_operation_identity_failure(cls, checkpoint_data: Mapping) -> dict:
+        msg = "Checkpoint has no established operation identity; run the preflight identity barrier first."
+        if has_migration_backups(checkpoint_data):
+            msg = (
+                "Checkpoint holds a migration journal but no established operation identity, so nothing shows "
+                f"which hubs the journal belongs to. {cls._new_execution_advice(checkpoint_data)}"
+            )
+        return {"failed": True, "msg": msg}
+
+    @classmethod
+    def _unbound_completed_phases_failure(cls, checkpoint_data: Mapping) -> dict:
+        return {
+            "failed": True,
+            "msg": (
+                "Checkpoint has completed phases but no operation identity — cannot verify hub binding. "
+                f"{cls._new_execution_advice(checkpoint_data)}"
+            ),
+        }
+
+    @classmethod
+    def _operation_identity_mismatch_failure(cls, checkpoint_data: Mapping, exc: CheckpointIdentityMismatch) -> dict:
+        recorded = checkpoint_data["operation_identity"]
+        if isinstance(recorded, Mapping) and (
+            recorded.get("primary_cluster_uid") or recorded.get("secondary_cluster_uid")
+        ):
+            retry = "Run again with the hubs and the operation the checkpoint records."
+        else:
+            # Emptied by a rewind at a later phase in an earlier build, or damaged: the hubs may be the right ones.
+            retry = "It records no cluster UID for either hub, so no hub can match it."
+        return {"failed": True, "msg": f"{exc} {retry} {cls._new_execution_advice(checkpoint_data)}"}
 
     @staticmethod
     def _canonical_established_operation_identity(identity) -> dict | None:
@@ -1461,22 +1613,13 @@ class ActionModule(ActionBase):
         operation_identity = checkpoint_data.get("operation_identity")
         if operation_identity is None:
             if checkpoint_data.get("completed_phases") and not has_explicit_reset:
-                return {
-                    "failed": True,
-                    "msg": (
-                        "Checkpoint has completed phases but no operation identity — cannot verify hub binding. "
-                        "Use checkpoint.reset or checkpoint.reset_from to start a new execution safely."
-                    ),
-                }
+                return self._unbound_completed_phases_failure(checkpoint_data)
             return None
         if not has_explicit_reset:
             try:
                 validate_operation_identity(checkpoint_data, expected_operation_identity)
             except CheckpointIdentityMismatch as exc:
-                return {
-                    "failed": True,
-                    "msg": f"{exc} Use checkpoint.reset or checkpoint.reset_from to start a new execution safely.",
-                }
+                return self._operation_identity_mismatch_failure(checkpoint_data, exc)
         return None
 
     def _normalize_checkpoint_data(
@@ -1534,17 +1677,7 @@ class ActionModule(ActionBase):
             and checkpoint_data.get("operation_identity") is None
         ):
             if checkpoint_data.get("completed_phases") and not has_explicit_reset:
-                return (
-                    {
-                        "failed": True,
-                        "msg": (
-                            "Checkpoint has completed phases but no operation identity — "
-                            "cannot verify hub binding. Use checkpoint.reset or "
-                            "checkpoint.reset_from to start a new execution safely."
-                        ),
-                    },
-                    False,
-                )
+                return self._unbound_completed_phases_failure(checkpoint_data), False
             checkpoint_data["operation_identity"] = expected_operation_identity
             backfilled_operation_identity = True
 
@@ -1552,15 +1685,7 @@ class ActionModule(ActionBase):
             try:
                 validate_operation_identity(checkpoint_data, expected_operation_identity)
             except CheckpointIdentityMismatch as exc:
-                return (
-                    {
-                        "failed": True,
-                        "msg": (
-                            f"{exc} Use checkpoint.reset or checkpoint.reset_from to " "start a new execution safely."
-                        ),
-                    },
-                    False,
-                )
+                return self._operation_identity_mismatch_failure(checkpoint_data, exc), False
 
         if (
             checkpoint_data.get("schema_version") == SCHEMA_VERSION

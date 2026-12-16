@@ -62,29 +62,40 @@ def _load_action_helpers():
         module = importlib.import_module(module_name)
         return module.ActionModule, module.build_phase_transition
     except ModuleNotFoundError as exc:
-        if exc.name not in {"ansible", "ansible.plugins", "ansible.plugins.action"}:
+        if exc.name not in {"ansible", "ansible.errors", "ansible.plugins", "ansible.plugins.action"}:
             raise
 
     missing = object()
     parent_name, _, parent_attribute = module_name.rpartition(".")
-    managed_module_names = ("ansible", "ansible.plugins", "ansible.plugins.action", module_name)
+    managed_module_names = ("ansible", "ansible.errors", "ansible.plugins", "ansible.plugins.action", module_name)
     previous_modules = {name: sys.modules.get(name, missing) for name in managed_module_names}
     parent_module = sys.modules.get(parent_name)
     previous_parent_attribute = (
         getattr(parent_module, parent_attribute, missing) if parent_module is not None else missing
     )
     ansible_module = types.ModuleType("ansible")
+    errors_module = types.ModuleType("ansible.errors")
     plugins_module = types.ModuleType("ansible.plugins")
     action_module = types.ModuleType("ansible.plugins.action")
 
     class _ActionBase:  # pragma: no cover - used only when ansible-core is absent.
         pass
 
+    class _AnsibleError(Exception):  # pragma: no cover - used only when ansible-core is absent.
+        pass
+
+    class _AnsibleActionFail(_AnsibleError):  # pragma: no cover - used only when ansible-core is absent.
+        pass
+
     action_module.ActionBase = _ActionBase
+    errors_module.AnsibleError = _AnsibleError
+    errors_module.AnsibleActionFail = _AnsibleActionFail
+    ansible_module.errors = errors_module
     ansible_module.plugins = plugins_module
     plugins_module.action = action_module
     try:
         sys.modules["ansible"] = ansible_module
+        sys.modules["ansible.errors"] = errors_module
         sys.modules["ansible.plugins"] = plugins_module
         sys.modules["ansible.plugins.action"] = action_module
         sys.modules.pop(module_name, None)
@@ -124,7 +135,7 @@ import sys
 
 module_name = "ansible_collections.tomazb.acm_switchover.plugins.action.checkpoint_phase"
 parent_name = module_name.rpartition(".")[0]
-temporary_names = ("ansible", "ansible.plugins", "ansible.plugins.action")
+temporary_names = ("ansible", "ansible.errors", "ansible.plugins", "ansible.plugins.action")
 for name in list(sys.modules):
     if name in temporary_names or name == module_name:
         sys.modules.pop(name, None)

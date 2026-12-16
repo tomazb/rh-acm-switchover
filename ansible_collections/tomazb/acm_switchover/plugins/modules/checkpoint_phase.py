@@ -21,6 +21,7 @@ options:
   checkpoint:
     type: dict
     description: Checkpoint settings from C(acm_switchover_execution.checkpoint), including enablement, backend, path, and reset controls.
+        Outside the executing preflight identity barrier the reset controls never change the recorded operation identity.
   error:
     type: str
     description: Failure message to record for the phase.
@@ -32,7 +33,27 @@ options:
     description: Operational data associated with the phase.
   identity_barrier:
     type: bool
-    description: Verify the required hubs and establish the operation identity on entry to preflight.
+    description:
+      - Verify the required hubs and establish the operation identity on entry to preflight.
+      - With C(check_mode=true) on the task, O(phase) can be V(activation), V(post_activation) or
+        V(finalization) instead. The task then only compares the hubs with the identity the checkpoint
+        records. It ignores C(checkpoint.reset) and C(checkpoint.reset_from), and a migration journal
+        without a completed preflight does not refuse it. An enabled checkpoint whose C(schema_version)
+        is not V("2.0") is refused, because it cannot be compared.
+  proof_hubs:
+    type: list
+    elements: str
+    description:
+      - With O(identity_barrier), the hub roles (V(primary), V(secondary)) a failure rescue writes to.
+      - Each listed hub must be in the operation identity and already recorded in an enabled checkpoint;
+        otherwise the proof is refused. Write it as a literal list in the task, never from a variable.
+      - The task must also set O(identity_barrier=true) and O(checkpoint), and none of O(clear_argocd_repause),
+        O(read_facts), O(teardown_record) and O(standalone_decommission_identity); otherwise it is refused.
+      - The comparison is read-only. With an enabled checkpoint the task must set C(check_mode=true);
+        otherwise it fails before any checkpoint transition or write.
+      - The comparison ignores C(checkpoint.reset) and C(checkpoint.reset_from), so neither can excuse a mismatch.
+      - With a disabled checkpoint there is no recorded identity to compare with. The task still reads and
+        validates the hubs, and its success, without a RV(checkpoint), does not prove an earlier binding.
   standalone_decommission_identity:
     type: bool
     description: Establish the primary hub identity for a standalone decommission transition.

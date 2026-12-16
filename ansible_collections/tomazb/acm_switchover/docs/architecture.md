@@ -50,7 +50,16 @@ flowchart TD
 `validate` and `dry_run` may use the explicit test-only non-live override.
 `execute`, including native check mode, still reads live UIDs. Restore-only
 requires only a secondary UID. `reset` and `reset_from` behavior remains owned
-by the checkpoint contract and is unchanged by this barrier.
+by the checkpoint contract and is unchanged by this barrier. The executing barrier is the only
+switchover step that writes the recorded identity; later transitions use the recorded one, whatever
+the reset directives say.
+
+The phase role entries, the completed-finalization assessment and the playbooks' failure rescue
+use the same argument with a later `phase` on a `check_mode: true` task. That form only compares
+the hubs with the identity the checkpoint records: it ignores reset directives, refuses an enabled
+checkpoint whose schema is not `2.0`, which it cannot compare, and is not refused over a migration
+journal that no completed preflight precedes. Entering preflight, and
+`primary_prep`'s own checkpoint entry, still are.
 
 ## Parity Notes
 

@@ -669,6 +669,18 @@ def test_restore_only_pins_do_not_leak_into_subsequent_direct_role_expectation_p
 
 
 def test_checkpoint_phase_reset_templates_play_vars_effective_operation(tmp_path):
+    """A reset binds at the identity barrier, with the operation argument the preflight role passes."""
+    barrier_tasks = yaml.safe_load(
+        (
+            _repo_root() / "ansible_collections/tomazb/acm_switchover/roles/preflight/tasks/identity_barrier.yml"
+        ).read_text(encoding="utf-8")
+    )
+    (barrier,) = [
+        task["tomazb.acm_switchover.checkpoint_phase"]
+        for task in barrier_tasks
+        if "tomazb.acm_switchover.checkpoint_phase" in task
+    ]
+    primary, secondary, hubs = _setup_hubs(tmp_path)
     checkpoint_path = tmp_path / "checkpoint.json"
     checkpoint_path.write_text(
         json.dumps(
@@ -701,16 +713,7 @@ def test_checkpoint_phase_reset_templates_play_vars_effective_operation(tmp_path
                     "tasks": [
                         {
                             "name": "Reset checkpoint with play-scoped _acm_effective_operation",
-                            "tomazb.acm_switchover.checkpoint_phase": {
-                                "phase": "preflight",
-                                "checkpoint": {
-                                    "enabled": True,
-                                    "backend": "file",
-                                    "path": str(checkpoint_path),
-                                    "reset": True,
-                                },
-                                "status": "enter",
-                            },
+                            "tomazb.acm_switchover.checkpoint_phase": barrier,
                         }
                     ],
                 }
@@ -724,14 +727,11 @@ def test_checkpoint_phase_reset_templates_play_vars_effective_operation(tmp_path
         yaml.safe_dump(
             {
                 "ansible_python_interpreter": sys.executable,
-                "acm_switchover_execution": {"mode": "execute"},
-                "acm_switchover_hubs": {
-                    "primary": {"context": "", "kubeconfig": ""},
-                    "secondary": {"context": "secondary-hub", "kubeconfig": "./kubeconfigs/secondary"},
+                "acm_switchover_execution": {
+                    "mode": "execute",
+                    "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path), "reset": True},
                 },
-                "acm_switchover_hub_identities": {
-                    "secondary": {"cluster_uid": "LIVE-SECONDARY"},
-                },
+                "acm_switchover_hubs": hubs,
                 "acm_switchover_collection_version": "",
             },
             sort_keys=False,
@@ -739,32 +739,37 @@ def test_checkpoint_phase_reset_templates_play_vars_effective_operation(tmp_path
         encoding="utf-8",
     )
     conflicting = {"restore_only": False, "method": "passive", "old_hub_action": "decommission"}
-    completed = subprocess.run(
-        [
-            "ansible-playbook",
-            str(harness),
-            "-i",
-            "localhost,",
-            "-c",
-            "local",
-            "-e",
-            f"@{vars_file}",
-            "-e",
-            json.dumps({"acm_switchover_operation": conflicting}),
-        ],
-        cwd=_repo_root(),
-        capture_output=True,
-        text=True,
-        check=False,
-        env=_ansible_env(_repo_root(), tmp_path),
-        timeout=120,
-    )
+    try:
+        completed = subprocess.run(
+            [
+                "ansible-playbook",
+                str(harness),
+                "-i",
+                "localhost,",
+                "-c",
+                "local",
+                "-e",
+                f"@{vars_file}",
+                "-e",
+                json.dumps({"acm_switchover_operation": conflicting}),
+            ],
+            cwd=_repo_root(),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_ansible_env(_repo_root(), tmp_path),
+            timeout=120,
+        )
+    finally:
+        primary.close()
+        secondary.close()
 
     assert completed.returncode == 0, _output(completed)
     identity = json.loads(checkpoint_path.read_text(encoding="utf-8"))["operation_identity"]
     assert identity["restore_only"] is True
     assert identity["method"] == "full"
     assert identity["old_hub_action"] == "none"
+    assert identity["secondary_cluster_uid"] == "LIVE-SECONDARY"
 
 
 def test_switchover_playbook_rejects_external_effective_operation_before_hub_access(tmp_path):

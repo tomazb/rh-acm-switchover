@@ -1155,7 +1155,10 @@ def test_the_composed_lifecycle_reaches_the_old_hub_gate_without_inserted_eviden
     gate's decision.
     """
     hub = FakeMigrationHub(
-        restores=[passive_restore()], controller=complete_on_mutation, managed_clusters=["cluster-a"]
+        cluster_uid="uid-secondary",
+        restores=[passive_restore()],
+        controller=complete_on_mutation,
+        managed_clusters=["cluster-a"],
     )
     try:
         activated = run_activation("passive_patch", hub)

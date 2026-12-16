@@ -51,13 +51,13 @@ def test_the_journal_facts_and_the_invalid_journal_refusal_precede_the_transacti
     tasks = list(_walk(_load("main.yml")))
     names = [task.get("name") for task in tasks]
     transaction = names.index("Reconcile the journaled Restore cleanup")
+    # #681: the read-only identity proof is the shared common task file (check_mode pinned there).
     identity = next(
         index
         for index, task in enumerate(tasks)
-        if task.get("tomazb.acm_switchover.checkpoint_phase", {}).get("identity_barrier") is True
+        if str(task.get(_INCLUDE, "")).endswith("/common/tasks/prove_checkpoint_hub_identity.yml")
     )
     assert names.index("Guard the finalization role entry") < identity
-    assert tasks[identity]["check_mode"] is True
     assert identity < names.index("Enter checkpointed phase") < transaction
     assert names.index("Publish the finalization migration journal facts") < transaction
     assert names.index("Refuse an invalid recorded migration journal") < transaction

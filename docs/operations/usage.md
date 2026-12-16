@@ -1249,7 +1249,10 @@ again.
   but does not refuse without one. A `validate` entry stays non-mutating.
 - **Rewinds.** `checkpoint.reset_from: activation`, `post_activation`, or `finalization` keeps
   and revalidates the journal; `reset_from: preflight` or `primary_prep` is refused while a
-  journal exists. The full `checkpoint.reset: true` is the only reset that discards it. A
+  journal exists. A rewind at a later phase keeps the hub identity the checkpoint records, so the
+  same entry and the next role still pass on the same hubs. The full `checkpoint.reset: true` is
+  the only reset that discards the journal, and it applies at `preflight`, not at a later role; a completed finalization is refused while either
+  option is set. A
   completed `post_activation` marker without the evidence it claims is refused at the
   `post_activation` role, and `reset_from: post_activation` re-runs post-activation against
   the kept journal. The Python CLI has no phase-rewind option; its equivalent is the

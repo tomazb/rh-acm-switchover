@@ -58,10 +58,90 @@ execute mode `activation` and `post_activation` also refuse when no expectation 
 The waiver and repair inputs are rejected in `validate` mode and for the standalone decommission
 playbook.
 
-Executing finalization also performs a read-only comparison of the checkpoint's hub
-contexts and fresh live `kube-system` Namespace UIDs before checkpoint entry or recovery
-mutations. This includes direct role invocation and native check mode. Reset directives
-cannot excuse an identity mismatch during this comparison.
+With the checkpoint enabled, a direct invocation of the `activation`, `primary_prep` or
+`post_activation` role first compares the hub contexts and fresh live `kube-system` Namespace
+UIDs, with the operation, against the identity the checkpoint is bound to. The comparison is
+read-only and runs before checkpoint entry, Argo CD re-pause recovery and any other hub read
+or write, in `execute`, `dry_run` and `validate` and in native check mode, so a hub context
+that now names another cluster is refused before anything is written to a hub or the
+checkpoint. Executing finalization performs the same comparison before checkpoint entry or
+recovery mutations, native check mode included. The comparison is against the checkpoint as
+recorded: `checkpoint.reset` and `checkpoint.reset_from` cannot excuse a mismatch there in any
+mode, previews included. Only the preflight identity barrier of an executing `switchover` or
+`restore_only` run applies a reset and rebinds the checkpoint; a preview does not, so a preview
+reset over a changed hub, or over a record that needs rebinding (such as a checkpoint of another
+schema), is refused at the first phase role entry with that reason.
+At a later phase the role's own checkpoint entry applies `checkpoint.reset_from` to the completion
+markers only and keeps the recorded identity; `checkpoint.reset: true` resets nothing there. So the
+same entry, with or without the directive, and the next role still pass on the same hubs. The
+exception is a completed `finalization`: its read-only assessment is refused while `checkpoint.reset`
+or `checkpoint.reset_from` is set. No
+input changes the binding at a later phase: not a `cluster_uid` in `acm_switchover_hubs`, not a
+supplied `acm_switchover_hub_identities`. An executing entry over a checkpoint that records no
+identity, or over no checkpoint at all, is refused before any write with either directive, as it is
+without one: run `preflight` (`tasks_from: identity_barrier`) first. A migration journal without a
+recorded identity belongs to no known hub, so the way out is `preflight` with
+`checkpoint.reset: true`, which discards the journal. Earlier builds could empty the recorded
+cluster UIDs when a directive was set at a direct role entry; such a checkpoint names no hub and is
+refused in the same way. The comparison covers schema `"2.0"` only, so an enabled checkpoint with
+another `schema_version` is refused too, in every mode the comparison runs in; run `preflight` with
+`checkpoint.reset: true`. The preflight barrier itself still passes over such a checkpoint (#646).
+The comparison does not ask for a completed `preflight`. Plays that enter `activation`,
+`post_activation` and `finalization` directly after `preflight` (`tasks_from: identity_barrier`)
+record a migration journal and no completed `preflight`, and pass it on a first entry and on a
+retry. `primary_prep` and the preflight barrier still refuse to run over a journal without their
+own completed marker.
+That refusal happens at a phase role entry, which a direct role entry reaches in every mode. A
+shipped `validate` run ends after preflight, reaches no phase role entry and makes no such
+comparison.
+In `dry_run` and `validate`, `acm_switchover_test_overrides.non_live_hub_identities` stands in
+for the live reads, as at the preflight barrier. The shipped playbooks have proved the identity
+at preflight already, so a playbook run repeats this read-only comparison at each of these role
+entries. Their failure rescue runs the same comparison again before any recovery write: the
+Argo CD resume, the checkpoint rewind to `primary_prep` and the migration-journal rescue. It
+covers the hubs the playbook's own routing sends those writers to, named as a literal list in
+the rescue task (both hubs in `switchover.yml`, the secondary in `restore_only.yml`), not only
+the hubs the operation binds: a restore-only operation, whose checkpoint records no primary hub
+identity, is refused there, and so is an enabled checkpoint that records no identity yet. If it
+is refused, the rescue fails at that point and makes none of those writes, on either hub,
+whether a role entry refused or an ordinary phase failure met a hub that has since changed or
+cannot be read. The refusal keeps the original error and says that Argo CD Applications paused
+earlier in the run stay paused. Restore access to the hubs the checkpoint records first, then choose:
+
+- **Retry the operation.** Do not resume the Applications. The refused rescue did not rewind the
+  checkpoint, so a retry skips a completed `primary_prep`, where the switchover pause runs, and a
+  retry under a migration journal pauses them only when a re-pause marker is recorded. Before the
+  retry, verify that auto-sync is still off for every Application the run paused (both hubs for a
+  switchover, the secondary for restore-only), and restore the pause where it is not. Do not rely
+  on the retry to check this.
+- **Abandon the operation.** Only then resume them with `playbooks/argocd_resume.yml` after review.
+
+The same choice applies when a role entry refused but the hubs answer again for the rescue's own
+comparison. The rescue still makes none of those writes, and with Argo CD management on, the
+reported failure says so and gives the same guidance.
+
+The refusal comes from the rescue's own live reads, not from a play variable, so a static value of a public input (an
+`acm_switchover_*` extra var, an inventory or vars-file value) cannot re-enable those writes,
+and the playbooks reject a supplied `_acm_role_entry_identity_refused` (in `dry_run` and
+`validate`, `non_live_hub_identities` stands in for the live reads here as well; internal
+preview variables are tracked in #517). The proof is untagged like the writers, so no `--tags`
+or `--skip-tags` selection, `ANSIBLE_RUN_TAGS` and `ANSIBLE_SKIP_TAGS` included, runs a writer
+without it. A proof that passes does not keep the writers on the proven hubs: a supplied
+internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`) can reroute a recovery writer to a
+hub the proof did not cover, for example `-e _argocd_discover_hub=primary` in
+`restore_only.yml`. That predates #681 and is tracked in #517 and #515. Three more entry points
+can skip these checks and are tracked in #515: a supplied value that is a Jinja template whose
+result changes during the run, `--start-at-task`, and a user-written `tasks_from` entry into
+these roles. Writes made before the refusal, while the hub still answered as the bound cluster,
+are not undone: `restore_only.yml`, for example, records the Argo CD pause `run_id` in the
+checkpoint before activation. The comparison runs only when checkpointing is enabled: with the
+checkpoint disabled there is no recorded identity and no comparison, at a role entry or in the
+rescue. The checkpoint action's `proof_hubs` argument, which the rescue uses, refuses to run against
+an enabled checkpoint outside check mode, before any checkpoint transition or write; with the
+checkpoint disabled its success proves no earlier binding. `checkpoint.enabled` must be the boolean `true` or
+`false` at these role entries and in the rescue: another value, such as the string `"true"`, is
+refused before any hub read. A direct `primary_prep` entry refuses a restore-only operation, which
+skips primary preparation.
 
 ### `acm_switchover_managed_clusters`
 
@@ -108,15 +188,15 @@ managed-cluster client is built. See `docs/operations/usage.md`
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `mode` | `execute`, `validate`, `dry_run` | `execute` | Runtime mode. When unset in a direct `argocd_manage` or `rbac_bootstrap` invocation it is `dry_run`, because those roles define no default mode. `validate` runs the checkpoint preflight (loading and verifying checkpoint state, including hub-identity binding) along the same path used by `execute`, but does not persist checkpoint transitions or perform mutations — so misconfigured checkpoints fail fast before any execute-mode run. `dry_run` also does not persist checkpoint transitions. In `validate` and `dry_run` no role writes to a cluster or writes durable local state: the writes run only in `execute`, or the role refuses the mode before any of them (decommission and the finalization old-hub Observability adapter refuse `validate`). Access reviews (never persisted) and report artifacts are the only objects and files a preview still creates. `validate` and `dry_run` results report what was planned, never a skipped write as applied (see [Preview results](#preview-results-validate-and-dry_run)). A direct `primary_prep` entry refuses any other mode before its first checkpoint action. Direct `decommission` and `argocd_manage` entries reject unknown modes before any API request, including under native check mode. `rbac_bootstrap` and `playbooks/argocd_resume.yml` refuse `validate` and any unknown mode before any read, as the Python CLI refuses `--validate-only` with `--setup` or `--argocd-resume-only`. Native Ansible check mode is non-mutating even when this is `execute`: it runs the execute branch, writes go to the API server as server-side dry runs (`kubernetes.core.k8s_scale` sends none), and published role results (`acm_switchover_pause_backups_result.changed`, `acm_switchover_restore_activation_result.changed`, the Argo CD `paused`/`restored` counts) report the would-change verdict under `--check`. The `old_hub_action: secondary` finalization adapter (`disable_old_hub_observability.yml`) refuses `mode: validate` explicitly, before any read or delete: its shared MultiClusterObservability teardown has no non-mutating validate path. |
+| `mode` | `execute`, `validate`, `dry_run` | `execute` | Runtime mode. A template such as `"{{ run_mode }}"` behaves like the mode it renders, in the roles and in the checkpoint. Checkpoint tasks refuse any other value, and a template that renders to `omit`, and save nothing; leave the key out to get the default. When unset in a direct `argocd_manage` or `rbac_bootstrap` invocation it is `dry_run`, because those roles define no default mode. `validate` runs the checkpoint preflight (loading and verifying checkpoint state, including hub-identity binding) along the same path used by `execute`, but does not persist checkpoint transitions or perform mutations — so misconfigured checkpoints fail fast before any execute-mode run. `dry_run` also does not persist checkpoint transitions. In `validate` and `dry_run` no role writes to a cluster or writes durable local state: the writes run only in `execute`, or the role refuses the mode before any of them (decommission and the finalization old-hub Observability adapter refuse `validate`). Access reviews (never persisted) and report artifacts are the only objects and files a preview still creates. `validate` and `dry_run` results report what was planned, never a skipped write as applied (see [Preview results](#preview-results-validate-and-dry_run)). A direct `primary_prep` entry refuses any other mode before its first checkpoint action. Direct `decommission` and `argocd_manage` entries reject unknown modes before any API request, including under native check mode. `rbac_bootstrap` and `playbooks/argocd_resume.yml` refuse `validate` and any unknown mode before any read, as the Python CLI refuses `--validate-only` with `--setup` or `--argocd-resume-only`. Native Ansible check mode is non-mutating even when this is `execute`: it runs the execute branch, writes go to the API server as server-side dry runs (`kubernetes.core.k8s_scale` sends none), and published role results (`acm_switchover_pause_backups_result.changed`, `acm_switchover_restore_activation_result.changed`, the Argo CD `paused`/`restored` counts) report the would-change verdict under `--check`. The `old_hub_action: secondary` finalization adapter (`disable_old_hub_observability.yml`) refuses `mode: validate` explicitly, before any read or delete: its shared MultiClusterObservability teardown has no non-mutating validate path. |
 | `verbose` | bool | `false` | Enable verbose collection output where roles expose additional debug detail |
 | `force` | bool | `false` | Operator override flag reserved for compatibility with Python CLI state-reset workflows |
 | `report_dir` | str | `./artifacts` | Directory for JSON report artifacts; validated by the safe-path policy. A report path that resolves to the checkpoint (`checkpoint.path`) or one of its lock files is refused before the file is touched (see [artifact-schema.md](artifact-schema.md#report-and-summary-paths-never-alias-the-checkpoint)) |
 | `checkpoint.enabled` | bool | `false` | Enable file-backed phase checkpointing. Required (`true`) in execute mode for the `activation` role, which records the R4-04 migration journal in the checkpoint before any Restore mutation and refuses to run without it (the `switchover` and `restore_only` playbooks refuse at the identity barrier, before any phase mutates anything; the shipped `examples/group_vars/all.yml` enables it), and for the `old_hub_action: secondary` finalization adapter's MultiClusterObservability teardown, which persists a durable identity map before its guarded delete and refuses to run without it — the default `false` now fails that path closed with an explicit message before any read, instead of failing opaquely mid-teardown. |
 | `checkpoint.backend` | str | `file` | Checkpoint backend; only `file` is currently supported |
 | `checkpoint.path` | str | `.state/switchover.json` | Checkpoint JSON path; validated by the safe-path policy before controller-side reads or writes. Report and summary writers refuse a destination that resolves to this file or one of its lock files, whether or not checkpointing is enabled |
-| `checkpoint.reset` | bool | `false` | Start a fresh checkpoint from `preflight` and ignore existing checkpoint content |
-| `checkpoint.reset_from` | phase name or empty string | `""` | Remove the named phase and every downstream phase from `completed_phases`. With a migration journal, `activation`, `post_activation`, or `finalization` keeps and revalidates it (for example `post_activation` re-runs post-activation when a completed `post_activation` marker lacks its evidence), and `preflight` or `primary_prep` is refused |
+| `checkpoint.reset` | bool | `false` | Start a fresh checkpoint from `preflight` and ignore existing checkpoint content. Applies at the executing `preflight` identity barrier. At a later phase it resets nothing, and a completed `finalization` is refused while it is set |
+| `checkpoint.reset_from` | phase name or empty string | `""` | Remove the named phase and every downstream phase from `completed_phases`. At a later phase the recorded hub identity stays as it is, and a completed `finalization` is refused while this is set. With a migration journal, `activation`, `post_activation`, or `finalization` keeps and revalidates it (for example `post_activation` re-runs post-activation when a completed `post_activation` marker lacks its evidence), and `preflight` or `primary_prep` is refused |
 | `concurrency.klusterlet_probe_workers` | int | `10` | Maximum concurrent klusterlet probe workers (at most 32); set to `1` for sequential probing |
 | `concurrency.klusterlet_remediation_workers` | int | `10` | Maximum concurrent klusterlet remediation workers (at most 32); set to `1` for sequential remediation |
 | `timeouts.klusterlet_request_seconds` | int | `30` | Per Kubernetes API request timeout for direct klusterlet probe/remediation calls |

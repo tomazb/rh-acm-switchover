@@ -762,6 +762,92 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fact overrides while keeping pre-seeded fixtures restricted to preview modes. Refs
   [#454](https://github.com/tomazb/rh-acm-switchover/issues/454).
 
+- **Direct `activation`, `primary_prep` and `post_activation` role entries now prove the hub
+  identity the checkpoint is bound to (Collection only).** A direct role invocation
+  (`docs/variable-reference.md`) went straight to the checkpoint enter, which, like the journal
+  update, keeps the identity on disk without reading the hubs. A hub context changed to another cluster was
+  therefore mutated while the checkpoint stayed bound to the old hub. With the checkpoint
+  enabled, each of these roles now runs the read-only identity comparison finalization uses
+  first: fresh `kube-system` Namespace UIDs and the operation against the checkpoint's
+  operation identity. It runs before the checkpoint enter, Argo CD re-pause recovery and any
+  other hub read or write, in `execute`, `dry_run`, `validate` and native check mode, and a
+  mismatch is refused with nothing written to a hub or the checkpoint. The comparison passes over
+  a migration journal without a completed `preflight`, which direct entries through
+  `identity_barrier` record; executing finalization, and the assessment of a completed one,
+  refused that record before. `primary_prep` and the preflight barrier still refuse to run over a
+  journal without their own completed marker. Reset directives are
+  neutralised in every mode, previews included, so `checkpoint.reset` and
+  `checkpoint.reset_from` cannot excuse a mismatch; a preview reset over a changed hub or a
+  record that needs rebinding (such as a schema 1.0 checkpoint) now fails at the first phase
+  role entry and says why, where it previously passed (a shipped `validate` run ends after
+  preflight and reaches no phase role entry). Only the executing preflight barrier
+  applies a reset. Finalization uses the same shared task file
+  (`roles/common/tasks/prove_checkpoint_hub_identity.yml`) under its existing conditions. The
+  shipped `switchover` and `restore_only` playbooks' failure rescue now runs the same
+  comparison before any recovery write (Argo CD resume, checkpoint rewind, journal rescue), for
+  the hubs the playbook's own routing sends those writers to, named as a literal list in the
+  rescue task, and, when it is refused, fails there with none of them made, on either hub. `switchover.yml`'s rescue proves
+  both hubs, so a restore-only operation, whose checkpoint records no primary identity, can no
+  longer authorise a primary resume, and an enabled checkpoint that records no identity yet is
+  refused too. The refusal keeps the original error and says that Applications paused earlier
+  stay paused. Once the hubs answer again, a retry needs that pause: it can skip a completed
+  `primary_prep` without pausing them again, so the refusal says to verify or restore the pause
+  first, and names `playbooks/argocd_resume.yml` only for abandoning the operation. When only the
+  role entry refused and the rescue's own comparison passes, the rescue still makes none of those
+  writes and, with Argo CD management on, the reported failure gives the same guidance. This holds
+  under any `--tags`/`--skip-tags` selection, and a static value of a public input cannot override it, because the decision is the rescue's own live read (previews keep
+  their `non_live_hub_identities` test override); it also covers a hub that changes during an
+  ordinary phase failure. The proof runs only when checkpointing is enabled. A supplied
+  internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`) can still reroute a recovery writer
+  to a hub the proof did not cover, for example `-e _argocd_discover_hub=primary` in
+  `restore_only.yml`; this predates the change and is tracked in #517 and #515. A time-varying
+  templated value, `--start-at-task` and a user-written `tasks_from` entry can skip these
+  checks; they are tracked in #515. An unreadable hub or
+  checkpoint at that point now refuses every recovery write as well. An externally supplied
+  `_acm_role_entry_identity_refused` is rejected. `checkpoint.enabled` must be a real boolean at these entries (a padded or quoted
+  value, which the checkpoint action and Ansible's `bool` filter read differently, is refused
+  before any hub read), and a direct `primary_prep` entry refuses a restore-only operation,
+  whose checkpoint binds no primary hub. The shipped playbooks repeat this read-only comparison
+  at each of these role entries after their preflight barrier. No checkpoint field, persisted
+  state or user-facing option is added; the checkpoint action gains an internal `proof_hubs`
+  argument, used only by the rescue. Against an enabled checkpoint it refuses to run outside check
+  mode, before any transition or write; with checkpointing disabled there is no record to compare with. Only the executing
+  preflight identity barrier now writes the recorded identity. Before, `checkpoint.reset` or
+  `checkpoint.reset_from` at a direct later role entry rebuilt it from the run's variables, which hold
+  no cluster UID in a new invocation: a rewind emptied the recorded UIDs, and a journal update was
+  refused as another operation's. A rewind now removes completion markers and keeps the identity.
+  **Changed:** a direct `primary_prep`, `activation`, `post_activation` or `finalization` entry with
+  `checkpoint.reset: true` or `reset_from`, over no checkpoint or one that records no identity, was
+  accepted and is now refused before any write; run `preflight` (`tasks_from: identity_barrier`) first.
+  **Changed:** every comparison above refuses an enabled checkpoint whose `schema_version` is not
+  `"2.0"`. Its identity is not compared, so a changed hub used to pass, and a rewind could save the
+  record as schema 2.0; run `preflight` with `checkpoint.reset: true`. A checkpoint whose
+  UIDs an earlier build emptied is refused too; start again at `preflight` with `checkpoint.reset:
+  true`. The identity refusals no longer advise `checkpoint.reset_from`, and over a migration journal
+  they say that the reset discards it. The Python CLI
+  has no direct phase entry, so nothing changes there.
+  Refs
+  [#681](https://github.com/tomazb/rh-acm-switchover/issues/681).
+
+- **The checkpoint action now renders a templated execution mode (Collection).** With
+  `acm_switchover_execution.mode: "{{ run_mode }}"` in extra vars, the roles ran the mode it renders
+  and the checkpoint action read the template text. A run that rendered `dry_run` or `validate`
+  therefore saved checkpoint transitions, `checkpoint.reset_from` included, and the standalone
+  decommission playbook refused every templated mode as unknown. When the whole
+  `acm_switchover_execution` was one template, the action treated an executing run as a preview: it saved
+  nothing, and a standalone decommission skipped its hub identity check. The phase transitions, the Argo CD
+  re-pause discharge, the teardown records and the standalone decommission now all use the rendered
+  mode, so a templated preview saves nothing and a templated `execute`, a real standalone
+  decommission included, behaves like a literal one. Any mode other than `execute`, `validate` or
+  `dry_run` now fails the checkpoint task, which saves nothing. That covers a template that cannot be
+  rendered and one that renders to `omit`, also inside a template for the whole mapping. Before, such a
+  mode could save checkpoint transitions although `finalization` proves the hub identity only for
+  `execute`, and the preflight identity barrier ran an omitted one as `execute`. An
+  `acm_switchover_execution` that is not a mapping, empty values such as `""` and `[]` included, fails
+  the task too. Reading checkpoint facts needs no mode, so the preflight report still names
+  a mistyped one. The Python CLI takes its mode from its arguments, so nothing changes there. Refs
+  [#718](https://github.com/tomazb/rh-acm-switchover/issues/718).
+
 - **Direct role entries now restore checkpointed Observability detection facts (`primary_prep`,
   `activation`, `post_activation`, and `finalization`, Collection).**
   Invoking `post_activation` or `primary_prep` directly against a preflight-completed checkpoint

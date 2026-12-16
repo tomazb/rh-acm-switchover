@@ -40,7 +40,7 @@ def test_completed_paths_attempt_no_checkpoint_writes_or_replay(run_backup_entry
     )
     assert all(
         e["read_facts"]
-        or (e["identity_barrier"] and e["phase"] == "preflight" and e["status"] == "enter" and e["check_mode"])
+        or (e["identity_barrier"] and e["phase"] == "finalization" and e["status"] == "enter" and e["check_mode"])
         for e in actions
     ), actions
     assert not any(e["event"] == "checkpoint_save_attempt" for e in events), events
