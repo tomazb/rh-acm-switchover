@@ -829,6 +829,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Refs
   [#681](https://github.com/tomazb/rh-acm-switchover/issues/681).
 
+- **The checkpoint action now renders a templated execution mode (Collection).** With
+  `acm_switchover_execution.mode: "{{ run_mode }}"` in extra vars, the roles ran the mode it renders
+  and the checkpoint action read the template text. A run that rendered `dry_run` or `validate`
+  therefore saved checkpoint transitions, `checkpoint.reset_from` included, and the standalone
+  decommission playbook refused every templated mode as unknown. When the whole
+  `acm_switchover_execution` was one template, the action treated an executing run as a preview: it saved
+  nothing, and a standalone decommission skipped its hub identity check. The phase transitions, the Argo CD
+  re-pause discharge, the teardown records and the standalone decommission now all use the rendered
+  mode, so a templated preview saves nothing and a templated `execute`, a real standalone
+  decommission included, behaves like a literal one. A mode that cannot be rendered, or an
+  `acm_switchover_execution` that is not a mapping, fails the checkpoint task. The Python CLI takes its mode from
+  its arguments, so nothing changes there. Refs
+  [#718](https://github.com/tomazb/rh-acm-switchover/issues/718).
+
 - **Direct role entries now restore checkpointed Observability detection facts (`primary_prep`,
   `activation`, `post_activation`, and `finalization`, Collection).**
   Invoking `post_activation` or `primary_prep` directly against a preflight-completed checkpoint

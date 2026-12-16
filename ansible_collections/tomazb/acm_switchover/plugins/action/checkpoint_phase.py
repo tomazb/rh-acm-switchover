@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
 
+from ansible.errors import AnsibleActionFail, AnsibleError
 from ansible.plugins.action import ActionBase
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint import (
@@ -220,8 +221,7 @@ class ActionModule(ActionBase):
                 task_vars=task_vars,
             )
 
-        execution = task_vars.get("acm_switchover_execution") or {}
-        execution_mode = execution.get("mode", "dry_run") if isinstance(execution, Mapping) else "dry_run"
+        execution_mode = self._execution_mode(task_vars)
         # Templated booleans reach an action as strings on older ansible-core releases.
         argocd_repause = coerce_bool(args.get("argocd_repause", False))
         if argocd_repause is None or (argocd_repause and (status != "fail" or phase not in JOURNAL_RESCUE_PHASES)):
@@ -246,6 +246,26 @@ class ActionModule(ActionBase):
             hub_identities=None,
             argocd_repause=argocd_repause,
         )
+
+    def _execution_mode(self, task_vars: Mapping) -> str:
+        """acm_switchover_execution.mode as the roles read it: rendered, and dry_run when absent.
+
+        Task variables hold the supplied text, so a template in the mode, or one that supplies the
+        whole mapping, is rendered here (#718). Only the mode is rendered, because another key may
+        name a variable this task has no use for. Always a string, so that a mode of another type
+        is an unknown mode, which no caller treats as a preview.
+        """
+
+        def rendered(value):
+            try:
+                return self._templar.template(value) if isinstance(value, str) else value
+            except AnsibleError as exc:
+                raise AnsibleActionFail(f"acm_switchover_execution.mode cannot be rendered: {exc}") from exc
+
+        execution = rendered(task_vars.get("acm_switchover_execution")) or {}
+        if not isinstance(execution, Mapping):
+            raise AnsibleActionFail("acm_switchover_execution must be a mapping.")
+        return str(rendered(execution.get("mode", "dry_run")))
 
     def _run_clear_argocd_repause(self, *, task_vars: dict) -> dict:
         """Discharge the Argo CD re-pause marker after the retry re-paused (amendment 2.2 rule 3).
@@ -276,8 +296,7 @@ class ActionModule(ActionBase):
             validate_report_artifact_path(path)
         except ValidationError as exc:
             return {"failed": True, "msg": str(exc)}
-        execution = task_vars.get("acm_switchover_execution") or {}
-        execution_mode = execution.get("mode", "dry_run") if isinstance(execution, Mapping) else "dry_run"
+        execution_mode = self._execution_mode(task_vars)
         is_non_mutating = getattr(self._play_context, "check_mode", False) is True or execution_mode in {
             "dry_run",
             "validate",
@@ -354,8 +373,7 @@ class ActionModule(ActionBase):
         enabled, enabled_error = self._coerce_checkpoint_flag(checkpoint_config, "enabled")
         if enabled_error is not None:
             return enabled_error
-        execution = task_vars.get("acm_switchover_execution") or {}
-        execution_mode = execution.get("mode", "dry_run") if isinstance(execution, Mapping) else "dry_run"
+        execution_mode = self._execution_mode(task_vars)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
         is_non_mutating = is_check_mode or execution_mode in {"dry_run", "validate"}
 
@@ -726,8 +744,7 @@ class ActionModule(ActionBase):
 
         validated_primary = {"context": context, "kubeconfig": kubeconfig}
 
-        execution = task_vars.get("acm_switchover_execution") or {}
-        execution_mode = execution.get("mode", "dry_run") if isinstance(execution, Mapping) else "dry_run"
+        execution_mode = self._execution_mode(task_vars)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
 
         # An unrecognised mode is refused rather than treated as non-execute. Only
@@ -1099,8 +1116,6 @@ class ActionModule(ActionBase):
                     return self._missing_operation_identity_failure(checkpoint_data)
                 else:
                     expected_operation_identity = {}
-            if not is_non_mutating and self._rewrites_schema(checkpoint_data, reset_from, status, has_explicit_reset):
-                return self._uncompared_schema_failure(checkpoint_data)
 
         if is_check_mode:
             read_only_failure = self._validate_checkpoint_read_only(
@@ -1448,20 +1463,6 @@ class ActionModule(ActionBase):
                 ),
             }
         return None
-
-    @staticmethod
-    def _rewrites_schema(checkpoint_data: dict, reset_from, status: str, has_explicit_reset: bool) -> bool:
-        """Whether this transition would rebuild a record of another schema as the current one.
-
-        Its identity was never compared, and as the current schema every later proof would trust it.
-        The entry proofs refuse such a record before, except at a finalization previewed through a
-        templated mode: the role renders dry_run and skips its proof, while this action can save (#718).
-        """
-        if checkpoint_data.get("schema_version") == SCHEMA_VERSION:
-            return False
-        if reset_from and status in {"enter", "reset"} and reset_from in checkpoint_data.get("completed_phases", []):
-            return True
-        return is_unsafe_legacy_checkpoint(checkpoint_data) and has_explicit_reset and status == "enter"
 
     @classmethod
     def _uncompared_schema_failure(cls, checkpoint_data: Mapping) -> dict:

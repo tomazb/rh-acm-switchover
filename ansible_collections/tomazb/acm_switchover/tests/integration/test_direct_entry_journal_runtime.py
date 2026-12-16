@@ -44,7 +44,7 @@ run_backup_entry = backup_continuity.run_backup_entry  # the shared fixture, reg
 BARRIER = ("preflight", {"tasks_from": "identity_barrier"})
 BOUND = {"primary": "uid-primary", "secondary": "uid-secondary"}
 MODES = {"execute": ("execute", False), "dry_run": ("dry_run", False), "check": ("execute", True)}
-TEMPLATED_MODE = "{{ run_mode }}"  # constant for the whole run; the checkpoint action reads it unrendered
+TEMPLATED_MODE = "{{ run_mode }}"  # constant for the whole run
 
 
 @pytest.fixture
@@ -442,24 +442,36 @@ def test_another_schema_gets_no_recovery_write_on_a_changed_hub(run_backup_entry
     assert path.read_bytes() == before
 
 
-def test_a_templated_preview_of_finalization_does_not_rewrite_another_schema(run_backup_entry):
-    """The role renders dry_run and runs no active proof. The checkpoint action reads the mode
-    unrendered, so its enter can save (#718)."""
-
+def _other_schema_with_a_rewind(run_backup_entry, **mode):
     def other_schema(state):
         state.update(
             schema_version="3.0", completed_phases=["preflight", "primary_prep", "activation", "post_activation"]
         )
 
     result, primary, secondary, path, before, _ = run_backup_entry(
-        completed=False,
-        state_edit=other_schema,
-        mode=TEMPLATED_MODE,
-        reset={"reset_from": "post_activation"},
-        extra={"run_mode": "dry_run"},
+        completed=False, state_edit=other_schema, reset={"reset_from": "post_activation"}, **mode
     )
-
     output = " ".join((result.stdout + result.stderr).replace('\\"', '"').split())
     assert path.read_bytes() == before, output
-    assert result.returncode != 0 and UNCOMPARED_SCHEMA in output
     assert primary.writes == [] and secondary.writes == []
+    return result, output
+
+
+@pytest.mark.parametrize("mode", ["dry_run", "validate"])
+def test_a_templated_preview_of_finalization_does_not_rewrite_another_schema(run_backup_entry, mode):
+    """A previewed finalization runs no active proof, so its checkpoint enter is the one to leave the
+    record alone (#718)."""
+    _, output = _other_schema_with_a_rewind(run_backup_entry, mode=TEMPLATED_MODE, extra={"run_mode": mode})
+    assert UNCOMPARED_SCHEMA not in output
+
+
+@pytest.mark.parametrize("mode", ["execute", "Execute", ""])
+@pytest.mark.parametrize("shape", ["literal", "templated"])
+def test_finalization_rewrites_another_schema_in_no_mode_that_can_save(run_backup_entry, mode, shape):
+    """The role proves the hubs when the mode is execute; its input check refuses an unknown mode,
+    which the checkpoint enter would treat as execute."""
+    supplied = {"mode": mode} if shape == "literal" else {"mode": TEMPLATED_MODE, "extra": {"run_mode": mode}}
+    result, output = _other_schema_with_a_rewind(run_backup_entry, **supplied)
+
+    assert result.returncode != 0, output
+    assert (UNCOMPARED_SCHEMA if mode == "execute" else "Invalid execution.mode") in output

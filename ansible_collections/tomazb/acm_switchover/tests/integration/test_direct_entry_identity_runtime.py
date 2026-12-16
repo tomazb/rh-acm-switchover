@@ -51,6 +51,7 @@ MODES = {
     "execute": ("execute", False),
     "dry_run": ("dry_run", False),
     "check": ("execute", True),
+    "validate": ("validate", False),
 }
 
 
@@ -304,8 +305,26 @@ def test_a_caller_supplied_preview_write_gate_cannot_reach_a_changed_hub(run_dir
     _assert_refused_before_any_write(run, "activation")
 
 
+@pytest.mark.parametrize("mode", ["dry_run", "validate"])
+def test_a_templated_preview_does_not_apply_a_rewind(run_direct_role, mode):
+    """Issue #718's reproduction: the role rendered a preview while the checkpoint action executed,
+    so the rewind and the phase's completion were saved."""
+    run = run_direct_role(
+        "primary_prep",
+        mode=mode,
+        drifted=None,
+        directive={"reset_from": "preflight"},
+        variables_update={"preview_mode": mode},
+        execution_mode_override="{{ preview_mode }}",
+    )
+    assert run.completed.returncode == 0, run.output
+    assert run.task_status("primary_prep", ENTER_TASK) == "ok", run.output
+    assert run.unwritten and run.after == run.before
+    assert [write for hub in run.hubs.values() for write in hub.writes] == []
+
+
 def test_a_templated_preview_mode_cannot_carry_a_reset_past_a_changed_hub(run_direct_role):
-    """H2 (the templated-mode persistence itself is filed separately): refused before the transition."""
+    """H2: refused before the transition."""
     run = run_direct_role(
         "primary_prep",
         mode="dry_run",

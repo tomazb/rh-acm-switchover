@@ -15,9 +15,9 @@
 #
 # Reset directives never excuse a mismatch here, in any mode: they are neutralised, and the
 # comparison is against the checkpoint as recorded. A preview cannot be trusted to stay
-# non-mutating on this path (a caller-supplied write gate, a templated mode, a play-level
-# check_mode override), so it gets no reset exception either. Only the preflight identity
-# barrier of an executing run applies a reset.
+# non-mutating on this path (a caller-supplied write gate, a play-level check_mode override),
+# so it gets no reset exception either. Only the preflight identity barrier of an executing run
+# applies a reset.
 #
 # Round 9: phase: activation asks for the comparison alone. Asking to enter preflight is refused
 # over a migration journal when preflight never completed, which is what plays that include the

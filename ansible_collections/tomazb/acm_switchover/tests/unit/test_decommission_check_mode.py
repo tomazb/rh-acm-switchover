@@ -314,6 +314,31 @@ def test_standalone_dry_run_runs_checkpoint_transitions_without_persisting():
     assert _kube_system_reads(result["requests"]) == []
 
 
+@pytest.mark.parametrize("standalone_playbook", [True, False], ids=["standalone", "role"])
+@pytest.mark.parametrize("mode", ["dry_run", "validate", "execute"])
+def test_a_templated_mode_decommissions_like_the_mode_it_renders(mode, standalone_playbook):
+    """#718: the standalone transitions and the teardown records read the mode the role reads."""
+    literal = run_decommission_role(standalone_playbook=standalone_playbook, execution_mode=mode)
+    templated = run_decommission_role(
+        standalone_playbook=standalone_playbook,
+        execution_mode="{{ run_mode }}",
+        allow_unknown_execution_mode=True,
+        extra_vars_overrides={"run_mode": mode},
+    )
+
+    def outcome(result):
+        tasks = [(task["name"], task["skipped"], task["failed"], task["changed"]) for task in result["tasks"]]
+        requests = [(request["method"], request["path"].split("?")[0]) for request in result["requests"]]
+        return result["returncode"], tasks, requests, result["checkpoint"]["completed_phases"]
+
+    assert outcome(templated) == outcome(literal)
+    if mode == "execute":
+        assert templated["returncode"] == 0 and templated["delete_calls"]
+        assert templated["checkpoint"]["operational_data"] != templated["checkpoint"]["before_operational_data"]
+    else:
+        _assert_preview_persists_nothing(templated)
+
+
 def test_operator_dry_run_reports_a_predicted_destination_blocker():
     """The destination gate is a preview result. It blocks before any delete."""
     result = run_decommission_role(

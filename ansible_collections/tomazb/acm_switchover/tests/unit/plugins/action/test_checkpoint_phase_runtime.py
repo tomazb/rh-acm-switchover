@@ -11,6 +11,9 @@ from typing import Any
 from unittest.mock import MagicMock, call, mock_open, patch
 
 import pytest
+from ansible.errors import AnsibleActionFail
+from ansible.parsing.dataloader import DataLoader
+from ansible.template import Templar
 
 from ansible_collections.tomazb.acm_switchover.plugins.action import checkpoint_phase
 from ansible_collections.tomazb.acm_switchover.plugins.action.checkpoint_phase import (
@@ -29,12 +32,40 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation i
     validate_operation_inputs,
 )
 
+try:
+    from ansible.template import trust_as_template
+except ImportError:  # ansible-core < 2.19
+
+    def trust_as_template(value):
+        return value
+
 
 def _controller_module_task_vars(task_vars: dict | None = None) -> dict:
     """Match ActionModule._task_vars_for_controller_module for auto interpreters."""
     effective = dict(task_vars or {})
     effective["ansible_python_interpreter"] = sys.executable
     return effective
+
+
+def _templated(mode: str) -> str:
+    """A mode supplied as a template, as extra vars hold it: the action gets this text, not the value."""
+    return trust_as_template("{{ rendered_%s }}" % mode)
+
+
+def _mode_templar() -> Templar:
+    """Ansible's own templar, knowing the variables the templated modes of this file name."""
+    modes = ("execute", "dry_run", "validate")
+    return Templar(
+        loader=DataLoader(),
+        variables={
+            **{f"rendered_{mode}": mode for mode in modes},
+            **{f"execution_{mode}": {"mode": _templated(mode)} for mode in modes},
+            "rendered_typo": "Execute",
+            "rendered_empty": "",
+            "rendered_null": None,
+            "rendered_list": ["dry_run"],
+        },
+    )
 
 
 def _make_checkpoint_action(task_args):
@@ -54,7 +85,7 @@ def _make_checkpoint_action(task_args):
         connection=MagicMock(),
         play_context=play_context,
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
 
@@ -406,7 +437,7 @@ def test_action_module_persists_phase_status_on_pass(tmp_path):
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
 
@@ -460,7 +491,7 @@ def test_action_module_merges_operational_data_on_pass(tmp_path):
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
 
@@ -520,7 +551,7 @@ def test_action_module_does_not_overwrite_operational_data_with_empty_strings(tm
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
 
@@ -573,7 +604,7 @@ def test_action_module_persists_phase_status_on_fail(tmp_path):
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
 
@@ -661,7 +692,7 @@ def test_action_module_persists_checkpoint_reset_without_error(tmp_path):
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
 
@@ -833,7 +864,7 @@ def test_action_module_rejects_missing_phase(tmp_path):
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
 
@@ -866,7 +897,7 @@ def test_action_module_rejects_unknown_phase(tmp_path):
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
 
@@ -1066,7 +1097,7 @@ def test_action_module_reset_is_not_reapplied_after_initial_preflight_enter(tmp_
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
     pass_result = pass_action.run(task_vars=_task_vars_for_mode("execute"))
@@ -1089,7 +1120,7 @@ def test_action_module_reset_is_not_reapplied_after_initial_preflight_enter(tmp_
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
     activation_enter_result = activation_enter_action.run(task_vars=_task_vars_for_mode("execute"))
@@ -1743,7 +1774,7 @@ def test_action_module_rejects_unsafe_checkpoint_path_before_file_access():
         connection=MagicMock(),
         play_context=MagicMock(),
         loader=MagicMock(),
-        templar=MagicMock(),
+        templar=_mode_templar(),
         shared_loader_obj=MagicMock(),
     )
     with patch.object(
@@ -2262,7 +2293,7 @@ def test_reset_from_does_not_reprune_phases_completed_in_current_run(tmp_path):
             connection=MagicMock(),
             play_context=MagicMock(),
             loader=MagicMock(),
-            templar=MagicMock(),
+            templar=_mode_templar(),
             shared_loader_obj=MagicMock(),
         )
 
@@ -5161,8 +5192,7 @@ _OTHER_HUBS = {
     },
     "acm_switchover_hub_identities": {role: {"cluster_uid": "SUPPLIED-FACT"} for role in ("primary", "secondary")},
 }
-# The action reads the raw task variable, so a templated mode is neither "execute" nor a preview.
-_SAVING_MODES = pytest.mark.parametrize("mode", ["execute", "{{ run_mode }}"], ids=["literal", "templated"])
+_SAVING_MODES = pytest.mark.parametrize("mode", ["execute", _templated("execute")], ids=["literal", "templated"])
 
 
 @pytest.mark.parametrize("task_vars", [_task_vars_for_mode("execute"), _OTHER_HUBS], ids=["fresh", "supplied"])
@@ -5338,40 +5368,6 @@ def _bound_record_of_another_schema(tmp_path, schema):
     return args, path
 
 
-@pytest.mark.parametrize("schema", ["1.0", "3.0"])
-@pytest.mark.parametrize("phase, status", [("activation", "enter"), ("primary_prep", "reset")])
-@_SAVING_MODES
-def test_only_the_barrier_rewrites_a_record_of_another_schema(tmp_path, mode, phase, status, schema):
-    """The identity here was never compared. As schema 2.0 every later proof would trust it."""
-    args, path = _bound_record_of_another_schema(tmp_path, schema)
-    before = _dir_snapshot(tmp_path)
-
-    result = _enter_action(path, phase=phase, status=status, reset_from="primary_prep").run(
-        task_vars=_task_vars_for_mode(mode)
-    )
-
-    assert result.get("failed") is True, result
-    assert _UNCOMPARED_SCHEMA in result["msg"]
-    assert "run preflight with checkpoint.reset: true" in result["msg"]
-    assert _dir_snapshot(tmp_path) == before
-
-    args["checkpoint"]["reset_from"] = "primary_prep"
-    rebound = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
-    assert rebound.get("failed") is not True, rebound
-    assert _stored(path)["schema_version"] == "2.0" and _stored(path)["completed_phases"] == ["preflight"]
-
-
-def test_a_full_reset_at_a_later_phase_does_not_rewrite_a_legacy_record(tmp_path):
-    _, path = _bound_record_of_another_schema(tmp_path, "1.0")
-    before = _dir_snapshot(tmp_path)
-
-    result = _enter_action(path, reset=True).run(task_vars=_task_vars_for_mode("execute"))
-
-    assert result.get("failed") is True, result
-    assert _UNCOMPARED_SCHEMA in result["msg"]
-    assert _dir_snapshot(tmp_path) == before
-
-
 @pytest.mark.parametrize("mode, check_mode", [("dry_run", False), ("validate", False), ("execute", True)])
 def test_a_previewed_rewind_still_passes_over_another_schema(tmp_path, mode, check_mode):
     """In a playbook run the barrier rewrites the record first; its preview leaves the file alone."""
@@ -5389,7 +5385,7 @@ def test_a_previewed_rewind_still_passes_over_another_schema(tmp_path, mode, che
 @pytest.mark.parametrize("config", [{}, {"reset": True}], ids=["plain", "reset"])
 @pytest.mark.parametrize(
     "mode, check_mode",
-    [("execute", False), ("{{ run_mode }}", False), ("dry_run", False), ("validate", False), ("execute", True)],
+    [("execute", False), (_templated("execute"), False), ("dry_run", False), ("validate", False), ("execute", True)],
 )
 def test_an_empty_identity_never_authorizes_a_journal_update(tmp_path, mode, check_mode, config):
     path = _write_phase_checkpoint(tmp_path)
@@ -5467,4 +5463,103 @@ def test_a_damaged_identity_is_refused_with_a_message(tmp_path, phase, identity)
 
     assert result["failed"] is True
     assert "It records no cluster UID for either hub, so no hub can match it." in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+
+# #718: every operation reads acm_switchover_execution.mode as the roles do, rendered.
+
+
+def _mode_reader(tmp_path, operation) -> ActionModule:
+    """One action per place that reads the mode, each with something to save in execute mode."""
+    path = _write_phase_checkpoint(
+        tmp_path,
+        data={
+            "migration_backups": _first_journal(),
+            "argocd_repause_required": {"failed_phase": "activation", "recorded_at": "2026-10-01T00:00:00+00:00"},
+        },
+    )
+    if operation == "standalone":
+        path.unlink()
+    arguments: dict[str, dict[str, Any]] = {
+        "transition": {"phase": "activation", "status": "pass"},
+        "repause": {"clear_argocd_repause": True},
+        "teardown": {"teardown_record": {"key": _MCO_KEY, "expected_uid": "mco-uid-1", "phase": "delete_started"}},
+        "standalone": {"phase": "decommission", "status": "enter", "standalone_decommission_identity": True},
+    }
+    checkpoint = {"enabled": True, "backend": "file", "path": str(path)}
+    action = _make_checkpoint_action({**arguments[operation], "checkpoint": checkpoint})
+    action._execute_module = MagicMock(return_value=_namespace_result("primary-uid"))
+    return action
+
+
+def _run_in_mode(tmp_path, operation, execution):
+    """What the run returned, the checkpoint it left (timestamps dropped) and whether it wrote."""
+    action = _mode_reader(tmp_path, operation)
+    before = _dir_snapshot(tmp_path)
+    result = action.run(task_vars={"acm_switchover_execution": execution, "acm_switchover_hubs": _STANDALONE_HUBS})
+
+    def timeless(value):
+        times = ("created_at", "updated_at")
+        return json.loads(json.dumps(value), object_hook=lambda o: {k: v for k, v in o.items() if k not in times})
+
+    path = tmp_path / "checkpoint.json"
+    wrote = _dir_snapshot(tmp_path) != before
+    reads = action._execute_module.call_count
+    return timeless(result), timeless(_stored(path)) if path.exists() else None, wrote, reads
+
+
+_OPERATIONS = pytest.mark.parametrize("operation", ["transition", "repause", "teardown", "standalone"])
+
+
+@pytest.mark.parametrize("shape", ["mode", "whole-execution"])
+@pytest.mark.parametrize("mode", ["execute", "dry_run", "validate"])
+@_OPERATIONS
+def test_a_templated_mode_does_what_the_mode_it_renders_does(tmp_path, operation, mode, shape):
+    literal = _run_in_mode(tmp_path, operation, {"mode": mode})
+    execution = {"mode": _templated(mode)} if shape == "mode" else trust_as_template("{{ execution_%s }}" % mode)
+
+    assert _run_in_mode(tmp_path, operation, execution) == literal
+    result, _, wrote, _ = literal
+    assert result.get("failed") is not True, result
+    assert wrote is (mode == "execute")
+
+
+@pytest.mark.parametrize(
+    "execution",
+    [
+        {"mode": trust_as_template("{{ nowhere_defined }}")},
+        {"mode": trust_as_template("{{ rendered_dry_run | }}")},
+        trust_as_template("{{ nowhere_defined }}"),
+        "dry_run",
+        ["dry_run"],
+    ],
+    ids=["undefined", "syntax-error", "whole-execution-undefined", "string", "list"],
+)
+@_OPERATIONS
+def test_a_mode_that_cannot_be_read_fails_the_task(tmp_path, operation, execution):
+    action = _mode_reader(tmp_path, operation)
+    before = _dir_snapshot(tmp_path)
+
+    with pytest.raises(AnsibleActionFail, match="acm_switchover_execution"):
+        action.run(task_vars={"acm_switchover_execution": execution, "acm_switchover_hubs": _STANDALONE_HUBS})
+
+    action._execute_module.assert_not_called()
+    assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("mode", ["Execute", ["dry_run"], None, *map(_templated, ("typo", "empty", "null", "list"))])
+@_OPERATIONS
+def test_an_unknown_mode_is_never_treated_as_a_preview(tmp_path, operation, mode):
+    """A preview passes over this unbound record; an executing run is refused."""
+    action = _mode_reader(tmp_path, operation)
+    path = tmp_path / "checkpoint.json"
+    if path.exists():
+        path.write_text(json.dumps({**_stored(path), "operation_identity": None, "completed_phases": []}))
+    before = _dir_snapshot(tmp_path)
+
+    result = action.run(task_vars=_standalone_task_vars(mode=mode))
+
+    assert result.get("failed") is True, result
+    refusal = "Unknown execution mode" if operation == "standalone" else "no established operation identity"
+    assert refusal in result["msg"]
     assert _dir_snapshot(tmp_path) == before
