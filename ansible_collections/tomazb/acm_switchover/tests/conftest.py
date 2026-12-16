@@ -351,6 +351,12 @@ def _seed_phase_local_facts(vars_payload: dict) -> None:
         vars_payload["acm_finalization_mch_info"] = vars_payload["acm_activation_mch_info"]
 
 
+# What a checkpoint written by this build records. An empty version is one from before #646.
+COLLECTION_VERSION = yaml.safe_load((Path(__file__).resolve().parents[1] / "galaxy.yml").read_text(encoding="utf-8"))[
+    "version"
+]
+
+
 def _ansible_env(repo_root: Path, tmp_path: Path, *, extra_pythonpaths: tuple[Path, ...] = ()) -> dict:
     local_tmp = tmp_path / "ansible-local"
     remote_tmp = tmp_path / "ansible-remote"
@@ -608,7 +614,6 @@ def run_checkpoint_fixture(tmp_path):
                     checkpoint_record["operation_identity"] = build_operation_identity(
                         hubs=vars_payload.get("acm_switchover_hubs") or {},
                         operation=vars_payload.get("acm_switchover_operation") or {},
-                        collection_version=vars_payload.get("acm_switchover_collection_version"),
                         hub_identities=test_overrides.get("non_live_hub_identities") or {},
                     )
                 checkpoint_path.write_text(json.dumps(checkpoint_record, indent=2))

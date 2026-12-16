@@ -549,6 +549,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The collection's preflight barrier no longer accepts a checkpoint it cannot match to the hubs.**
+  Every refusal below comes before the Argo CD re-pause recovery and any hub write, and leaves the
+  checkpoint as it was. For a switchover, `acm_switchover_execution.checkpoint.reset: true` is the way to start over;
+  it discards a recorded migration journal.
+  - `checkpoint.reset_from` no longer binds a checkpoint to other hubs. Only
+    `reset_from: preflight` may, when it removes a completed `preflight` and no migration journal
+    is recorded. A rewind on the recorded hubs works as before.
+  - A checkpoint whose `schema_version` is not `"2.0"` is refused. **`reset_from` is no longer a way
+    to continue a schema `1.0` checkpoint.** An executing `playbooks/decommission.yml` refuses such a
+    checkpoint as well, before any teardown; it used to accept one that names another hub. It has no
+    reset option: remove, rename or repoint the checkpoint file. No teardown record is written to
+    such a checkpoint.
+  - The checkpoint now records the version of the collection, read from its `MANIFEST.json` or
+    `galaxy.yml`; it was always empty before. **A checkpoint recorded by another version is refused**:
+    finish the switchover with the version the message names, or start over. A checkpoint with an
+    empty version, from an earlier build, continues and gets the running version at the next
+    executing preflight barrier; its hubs and migration journal stay. A standalone decommission
+    follows the same version rule. `acm_switchover_collection_version` is no longer read.
+  - `checkpoint.reset: true` is refused in `dry_run` mode and check mode, as Python refuses
+    `--reset-state` with `--dry-run`. Plain `validate` still accepts it.
+
+  With `ANSIBLE_INJECT_FACT_VARS=False`, a `reset_from` is again applied once per run and not at
+  every phase. A `checkpoint_phase` `identity_barrier` that is not a boolean is refused; it used to
+  run as an ordinary phase entry that reads no hub. A `status: enter` that writes the checkpoint now
+  reports `changed`. See `ansible_collections/tomazb/acm_switchover/docs/artifact-schema.md`
+  (Checkpoint Resume And Reset). Refs [#646](https://github.com/tomazb/rh-acm-switchover/issues/646).
+
 - **Backup continuity no longer accepts an old Backup that Velero synced after the enable (Python
   + Collection + postflight).** With shared object storage, Velero's BackupStorageLocation sync
   recreates Backups taken elsewhere with a new `metadata.creationTimestamp` but copies their

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from ansible_collections.tomazb.acm_switchover.tests.conftest import COLLECTION_VERSION
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import application
 
 RUN_ID = "journal-rescue-run"
@@ -50,7 +51,7 @@ def _checkpoint(**operational_data) -> dict:
             "activation_method": "patch",
             "restore_only": False,
             "old_hub_action": "secondary",
-            "collection_version": "",
+            "collection_version": COLLECTION_VERSION,
         },
         "errors": [],
         "report_refs": [],

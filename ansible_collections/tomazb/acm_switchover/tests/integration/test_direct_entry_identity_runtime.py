@@ -497,7 +497,8 @@ def test_the_hubs_the_checkpoint_is_bound_to_still_enter(run_direct_role, role, 
     run = run_direct_role(role, mode=mode, drifted=None)
 
     assert run.task_status(role, BARRIER_TASK) == "ok", run.output
-    assert run.task_status(role, ENTER_TASK) == "ok", run.output
+    # Entering the next phase writes it as the current one, where the run writes at all (#646).
+    assert run.task_status(role, ENTER_TASK) == ("changed" if mode == "execute" else "ok"), run.output
     assert CHECKPOINT_MISMATCH not in run.output
     # The identity proof is the first request each hub sees.
     for hub_role in ("primary", "secondary"):

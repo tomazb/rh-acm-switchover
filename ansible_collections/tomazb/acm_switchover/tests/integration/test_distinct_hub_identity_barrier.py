@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from ansible_collections.tomazb.acm_switchover.tests.conftest import COLLECTION_VERSION
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import (
     application,
 )
@@ -131,7 +132,7 @@ def _schema_2_checkpoint(
             "activation_method": "patch",
             "restore_only": False,
             "old_hub_action": "secondary",
-            "collection_version": "",
+            "collection_version": COLLECTION_VERSION,
         },
         "errors": [],
         "report_refs": [],

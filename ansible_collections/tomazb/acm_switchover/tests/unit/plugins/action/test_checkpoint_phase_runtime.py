@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import MagicMock, call, mock_open, patch
 
 import pytest
+import yaml
 from ansible.errors import AnsibleActionFail
 from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar
@@ -42,6 +43,12 @@ except ImportError:  # ansible-core < 2.19
 
     def trust_as_template(value):
         return value
+
+
+# The version the running collection declares. Read here, not from the plugin under test.
+_COLLECTION_VERSION = yaml.safe_load(
+    (pathlib.Path(checkpoint_phase.__file__).resolve().parents[2] / "galaxy.yml").read_text(encoding="utf-8")
+)["version"]
 
 
 def _controller_module_task_vars(task_vars: dict | None = None) -> dict:
@@ -142,7 +149,7 @@ def _task_vars_with_operation_identity(mode="execute", collection_version=None):
 
 
 def _canonical_normal_operation_identity():
-    task_vars = _task_vars_with_operation_identity(collection_version="9.8.7")
+    task_vars = _task_vars_with_operation_identity(collection_version=_COLLECTION_VERSION)
     return build_operation_identity(
         hubs=task_vars["acm_switchover_hubs"],
         operation=task_vars["acm_switchover_operation"],
@@ -233,7 +240,6 @@ def _identity_barrier_args(tmp_path, *, mode="execute", enabled=True, restore_on
         },
         "execution": {"mode": mode},
         "test_overrides": {},
-        "collection_version": "9.8.7",
     }
 
 
@@ -955,7 +961,7 @@ def test_action_module_reset_discards_previous_checkpoint_state_on_preflight_ent
     assert result["checkpoint"]["operation_identity"] == build_operation_identity(
         hubs={role: {"context": hub["context"]} for role, hub in args["hubs"].items()},
         operation=args["operation"],
-        collection_version="9.8.7",
+        collection_version=_COLLECTION_VERSION,
         hub_identities={"primary": {"cluster_uid": "LIVE-PRIMARY"}, "secondary": {"cluster_uid": "LIVE-SECONDARY"}},
     )
     assert result["skipped_phase"] is False
@@ -973,7 +979,7 @@ def test_action_module_new_checkpoint_includes_operation_identity(tmp_path):
             "secondary": {"context": "secondary-hub"},
         },
         operation=args["operation"],
-        collection_version="9.8.7",
+        collection_version=_COLLECTION_VERSION,
         hub_identities={
             "primary": {"cluster_uid": "LIVE-PRIMARY"},
             "secondary": {"cluster_uid": "LIVE-SECONDARY"},
@@ -1056,7 +1062,7 @@ def test_action_module_enter_backfills_identity_for_fresh_checkpoint(
             "secondary": {"context": "secondary-hub"},
         },
         operation=args["operation"],
-        collection_version="9.8.7",
+        collection_version=_COLLECTION_VERSION,
         hub_identities={
             "primary": {"cluster_uid": "LIVE-PRIMARY"},
             "secondary": {"cluster_uid": "LIVE-SECONDARY"},
@@ -1761,7 +1767,7 @@ def test_action_module_preserves_corrupt_checkpoint_json_with_a_forensic_copy(tm
 def test_action_module_operation_identity_includes_collection_version_when_available(tmp_path):
     result = _run_full_reset_at_the_barrier(tmp_path)
 
-    assert result["checkpoint"]["operation_identity"]["collection_version"] == "9.8.7"
+    assert result["checkpoint"]["operation_identity"]["collection_version"] == _COLLECTION_VERSION
 
 
 def test_action_module_rejects_unsafe_checkpoint_path_before_file_access():
@@ -2616,7 +2622,7 @@ def test_restore_only_identity_barrier_rejects_stored_secondary_uid_drift(tmp_pa
     stored_identity = build_operation_identity(
         hubs={"secondary": {"context": "secondary-hub"}},
         operation=args["operation"],
-        collection_version="9.8.7",
+        collection_version=_COLLECTION_VERSION,
         hub_identities={"secondary": {"cluster_uid": "STORED-SECONDARY"}},
     )
     (tmp_path / "checkpoint.json").write_text(
@@ -2654,7 +2660,7 @@ def test_restore_only_identity_barrier_accepts_matching_stored_secondary_uid(tmp
     stored_identity = build_operation_identity(
         hubs={"secondary": {"context": "secondary-hub"}},
         operation=args["operation"],
-        collection_version="9.8.7",
+        collection_version=_COLLECTION_VERSION,
         hub_identities={"secondary": {"cluster_uid": "LIVE-SECONDARY"}},
     )
     (tmp_path / "checkpoint.json").write_text(
@@ -2979,7 +2985,7 @@ def test_identity_barrier_checkpoint_identity_uses_only_trusted_local_uids(tmp_p
         "activation_method": "patch",
         "restore_only": False,
         "old_hub_action": "secondary",
-        "collection_version": "9.8.7",
+        "collection_version": _COLLECTION_VERSION,
     }
     serialized = json.dumps(identity)
     assert "INJECTED-HUB" not in serialized
@@ -2997,7 +3003,7 @@ def test_identity_barrier_preserves_checkpoint_drift_validation_against_live_uid
             "secondary": {"context": "secondary-hub"},
         },
         operation=args["operation"],
-        collection_version="9.8.7",
+        collection_version=_COLLECTION_VERSION,
         hub_identities={role: {"cluster_uid": uid} for role, uid in stored_uids.items()},
     )
     checkpoint_path = tmp_path / "checkpoint.json"
@@ -3042,7 +3048,7 @@ def test_completed_preflight_still_rereads_live_identity_before_skip(tmp_path):
             "secondary": {"context": "secondary-hub"},
         },
         operation=args["operation"],
-        collection_version="9.8.7",
+        collection_version=_COLLECTION_VERSION,
         hub_identities={
             "primary": {"cluster_uid": "LIVE-PRIMARY"},
             "secondary": {"cluster_uid": "LIVE-SECONDARY"},
@@ -3683,7 +3689,6 @@ def test_standalone_identity_builds_a_primary_only_identity_that_cannot_match_a_
     primary_only = action._build_trusted_operation_identity(
         hubs={"primary": {"context": "primary-hub", "kubeconfig": "./kubeconfigs/primary"}},
         operation={},
-        collection_version=None,
         trusted_uids={"primary": "uid-primary"},
     )
     assert primary_only["primary_cluster_uid"] == "uid-primary"
@@ -3702,7 +3707,6 @@ def test_standalone_identity_builds_a_primary_only_identity_that_cannot_match_a_
             },
         },
         operation={},
-        collection_version=None,
         trusted_uids={"primary": "uid-primary", "secondary": "uid-secondary"},
     )
     assert primary_only != two_hub
@@ -4305,7 +4309,8 @@ def test_a_legacy_rebuild_refuses_a_journal_bearing_checkpoint(tmp_path):
     args["checkpoint"]["reset_from"] = "activation"
     result = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
     assert result["failed"] is True
-    assert "Refusing to rebuild a schema 1.0 checkpoint that carries a migration journal" in result["msg"]
+    assert _UNCOMPARED_SCHEMA in result["msg"]
+    assert "checkpoint.reset: true, which discards the recorded migration journal" in result["msg"]
     assert _dir_snapshot(tmp_path) == before
 
 
@@ -4327,15 +4332,21 @@ def test_a_legacy_rebuild_refuses_an_invalid_journal_too(tmp_path, stored):
     assert _dir_snapshot(tmp_path) == before
 
 
-def test_a_journal_free_legacy_rebuild_is_unchanged(tmp_path):
+def test_a_rewind_does_not_rebuild_a_journal_free_legacy_checkpoint(tmp_path):
+    """#646: what schema 1.0 recorded was never compared with a hub. Only the full reset replaces it."""
     path = tmp_path / "checkpoint.json"
     path.write_text(
         json.dumps({"schema_version": "1.0", "completed_phases": ["preflight"], "operational_data": {"x": "y"}})
     )
+    before = _dir_snapshot(tmp_path)
     args = _identity_barrier_args(tmp_path)
     args["checkpoint"]["reset_from"] = "activation"
     result = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
-    assert result.get("failed") is not True
+    assert result["failed"] is True
+    assert _UNCOMPARED_SCHEMA in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+    assert _run_full_reset_at_the_barrier(tmp_path).get("failed") is not True
     assert _stored(path)["schema_version"] == "2.0"
     assert _stored(path)["completed_phases"] == []
     assert "x" not in _stored(path)["operational_data"]
@@ -4670,7 +4681,7 @@ def test_update_uses_the_recorded_identity_whatever_the_reset_options(tmp_path, 
     action = _update_action(path)
     action._task.args["checkpoint"].update(config)
     action._play_context.check_mode = check_mode
-    result = action.run(task_vars=_task_vars_with_operation_identity(mode=mode, collection_version="9.8.7"))
+    result = action.run(task_vars=_task_vars_with_operation_identity(mode=mode, collection_version=_COLLECTION_VERSION))
     assert result.get("failed") is not True, result
     if mode == "execute" and not check_mode:
         assert _stored(path)["operational_data"]["migration_backups"] == _first_journal()
@@ -4683,7 +4694,7 @@ def test_update_with_reset_options_still_writes_for_the_same_operation(tmp_path)
     path = _write_phase_checkpoint(tmp_path)
     action = _update_action(path)
     action._task.args["checkpoint"]["reset_from"] = "activation"
-    result = action.run(task_vars=_task_vars_with_operation_identity(collection_version="9.8.7"))
+    result = action.run(task_vars=_task_vars_with_operation_identity(collection_version=_COLLECTION_VERSION))
     assert result.get("failed") is not True
     assert _stored(path)["operational_data"]["migration_backups"] == _first_journal()
 
@@ -4816,7 +4827,7 @@ def _bound_checkpoint(tmp_path, args, uids):
     stored_identity = build_operation_identity(
         hubs=hubs,
         operation=args["operation"],
-        collection_version="9.8.7",
+        collection_version=_COLLECTION_VERSION,
         hub_identities={role: {"cluster_uid": uid} for role, uid in uids.items()},
     )
     (tmp_path / "checkpoint.json").write_text(
@@ -5312,11 +5323,10 @@ def test_a_full_reset_outside_the_barrier_replaces_nothing(tmp_path):
 
 
 @pytest.mark.parametrize("journal", [True, False], ids=["journal", "journal-free"])
-@pytest.mark.parametrize("directives", [{"reset": True}, {"reset_from": "activation"}], ids=["reset", "rewind"])
-def test_the_executing_barrier_still_rebinds_under_a_directive(tmp_path, directives, journal):
-    """The journal policy lets a completed preflight rewind to activation."""
+def test_the_executing_barrier_still_rebinds_under_a_full_reset(tmp_path, journal):
+    """A rewind does not: test_checkpoint_barrier_binding.py (#646)."""
     args = _identity_barrier_args(tmp_path)
-    args["checkpoint"].update(directives)
+    args["checkpoint"]["reset"] = True
     _bound_checkpoint(tmp_path, args, {"primary": "OLD-PRIMARY", "secondary": "OLD-SECONDARY"})
     path = tmp_path / "checkpoint.json"
     record = _stored(path)
@@ -5358,7 +5368,7 @@ def test_a_mismatch_names_only_steps_that_work_at_a_role_entry(tmp_path, journal
 @pytest.mark.parametrize("directive", ["reset", "rewind"])
 def test_a_directive_does_not_bind_a_record_of_another_schema(tmp_path, directive, completed, schema):
     """Rebuilding one here recorded an identity without cluster UIDs, which the phase's own
-    later transitions refuse: after its hub work. The barrier can still rebuild it (#646)."""
+    later transitions refuse: after its hub work. A full reset at the barrier still replaces it."""
     path = _write_phase_checkpoint(tmp_path, completed=completed, data={})
     path.write_text(json.dumps({**_stored(path), "schema_version": schema, "operation_identity": None}))
     before = _dir_snapshot(tmp_path)
@@ -5388,7 +5398,7 @@ def _bound_record_of_another_schema(tmp_path, schema):
 @pytest.mark.parametrize("schema", ["1.0", "3.0"])
 @pytest.mark.parametrize("phase, status", [("activation", "enter"), ("primary_prep", "reset")])
 @_SAVING_MODES
-def test_only_the_barrier_rewrites_a_record_of_another_schema(tmp_path, mode, phase, status, schema):
+def test_only_a_full_reset_at_the_barrier_rewrites_a_record_of_another_schema(tmp_path, mode, phase, status, schema):
     """The identity here was never compared. As schema 2.0 every later proof would trust it."""
     args, path = _bound_record_of_another_schema(tmp_path, schema)
     before = _dir_snapshot(tmp_path)
@@ -5403,9 +5413,14 @@ def test_only_the_barrier_rewrites_a_record_of_another_schema(tmp_path, mode, ph
     assert _dir_snapshot(tmp_path) == before
 
     args["checkpoint"]["reset_from"] = "primary_prep"
+    rewound = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
+    assert rewound.get("failed") is True and _UNCOMPARED_SCHEMA in rewound["msg"], rewound
+    assert _dir_snapshot(tmp_path) == before
+
+    args["checkpoint"].update(reset=True, reset_from="")
     rebound = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
     assert rebound.get("failed") is not True, rebound
-    assert _stored(path)["schema_version"] == "2.0" and _stored(path)["completed_phases"] == ["preflight"]
+    assert _stored(path)["schema_version"] == "2.0" and _stored(path)["completed_phases"] == []
 
 
 def test_a_full_reset_at_a_later_phase_does_not_rewrite_a_legacy_record(tmp_path):
@@ -5421,7 +5436,7 @@ def test_a_full_reset_at_a_later_phase_does_not_rewrite_a_legacy_record(tmp_path
 
 @pytest.mark.parametrize("mode, check_mode", [("dry_run", False), ("validate", False), ("execute", True)])
 def test_a_previewed_rewind_still_passes_over_another_schema(tmp_path, mode, check_mode):
-    """In a playbook run the barrier rewrites the record first; its preview leaves the file alone."""
+    """In a playbook run the barrier refuses the record first (#646), in these modes too."""
     _, path = _bound_record_of_another_schema(tmp_path, "3.0")
     before = _dir_snapshot(tmp_path)
     action = _enter_action(path, reset_from="primary_prep")
@@ -5452,10 +5467,10 @@ def test_an_empty_identity_never_authorizes_a_journal_update(tmp_path, mode, che
     assert _dir_snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize("mode, check_mode", [("dry_run", False), ("validate", False), ("execute", True)])
 @pytest.mark.parametrize("identity", [None, "emptied"])
-def test_a_previewed_full_reset_passes_preflight_over_an_unbound_record(tmp_path, identity, mode, check_mode):
-    """Execution replaces this record at the barrier, so its preview must not fail at preflight."""
+def test_validate_with_a_full_reset_passes_preflight_over_an_unbound_record(tmp_path, identity):
+    """Execution replaces this record at the barrier, so validate must not fail at preflight. The
+    other previews refuse the option (#646)."""
     path = _write_phase_checkpoint(tmp_path)
     record = _stored(path)
     if identity == "emptied":
@@ -5464,15 +5479,13 @@ def test_a_previewed_full_reset_passes_preflight_over_an_unbound_record(tmp_path
         record["operation_identity"] = None
     path.write_text(json.dumps(record))
     before = _dir_snapshot(tmp_path)
-    args = _identity_barrier_args(tmp_path, mode=mode)
+    args = _identity_barrier_args(tmp_path, mode="validate")
     args["checkpoint"]["reset"] = True
     barrier = _make_checkpoint_action(args)
-    barrier._play_context.check_mode = check_mode
     completion = _enter_action(path, phase="preflight", status="pass", reset=True)
-    completion._play_context.check_mode = check_mode
 
-    assert _run_barrier_with_live_uids(barrier, _task_vars_for_mode(mode)).get("failed") is not True
-    assert completion.run(task_vars=_task_vars_for_mode(mode)).get("failed") is not True
+    assert _run_barrier_with_live_uids(barrier, _task_vars_for_mode("validate")).get("failed") is not True
+    assert completion.run(task_vars=_task_vars_for_mode("validate")).get("failed") is not True
     assert _dir_snapshot(tmp_path) == before
 
 

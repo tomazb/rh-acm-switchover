@@ -49,8 +49,8 @@ flowchart TD
 
 `validate` and `dry_run` may use the explicit test-only non-live override.
 `execute`, including native check mode, still reads live UIDs. Restore-only
-requires only a secondary UID. `reset` and `reset_from` behavior remains owned
-by the checkpoint contract and is unchanged by this barrier. The executing barrier is the only
+requires only a secondary UID. What `reset` and `reset_from` may change here is part of the
+[checkpoint contract](artifact-schema.md#checkpoint-resume-and-reset). The executing barrier is the only
 switchover step that writes the recorded identity; later transitions use the recorded one, whatever
 the reset directives say.
 

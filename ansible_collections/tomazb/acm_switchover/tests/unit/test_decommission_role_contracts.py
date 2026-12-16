@@ -2665,6 +2665,7 @@ def run_decommission_role(
     skip_gitops_check: bool = False,
     primary_cluster_uid: Optional[str] = "harness-standalone-primary-uid",
     seeded_operation_identity: Optional[dict] = None,
+    seeded_schema_version: str = "2.0",
     managed_cluster_teardown_records: Optional[Dict[str, dict]] = None,
     checkpoint_dir_readonly: bool = False,
     mch_inventory: Optional[List[dict]] = None,
@@ -3044,7 +3045,7 @@ def run_decommission_role(
             checkpoint_path.write_text(
                 json.dumps(
                     {
-                        "schema_version": "2.0",
+                        "schema_version": seeded_schema_version,
                         "phase": "finalization",
                         "completed_phases": ["preflight"],
                         "operational_data": seeded_operational_data,
@@ -3933,6 +3934,23 @@ def test_a_standalone_resume_against_a_different_cluster_uid_fails_before_any_mu
     assert result["returncode"] != 0
     assert result["delete_calls"] == [], "a mismatched identity must delete nothing"
     assert "decommission" not in result["checkpoint"]["completed_phases"]
+
+
+@pytest.mark.parametrize("schema", ["1.0", "3.0"])
+def test_a_standalone_run_refuses_a_checkpoint_of_another_schema_before_any_mutation(schema):
+    """#646: the cluster UID it records was never compared, and here it names another cluster."""
+    result = run_decommission_role(
+        standalone_playbook=True,
+        seeded_operation_identity=_standalone_identity("a-different-cluster-uid"),
+        seeded_schema_version=schema,
+    )
+    output = " ".join(result["output"].replace("\\", "").split())
+    assert result["returncode"] != 0
+    assert 'The checkpoint schema_version is not "2.0"' in output
+    assert "remove, rename or repoint the checkpoint file" in output
+    assert "run preflight" not in output
+    assert result["delete_calls"] == []
+    assert result["checkpoint_file"]["text_after"] == result["checkpoint_file"]["text_before"]
 
 
 def test_a_standalone_resume_from_a_different_context_fails_before_any_mutation():

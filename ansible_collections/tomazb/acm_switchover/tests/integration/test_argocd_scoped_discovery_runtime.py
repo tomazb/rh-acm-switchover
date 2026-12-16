@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from ansible_collections.tomazb.acm_switchover.tests.conftest import COLLECTION_VERSION
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import (
     FakeArgoCDHub,
     application,
@@ -872,7 +873,9 @@ def _checkpoint(run_id: str, hubs: dict) -> dict:
     }
 
 
-def test_standalone_resume_discovers_both_hubs_and_reports_each_changed_patch_once(tmp_path):
+@pytest.mark.parametrize("version", ["", COLLECTION_VERSION, "0.0.1"], ids=["unversioned", "same", "other"])
+def test_standalone_resume_discovers_both_hubs_and_reports_each_changed_patch_once(tmp_path, version):
+    """The version is not compared here (#646): after an upgrade this still gives the Applications back."""
     run_id = "expected-run"
     primary = FakeArgoCDHub(
         cluster_uid="primary-uid",
@@ -891,7 +894,9 @@ def test_standalone_resume_discovers_both_hubs_and_reports_each_changed_patch_on
     try:
         hubs = _write_hub_inputs(tmp_path, primary, secondary)
         checkpoint_path = tmp_path / "standalone-resume-checkpoint.json"
-        checkpoint_path.write_text(json.dumps(_checkpoint(run_id, hubs)), encoding="utf-8")
+        record = _checkpoint(run_id, hubs)
+        record["operation_identity"]["collection_version"] = version
+        checkpoint_path.write_text(json.dumps(record), encoding="utf-8")
         variables = {
             "acm_switchover_hubs": hubs,
             "acm_switchover_operation": {

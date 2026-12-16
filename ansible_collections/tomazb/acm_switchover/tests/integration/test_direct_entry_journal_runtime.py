@@ -66,7 +66,7 @@ def flow(tmp_path):
         write_kubeconfig(tmp_path / f"{role}.kubeconfig", context=f"{role}-hub", server=hub.url, token="fixture-token")
     checkpoint = tmp_path / "checkpoint.json"
 
-    def play(*entries, mode="execute", directive=None, operation=None, variables=None, hub_fields=None):
+    def play(*entries, mode="execute", directive=None, operation=None, variables=None, hub_fields=None, env=None):
         execution_mode, native_check = MODES.get(mode, (mode, False))
         payload = {
             "run_mode": "execute",
@@ -129,7 +129,7 @@ def flow(tmp_path):
             capture_output=True,
             text=True,
             check=False,
-            env=_ansible_env(_repo_root(), tmp_path),
+            env={**_ansible_env(_repo_root(), tmp_path), **(env or {})},
             timeout=300,
         )
         after = checkpoint.read_bytes() if checkpoint.exists() else None

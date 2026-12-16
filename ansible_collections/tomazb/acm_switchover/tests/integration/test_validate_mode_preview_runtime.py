@@ -132,7 +132,6 @@ def _primary_prep_variables(hubs: dict, mode: str, result_path: Path, **extra) -
             "skip_observability_checks": False,
             "manage_auto_import_strategy": False,
         },
-        "acm_switchover_collection_version": "",
         "acm_primary_prep_mch_info": {"resources": [{"status": {"currentVersion": "2.14.3"}}]},
         "acm_primary_prep_backup_schedules_info": {"resources": [SCHEDULE]},
         "acm_primary_compactor_info": {"resources": [COMPACTOR]},

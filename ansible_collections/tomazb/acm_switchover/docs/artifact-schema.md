@@ -189,7 +189,7 @@ Fields:
 - `phase` — last phase processed by the action plugin
 - `completed_phases` — ordered list of phase names that have passed; used to skip phases on resume
 - `phase_status` — last recorded phase outcome (`"pass"`, `"fail"`, or `"reset"`)
-- `operation_identity` — hub and operation identity used to prevent reusing a checkpoint for a different switchover
+- `operation_identity` — hub and operation identity used to prevent reusing a checkpoint for a different switchover. `collection_version` is the version of the running collection, from its `MANIFEST.json` when installed or its `galaxy.yml` in a source checkout; no variable sets it, and a run that can read neither file fails
 - `operational_data` — runtime state carried across resumes (for example `argocd_run_id`, `resume_summary.resume_start_phase`, and backup verification baselines)
 - `errors` — list of `{phase, error}` objects recorded on failure
 - `report_refs` — list of `{phase, path, kind}` report artifact references (preflight only at present)
@@ -210,13 +210,25 @@ Schema `2.0` checkpoints written by older collection builds may contain legacy
 ignored for identity comparison and removed from the checkpoint on the next
 execute-mode resume when the remaining context and cluster UID identity matches.
 
+Builds before #646 recorded an empty `collection_version`. Such a checkpoint is still accepted,
+at the preflight barrier and at a direct role entry, when the rest of its identity matches. The
+next executing preflight barrier records the running version in it and changes nothing else: not
+the hubs, the completed phases or the migration journal. A checkpoint that records another
+non-empty version is refused in every mode, with or without `checkpoint.reset_from`. Install the
+version the message names to continue it, or start a new execution with `checkpoint.reset: true`,
+which discards a recorded migration journal. A standalone decommission applies the same rule; it
+has no reset option, so its message names the checkpoint file instead. `playbooks/argocd_resume.yml`
+does not compare the version: it still resumes the Applications after an upgrade.
+
 Only the preflight identity barrier of an executing run writes `operation_identity` (a
 standalone decommission binds its own checkpoint). Every later transition keeps the recorded
 value, with or without a reset option, and an executing one is refused when none is recorded.
 
 Use `acm_switchover_execution.checkpoint.reset: true` to start from a fresh checkpoint. It
 applies at that barrier and resets nothing at a later phase. A completed `finalization` is refused
-while `checkpoint.reset` or `checkpoint.reset_from` is set.
+while `checkpoint.reset` or `checkpoint.reset_from` is set. The barrier refuses
+`checkpoint.reset: true` in `dry_run` mode and in check mode, whether or not a checkpoint exists: a
+preview discards nothing, so it would report the phases of the old run. Plain `validate` accepts it.
 Use `acm_switchover_execution.checkpoint.reset_from` to remove the named phase and
 all downstream phases from `completed_phases`. For example,
 `checkpoint.reset_from: primary_prep` keeps `preflight` complete and reruns
@@ -251,10 +263,9 @@ but a rerun that starts at `preflight` with it still set is refused. A `reset_fr
 of `preflight` or `primary_prep`. A `status: fail` of `preflight` or `primary_prep` is
 refused while the journal key is present, valid or not, because a fail also
 un-completes the phase; a fail of `activation` or any later phase is always recorded
-and keeps the journal. For a schema `1.0` checkpoint that carries a journal, the
-collection refuses the schema 1.0 rebuild that would discard operational data;
-journal-preserving `reset_from` rebuilds remain allowed at the preflight identity barrier. A
-later phase role refuses every checkpoint whose `schema_version` is not `"2.0"`, because its
+and keeps the journal. While a journal is recorded, no `reset_from` binds the checkpoint to
+other hubs: the journal names a Restore on the recorded ones. The preflight barrier and every
+later phase role refuse a checkpoint whose `schema_version` is not `"2.0"`, because its
 identity is not compared with the live hubs (a finalization that is not complete makes this
 comparison in execute mode only). Check mode previews every one
 of these refusals. Only
@@ -293,10 +304,21 @@ The accepted `checkpoint.reset_from` values are:
 - `post_activation`
 - `finalization`
 
-Legacy schema `1.0` checkpoints with any completed phases cannot prove operation
-identity. The collection refuses to resume them unless the operator supplies
-`checkpoint.reset: true` or `checkpoint.reset_from: <phase>` to select a safe
-restart point.
+At the preflight barrier `reset_from` removes completed phases; it does not excuse a checkpoint of
+other hubs. With the recorded cluster UIDs, a rewind that removes a completed phase may change the
+contexts or the operation. With another cluster UID the run is refused, in every mode, unless
+`reset_from: preflight` removes a completed `preflight` and no migration journal is recorded. To
+move any other checkpoint to other hubs, use `checkpoint.reset: true`.
+
+The preflight barrier refuses every checkpoint whose `schema_version` is not the string `"2.0"`
+(`"1.0"`, a newer version, a number, `null` or a missing field), before the Argo CD re-pause recovery
+and any hub write. `checkpoint.reset_from` does not help: legacy schema `1.0` checkpoints cannot
+prove operation identity, so `checkpoint.reset: true` is the only way to continue at that path.
+
+An executing `playbooks/decommission.yml` refuses such a checkpoint too, before any teardown and
+whatever `status` the task has, and no teardown record is written to one. It refuses both reset
+options, so remove, rename or repoint the checkpoint file. That discards the teardown records in it.
+Reading checkpoint facts is not refused.
 
 ## Compatibility Rule
 

@@ -26,7 +26,7 @@
 | `--force` | No Collection equivalent (not implemented). `acm_switchover_execution.force` is declared in role defaults, but no role task, playbook or plugin reads it, so setting it changes nothing. In Python, `--force` resets a failed state whose retry phase cannot be determined, binds legacy state that lacks hub identities to the current hubs, and lets Argo CD resume proceed with contexts that differ from the recorded state. This does not establish whether other Collection controls cover those cases |
 | `--log-format` | No direct collection variable; Ansible output formatting is controlled by the selected callback/output plugin |
 | `--state-file` | `acm_switchover_execution.checkpoint.path` |
-| `--reset-state` | `acm_switchover_execution.checkpoint.reset` |
+| `--reset-state` (both sides refuse it with `--dry-run` / `dry_run` mode; the collection in check mode too) | `acm_switchover_execution.checkpoint.reset` |
 | `--report-dir` | `acm_switchover_execution.report_dir` |
 | `--restore-only` | Run `playbooks/restore_only.yml` for the operator workflow; set `acm_switchover_operation.restore_only=true` when invoking a role or alternate playbook directly |
 | `--decommission` | `playbooks/decommission.yml` |

@@ -68,9 +68,11 @@ checkpoint. Executing finalization performs the same comparison before checkpoin
 recovery mutations, native check mode included. The comparison is against the checkpoint as
 recorded: `checkpoint.reset` and `checkpoint.reset_from` cannot excuse a mismatch there in any
 mode, previews included. Only the preflight identity barrier of an executing `switchover` or
-`restore_only` run applies a reset and rebinds the checkpoint; a preview does not, so a preview
-reset over a changed hub, or over a record that needs rebinding (such as a checkpoint of another
-schema), is refused at the first phase role entry with that reason.
+`restore_only` run applies a reset and rebinds the checkpoint. In `dry_run` mode and check mode
+that barrier refuses `checkpoint.reset: true`, because a preview discards nothing and would report
+the phases of the old run; plain `validate` accepts it. A `checkpoint.reset_from` over another hub,
+or over a checkpoint of another schema, is refused at the barrier in every mode (see
+[Checkpoint Resume And Reset](artifact-schema.md#checkpoint-resume-and-reset)).
 At a later phase the role's own checkpoint entry applies `checkpoint.reset_from` to the completion
 markers only and keeps the recorded identity; `checkpoint.reset: true` resets nothing there. So the
 same entry, with or without the directive, and the next role still pass on the same hubs. The
@@ -85,7 +87,9 @@ recorded identity belongs to no known hub, so the way out is `preflight` with
 cluster UIDs when a directive was set at a direct role entry; such a checkpoint names no hub and is
 refused in the same way. The comparison covers schema `"2.0"` only, so an enabled checkpoint with
 another `schema_version` is refused too, in every mode the comparison runs in; run `preflight` with
-`checkpoint.reset: true`. The preflight barrier itself still passes over such a checkpoint (#646).
+`checkpoint.reset: true`. The preflight barrier refuses such a checkpoint in the same way (#646).
+A checkpoint recorded by another version of the collection is refused too. One recorded without a
+version, as builds before #646 did, is accepted.
 The comparison does not ask for a completed `preflight`. Plays that enter `activation`,
 `post_activation` and `finalization` directly after `preflight` (`tasks_from: identity_barrier`)
 record a migration journal and no completed `preflight`, and pass it on a first entry and on a
@@ -195,8 +199,8 @@ managed-cluster client is built. See `docs/operations/usage.md`
 | `checkpoint.enabled` | bool | `false` | Enable file-backed phase checkpointing. Required (`true`) in execute mode for the `activation` role, which records the R4-04 migration journal in the checkpoint before any Restore mutation and refuses to run without it (the `switchover` and `restore_only` playbooks refuse at the identity barrier, before any phase mutates anything; the shipped `examples/group_vars/all.yml` enables it), and for the `old_hub_action: secondary` finalization adapter's MultiClusterObservability teardown, which persists a durable identity map before its guarded delete and refuses to run without it — the default `false` now fails that path closed with an explicit message before any read, instead of failing opaquely mid-teardown. |
 | `checkpoint.backend` | str | `file` | Checkpoint backend; only `file` is currently supported |
 | `checkpoint.path` | str | `.state/switchover.json` | Checkpoint JSON path; validated by the safe-path policy before controller-side reads or writes. Report and summary writers refuse a destination that resolves to this file or one of its lock files, whether or not checkpointing is enabled |
-| `checkpoint.reset` | bool | `false` | Start a fresh checkpoint from `preflight` and ignore existing checkpoint content. Applies at the executing `preflight` identity barrier. At a later phase it resets nothing, and a completed `finalization` is refused while it is set |
-| `checkpoint.reset_from` | phase name or empty string | `""` | Remove the named phase and every downstream phase from `completed_phases`. At a later phase the recorded hub identity stays as it is, and a completed `finalization` is refused while this is set. With a migration journal, `activation`, `post_activation`, or `finalization` keeps and revalidates it (for example `post_activation` re-runs post-activation when a completed `post_activation` marker lacks its evidence), and `preflight` or `primary_prep` is refused |
+| `checkpoint.reset` | bool | `false` | Start a fresh checkpoint from `preflight` and ignore existing checkpoint content. Applies at the executing `preflight` identity barrier, which refuses it in `dry_run` mode and check mode. At a later phase it resets nothing, and a completed `finalization` is refused while it is set |
+| `checkpoint.reset_from` | phase name or empty string | `""` | Remove the named phase and every downstream phase from `completed_phases`. The `preflight` barrier refuses it over other hubs, unless it is `preflight`, removes a completed `preflight` and no migration journal is recorded, and over a checkpoint of another schema or collection version. At a later phase the recorded hub identity stays as it is, and a completed `finalization` is refused while this is set. With a migration journal, `activation`, `post_activation`, or `finalization` keeps and revalidates it (for example `post_activation` re-runs post-activation when a completed `post_activation` marker lacks its evidence), and `preflight` or `primary_prep` is refused |
 | `concurrency.klusterlet_probe_workers` | int | `10` | Maximum concurrent klusterlet probe workers (at most 32); set to `1` for sequential probing |
 | `concurrency.klusterlet_remediation_workers` | int | `10` | Maximum concurrent klusterlet remediation workers (at most 32); set to `1` for sequential remediation |
 | `timeouts.klusterlet_request_seconds` | int | `30` | Per Kubernetes API request timeout for direct klusterlet probe/remediation calls |
@@ -224,8 +228,8 @@ Public facts, registered variables, cached values, and
 `acm_switchover_hubs.<role>.cluster_uid` never satisfy the identity barrier.
 
 For a normal two-hub operation, both trusted UIDs must differ. Restore-only
-requires only the secondary UID. `checkpoint.reset` and `checkpoint.reset_from`
-retain their existing checkpoint semantics; neither changes this identity rule.
+requires only the secondary UID. Neither `checkpoint.reset` nor
+`checkpoint.reset_from` changes this identity rule.
 
 ### Argo CD management safety
 
