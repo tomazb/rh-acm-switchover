@@ -48,6 +48,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
     teardown_records,
     validate_operation_identity,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import VALIDATION_EXECUTION_MODE_CHOICES
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
     ValidationError,
     validate_context_name,
@@ -252,8 +253,7 @@ class ActionModule(ActionBase):
 
         Task variables hold the supplied text, so a template in the mode, or one that supplies the
         whole mapping, is rendered here (#718). Only the mode is rendered, because another key may
-        name a variable this task has no use for. Always a string, so that a mode of another type
-        is an unknown mode, which no caller treats as a preview.
+        name a variable this task has no use for.
         """
 
         def rendered(value):
@@ -265,7 +265,20 @@ class ActionModule(ActionBase):
         execution = rendered(task_vars.get("acm_switchover_execution")) or {}
         if not isinstance(execution, Mapping):
             raise AnsibleActionFail("acm_switchover_execution must be a mapping.")
-        return str(rendered(execution.get("mode", "dry_run")))
+        return self._known_mode(rendered(execution.get("mode", "dry_run")))
+
+    @staticmethod
+    def _known_mode(mode) -> str:
+        """Refuse any other value, whatever the caller checked.
+
+        It is no preview: the decommission role deletes in every mode but dry_run. Nor may it save:
+        the finalization role proves its hubs only when the mode is execute.
+        """
+        if mode in VALIDATION_EXECUTION_MODE_CHOICES:
+            return mode
+        # ansible-core 2.16 renders omit to a placeholder text; later releases refuse to render it.
+        given = "an omitted value" if "__omit_place_holder__" in str(mode) else f"'{mode}'"
+        raise AnsibleActionFail(f"acm_switchover_execution.mode must be execute, validate or dry_run, not {given}.")
 
     def _run_clear_argocd_repause(self, *, task_vars: dict) -> dict:
         """Discharge the Argo CD re-pause marker after the retry re-paused (amendment 2.2 rule 3).
@@ -373,9 +386,11 @@ class ActionModule(ActionBase):
         enabled, enabled_error = self._coerce_checkpoint_flag(checkpoint_config, "enabled")
         if enabled_error is not None:
             return enabled_error
-        execution_mode = self._execution_mode(task_vars)
+        # Reading facts saves nothing in any mode, and the playbooks do it before their input check,
+        # which reports a wrong mode.
+        execution_mode = None if read_facts else self._execution_mode(task_vars)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
-        is_non_mutating = is_check_mode or execution_mode in {"dry_run", "validate"}
+        is_non_mutating = read_facts or is_check_mode or execution_mode in {"dry_run", "validate"}
 
         if not enabled:
             if has_record and not is_non_mutating:
@@ -405,7 +420,7 @@ class ActionModule(ActionBase):
             facts = checkpoint_facts(checkpoint_data)
         except ValueError as exc:
             return {"failed": True, "msg": str(exc)}
-        if read_facts or is_non_mutating:
+        if is_non_mutating:
             return {"changed": False, "checkpoint": checkpoint_data, "facts": facts}
 
         if not checkpoint_data.get("operation_identity"):
@@ -481,6 +496,10 @@ class ActionModule(ActionBase):
         if not isinstance(checkpoint_config, Mapping):
             checkpoint_config = {}
 
+        execution_mode = self._known_mode(execution.get("mode", "execute"))
+        # Ansible drops an omitted mode from the argument, and the default above would hide it.
+        self._execution_mode(task_vars)
+
         restore_only = operation.get("restore_only") is True
         required_roles = ("secondary",) if restore_only else ("primary", "secondary")
         # #681 round 4: a failure rescue passes the hubs its recovery writers target as a
@@ -516,7 +535,6 @@ class ActionModule(ActionBase):
                 "msg": "Primary and secondary Kubernetes context names must differ for a normal two-hub switchover.",
             }
 
-        execution_mode = execution.get("mode", "execute")
         override_configured = execution_mode in {"validate", "dry_run"} and "non_live_hub_identities" in test_overrides
         override_identities = test_overrides.get("non_live_hub_identities") if override_configured else None
         trusted_uids = {}
@@ -650,10 +668,6 @@ class ActionModule(ActionBase):
 
     STANDALONE_PHASE = "decommission"
 
-    #: The execution modes a standalone decommission transition understands. Anything
-    #: else is refused rather than silently treated as a preview.
-    STANDALONE_KNOWN_MODES = frozenset({"execute", "dry_run", "validate"})
-
     def _run_standalone_decommission_transition(self, *, phase: str, status: str, tmp, task_vars: dict) -> dict:
         """Establish and re-prove a PRIMARY-ONLY operation identity for standalone decommission.
 
@@ -746,22 +760,6 @@ class ActionModule(ActionBase):
 
         execution_mode = self._execution_mode(task_vars)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
-
-        # An unrecognised mode is refused rather than treated as non-execute. Only
-        # `execute` performs the identity read, but every mode other than `dry_run`
-        # is treated as mutating downstream -- the role's delete guards fire on
-        # `mode != 'dry_run'` -- so a typo such as `Execute` would otherwise skip the
-        # identity read, skip the role's own gate, and still delete while persisting
-        # an empty operation identity.
-        if execution_mode not in self.STANDALONE_KNOWN_MODES:
-            known = ", ".join(sorted(self.STANDALONE_KNOWN_MODES))
-            return {
-                "failed": True,
-                "msg": (
-                    f"Unknown execution mode '{execution_mode}' for a standalone decommission "
-                    f"checkpoint transition. Expected one of: {known}."
-                ),
-            }
 
         # Non-mutating modes persist no authoritative identity and perform NO
         # identity read at all. Execute mode always reads live; the
@@ -1116,6 +1114,8 @@ class ActionModule(ActionBase):
                     return self._missing_operation_identity_failure(checkpoint_data)
                 else:
                     expected_operation_identity = {}
+            if not is_non_mutating and self._rewrites_schema(checkpoint_data, reset_from, status, has_explicit_reset):
+                return self._uncompared_schema_failure(checkpoint_data)
 
         if is_check_mode:
             read_only_failure = self._validate_checkpoint_read_only(
@@ -1463,6 +1463,20 @@ class ActionModule(ActionBase):
                 ),
             }
         return None
+
+    @staticmethod
+    def _rewrites_schema(checkpoint_data: dict, reset_from, status: str, has_explicit_reset: bool) -> bool:
+        """Whether this transition would rebuild a record of another schema as the current one.
+
+        Its identity was never compared, and as the current schema every later proof would trust it.
+        The roles' entry proofs refuse such a record first. The rule is held here as well, because a
+        checkpoint task can run without one.
+        """
+        if checkpoint_data.get("schema_version") == SCHEMA_VERSION:
+            return False
+        if reset_from and status in {"enter", "reset"} and reset_from in checkpoint_data.get("completed_phases", []):
+            return True
+        return is_unsafe_legacy_checkpoint(checkpoint_data) and has_explicit_reset and status == "enter"
 
     @classmethod
     def _uncompared_schema_failure(cls, checkpoint_data: Mapping) -> dict:

@@ -323,6 +323,21 @@ def test_a_templated_preview_does_not_apply_a_rewind(run_direct_role, mode):
     assert [write for hub in run.hubs.values() for write in hub.writes] == []
 
 
+@pytest.mark.parametrize("changed", [False, True], ids=["same-hubs", "changed-hub"])
+@pytest.mark.parametrize("role", ROLES)
+def test_an_omitted_mode_saves_nothing(run_direct_role, role, changed):
+    """Neither execute nor a preview to the role, and absent from every task argument."""
+    run = run_direct_role(
+        role,
+        mode="execute",
+        drifted=DRIFTED_ROLE[role] if changed else None,
+        execution_mode_override="{{ nowhere_defined | default(omit) }}",
+    )
+    assert run.completed.returncode != 0, run.output
+    assert run.unwritten and run.after == run.before
+    assert [write for hub in run.hubs.values() for write in hub.writes] == []
+
+
 def test_a_templated_preview_mode_cannot_carry_a_reset_past_a_changed_hub(run_direct_role):
     """H2: refused before the transition."""
     run = run_direct_role(

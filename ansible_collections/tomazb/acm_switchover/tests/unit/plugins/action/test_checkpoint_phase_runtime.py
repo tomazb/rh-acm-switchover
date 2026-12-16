@@ -47,6 +47,9 @@ def _controller_module_task_vars(task_vars: dict | None = None) -> dict:
     return effective
 
 
+OMITTED_TEXT = "__omit_place_holder__0123456789abcdef"
+
+
 def _templated(mode: str) -> str:
     """A mode supplied as a template, as extra vars hold it: the action gets this text, not the value."""
     return trust_as_template("{{ rendered_%s }}" % mode)
@@ -64,6 +67,8 @@ def _mode_templar() -> Templar:
             "rendered_empty": "",
             "rendered_null": None,
             "rendered_list": ["dry_run"],
+            # ansible-core 2.16 gives every task this text, and drops it from module arguments.
+            "omit": OMITTED_TEXT,
         },
     )
 
@@ -3563,10 +3568,11 @@ def test_an_unknown_execution_mode_is_refused_before_any_read_or_write(standalon
     """
     args = standalone_args(**{})
     configured = pathlib.Path(args["checkpoint"]["path"])
-    result, execute_module = _run_standalone(args, task_vars=_standalone_task_vars(mode=mode))
-    assert result["failed"] is True
-    assert "Unknown execution mode" in result["msg"]
-    execute_module.assert_not_called()
+    action = _make_checkpoint_action(args)
+    action._execute_module = MagicMock(return_value=_namespace_result("primary-uid"))
+    with pytest.raises(AnsibleActionFail, match=f"must be execute, validate or dry_run, not '{mode}'"):
+        action.run(task_vars=_standalone_task_vars(mode=mode))
+    action._execute_module.assert_not_called()
     assert not configured.exists(), "a refused mode must persist nothing"
 
 
@@ -5368,6 +5374,40 @@ def _bound_record_of_another_schema(tmp_path, schema):
     return args, path
 
 
+@pytest.mark.parametrize("schema", ["1.0", "3.0"])
+@pytest.mark.parametrize("phase, status", [("activation", "enter"), ("primary_prep", "reset")])
+@_SAVING_MODES
+def test_only_the_barrier_rewrites_a_record_of_another_schema(tmp_path, mode, phase, status, schema):
+    """The identity here was never compared. As schema 2.0 every later proof would trust it."""
+    args, path = _bound_record_of_another_schema(tmp_path, schema)
+    before = _dir_snapshot(tmp_path)
+
+    result = _enter_action(path, phase=phase, status=status, reset_from="primary_prep").run(
+        task_vars=_task_vars_for_mode(mode)
+    )
+
+    assert result.get("failed") is True, result
+    assert _UNCOMPARED_SCHEMA in result["msg"]
+    assert "run preflight with checkpoint.reset: true" in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+    args["checkpoint"]["reset_from"] = "primary_prep"
+    rebound = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
+    assert rebound.get("failed") is not True, rebound
+    assert _stored(path)["schema_version"] == "2.0" and _stored(path)["completed_phases"] == ["preflight"]
+
+
+def test_a_full_reset_at_a_later_phase_does_not_rewrite_a_legacy_record(tmp_path):
+    _, path = _bound_record_of_another_schema(tmp_path, "1.0")
+    before = _dir_snapshot(tmp_path)
+
+    result = _enter_action(path, reset=True).run(task_vars=_task_vars_for_mode("execute"))
+
+    assert result.get("failed") is True, result
+    assert _UNCOMPARED_SCHEMA in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+
 @pytest.mark.parametrize("mode, check_mode", [("dry_run", False), ("validate", False), ("execute", True)])
 def test_a_previewed_rewind_still_passes_over_another_schema(tmp_path, mode, check_mode):
     """In a playbook run the barrier rewrites the record first; its preview leaves the file alone."""
@@ -5547,19 +5587,57 @@ def test_a_mode_that_cannot_be_read_fails_the_task(tmp_path, operation, executio
     assert _dir_snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize("mode", ["Execute", ["dry_run"], None, *map(_templated, ("typo", "empty", "null", "list"))])
+_OMITTED = trust_as_template("{{ nowhere_defined | default(omit) }}")
+_UNKNOWN_MODES = ["Execute", "", ["dry_run"], None, True, *map(_templated, ("typo", "empty", "null", "list"))]
+
+
+@pytest.mark.parametrize("mode", [*_UNKNOWN_MODES, _OMITTED])
 @_OPERATIONS
-def test_an_unknown_mode_is_never_treated_as_a_preview(tmp_path, operation, mode):
-    """A preview passes over this unbound record; an executing run is refused."""
+def test_an_unknown_mode_is_refused(tmp_path, operation, mode):
+    """Neither a preview nor a run that can save, whatever the role checked before."""
     action = _mode_reader(tmp_path, operation)
-    path = tmp_path / "checkpoint.json"
-    if path.exists():
-        path.write_text(json.dumps({**_stored(path), "operation_identity": None, "completed_phases": []}))
     before = _dir_snapshot(tmp_path)
 
-    result = action.run(task_vars=_standalone_task_vars(mode=mode))
+    with pytest.raises(AnsibleActionFail, match="must be execute, validate or dry_run") as refused:
+        action.run(task_vars=_standalone_task_vars(mode=mode))
 
-    assert result.get("failed") is True, result
-    refusal = "Unknown execution mode" if operation == "standalone" else "no established operation identity"
-    assert refusal in result["msg"]
+    assert ("an omitted value" in str(refused.value)) is (mode is _OMITTED)
+    assert "place_holder" not in str(refused.value)
+    action._execute_module.assert_not_called()
+    assert _dir_snapshot(tmp_path) == before
+
+
+def test_reading_facts_does_not_need_the_mode(tmp_path):
+    """The playbooks read them before their input check, which reports a wrong mode."""
+    path = _write_phase_checkpoint(tmp_path, data={"migration_backups": _first_journal()})
+    before = _dir_snapshot(tmp_path)
+    action = _make_checkpoint_action({"read_facts": True, "checkpoint": {"enabled": True, "path": str(path)}})
+
+    result = action.run(task_vars=_task_vars_for_mode("exec"))
+
+    assert result.get("failed") is not True and result["facts"]["migration_journal_present"] is True
+    assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("check_mode", [False, True], ids=["barrier", "comparison"])
+@pytest.mark.parametrize("mode", [*_UNKNOWN_MODES, _OMITTED])
+@pytest.mark.parametrize("read_from", ["argument", "task-variable"])
+def test_the_identity_barrier_refuses_an_unknown_mode(tmp_path, mode, check_mode, read_from):
+    """Its mode is an argument. Ansible drops an omitted one, which would leave the default, execute."""
+    args = _identity_barrier_args(tmp_path)
+    if read_from == "argument":
+        args["execution"] = {"mode": "Execute" if mode is _OMITTED else _mode_templar().template(mode)}
+    else:
+        del args["execution"]["mode"]
+    args["checkpoint"]["reset"] = True
+    _bound_checkpoint(tmp_path, args, _BOUND_UIDS)
+    before = _dir_snapshot(tmp_path)
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = check_mode
+    action._execute_module = MagicMock(return_value=_namespace_result("uid"))
+
+    with pytest.raises(AnsibleActionFail, match="must be execute, validate or dry_run"):
+        action.run(task_vars=_task_vars_for_mode("execute" if read_from == "argument" else mode))
+
+    action._execute_module.assert_not_called()
     assert _dir_snapshot(tmp_path) == before

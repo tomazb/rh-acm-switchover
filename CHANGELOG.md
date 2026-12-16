@@ -838,9 +838,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing, and a standalone decommission skipped its hub identity check. The phase transitions, the Argo CD
   re-pause discharge, the teardown records and the standalone decommission now all use the rendered
   mode, so a templated preview saves nothing and a templated `execute`, a real standalone
-  decommission included, behaves like a literal one. A mode that cannot be rendered, or an
-  `acm_switchover_execution` that is not a mapping, fails the checkpoint task. The Python CLI takes its mode from
-  its arguments, so nothing changes there. Refs
+  decommission included, behaves like a literal one. Any mode other than `execute`, `validate` or
+  `dry_run` now fails the checkpoint task, which saves nothing. That covers a template that cannot be
+  rendered and one that renders to `omit`. Before, such a mode could save checkpoint transitions although
+  `finalization` proves the hub identity only for `execute`. An `acm_switchover_execution` that is not a
+  mapping fails the task too. Reading checkpoint facts needs no mode, so the preflight report still names
+  a mistyped one. The Python CLI takes its mode from its arguments, so nothing changes there. Refs
   [#718](https://github.com/tomazb/rh-acm-switchover/issues/718).
 
 - **Direct role entries now restore checkpointed Observability detection facts (`primary_prep`,

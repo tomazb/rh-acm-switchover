@@ -7,6 +7,7 @@ transition needed a recorded hub identity (#681).
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -64,7 +65,7 @@ def test_a_shipped_playbook_runs_like_the_mode_its_template_renders(
     literal = run()
     Path(literal.checkpoint_path).unlink(missing_ok=True)
     shutil.rmtree(Path(literal.checkpoint_path).parent / "identity-barrier-artifacts")
-    templated = run(templated_mode=True)
+    templated = run(mode_text="{{ run_mode }}")
 
     assert _outcome(templated) == _outcome(literal)
     if mode == "execute":
@@ -75,3 +76,38 @@ def test_a_shipped_playbook_runs_like_the_mode_its_template_renders(
         assert templated.checkpoint_after == templated.checkpoint_before
         assert templated.checkpoint_stat_after == templated.checkpoint_stat_before
         assert _write_requests(templated) == []
+
+
+@pytest.mark.parametrize("recorded", [False, True], ids=["no-checkpoint", "bound-checkpoint"])
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_a_shipped_playbook_refuses_an_omitted_mode_before_any_checkpoint_write(
+    run_distinct_hub_playbook, restore_only, recorded
+):
+    """Ansible drops the mode from the arguments, so the input check passes and the barrier would
+    take its default, execute. The roles see neither execute nor a preview."""
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        checkpoint_record=_bound_checkpoint(restore_only) if recorded else None,
+        mode_text="{{ nowhere_defined | default(omit) }}",
+    )
+
+    output = _visible_output(run)
+    assert run.completed.returncode != 0, output
+    assert "acm_switchover_execution.mode" in output and "place_holder" not in output
+    assert run.checkpoint_after == run.checkpoint_before
+    assert run.checkpoint_stat_after == run.checkpoint_stat_before
+    assert _write_requests(run) == []
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_a_shipped_playbook_still_reports_a_mistyped_mode(run_distinct_hub_playbook, restore_only):
+    """The preflight input check names the value in its report, before any checkpoint task runs."""
+    run = run_distinct_hub_playbook(mode="exec", restore_only=restore_only, checkpoint_record=None)
+
+    assert run.completed.returncode != 0
+    assert "Preflight failed with 1 critical finding(s)" in _visible_output(run)
+    reports = Path(run.checkpoint_path).parent / "identity-barrier-artifacts"
+    assert "Invalid execution.mode 'exec'" in json.dumps(
+        json.loads((reports / "preflight-report.json").read_text())["results"]
+    )
+    assert run.checkpoint_after is None and _write_requests(run) == []

@@ -260,7 +260,7 @@ def run_distinct_hub_playbook(tmp_path):
         primary_patch_failure_status: int | None = None,
         checkpoint_dir_read_only: bool = False,
         restore_only: bool = False,
-        templated_mode: bool = False,
+        mode_text: str | None = None,
         fail_directory_fsync_after_marker: bool = False,
         checkpoint_report_alias: str = "",
         cli_args: tuple[str, ...] = (),
@@ -363,9 +363,9 @@ def run_distinct_hub_playbook(tmp_path):
                 }
             )
             _seed_fixture_defaults(vars_payload)
-            if templated_mode:  # after the defaults, which depend on the mode
+            if mode_text is not None:  # after the defaults, which depend on the mode
                 vars_payload["run_mode"] = mode
-                vars_payload["acm_switchover_execution"]["mode"] = "{{ run_mode }}"
+                vars_payload["acm_switchover_execution"]["mode"] = mode_text
 
             if checkpoint_record is not None:
                 checkpoint_path.write_text(
