@@ -249,7 +249,7 @@ If metrics still not appearing after 30 minutes:
    ```
 
 2. **Check known issues:**
-   - [ACM 2.12 Release Notes](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.12/html/release_notes/acm-release-notes) (stale tenant data issue)
+   - Check the release notes for the installed version, including [ACM 2.14](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/2.14/html/release_notes) and [ACM 5.0](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/release_notes).
 
 3. **Consider recreating MCO:**
    - Last resort if observability completely broken

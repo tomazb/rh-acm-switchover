@@ -8,10 +8,54 @@ Guide the operator through post-activation verification: clusters connected, obs
 
 ## Step 6: Verify ManagedClusters Are Connected
 
+After the Restore finishes, confirm `SECONDARY_CONTEXT` still points to the
+destination. Leave protection on the demoted hub. Even an empty
+`disable-auto-import` annotation blocks `immediate-import`. List blocked clusters.
+
+```bash
+set -o pipefail
+oc get managedcluster.cluster.open-cluster-management.io \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e '[.items[] | select(.metadata.name != "local-cluster")
+    | select((.metadata.annotations // {}) | has("import.open-cluster-management.io/disable-auto-import"))
+    | .metadata.name]'
+```
+
+An empty array means no blocks. Stop on any error or uncertain placement.
+For each non-local cluster that belongs here and still needs import, set
+`CLUSTER_NAME` to its verified name. **Only for a listed, confirmed stale
+block**, remove the annotation. Never clear an intentional block.
+
+```bash
+oc annotate managedcluster.cluster.open-cluster-management.io "${CLUSTER_NAME:?Verify the non-local cluster}" \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  import.open-cluster-management.io/disable-auto-import-
+```
+
+Read back the cluster even if no removal was necessary. Require `true`.
+
+```bash
+oc get managedcluster.cluster.open-cluster-management.io "${CLUSTER_NAME:?Verify the non-local cluster}" \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -e --arg name "$CLUSTER_NAME" '.metadata.name == $name and $name != "local-cluster" and
+    ((.metadata.annotations // {}) | has("import.open-cluster-management.io/disable-auto-import") | not)'
+```
+
+Only under `ImportOnly`, for a cluster this destination previously imported
+(`ManagedClusterImportSucceeded=True`) that still needs to reconnect, reapply
+the empty value after this check. Restore can remove a pre-activation annotation.
+Verify availability and join status below before continuing.
+
+```bash
+oc annotate managedcluster.cluster.open-cluster-management.io "${CLUSTER_NAME:?Verify the non-local cluster}" \
+  --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  import.open-cluster-management.io/immediate-import='' --overwrite
+```
+
 ### Check cluster availability
 
 ```bash
-oc get managedcluster.cluster.open-cluster-management.io --context <secondary> \
+oc get managedcluster.cluster.open-cluster-management.io --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
   -o custom-columns='NAME:.metadata.name,AVAILABLE:.status.conditions[?(@.type=="ManagedClusterConditionAvailable")].status,JOINED:.status.conditions[?(@.type=="ManagedClusterJoined")].status'
 ```
 

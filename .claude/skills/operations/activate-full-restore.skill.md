@@ -29,7 +29,7 @@ Ask: **"Is your primary hub accessible?"**
 
 ### F1: Pause BackupSchedule on Primary
 
-See [pause-backups.skill.md](pause-backups.skill.md) for version-specific instructions.
+Follow [pause-backups.skill.md](pause-backups.skill.md) to pause the schedule in place and verify it.
 
 ### F2: Disable Auto-Import on Primary
 
@@ -89,12 +89,18 @@ EOF
 ### Verify backups are available
 
 ```bash
-oc get backup.velero.io -n open-cluster-management-backup --context <secondary> \
-  --sort-by=.metadata.creationTimestamp | tail -5
+set -o pipefail
+oc get backup.velero.io -n open-cluster-management-backup --context "${SECONDARY_CONTEXT:?Set the verified destination context}" -o json |
+  jq -er '
+    .items | group_by(.metadata.labels["velero.io/schedule-name"])[] |
+    sort_by(.status.startTimestamp // .metadata.creationTimestamp)[] |
+    [(.metadata.labels["velero.io/schedule-name"] // "NO_SCHEDULE"), .metadata.name,
+     (.status.startTimestamp // "NOT_STARTED"), (.status.phase // "UNKNOWN"),
+     (.metadata.labels["cluster.open-cluster-management.io/backup-cluster"] // "UNKNOWN_HUB")] | @tsv'
 ```
 
 **Decision Tree:**
-- ✅ Recent backups visible → Proceed
+- ✅ Required backups have recent start times and completed successfully. A fresh creation time alone can reflect a sync.
 - ❌ No backups or old timestamps → Check BackupStorageLocation connectivity
 
 ### Create full restore

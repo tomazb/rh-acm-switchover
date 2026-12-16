@@ -24,12 +24,15 @@ Ask operator to confirm:
    # Should return empty (all True)
    ```
 
-3. **"Has a successful backup been created on the new hub?"**
-   ```bash
-   oc get backup.velero.io -n open-cluster-management-backup --context <secondary> \
-     --sort-by=.metadata.creationTimestamp -o custom-columns=NAME:.metadata.name,PHASE:.status.phase | tail -3
-   # Should show Completed
-   ```
+3. **Have all four ACM data schedules passed on the new primary?**
+
+   Run [Step 12](../../../docs/ACM_SWITCHOVER_RUNBOOK.md#step-12-verify-backup-integrity)
+   with the recorded `ENABLED_AT` and verified `INTERVAL_MINUTES`. Require a
+   recent, error-free `Completed` Backup from the new primary at or after enablement
+   for each of `acm-credentials-schedule`, `acm-resources-schedule`,
+   `acm-resources-generic-schedule` and `acm-managed-clusters-schedule`.
+   Confirm the latest starts, producer and logs for all four. Stop if any evidence
+   is missing or uncertain. `acm-validation-policy-schedule` never counts.
 
 4. **"Do you have rollback capability if needed?"**
    - After decommission, rollback is NOT possible
@@ -68,6 +71,29 @@ oc patch clusterdeployment.hive.openshift.io <name> -n <namespace> --context <pr
 
 ---
 
+## Confirm Which Hub Each Context Reaches
+
+Set `PRIMARY_CONTEXT` and `SECONDARY_CONTEXT` to the contexts used below as
+`<primary>`, the old hub, and `<secondary>`, the new primary. Run all of Step 12
+again in this shell first, and continue only if its check passes. Then require a
+successful exit and check that both addresses are the hubs you expect. Stop otherwise.
+
+```bash
+OLD_HUB_ID=$(oc get clusterversion version --context "${PRIMARY_CONTEXT:?Set the verified old primary context}" \
+  -o jsonpath='{.spec.clusterID}') &&
+NEW_HUB_ID=$(oc get clusterversion version --context "${SECONDARY_CONTEXT:?Set the verified destination context}" \
+  -o jsonpath='{.spec.clusterID}') &&
+[ -n "$OLD_HUB_ID" ] && [ "$OLD_HUB_ID" != "$NEW_HUB_ID" ] &&
+[ "$NEW_HUB_ID" = "${PROVEN_HUB_ID:?Step 12 has not passed in this shell}" ] &&
+OLD_HUB_API=$(oc whoami --show-server --context "$PRIMARY_CONTEXT") &&
+NEW_HUB_API=$(oc whoami --show-server --context "$SECONDARY_CONTEXT") &&
+[ -n "$OLD_HUB_API" ] && [ -n "$NEW_HUB_API" ] &&
+printf 'Delete from: %s\nKeep:        %s\n' "$OLD_HUB_API" "$NEW_HUB_API" ||
+{ echo 'STOP: do not delete anything' >&2; false; }
+```
+
+---
+
 ## Step 14.1: Delete MultiClusterObservability
 
 ### Find MCO resource
@@ -77,6 +103,8 @@ oc get multiclusterobservability.observability.open-cluster-management.io -A --c
 ```
 
 ### Delete MCO
+
+If GitOps manages this resource, pause it for the old hub first and keep it paused.
 
 ```bash
 oc delete multiclusterobservability.observability.open-cluster-management.io observability \
