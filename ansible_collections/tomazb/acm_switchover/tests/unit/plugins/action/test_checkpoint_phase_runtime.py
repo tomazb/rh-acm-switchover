@@ -5116,7 +5116,7 @@ def test_the_preflight_barrier_still_refuses_to_run_preflight_over_a_journal(tmp
 @pytest.mark.parametrize(
     "schema", ["3.0", "1.0", 2.0, None, "absent"], ids=["unknown", "legacy", "number", "null", "absent"]
 )
-def test_proof_hubs_refuses_a_checkpoint_schema_it_cannot_compare(tmp_path, schema, drifted, mode):
+def test_a_proof_refuses_a_checkpoint_schema_it_cannot_compare(tmp_path, schema, drifted, mode):
     """The comparison is skipped for any schema_version other than "2.0", so success would prove nothing."""
     args = {**_identity_barrier_args(tmp_path, mode=mode), "phase": "activation"}
     args["proof_hubs"] = ["primary", "secondary"]
@@ -5136,14 +5136,12 @@ def test_proof_hubs_refuses_a_checkpoint_schema_it_cannot_compare(tmp_path, sche
     result = prove(args)
     assert result == {
         "failed": True,
-        "msg": (
-            'The checkpoint schema_version is not "2.0", so its hub identity was not compared and the hubs this '
-            "failure rescue writes to cannot be proven. Refused."
-        ),
+        "msg": (f"{_UNCOMPARED_SCHEMA} Refused. To start a new execution, run preflight with checkpoint.reset: true."),
     }
-    # A role entry names no proof_hubs and is left as it is: #646 item 2.
+    # The role entries and the completed assessment name no proof_hubs and are refused alike.
     del args["proof_hubs"]
-    assert prove(args).get("failed") is not True
+    for args["phase"] in ("activation", "finalization"):
+        assert _UNCOMPARED_SCHEMA in prove(args)["msg"]
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
 
 
@@ -5163,6 +5161,8 @@ _OTHER_HUBS = {
     },
     "acm_switchover_hub_identities": {role: {"cluster_uid": "SUPPLIED-FACT"} for role in ("primary", "secondary")},
 }
+# The action reads the raw task variable, so a templated mode is neither "execute" nor a preview.
+_SAVING_MODES = pytest.mark.parametrize("mode", ["execute", "{{ run_mode }}"], ids=["literal", "templated"])
 
 
 @pytest.mark.parametrize("task_vars", [_task_vars_for_mode("execute"), _OTHER_HUBS], ids=["fresh", "supplied"])
@@ -5205,7 +5205,10 @@ def test_the_rescue_rewind_to_primary_prep_keeps_the_recorded_identity(tmp_path)
 @pytest.mark.parametrize("journal", [True, False], ids=["journal", "journal-free"])
 @pytest.mark.parametrize("completed", [(), ("activation",)], ids=["nothing-completed", "completed"])
 @pytest.mark.parametrize("identity", [None, "emptied"])
-def test_a_later_transition_never_binds_an_unbound_record(tmp_path, identity, completed, journal, status, directive):
+@_SAVING_MODES
+def test_a_later_transition_never_binds_an_unbound_record(
+    tmp_path, mode, identity, completed, journal, status, directive
+):
     """ "emptied" is what a rewind at a later phase left behind before #681 round 10."""
     path = _write_phase_checkpoint(
         tmp_path,
@@ -5222,7 +5225,7 @@ def test_a_later_transition_never_binds_an_unbound_record(tmp_path, identity, co
     before = _dir_snapshot(tmp_path)
 
     result = _enter_action(path, phase="finalization", status=status, **_DIRECTIVES[directive]).run(
-        task_vars=_OTHER_HUBS
+        task_vars={**_OTHER_HUBS, **_task_vars_for_mode(mode)}
     )
 
     assert result.get("failed") is True, result
@@ -5235,10 +5238,13 @@ def test_a_later_transition_never_binds_an_unbound_record(tmp_path, identity, co
 
 @pytest.mark.parametrize("directive", _DIRECTIVES)
 @pytest.mark.parametrize("phase", ["preflight", "activation"])
-def test_no_transition_but_the_barrier_creates_a_checkpoint(tmp_path, phase, directive):
+@_SAVING_MODES
+def test_no_transition_but_the_barrier_creates_a_checkpoint(tmp_path, mode, phase, directive):
     path = tmp_path / "checkpoint.json"
 
-    result = _enter_action(path, phase=phase, **_DIRECTIVES[directive]).run(task_vars=_OTHER_HUBS)
+    result = _enter_action(path, phase=phase, **_DIRECTIVES[directive]).run(
+        task_vars={**_OTHER_HUBS, **_task_vars_for_mode(mode)}
+    )
 
     assert result["failed"] is True
     assert result["msg"] == (
@@ -5317,6 +5323,88 @@ def test_a_directive_does_not_bind_a_record_of_another_schema(tmp_path, directiv
     assert _dir_snapshot(tmp_path) == before
 
 
+_UNCOMPARED_SCHEMA = (
+    'The checkpoint schema_version is not "2.0", so the hub identity it records cannot be compared with the live hubs.'
+)
+
+
+def _bound_record_of_another_schema(tmp_path, schema):
+    args = _identity_barrier_args(tmp_path)
+    _bound_checkpoint(tmp_path, args, _BOUND_UIDS)
+    path = tmp_path / "checkpoint.json"
+    path.write_text(
+        json.dumps({**_stored(path), "schema_version": schema, "completed_phases": ["preflight", "primary_prep"]})
+    )
+    return args, path
+
+
+@pytest.mark.parametrize("schema", ["1.0", "3.0"])
+@pytest.mark.parametrize("phase, status", [("activation", "enter"), ("primary_prep", "reset")])
+@_SAVING_MODES
+def test_only_the_barrier_rewrites_a_record_of_another_schema(tmp_path, mode, phase, status, schema):
+    """The identity here was never compared. As schema 2.0 every later proof would trust it."""
+    args, path = _bound_record_of_another_schema(tmp_path, schema)
+    before = _dir_snapshot(tmp_path)
+
+    result = _enter_action(path, phase=phase, status=status, reset_from="primary_prep").run(
+        task_vars=_task_vars_for_mode(mode)
+    )
+
+    assert result.get("failed") is True, result
+    assert _UNCOMPARED_SCHEMA in result["msg"]
+    assert "run preflight with checkpoint.reset: true" in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+    args["checkpoint"]["reset_from"] = "primary_prep"
+    rebound = _run_barrier_with_live_uids(_make_checkpoint_action(args), _task_vars_for_mode("execute"))
+    assert rebound.get("failed") is not True, rebound
+    assert _stored(path)["schema_version"] == "2.0" and _stored(path)["completed_phases"] == ["preflight"]
+
+
+def test_a_full_reset_at_a_later_phase_does_not_rewrite_a_legacy_record(tmp_path):
+    _, path = _bound_record_of_another_schema(tmp_path, "1.0")
+    before = _dir_snapshot(tmp_path)
+
+    result = _enter_action(path, reset=True).run(task_vars=_task_vars_for_mode("execute"))
+
+    assert result.get("failed") is True, result
+    assert _UNCOMPARED_SCHEMA in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("mode, check_mode", [("dry_run", False), ("validate", False), ("execute", True)])
+def test_a_previewed_rewind_still_passes_over_another_schema(tmp_path, mode, check_mode):
+    """In a playbook run the barrier rewrites the record first; its preview leaves the file alone."""
+    _, path = _bound_record_of_another_schema(tmp_path, "3.0")
+    before = _dir_snapshot(tmp_path)
+    action = _enter_action(path, reset_from="primary_prep")
+    action._play_context.check_mode = check_mode
+
+    result = action.run(task_vars=_task_vars_for_mode(mode))
+
+    assert result.get("failed") is not True, result
+    assert _dir_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("config", [{}, {"reset": True}], ids=["plain", "reset"])
+@pytest.mark.parametrize(
+    "mode, check_mode",
+    [("execute", False), ("{{ run_mode }}", False), ("dry_run", False), ("validate", False), ("execute", True)],
+)
+def test_an_empty_identity_never_authorizes_a_journal_update(tmp_path, mode, check_mode, config):
+    path = _write_phase_checkpoint(tmp_path)
+    path.write_text(json.dumps({**_stored(path), "operation_identity": {}}))
+    before = _dir_snapshot(tmp_path)
+    action = _update_action(path)
+    action._task.args["checkpoint"].update(config)
+    action._play_context.check_mode = check_mode
+
+    result = action.run(task_vars=_task_vars_for_mode(mode))
+
+    assert result.get("failed") is True, result
+    assert _dir_snapshot(tmp_path) == before
+
+
 @pytest.mark.parametrize("mode, check_mode", [("dry_run", False), ("validate", False), ("execute", True)])
 @pytest.mark.parametrize("identity", [None, "emptied"])
 def test_a_previewed_full_reset_passes_preflight_over_an_unbound_record(tmp_path, identity, mode, check_mode):
@@ -5362,3 +5450,21 @@ def test_a_record_with_emptied_uids_is_not_blamed_on_the_hubs(tmp_path, phase, j
         "so no hub can match it. To start a new execution, run preflight with checkpoint.reset: true"
         f"{', which discards the recorded migration journal' if journal else ''}."
     )
+
+
+@pytest.mark.parametrize("identity", ["damaged", ["damaged"], 5, {}], ids=["string", "list", "number", "empty"])
+@pytest.mark.parametrize("phase", ["preflight", "activation"], ids=["executing-barrier", "role-proof"])
+def test_a_damaged_identity_is_refused_with_a_message(tmp_path, phase, identity):
+    args = {**_identity_barrier_args(tmp_path), "phase": phase}
+    _bound_checkpoint(tmp_path, args, _BOUND_UIDS)
+    path = tmp_path / "checkpoint.json"
+    path.write_text(json.dumps({**_stored(path), "operation_identity": identity}))
+    before = _dir_snapshot(tmp_path)
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = phase != "preflight"
+
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode("execute"))
+
+    assert result["failed"] is True
+    assert "It records no cluster UID for either hub, so no hub can match it." in result["msg"]
+    assert _dir_snapshot(tmp_path) == before

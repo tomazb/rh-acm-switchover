@@ -44,6 +44,7 @@ run_backup_entry = backup_continuity.run_backup_entry  # the shared fixture, reg
 BARRIER = ("preflight", {"tasks_from": "identity_barrier"})
 BOUND = {"primary": "uid-primary", "secondary": "uid-secondary"}
 MODES = {"execute": ("execute", False), "dry_run": ("dry_run", False), "check": ("execute", True)}
+TEMPLATED_MODE = "{{ run_mode }}"  # constant for the whole run; the checkpoint action reads it unrendered
 
 
 @pytest.fixture
@@ -65,8 +66,9 @@ def flow(tmp_path):
     checkpoint = tmp_path / "checkpoint.json"
 
     def play(*entries, mode="execute", directive=None, operation=None, variables=None, hub_fields=None):
-        execution_mode, native_check = MODES[mode]
+        execution_mode, native_check = MODES.get(mode, (mode, False))
         payload = {
+            "run_mode": "execute",
             "acm_switchover_hubs": {
                 role: {
                     "context": f"{role}-hub",
@@ -231,6 +233,7 @@ def test_a_journal_still_refuses_the_phases_before_its_freeze_and_a_changed_hub(
 
 # Round 10: a reset directive at a later phase leaves the recorded identity alone.
 
+UNCOMPARED_SCHEMA = 'The checkpoint schema_version is not "2.0"'
 REFUSED_UNBOUND = "Checkpoint has no established operation identity; run the preflight identity barrier first."
 
 
@@ -287,16 +290,20 @@ def test_a_reset_left_in_the_config_does_not_stop_the_next_role(flow):
 
 
 @pytest.mark.parametrize("config", [None, {"reset": True}, {"reset_from": "activation"}])
-@pytest.mark.parametrize("supplied", [False, True], ids=["fresh", "supplied-uids"])
-def test_activation_without_a_recorded_binding_is_refused_before_any_write(flow, config, supplied):
-    refused = flow.play("activation", directive=config, **(_supplied_uids() if supplied else {}))
+@pytest.mark.parametrize(
+    "mode, supplied",
+    [("execute", False), ("execute", True), (TEMPLATED_MODE, False)],
+    ids=["fresh", "supplied-uids", "templated-execute"],
+)
+def test_activation_without_a_recorded_binding_is_refused_before_any_write(flow, config, mode, supplied):
+    refused = flow.play("activation", mode=mode, directive=config, **(_supplied_uids() if supplied else {}))
 
     assert refused.returncode != 0, refused.output
     assert REFUSED_UNBOUND in " ".join(refused.output.split()), refused.output
     assert refused.writes == [] and not flow.checkpoint.exists()
 
     # The advice works: the barrier binds, with the same directive still set.
-    bound = flow.play(BARRIER, "activation", directive=config)
+    bound = flow.play(BARRIER, "activation", mode=mode, directive=config)
     assert bound.returncode == 0, bound.output
     identity = bound.record["operation_identity"]
     assert {role: identity[f"{role}_cluster_uid"] for role in BOUND} == BOUND
@@ -324,7 +331,8 @@ def test_a_supplied_uid_never_becomes_the_binding_at_a_later_phase(flow, config)
     "config", [None, {"reset": True}, {"reset_from": "finalization"}], ids=["plain", "reset", "reset_from"]
 )
 @pytest.mark.parametrize("completed", [[], ["activation", "post_activation"]], ids=["nothing-completed", "completed"])
-def test_a_journal_that_names_no_hub_gets_no_recovery_write(run_backup_entry, config, completed):
+@pytest.mark.parametrize("mode", ["execute", TEMPLATED_MODE], ids=["literal", "templated-execute"])
+def test_a_journal_that_names_no_hub_gets_no_recovery_write(run_backup_entry, config, completed, mode):
     """Edited by hand: no shipped flow records a journal without an identity, because
     status: update refuses to write one. Recovery would PATCH an Application on each hub."""
 
@@ -341,7 +349,11 @@ def test_a_journal_that_names_no_hub_gets_no_recovery_write(run_backup_entry, co
         state_edit=unbind,
         actual_argocd=True,
         reset=config,
-        extra={"acm_switchover_argocd": {"namespace": "argocd", "run_id": "backup-retry-fixture"}},
+        mode=mode,
+        extra={
+            "run_mode": "execute",
+            "acm_switchover_argocd": {"namespace": "argocd", "run_id": "backup-retry-fixture"},
+        },
     )
 
     output = " ".join((result.stdout + result.stderr).split())
@@ -372,3 +384,82 @@ def test_a_record_an_earlier_build_emptied_is_refused_with_the_way_out(flow):
     uids = restarted.record["operation_identity"]
     assert {role: uids[f"{role}_cluster_uid"] for role in BOUND} == BOUND
     assert "migration_backups" not in restarted.record["operational_data"]
+
+
+def test_a_rewind_does_not_turn_another_schema_into_a_trusted_binding(flow):
+    """The record names A/B and the first entry runs on A/C. The comparison does not cover schema
+    3.0. Saved as 2.0 by the rewind, A/B would vouch for the journal frozen on C."""
+    assert flow.play(BARRIER).returncode == 0
+    record = json.loads(flow.checkpoint.read_text(encoding="utf-8"))
+    record.update(schema_version="3.0", completed_phases=["preflight", "primary_prep"])
+    flow.checkpoint.write_text(json.dumps(record), encoding="utf-8")
+    rewind = {"reset_from": "primary_prep"}
+
+    flow.hubs["secondary"].cluster_uid = "uid-hub-c"
+    on_c = flow.play("activation", directive=rewind)
+    flow.hubs["secondary"].cluster_uid = BOUND["secondary"]
+    on_b = flow.play("activation")
+
+    assert on_b.returncode != 0 and on_b.writes == [], (on_c.record, on_b.output)
+    assert on_c.returncode != 0 and on_c.unwritten and on_c.writes == [], on_c.output
+    assert UNCOMPARED_SCHEMA in " ".join(on_c.output.replace('\\"', '"').split())
+    assert "migration_backups" not in on_b.record["operational_data"]
+
+    # The advice works.
+    restarted = flow.play(BARRIER, "activation", directive={"reset": True})
+    assert restarted.returncode == 0, restarted.output
+    _steps(flow, ("activation", None))
+
+
+@pytest.mark.parametrize("role", ["activation", "post_activation", "finalization"])
+@pytest.mark.parametrize("config", [None, {"reset": True}], ids=["plain", "reset"])
+def test_another_schema_gets_no_recovery_write_on_a_changed_hub(run_backup_entry, role, config):
+    """The record looks bound and has a pending re-pause, which each role runs right after its enter."""
+    phases = ["preflight", "primary_prep", "activation", "post_activation", "finalization"]
+
+    def other_schema(state):
+        state.update(schema_version="3.0", completed_phases=phases[: phases.index(role)], phase_status="fail")
+        state["operational_data"].update(
+            argocd_repause_required={"failed_phase": role, "recorded_at": "2026-10-01T00:00:00Z"},
+            argocd_run_id="backup-retry-fixture",
+            argocd_discovery_namespaces={"primary": ["argocd"], "secondary": ["argocd"]},
+        )
+
+    result, primary, secondary, path, before, _ = run_backup_entry(
+        entry_role=role,
+        completed=False,
+        wrong_identity=True,
+        state_edit=other_schema,
+        actual_argocd=True,
+        reset=config,
+        extra={"acm_switchover_argocd": {"namespace": "argocd", "run_id": "backup-retry-fixture"}},
+    )
+
+    output = " ".join((result.stdout + result.stderr).replace('\\"', '"').split())
+    assert result.returncode != 0, output
+    assert UNCOMPARED_SCHEMA in output and "which discards the recorded migration journal" in output
+    assert primary.writes == [] and secondary.writes == []
+    assert path.read_bytes() == before
+
+
+def test_a_templated_preview_of_finalization_does_not_rewrite_another_schema(run_backup_entry):
+    """The role renders dry_run and runs no active proof. The checkpoint action reads the mode
+    unrendered, so its enter can save (#718)."""
+
+    def other_schema(state):
+        state.update(
+            schema_version="3.0", completed_phases=["preflight", "primary_prep", "activation", "post_activation"]
+        )
+
+    result, primary, secondary, path, before, _ = run_backup_entry(
+        completed=False,
+        state_edit=other_schema,
+        mode=TEMPLATED_MODE,
+        reset={"reset_from": "post_activation"},
+        extra={"run_mode": "dry_run"},
+    )
+
+    output = " ".join((result.stdout + result.stderr).replace('\\"', '"').split())
+    assert path.read_bytes() == before, output
+    assert result.returncode != 0 and UNCOMPARED_SCHEMA in output
+    assert primary.writes == [] and secondary.writes == []

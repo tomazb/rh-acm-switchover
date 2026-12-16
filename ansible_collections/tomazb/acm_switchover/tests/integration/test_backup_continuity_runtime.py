@@ -162,6 +162,7 @@ def run_backup_entry(tmp_path):
         actual_argocd=False,
         complete_after_enable=False,
         timeout=90,
+        entry_role="finalization",
     ):
         now = datetime.now(timezone.utc)
         enabled = (now - timedelta(minutes=2)).isoformat()
@@ -264,7 +265,9 @@ def run_backup_entry(tmp_path):
                             "hosts": "localhost",
                             "connection": "local",
                             "gather_facts": False,
-                            "tasks": [{"ansible.builtin.include_role": {"name": "tomazb.acm_switchover.finalization"}}],
+                            "tasks": [
+                                {"ansible.builtin.include_role": {"name": f"tomazb.acm_switchover.{entry_role}"}}
+                            ],
                         }
                     ]
                 )

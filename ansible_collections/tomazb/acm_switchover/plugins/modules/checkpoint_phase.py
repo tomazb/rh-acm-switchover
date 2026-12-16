@@ -38,7 +38,8 @@ options:
       - With C(check_mode=true) on the task, O(phase) can be V(activation), V(post_activation) or
         V(finalization) instead. The task then only compares the hubs with the identity the checkpoint
         records. It ignores C(checkpoint.reset) and C(checkpoint.reset_from), and a migration journal
-        without a completed preflight does not refuse it.
+        without a completed preflight does not refuse it. An enabled checkpoint whose C(schema_version)
+        is not V("2.0") is refused, because it cannot be compared.
   proof_hubs:
     type: list
     elements: str
@@ -50,7 +51,6 @@ options:
         O(read_facts), O(teardown_record) and O(standalone_decommission_identity); otherwise it is refused.
       - The comparison is read-only. With an enabled checkpoint the task must set C(check_mode=true);
         otherwise it fails before any checkpoint transition or write.
-      - An enabled checkpoint whose C(schema_version) is not V("2.0") is refused, because it is not compared.
       - The comparison ignores C(checkpoint.reset) and C(checkpoint.reset_from), so neither can excuse a mismatch.
       - With a disabled checkpoint there is no recorded identity to compare with. The task still reads and
         validates the hubs, and its success, without a RV(checkpoint), does not prove an earlier binding.

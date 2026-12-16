@@ -215,7 +215,8 @@ standalone decommission binds its own checkpoint). Every later transition keeps 
 value, with or without a reset option, and an executing one is refused when none is recorded.
 
 Use `acm_switchover_execution.checkpoint.reset: true` to start from a fresh checkpoint. It
-applies at that barrier and does nothing at a later phase.
+applies at that barrier and resets nothing at a later phase. A completed `finalization` is refused
+while `checkpoint.reset` or `checkpoint.reset_from` is set.
 Use `acm_switchover_execution.checkpoint.reset_from` to remove the named phase and
 all downstream phases from `completed_phases`. For example,
 `checkpoint.reset_from: primary_prep` keeps `preflight` complete and reruns
@@ -252,7 +253,10 @@ refused while the journal key is present, valid or not, because a fail also
 un-completes the phase; a fail of `activation` or any later phase is always recorded
 and keeps the journal. For a schema `1.0` checkpoint that carries a journal, the
 collection refuses the schema 1.0 rebuild that would discard operational data;
-journal-preserving `reset_from` rebuilds remain allowed. Check mode previews every one
+journal-preserving `reset_from` rebuilds remain allowed at the preflight identity barrier. A
+later phase role refuses every checkpoint whose `schema_version` is not `"2.0"`, because its
+identity is not compared with the live hubs (a finalization that is not complete makes this
+comparison in execute mode only). Check mode previews every one
 of these refusals. Only
 `checkpoint.reset: true` starts a checkpoint without the journal.
 

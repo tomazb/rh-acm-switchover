@@ -560,8 +560,9 @@ class ActionModule(ActionBase):
                 "msg": "proof_hubs compares with the checkpoint read-only: set check_mode: true on the task.",
             }
         phase = args["phase"]
+        compares_only = proof_hubs is not None or phase != self.INITIAL_PHASE
         # An explicit reset skips the identity comparison, which is all a proof consists of.
-        if proof_hubs is not None or phase != self.INITIAL_PHASE:
+        if compares_only:
             checkpoint_config = {**checkpoint_config, "reset": False, "reset_from": ""}
 
         result = self._run_checkpoint_transition(
@@ -577,8 +578,13 @@ class ActionModule(ActionBase):
             expected_operation_identity=expected_operation_identity,
             hub_identities=identity_summary,
         )
-        if proof_hubs is not None and not result.get("failed"):
-            return self._unrecorded_proof_hub_failure(result, proof_hubs) or result
+        if not compares_only or result.get("failed"):
+            return result
+        # The transition compares the identity only under the current schema.
+        if result["checkpoint"].get("schema_version") != SCHEMA_VERSION:
+            return self._uncompared_schema_failure(result["checkpoint"])
+        if proof_hubs is not None:
+            return self._unrecorded_proof_hub_failure(result["checkpoint"], proof_hubs) or result
         return result
 
     @classmethod
@@ -602,19 +608,10 @@ class ActionModule(ActionBase):
         return None
 
     @classmethod
-    def _unrecorded_proof_hub_failure(cls, result: Mapping, proof_hubs: list) -> dict | None:
-        """The transition compared the live hubs with the identity the checkpoint records, but only
-        under the current schema. A listed hub must also be recorded there: a checkpoint that binds
-        no identity for it yet proves nothing about the hub the rescue would write to."""
-        checkpoint = result.get("checkpoint") or {}
-        if checkpoint.get("schema_version") != SCHEMA_VERSION:
-            return {
-                "failed": True,
-                "msg": (
-                    f'The checkpoint schema_version is not "{SCHEMA_VERSION}", so its hub identity was not '
-                    "compared and the hubs this failure rescue writes to cannot be proven. Refused."
-                ),
-            }
+    def _unrecorded_proof_hub_failure(cls, checkpoint: Mapping, proof_hubs: list) -> dict | None:
+        """The transition compared the live hubs with the identity the checkpoint records. A listed
+        hub must also be recorded there: a checkpoint that binds no identity for it yet proves
+        nothing about the hub the rescue would write to."""
         recorded = checkpoint.get("operation_identity")
         if not isinstance(recorded, Mapping):
             recorded = {}
@@ -1082,11 +1079,11 @@ class ActionModule(ActionBase):
             # read from the live hubs. Every other transition uses the recorded one, whatever
             # checkpoint.reset or checkpoint.reset_from says, and never writes another (#681).
             established_identity = checkpoint_data.get("operation_identity")
-            executing = enabled and execution_mode == "execute" and not is_check_mode
             expected_operation_identity = self._canonical_established_operation_identity(established_identity)
             if expected_operation_identity is None:
-                if has_explicit_reset and not executing:
-                    # A previewed reset persists nothing; the entry proof compared the record.
+                if has_explicit_reset and is_non_mutating:
+                    # A previewed reset persists nothing; the entry proof compared the record. The test is
+                    # the one that suppresses the saves, so a transition that can save never gets here.
                     expected_operation_identity = {}
                 elif is_unsafe_legacy_checkpoint(checkpoint_data) and not has_explicit_reset:
                     # Preserve the existing, more specific unsafe legacy refusal
@@ -1098,10 +1095,12 @@ class ActionModule(ActionBase):
                     "completed_phases"
                 ):
                     return self._unbound_completed_phases_failure(checkpoint_data)
-                elif executing:
+                elif not is_non_mutating:
                     return self._missing_operation_identity_failure(checkpoint_data)
                 else:
                     expected_operation_identity = {}
+            if not is_non_mutating and self._rewrites_schema(checkpoint_data, reset_from, status, has_explicit_reset):
+                return self._uncompared_schema_failure(checkpoint_data)
 
         if is_check_mode:
             read_only_failure = self._validate_checkpoint_read_only(
@@ -1123,7 +1122,7 @@ class ActionModule(ActionBase):
                 # The execution path refuses an identity it would have to backfill or
                 # normalize; the preview refuses the same checkpoints.
                 identity = checkpoint_data.get("operation_identity")
-                if identity is None or normalize_operation_identity(identity) != identity:
+                if identity is None or self._canonical_established_operation_identity(identity) != identity:
                     return self._update_identity_failure()
                 update_failure = self._apply_migration_update(deepcopy(checkpoint_data), phase, operational_data)
                 if update_failure is not None:
@@ -1376,7 +1375,8 @@ class ActionModule(ActionBase):
         is_check_mode: bool,
         execution_mode,
     ) -> dict:
-        if operation_identity_changed or checkpoint_data.get("operation_identity") is None:
+        identity = checkpoint_data.get("operation_identity")
+        if operation_identity_changed or self._canonical_established_operation_identity(identity) is None:
             return self._update_identity_failure()
         candidate = deepcopy(checkpoint_data)
         failure = self._apply_migration_update(candidate, phase, operational_data)
@@ -1450,9 +1450,33 @@ class ActionModule(ActionBase):
         return None
 
     @staticmethod
+    def _rewrites_schema(checkpoint_data: dict, reset_from, status: str, has_explicit_reset: bool) -> bool:
+        """Whether this transition would rebuild a record of another schema as the current one.
+
+        Its identity was never compared, and as the current schema every later proof would trust it.
+        The entry proofs refuse such a record before, except at a finalization previewed through a
+        templated mode: the role renders dry_run and skips its proof, while this action can save (#718).
+        """
+        if checkpoint_data.get("schema_version") == SCHEMA_VERSION:
+            return False
+        if reset_from and status in {"enter", "reset"} and reset_from in checkpoint_data.get("completed_phases", []):
+            return True
+        return is_unsafe_legacy_checkpoint(checkpoint_data) and has_explicit_reset and status == "enter"
+
+    @classmethod
+    def _uncompared_schema_failure(cls, checkpoint_data: Mapping) -> dict:
+        return {
+            "failed": True,
+            "msg": (
+                f'The checkpoint schema_version is not "{SCHEMA_VERSION}", so the hub identity it records cannot '
+                f"be compared with the live hubs. Refused. {cls._new_execution_advice(checkpoint_data)}"
+            ),
+        }
+
+    @staticmethod
     def _new_execution_advice(checkpoint_data: Mapping) -> str:
-        """The way out of an identity refusal that works at every phase: only preflight binds a
-        checkpoint, and over a migration journal a rewind or a plain preflight is refused."""
+        """The way out of an identity refusal that works for every record: the full reset binds the
+        live hubs, where a rewind or a plain preflight may be refused or bind nothing."""
         advice = "To start a new execution, run preflight with checkpoint.reset: true"
         if has_migration_backups(checkpoint_data):
             return f"{advice}, which discards the recorded migration journal."
@@ -1481,10 +1505,12 @@ class ActionModule(ActionBase):
     @classmethod
     def _operation_identity_mismatch_failure(cls, checkpoint_data: Mapping, exc: CheckpointIdentityMismatch) -> dict:
         recorded = checkpoint_data["operation_identity"]
-        if recorded.get("primary_cluster_uid") or recorded.get("secondary_cluster_uid"):
+        if isinstance(recorded, Mapping) and (
+            recorded.get("primary_cluster_uid") or recorded.get("secondary_cluster_uid")
+        ):
             retry = "Run again with the hubs and the operation the checkpoint records."
         else:
-            # Left by a rewind at a later phase in an earlier build: the hubs may well be the right ones.
+            # Emptied by a rewind at a later phase in an earlier build, or damaged: the hubs may be the right ones.
             retry = "It records no cluster UID for either hub, so no hub can match it."
         return {"failed": True, "msg": f"{exc} {retry} {cls._new_execution_advice(checkpoint_data)}"}
 
