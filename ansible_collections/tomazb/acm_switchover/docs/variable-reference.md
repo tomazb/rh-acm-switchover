@@ -70,8 +70,9 @@ recorded: `checkpoint.reset` and `checkpoint.reset_from` cannot excuse a mismatc
 mode, previews included. Only the preflight identity barrier of an executing `switchover` or
 `restore_only` run applies a reset and rebinds the checkpoint. In `dry_run` mode and check mode
 that barrier refuses `checkpoint.reset: true`, because a preview discards nothing and would report
-the phases of the old run; plain `validate` accepts it. A `checkpoint.reset_from` over another hub,
-or over a checkpoint of another schema, is refused at the barrier in every mode (see
+the phases of the old run; plain `validate` accepts it. `checkpoint.reset_from` rewinds only on the
+recorded cluster UIDs: over another cluster, or over a checkpoint of another schema, it is refused at
+the barrier in every mode, and only `checkpoint.reset: true` moves the checkpoint (see
 [Checkpoint Resume And Reset](artifact-schema.md#checkpoint-resume-and-reset)).
 At a later phase the role's own checkpoint entry applies `checkpoint.reset_from` to the completion
 markers only and keeps the recorded identity; `checkpoint.reset: true` resets nothing there. So the
@@ -200,7 +201,7 @@ managed-cluster client is built. See `docs/operations/usage.md`
 | `checkpoint.backend` | str | `file` | Checkpoint backend; only `file` is currently supported |
 | `checkpoint.path` | str | `.state/switchover.json` | Checkpoint JSON path; validated by the safe-path policy before controller-side reads or writes. Report and summary writers refuse a destination that resolves to this file or one of its lock files, whether or not checkpointing is enabled |
 | `checkpoint.reset` | bool | `false` | Start a fresh checkpoint from `preflight` and ignore existing checkpoint content. Applies at the executing `preflight` identity barrier, which refuses it in `dry_run` mode and check mode. At a later phase it resets nothing, and a completed `finalization` is refused while it is set |
-| `checkpoint.reset_from` | phase name or empty string | `""` | Remove the named phase and every downstream phase from `completed_phases`. The `preflight` barrier refuses it over other hubs, unless it is `preflight`, removes a completed `preflight` and no migration journal is recorded, and over a checkpoint of another schema or collection version. At a later phase the recorded hub identity stays as it is, and a completed `finalization` is refused while this is set. With a migration journal, `activation`, `post_activation`, or `finalization` keeps and revalidates it (for example `post_activation` re-runs post-activation when a completed `post_activation` marker lacks its evidence), and `preflight` or `primary_prep` is refused |
+| `checkpoint.reset_from` | phase name or empty string | `""` | Remove the named phase and every downstream phase from `completed_phases`. It rewinds only on the recorded cluster UIDs: the `preflight` barrier refuses it over other ones, whichever phase it names, and over a checkpoint of another schema or collection version. At a later phase the recorded hub identity stays as it is, and a completed `finalization` is refused while this is set. With a migration journal, `activation`, `post_activation`, or `finalization` keeps and revalidates it (for example `post_activation` re-runs post-activation when a completed `post_activation` marker lacks its evidence), and `preflight` or `primary_prep` is refused |
 | `concurrency.klusterlet_probe_workers` | int | `10` | Maximum concurrent klusterlet probe workers (at most 32); set to `1` for sequential probing |
 | `concurrency.klusterlet_remediation_workers` | int | `10` | Maximum concurrent klusterlet remediation workers (at most 32); set to `1` for sequential remediation |
 | `timeouts.klusterlet_request_seconds` | int | `30` | Per Kubernetes API request timeout for direct klusterlet probe/remediation calls |

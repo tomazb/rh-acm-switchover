@@ -263,8 +263,7 @@ but a rerun that starts at `preflight` with it still set is refused. A `reset_fr
 of `preflight` or `primary_prep`. A `status: fail` of `preflight` or `primary_prep` is
 refused while the journal key is present, valid or not, because a fail also
 un-completes the phase; a fail of `activation` or any later phase is always recorded
-and keeps the journal. While a journal is recorded, no `reset_from` binds the checkpoint to
-other hubs: the journal names a Restore on the recorded ones. The preflight barrier and every
+and keeps the journal. The preflight barrier and every
 later phase role refuse a checkpoint whose `schema_version` is not `"2.0"`, because its
 identity is not compared with the live hubs (a finalization that is not complete makes this
 comparison in execute mode only). Check mode previews every one
@@ -304,11 +303,12 @@ The accepted `checkpoint.reset_from` values are:
 - `post_activation`
 - `finalization`
 
-At the preflight barrier `reset_from` removes completed phases; it does not excuse a checkpoint of
-other hubs. With the recorded cluster UIDs, a rewind that removes a completed phase may change the
-contexts or the operation. With another cluster UID the run is refused, in every mode, unless
-`reset_from: preflight` removes a completed `preflight` and no migration journal is recorded. To
-move any other checkpoint to other hubs, use `checkpoint.reset: true`.
+At the preflight barrier `reset_from` rewinds only on the recorded cluster UIDs. There, a rewind that
+removes a completed phase may change the contexts or the operation. With another cluster UID the run
+is refused in every mode, whichever phase `reset_from` names. A rewind keeps `operational_data`, and
+what it records is owed to the recorded hubs: the migration journal, an Argo CD re-pause, the reset
+of a changed auto-import strategy. Only `checkpoint.reset: true`, which discards all of it, moves a
+checkpoint to other cluster UIDs.
 
 The preflight barrier refuses every checkpoint whose `schema_version` is not the string `"2.0"`
 (`"1.0"`, a newer version, a number, `null` or a missing field), before the Argo CD re-pause recovery

@@ -553,9 +553,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Every refusal below comes before the Argo CD re-pause recovery and any hub write, and leaves the
   checkpoint as it was. For a switchover, `acm_switchover_execution.checkpoint.reset: true` is the way to start over;
   it discards a recorded migration journal.
-  - `checkpoint.reset_from` no longer binds a checkpoint to other hubs. Only
-    `reset_from: preflight` may, when it removes a completed `preflight` and no migration journal
-    is recorded. A rewind on the recorded hubs works as before.
+  - `checkpoint.reset_from` no longer moves a checkpoint to other cluster UIDs, whichever phase it
+    names. It kept the recorded obligations, so the run could resume Argo CD work or delete
+    `import-controller-config` on a hub that never owed them. Only `checkpoint.reset: true` binds
+    other clusters. A rewind on the recorded clusters works as before.
   - A checkpoint whose `schema_version` is not `"2.0"` is refused. **`reset_from` is no longer a way
     to continue a schema `1.0` checkpoint.** An executing `playbooks/decommission.yml` refuses such a
     checkpoint as well, before any teardown; it used to accept one that names another hub. It has no

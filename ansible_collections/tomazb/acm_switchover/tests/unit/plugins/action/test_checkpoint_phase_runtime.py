@@ -3182,7 +3182,13 @@ def test_initial_identity_barrier_reset_from_uses_trusted_expected_identity(tmp_
                 "phase": "activation",
                 "completed_phases": ["preflight", "primary_prep", "activation"],
                 "operational_data": {},
-                "operation_identity": {"primary_cluster_uid": "OLD"},
+                # The live clusters under an earlier context name and operation.
+                "operation_identity": {
+                    "primary_context": "old-name",
+                    "primary_cluster_uid": "LIVE-PRIMARY",
+                    "secondary_cluster_uid": "LIVE-SECONDARY",
+                    "old_hub_action": "none",
+                },
                 "errors": [],
                 "report_refs": [],
             }
@@ -3193,6 +3199,8 @@ def test_initial_identity_barrier_reset_from_uses_trusted_expected_identity(tmp_
     result = _run_barrier_with_live_uids(action, _task_vars_with_operation_identity())
 
     assert result.get("failed") is not True
+    assert result["checkpoint"]["operation_identity"]["primary_context"] == args["hubs"]["primary"]["context"]
+    assert result["checkpoint"]["operation_identity"]["old_hub_action"] == args["operation"]["old_hub_action"]
     assert result["checkpoint"]["operation_identity"]["primary_cluster_uid"] == "LIVE-PRIMARY"
     assert result["checkpoint"]["operation_identity"]["secondary_cluster_uid"] == "LIVE-SECONDARY"
     assert result["checkpoint"]["completed_phases"] == []

@@ -16,7 +16,13 @@ from pathlib import Path
 import pytest
 import yaml
 from test_checkpoint_rewind_fence_runtime import _transition
-from test_direct_entry_journal_runtime import BARRIER, BOUND, _enter_activation, flow  # noqa: F401
+from test_direct_entry_journal_runtime import (  # noqa: F401
+    BARRIER,
+    BOUND,
+    _enter_activation,
+    _save_backup_schedule,
+    flow,
+)
 from test_journal_rescue_runtime import _checkpoint, _journal, _marker, _running, _variables, _writes
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import COLLECTION_VERSION, _ansible_env
@@ -70,10 +76,10 @@ def _output(run) -> str:
 
 def _assert_refused_at_the_barrier(run, *messages):
     output = _output(run)
+    assert _writes(run.primary_requests) == [] and _writes(run.secondary_requests) == []
     assert run.completed.returncode != 0, output
     for message in messages:
         assert message in output, output
-    assert _writes(run.primary_requests) == [] and _writes(run.secondary_requests) == []
     assert run.checkpoint_after == run.checkpoint_before
     assert run.checkpoint_stat_after == run.checkpoint_stat_before
     assert "Mark checkpoint phase completion" not in output
@@ -119,6 +125,78 @@ def test_a_rewind_does_not_move_a_journal_to_another_hub(run_distinct_hub_playbo
     assert run.checkpoint["operation_identity"]["secondary_cluster_uid"] == "UID-C", _output(run)
     assert "migration_backups" not in run.checkpoint["operational_data"]
     assert run.secondary_patches == []
+
+
+OWED = {
+    "argocd-repause": {"argocd_repause_required": _marker()},
+    "auto-import-reset": {"auto_import_strategy_changed": True},
+    "nothing": {},
+}
+
+
+@PLAYBOOKS
+@pytest.mark.parametrize("owed", tuple(OWED))
+def test_a_rewind_of_preflight_does_not_move_the_checkpoint_to_another_hub(
+    run_distinct_hub_playbook, restore_only, owed
+):
+    """Without a journal as well: the re-pause recovery would patch the Applications of the new hub."""
+    record = _record(restore_only)
+    data = _checkpoint()["operational_data"] if owed != "nothing" else {}
+    record["operational_data"] = {**data, **OWED[owed]}
+    run = _play(
+        run_distinct_hub_playbook,
+        record,
+        restore_only=restore_only,
+        hub="UID-C",
+        directive={"reset_from": "preflight"},
+    )
+    _assert_refused_at_the_barrier(run, MISMATCH, f"{FULL_RESET}.")
+
+
+CONFIGMAP = "/api/v1/namespaces/multicluster-engine/configmaps/import-controller-config"
+
+
+@pytest.mark.parametrize("moved", [True, False], ids=["another-hub", "recorded-hub"])
+def test_a_rewind_never_resets_the_auto_import_strategy_of_another_hub(flow, moved):  # noqa: F811
+    """Activation changed the strategy on the recorded secondary and failed before its journal.
+
+    The ConfigMap on the hub of the retry carries no ownership marker, so only the recorded flag
+    can make finalization delete it. The recorded hub is the control that the roles get that far.
+    """
+    bound = flow.play(BARRIER)
+    assert bound.returncode == 0, bound.output
+    _save_backup_schedule(flow)
+    record = json.loads(flow.checkpoint.read_text(encoding="utf-8"))
+    record.update(phase="activation", phase_status="fail", completed_phases=["preflight", "primary_prep"])
+    record["operational_data"]["auto_import_strategy_changed"] = True
+    flow.checkpoint.write_text(json.dumps(record), encoding="utf-8")
+    hub = flow.hubs["secondary"]
+    discovery = hub._discovery
+    hub._discovery = lambda: {
+        **discovery(),
+        CONFIGMAP: {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": "import-controller-config",
+                "namespace": "multicluster-engine",
+                "resourceVersion": "1",
+            },
+            "data": {"autoImportStrategy": "ImportAndSync"},
+        },
+    }
+    if moved:
+        hub.cluster_uid = "uid-hub-c"
+
+    run = flow.play(BARRIER, "activation", "post_activation", "finalization", directive={"reset_from": "preflight"})
+
+    deleted = [request["path"] for request in run.writes if request["method"] == "DELETE"]
+    if moved:
+        assert deleted == [], run.output
+        assert run.returncode != 0 and run.writes == [] and run.unwritten, run.output
+        assert MISMATCH in " ".join(run.output.split())
+    else:
+        assert CONFIGMAP in deleted, run.output
 
 
 @pytest.mark.parametrize("journal", [True, False], ids=["journal", "journal-free"])

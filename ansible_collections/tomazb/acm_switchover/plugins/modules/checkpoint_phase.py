@@ -38,10 +38,9 @@ options:
         is not a boolean is refused.
       - The identity includes the version of the collection the task runs from. A checkpoint that records
         another version is refused. One without a version, from an earlier build, takes the current one.
-      - On entry to preflight, C(checkpoint.reset_from) continues on other hubs only when it removes a
-        completed preflight and the checkpoint records no migration journal. C(checkpoint.reset=true)
-        discards the checkpoint and binds the hubs of this run. It is refused in V(dry_run) mode and
-        check mode, which discard nothing.
+      - On entry to preflight, C(checkpoint.reset_from) never continues on hubs with other cluster UIDs.
+        Only C(checkpoint.reset=true) does. It discards the checkpoint and binds the hubs of this run. It
+        is refused in V(dry_run) mode and check mode, which discard nothing.
       - With C(check_mode=true) on the task, O(phase) can be V(activation), V(post_activation) or
         V(finalization) instead. The task then only compares the hubs with the identity the checkpoint
         records. It ignores C(checkpoint.reset) and C(checkpoint.reset_from), and a migration journal

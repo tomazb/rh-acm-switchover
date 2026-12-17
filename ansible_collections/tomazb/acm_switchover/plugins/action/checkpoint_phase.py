@@ -1609,17 +1609,15 @@ class ActionModule(ActionBase):
 
         A standalone decommission takes the same decision before its teardown; it has no rewind.
 
-        A rewind excuses a difference only by pruning. On the recorded hubs it may change the
-        operation. Other hubs need every completed phase gone and no migration journal, which
-        names a Restore on the recorded ones.
+        A rewind excuses a difference only by pruning, and never another cluster: it keeps
+        operational_data, whose obligations (a journal, an Argo CD re-pause, an auto-import reset)
+        belong to the recorded hubs. On those it may change the operation or a context name.
         """
         if checkpoint_data.get("schema_version") != SCHEMA_VERSION:
             return self._uncompared_schema_failure(checkpoint_data)
         recorded = checkpoint_data.get("operation_identity")
         completed = checkpoint_data.get("completed_phases", [])
         if reset_from and reset_from in completed:
-            if reset_from == self.INITIAL_PHASE and not has_migration_backups(checkpoint_data):
-                return None
             if isinstance(recorded, Mapping) and all(
                 recorded.get(uid) == expected_operation_identity[uid]
                 for uid in ("primary_cluster_uid", "secondary_cluster_uid")

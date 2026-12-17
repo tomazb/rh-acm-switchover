@@ -113,25 +113,34 @@ def test_the_full_reset_is_the_way_to_other_hubs(tmp_path, journal):
 
 
 @RUN_MODES
-def test_a_rewind_of_preflight_without_a_journal_still_binds_other_hubs(tmp_path, mode, check_mode):
-    """Nothing validated on the recorded hubs stays complete."""
-    args, path = _recorded(tmp_path, uids=OTHER_SECONDARY, completed=("preflight", "primary_prep"))
+@pytest.mark.parametrize("uids", [OTHER_SECONDARY, OTHER_PRIMARY], ids=["secondary", "primary"])
+@pytest.mark.parametrize(
+    "owed",
+    [
+        {},
+        {"auto_import_strategy_changed": True},
+        {"argocd_repause_required": {"failed_phase": "activation", "recorded_at": "2026-12-01T00:00:00+00:00"}},
+    ],
+    ids=["nothing-owed", "auto-import-reset", "argocd-repause"],
+)
+def test_a_rewind_of_preflight_does_not_bind_other_hubs(tmp_path, owed, uids, mode, check_mode):
+    """It prunes every phase, but keeps operational_data, which is owed to the recorded hubs."""
+    args, _ = _recorded(tmp_path, uids=uids, completed=("preflight", "primary_prep"), operational_data=owed)
     args["checkpoint"]["reset_from"] = "preflight"
     before = _dir_snapshot(tmp_path)
 
     result = _barrier(args, mode=mode, check_mode=check_mode)
 
-    assert result.get("failed") is not True, result
-    if mode == "execute" and not check_mode:
-        assert _stored(path)["operation_identity"]["secondary_cluster_uid"] == "LIVE-SECONDARY"
-        assert _stored(path)["completed_phases"] == []
-    else:
-        assert _dir_snapshot(tmp_path) == before
+    assert result.get("failed") is True, result
+    assert MISMATCH in result["msg"] and f"{FULL_RESET}." in result["msg"]
+    assert _dir_snapshot(tmp_path) == before
 
 
 @RUN_MODES
 @pytest.mark.parametrize("change", ["none", "operation", "context"])
-@pytest.mark.parametrize("journal, reset_from", [(True, "activation"), (False, "activation"), (False, "primary_prep")])
+@pytest.mark.parametrize(
+    "journal, reset_from", [(True, "activation"), (False, "activation"), (False, "primary_prep"), (False, "preflight")]
+)
 def test_a_rewind_on_the_recorded_hubs_stays_allowed(tmp_path, reset_from, journal, change, mode, check_mode):
     """The cluster UIDs say which hubs: a context renamed on the same clusters names the same hubs."""
     completed = ("preflight", "primary_prep", "activation", "post_activation")
@@ -173,7 +182,7 @@ def test_a_rewind_that_prunes_nothing_does_not_excuse_another_operation(tmp_path
 
 
 @RUN_MODES
-@pytest.mark.parametrize("reset_from", ["primary_prep", "activation"], ids=["prunes", "prunes-nothing"])
+@pytest.mark.parametrize("reset_from", ["preflight", "primary_prep", "activation"])
 def test_a_rewind_does_not_bind_completed_phases_that_name_no_hub(tmp_path, reset_from, mode, check_mode):
     args, _ = _recorded(tmp_path, completed=("preflight", "primary_prep"), operation_identity=None)
     args["checkpoint"]["reset_from"] = reset_from

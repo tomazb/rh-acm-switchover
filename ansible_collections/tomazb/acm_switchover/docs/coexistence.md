@@ -70,9 +70,9 @@ operator at `--reset-state`. The collection refuses a pre-freeze `reset_from` th
 would move the checkpoint back before the freeze and a `status: reset` of a
 pre-freeze phase (an invalid journal refuses every `reset_from` and every
 `status: reset`), and a `status: fail` of a pre-freeze phase while the journal key is
-present; a fail of `activation` or later is always recorded. Its preflight barrier also
-refuses a `reset_from` that would bind a journal-bearing checkpoint to other hubs. Its other
-reset paths keep `operational_data`.
+present; a fail of `activation` or later is always recorded. Its other
+reset paths keep `operational_data`, so its preflight barrier refuses every `reset_from` over other
+cluster UIDs, with or without a journal. Only `checkpoint.reset: true` moves a checkpoint to them.
 
 The collection's preflight barrier refuses a checkpoint of any schema other than `"2.0"`, and one
 recorded by another version of the collection, until `checkpoint.reset: true`; `reset_from` excuses
