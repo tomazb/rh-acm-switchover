@@ -231,7 +231,6 @@
         hubs: "{{ acm_switchover_hubs }}"
         operation: "{{ acm_switchover_operation | default({}) }}"
         hub_identities: "{{ _argocd_resume_hub_identities }}"
-        collection_version: "{{ acm_switchover_collection_version | default('') }}"
       register: _argocd_resume_identity_validation
       when:
         - _argocd_resume_checkpoint is defined

@@ -34,12 +34,19 @@ options:
   identity_barrier:
     type: bool
     description:
-      - Verify the required hubs and establish the operation identity on entry to preflight.
+      - Verify the required hubs and establish the operation identity on entry to preflight. A value that
+        is not a boolean is refused.
+      - The identity includes the version of the collection the task runs from. A checkpoint that records
+        another version is refused. One without a version, from an earlier build, takes the current one.
+      - On entry to preflight, C(checkpoint.reset_from) never continues on hubs with other cluster UIDs.
+        Only C(checkpoint.reset=true) does. It discards the checkpoint and binds the hubs of this run. It
+        is refused in V(dry_run) mode and check mode, which discard nothing.
       - With C(check_mode=true) on the task, O(phase) can be V(activation), V(post_activation) or
         V(finalization) instead. The task then only compares the hubs with the identity the checkpoint
         records. It ignores C(checkpoint.reset) and C(checkpoint.reset_from), and a migration journal
-        without a completed preflight does not refuse it. An enabled checkpoint whose C(schema_version)
-        is not V("2.0") is refused, because it cannot be compared.
+        without a completed preflight does not refuse it.
+      - An enabled checkpoint whose C(schema_version) is not V("2.0") is refused, because it cannot be
+        compared. Only C(checkpoint.reset=true) on entry to preflight discards it.
   proof_hubs:
     type: list
     elements: str
@@ -69,9 +76,6 @@ options:
   test_overrides:
     type: dict
     description: Fixture identities for the barrier in V(validate) or V(dry_run) mode.
-  collection_version:
-    type: str
-    description: Collection version to record in the operation identity.
   read_facts:
     type: bool
     description: Read checkpoint facts without performing a phase transition.
@@ -95,6 +99,10 @@ EXAMPLES = r"""
 """
 
 RETURN = r"""
+changed:
+  type: bool
+  description: Whether the task wrote the checkpoint file.
+  returned: on success
 checkpoint:
   type: dict
   description: Checkpoint record for the requested operation.

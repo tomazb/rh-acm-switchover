@@ -15,6 +15,8 @@ import json
 import pytest
 from test_decommission_role_contracts import _standalone_identity, run_decommission_role
 
+from ansible_collections.tomazb.acm_switchover.tests.conftest import COLLECTION_VERSION
+
 _MC_KEY = "cluster.open-cluster-management.io/v1/ManagedCluster//spoke-a"
 _RECORD = {"expected_uid": "mc-uid-spoke-a", "phase": "delete_started"}
 
@@ -46,7 +48,12 @@ def test_a_summary_path_naming_the_checkpoint_is_refused_and_the_checkpoint_surv
     checkpoint = json.loads(checkpoint_file["text_after"])
     assert checkpoint["schema_version"] == "2.0"
     assert checkpoint["operational_data"]["decommission_teardown_records"][_MC_KEY] == _RECORD
-    assert checkpoint["operation_identity"] == _standalone_identity("harness-standalone-primary-uid")
+    # An executing run also records its version in an identity that had none (#646).
+    version = COLLECTION_VERSION if execution_mode == "execute" else ""
+    assert checkpoint["operation_identity"] == {
+        **_standalone_identity("harness-standalone-primary-uid"),
+        "collection_version": version,
+    }
     assert "resolves to the checkpoint file" in output
     assert "The decommission had already failed" in output
     assert "managed_cluster_inventory_unverifiable" in output

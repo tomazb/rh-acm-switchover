@@ -81,6 +81,8 @@ Purpose: Triage the existing Python-oriented test suite into collection-era test
 | `ansible_collections/tomazb/acm_switchover/tests/integration/test_journal_rescue_runtime.py` | collection integration | Shipped-playbook Argo CD rescue under a journal |
 | `ansible_collections/tomazb/acm_switchover/tests/integration/test_role_entry_guard_runtime.py` | collection integration | Direct role entry guards: input validation, checkpoint requirement, recorded expectation |
 | `ansible_collections/tomazb/acm_switchover/tests/integration/test_checkpoint_rewind_fence_runtime.py` | collection integration | The `reset_from` rewind fence across real task workers |
+| `ansible_collections/tomazb/acm_switchover/tests/integration/test_checkpoint_identity_gaps_runtime.py` | collection integration | What the preflight identity barrier refuses (other hubs under a rewind, another schema or version, a reset in a preview), through the shipped playbooks and an installed collection |
+| `ansible_collections/tomazb/acm_switchover/tests/unit/plugins/action/test_checkpoint_barrier_binding.py` | collection unit | The same rules at the `checkpoint_phase` barrier, in every mode |
 | `tests/test_scripts_integration.py` | partial drop, partial bridge docs | only bridge behavior retained |
 | `tests/test_rbac_validator.py` | parity, collection unit | SSAR shape, dry-run validation, and manifest/policy alignment are shared contracts |
 | `tests/release/adapters/test_python_cli.py` | release adapter | Python scenario commands must pass `--report-dir` |

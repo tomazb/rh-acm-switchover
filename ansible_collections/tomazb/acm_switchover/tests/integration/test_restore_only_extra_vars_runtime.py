@@ -89,7 +89,6 @@ def _base_vars(tmp_path: Path, hubs: dict[str, dict[str, str]], *, mode: str = "
             "skip_gitops_check": True,
             "argocd": {"manage": False},
         },
-        "acm_switchover_collection_version": "",
         "ansible_python_interpreter": sys.executable,
     }
     return payload, checkpoint_path, report_dir
@@ -500,7 +499,6 @@ def test_restore_only_pins_do_not_leak_into_subsequent_two_hub_preflight_play(tm
             "skip_gitops_check": True,
             "argocd": {"manage": False},
         },
-        "acm_switchover_collection_version": "",
     }
     plays: list[dict[str, Any]] = [
         {
@@ -589,7 +587,6 @@ def test_restore_only_pins_do_not_leak_into_subsequent_direct_role_expectation_p
             "skip_gitops_check": True,
             "argocd": {"manage": False},
         },
-        "acm_switchover_collection_version": "",
     }
     plays: list[dict[str, Any]] = [
         {
@@ -732,7 +729,6 @@ def test_checkpoint_phase_reset_templates_play_vars_effective_operation(tmp_path
                     "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path), "reset": True},
                 },
                 "acm_switchover_hubs": hubs,
-                "acm_switchover_collection_version": "",
             },
             sort_keys=False,
         ),

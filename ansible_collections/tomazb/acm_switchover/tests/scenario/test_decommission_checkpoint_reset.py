@@ -121,7 +121,6 @@ def _run_checkpoint_enter(
                         "acm_switchover_execution": {"mode": "execute"},
                         "acm_switchover_hubs": _HUBS,
                         "acm_switchover_operation": {},
-                        "acm_switchover_collection_version": "",
                         "acm_switchover_hub_identities": _HUB_IDENTITIES,
                     },
                     "tasks": [

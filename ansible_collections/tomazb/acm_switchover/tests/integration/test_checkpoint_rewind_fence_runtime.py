@@ -11,6 +11,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
@@ -43,7 +44,17 @@ def _transition(phase, status):
     }
 
 
-def _run(tmp_path, checkpoint_path, steps):
+# Where the run can see the two facts: as variables of their own, and in ansible_facts.
+_FACTS = ("_acm_switchover_rewind_consumed", "_acm_switchover_resume_recorded")
+_FACT_REPORT = {
+    "name": "Report where the fences are visible",
+    "ansible.builtin.debug": {
+        "msg": " ".join(f"{name}={{{{ {name} is defined }}}}/{{{{ '{name}' in ansible_facts }}}}" for name in _FACTS)
+    },
+}
+
+
+def _run(tmp_path, checkpoint_path, steps, env=None):
     playbook = tmp_path / "rewind.yml"
     playbook.write_text(
         yaml.safe_dump(
@@ -78,7 +89,7 @@ def _run(tmp_path, checkpoint_path, steps):
                             },
                         },
                     },
-                    "tasks": [_transition(phase, status) for phase, status in steps],
+                    "tasks": [_transition(phase, status) for phase, status in steps] + [_FACT_REPORT],
                 }
             ],
             sort_keys=False,
@@ -91,12 +102,15 @@ def _run(tmp_path, checkpoint_path, steps):
         capture_output=True,
         text=True,
         check=False,
-        env=_ansible_env(_repo_root(), tmp_path),
+        env={**_ansible_env(_repo_root(), tmp_path), **(env or {})},
         timeout=300,
     )
 
 
-def test_a_rewind_is_applied_once_per_invocation_across_task_workers(tmp_path):
+@pytest.mark.parametrize("injected", [True, False], ids=["fact-injection", "no-fact-injection"])
+def test_a_rewind_is_applied_once_per_invocation_across_task_workers(tmp_path, injected):
+    """#646: with ANSIBLE_INJECT_FACT_VARS=False the fences are in ansible_facts and nowhere else."""
+    env = {"ANSIBLE_INJECT_FACT_VARS": str(injected)}
     checkpoint_path = tmp_path / "checkpoint.json"
     checkpoint_path.write_text(
         json.dumps(
@@ -114,13 +128,18 @@ def test_a_rewind_is_applied_once_per_invocation_across_task_workers(tmp_path):
         encoding="utf-8",
     )
     steps = [("preflight", "enter"), ("primary_prep", "enter"), ("primary_prep", "pass"), ("activation", "enter")]
-    completed = _run(tmp_path, checkpoint_path, steps)
+    completed = _run(tmp_path, checkpoint_path, steps, env)
     assert completed.returncode == 0, completed.stdout + completed.stderr
+    # The setting took effect, so this run proves what its id says.
+    for name in _FACTS:
+        assert f"{name}={injected}/True" in completed.stdout, completed.stdout
     stored = json.loads(checkpoint_path.read_text(encoding="utf-8"))
     # The activation enter did not prune the primary_prep this invocation completed.
     assert stored["completed_phases"] == ["preflight", "primary_prep"]
+    # Nor did it replace the phase this invocation resumed from.
+    assert stored["operational_data"]["resume_summary"]["resume_start_phase"] == "primary_prep"
 
     # A later invocation with the same option applies the rewind again.
-    completed = _run(tmp_path, checkpoint_path, [("preflight", "enter")])
+    completed = _run(tmp_path, checkpoint_path, [("preflight", "enter")], env)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert json.loads(checkpoint_path.read_text(encoding="utf-8"))["completed_phases"] == ["preflight"]

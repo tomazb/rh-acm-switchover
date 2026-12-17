@@ -349,7 +349,6 @@ def run_distinct_hub_playbook(tmp_path):
             }
             if not omit_execution_mode:
                 vars_payload["acm_switchover_execution"]["mode"] = mode
-            vars_payload["acm_switchover_collection_version"] = ""
             if variables:
                 _merge_test_vars(vars_payload, variables)
             if omit_execution_mode:

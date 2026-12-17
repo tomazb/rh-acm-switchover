@@ -53,7 +53,6 @@ def test_identity_barrier_validates_inputs_before_unconditional_literal_action()
         "operation": "{{ _acm_effective_operation | default(acm_switchover_operation | default({}), true) }}",
         "execution": "{{ acm_switchover_execution | default({}) }}",
         "test_overrides": "{{ acm_switchover_test_overrides | default({}) }}",
-        "collection_version": "{{ acm_switchover_collection_version | default('') }}",
     }
     assert action["register"] == "_checkpoint_enter"
     assert "when" not in action

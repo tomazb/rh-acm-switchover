@@ -24,6 +24,7 @@ import pytest
 import yaml
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import (
+    COLLECTION_VERSION,
     _ansible_env,
     _merge_test_vars,
     _seed_fixture_defaults,
@@ -51,7 +52,7 @@ def _checkpoint(*, restore_only: bool = False, observability: dict | None = None
         "activation_method": "patch",
         "restore_only": restore_only,
         "old_hub_action": "none" if restore_only else "secondary",
-        "collection_version": "",
+        "collection_version": COLLECTION_VERSION,
     }
     return {
         "schema_version": "2.0",
@@ -283,7 +284,6 @@ def _run_plays(tmp_path, plays, *, record, flag=False, primary_applications=(), 
                     "report_dir": str(tmp_path / "artifacts"),
                     "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
                 },
-                "acm_switchover_collection_version": "",
                 # Extra vars outrank set_fact, so the run_id the checkpoint records is supplied too.
                 "acm_switchover_argocd": {"mode": "pause", "namespace": "argocd", "run_id": RUN_ID},
                 **_variables(flag),

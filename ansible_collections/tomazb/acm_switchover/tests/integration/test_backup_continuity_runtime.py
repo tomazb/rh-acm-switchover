@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.conftest import COLLECTION_VERSION, _ansible_env
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import (
     FakeArgoCDHub,
     application,
@@ -207,7 +207,7 @@ def run_backup_entry(tmp_path):
             "primary_cluster_uid": "" if restore else "uid-primary",
             "secondary_cluster_uid": "wrong-uid" if wrong_identity else "uid-secondary",
             **operation,
-            "collection_version": "",
+            "collection_version": COLLECTION_VERSION,
         }
         # Exact existing format, without any new proof/cache key.
         vectors = json.loads((ROOT / "tests/fixtures/r4_04_migration_evidence_vectors.json").read_text())

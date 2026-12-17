@@ -70,10 +70,14 @@ operator at `--reset-state`. The collection refuses a pre-freeze `reset_from` th
 would move the checkpoint back before the freeze and a `status: reset` of a
 pre-freeze phase (an invalid journal refuses every `reset_from` and every
 `status: reset`), and a `status: fail` of a pre-freeze phase while the journal key is
-present; a fail of `activation` or later is always recorded. For a journal-bearing
-schema `1.0` checkpoint it refuses the schema 1.0 rebuild that would discard
-operational data; journal-preserving `reset_from` rebuilds remain allowed. Its other
-reset paths keep `operational_data`. Without a journal every one of these paths behaves as before.
+present; a fail of `activation` or later is always recorded. Its other
+reset paths keep `operational_data`, so its preflight barrier refuses every `reset_from` over other
+cluster UIDs, with or without a journal. Only `checkpoint.reset: true` moves a checkpoint to them.
+
+The collection's preflight barrier refuses a checkpoint of any schema other than `"2.0"`, and one
+recorded by another version of the collection, until `checkpoint.reset: true`; `reset_from` excuses
+neither (#646). Python does not compare the version of the tool that wrote a state file. See
+[Checkpoint Resume And Reset](artifact-schema.md#checkpoint-resume-and-reset).
 
 The Observability bypass follows the same resume rules on both sides (#635). Python
 keeps raw detection beside the effective decision in `HubFacts`; the collection now
@@ -152,10 +156,11 @@ refused it keeps the original error and the Applications stay paused; after a re
 makes none of those writes even when its own comparison passes. A retry needs that pause and
 does not always restore it, so the refusal tells the operator to verify or restore it before a
 retry, and names `playbooks/argocd_resume.yml` only for abandoning the operation. The Python CLI
-has no direct phase entry. The Python CLI refuses `--dry-run` combined with `--reset-state`; the collection accepts `checkpoint.reset` or
-`checkpoint.reset_from` in a `dry_run` or `validate` run whose hubs match the recorded identity
-and writes nothing. Over a changed hub it refuses them at a phase role entry, which a direct
-role entry reaches; a shipped `validate` run ends after preflight and reaches none.
+has no direct phase entry. The Python CLI refuses `--dry-run` combined with `--reset-state`, and accepts `--validate-only` with
+it. The collection does the same at its preflight barrier: `checkpoint.reset: true` is refused in
+`dry_run` mode and check mode, and accepted in plain `validate`, which writes nothing. It also
+accepts `checkpoint.reset_from` in a preview whose hubs match the recorded identity, and refuses it
+at the barrier where the executing run would.
 Execute-mode Collection preflight reads the applicable resource inventories
 from the configured hubs and uses those results for validation. Native check
 mode with execution mode `execute` follows the same read path. Restore-only
