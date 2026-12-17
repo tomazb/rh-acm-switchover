@@ -1077,6 +1077,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   encounters missing or mismatched contexts that would otherwise trigger a reset (#404).
 - Ansible preflight preserves discovered Velero Backups when no backup needs to finish
   before validation, on the primary hub during switchover and on the target hub during restore-only (#389).
+- The Ansible Collection refuses a partly supplied `acm_switchover_operation`,
+  `acm_switchover_features`, `acm_switchover_execution` or `acm_switchover_rbac_bootstrap`
+  before reading it, naming the dictionary and every missing key (#630). Ansible replaces a
+  supplied dictionary as a whole, so a missing key used to drop its default and fail mid-run
+  or split the run between defaults. Every playbook and every role that reads these
+  dictionaries checks them first, whatever tags are selected; a supplied value that is not a
+  mapping or does not render is refused too. Standalone decommission now also refuses
+  `checkpoint.enabled: true` without a path before any read. Inventories that set only some
+  keys must be completed; an RBAC bootstrap dictionary, for example, now needs
+  `include_import_secret_read`. The collection's `docs/variable-reference.md` lists every
+  key, and the role defaults, the example variables and the documented commands carry them.
+
 - Standalone Ansible decommission rejects unrecognized execution modes before
   checkpoint entry or Kubernetes access, including when checkpointing is disabled (#391).
 - Post-activation verifies the observatorium-api rollout in both the Python CLI and Ansible

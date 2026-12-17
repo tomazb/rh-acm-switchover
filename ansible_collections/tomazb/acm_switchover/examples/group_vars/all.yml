@@ -1,4 +1,9 @@
 ---
+# Each settings dictionary below (acm_switchover_operation, acm_switchover_features,
+# acm_switchover_execution) carries every key docs/variable-reference.md documents for it.
+# Ansible replaces a dictionary as a whole, so a supplied dictionary that leaves a key out
+# drops that key's default, and the collection refuses it before reading it. Copy a whole
+# dictionary and change only the values you need.
 acm_switchover_hubs:
   primary:
     context: primary-hub
@@ -8,14 +13,17 @@ acm_switchover_hubs:
     kubeconfig: ./kubeconfigs/hub.kubeconfig
 
 acm_switchover_operation:
+  # playbooks/restore_only.yml sets restore_only, method and old_hub_action itself.
+  restore_only: false
   method: passive
   old_hub_action: secondary
   activation_method: patch
-  # Leave the minimum unset so each flow uses its default: switchover derives the expected
+  # Leave the minimum null so each flow uses its default: switchover derives the expected
   # ManagedCluster names and count from preflight, and restore-only requires at least one
-  # restored non-local ManagedCluster. An explicit minimum is an additional count floor;
-  # preflight-derived names stay enforced. An explicit 0 is the opt-in for an empty target.
-  # min_managed_clusters: 1
+  # restored non-local ManagedCluster. An explicit minimum (for example 1) is an additional
+  # count floor; preflight-derived names stay enforced. An explicit 0 is the opt-in for an
+  # empty target.
+  min_managed_clusters:
   # Audited waiver of the expected ManagedCluster name check. To request it, set
   # skip_managed_cluster_expectations: true with a scope (activation, post_activation
   # or both) and a non-empty actor and reason; request_id is optional.
@@ -36,12 +44,14 @@ acm_switchover_operation:
 
 acm_switchover_features:
   manage_auto_import_strategy: false
+  token_expiry_warning_hours: 4
   skip_observability_checks: false
   skip_gitops_check: false
   skip_rbac_validation: false
   disable_observability_on_secondary: false
   argocd:
     manage: false
+    resume_on_failure: false
   klusterlet:
     strict_remediation: false
 
@@ -53,6 +63,11 @@ acm_switchover_execution:
   concurrency:
     klusterlet_probe_workers: 10
     klusterlet_remediation_workers: 10
+  timeouts:
+    klusterlet_request_seconds: 30
+    klusterlet_worker_seconds: 180
+    klusterlet_recheck_seconds: 300
+    klusterlet_recheck_interval_seconds: 10
   # mode: execute requires enabled: true. Activation records the migration journal in the
   # checkpoint before any Restore mutation, and the playbooks refuse to execute without it.
   checkpoint:

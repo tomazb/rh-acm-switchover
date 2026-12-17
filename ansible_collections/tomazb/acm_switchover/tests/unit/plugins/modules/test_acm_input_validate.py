@@ -1,14 +1,17 @@
 """Tests for the acm_input_validate collection module."""
 
+import json
 import pathlib
 from typing import Any
 
 import pytest
 import yaml
 
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import SETTINGS_DICTIONARY_KEYS
 from ansible_collections.tomazb.acm_switchover.plugins.modules import acm_input_validate
 from ansible_collections.tomazb.acm_switchover.plugins.modules.acm_input_validate import (
     build_input_validation_results,
+    build_settings_validation_results,
     summarize_input_validation,
 )
 
@@ -875,3 +878,203 @@ def test_nested_boolean_config_inputs_must_be_strict_booleans(path_tuple, expect
     assert f"{expected_field} must be a boolean" == op_result["message"]
     # String "false" on checkpoint.enabled must not emit bogus missing checkpoint.path error
     assert not any(item["id"] == "preflight-input-checkpoint-path" for item in results)
+
+
+# --- #630: a partly supplied settings dictionary -------------------------------------
+
+_SETTINGS_PARAMS = {
+    "acm_switchover_operation": "operation",
+    "acm_switchover_features": "features",
+    "acm_switchover_execution": "execution",
+    "acm_switchover_rbac_bootstrap": "rbac_bootstrap",
+}
+
+
+def _complete_settings() -> dict[str, dict]:
+    """Every dictionary as the collection ships it: the example, plus the RBAC role default."""
+    collection = pathlib.Path(acm_input_validate.__file__).parents[2]
+    example = yaml.safe_load((collection / "examples/group_vars/all.yml").read_text(encoding="utf-8"))
+    rbac = yaml.safe_load((collection / "roles/rbac_bootstrap/defaults/main.yml").read_text(encoding="utf-8"))
+    return {
+        "operation": example["acm_switchover_operation"],
+        "features": example["acm_switchover_features"],
+        "execution": example["acm_switchover_execution"],
+        "rbac_bootstrap": rbac["acm_switchover_rbac_bootstrap"],
+    }
+
+
+def _without(value: dict, dotted: str) -> dict:
+    copy = json.loads(json.dumps(value))
+    cursor = copy
+    *parents, leaf = dotted.split(".")
+    for part in parents:
+        cursor = cursor[part]
+    del cursor[leaf]
+    return copy
+
+
+def _settings_failures(params: dict) -> list[dict]:
+    return [item for item in build_settings_validation_results(params) if item["status"] == "fail"]
+
+
+def _every_documented_key():
+    for name, keys in SETTINGS_DICTIONARY_KEYS.items():
+        for key in keys:
+            yield pytest.param(name, key, id=f"{name}.{key}")
+
+
+@pytest.mark.parametrize(("name", "key"), list(_every_documented_key()))
+def test_a_dictionary_missing_one_documented_key_is_refused_naming_it(name, key):
+    params = _complete_settings()
+    param = _SETTINGS_PARAMS[name]
+    params[param] = _without(params[param], key)
+
+    failures = _settings_failures(params)
+
+    assert [item["id"] for item in failures] == [f"preflight-input-settings-{param.replace('_', '-')}"]
+    message = failures[0]["message"]
+    assert message.startswith(f"{name} is missing {key}.")
+    assert failures[0]["severity"] == "critical"
+
+
+def test_the_shipped_dictionaries_pass_the_settings_check():
+    results = build_settings_validation_results(_complete_settings())
+
+    assert summarize_input_validation(results)["passed"]
+    assert sorted(item["id"] for item in results) == [
+        "preflight-input-settings-execution",
+        "preflight-input-settings-features",
+        "preflight-input-settings-operation",
+        "preflight-input-settings-rbac-bootstrap",
+    ]
+
+
+def test_every_missing_key_of_every_dictionary_is_named():
+    params = _complete_settings()
+    params["execution"] = {"mode": "execute", "checkpoint": {"enabled": False, "path": ".state/run.json"}}
+    params["features"] = _without(_without(params["features"], "token_expiry_warning_hours"), "argocd.manage")
+
+    failures = {item["id"]: item["message"] for item in _settings_failures(params)}
+
+    assert set(failures) == {"preflight-input-settings-execution", "preflight-input-settings-features"}
+    assert failures["preflight-input-settings-features"].startswith(
+        "acm_switchover_features is missing token_expiry_warning_hours, argocd.manage."
+    )
+    supplied = {"mode", "checkpoint.enabled", "checkpoint.path"}
+    missing = [key for key in SETTINGS_DICTIONARY_KEYS["acm_switchover_execution"] if key not in supplied]
+    assert failures["preflight-input-settings-execution"].startswith(
+        f"acm_switchover_execution is missing {', '.join(missing)}."
+    )
+
+
+def test_the_refusal_explains_why_and_where_to_copy_from():
+    params = _complete_settings()
+    params["features"] = _without(params["features"], "token_expiry_warning_hours")
+
+    message = _settings_failures(params)[0]["message"]
+
+    assert "replaces the whole dictionary" in message
+    assert "examples/group_vars/all.yml" in message
+
+
+def test_an_omitted_dictionary_is_not_checked():
+    results = build_settings_validation_results({"execution": _complete_settings()["execution"]})
+
+    assert [item["id"] for item in results] == ["preflight-input-settings-execution"]
+    assert summarize_input_validation(results)["passed"]
+
+
+@pytest.mark.parametrize("bad_value", [[], "execute", 1])
+def test_a_settings_value_that_is_not_a_dictionary_is_refused(bad_value):
+    failures = _settings_failures({"execution": bad_value})
+
+    assert [item["message"] for item in failures] == ["acm_switchover_execution must be a dictionary"]
+
+
+def test_a_nested_section_that_is_not_a_dictionary_names_its_keys():
+    params = {"execution": {**_complete_settings()["execution"], "timeouts": None}}
+
+    message = _settings_failures(params)[0]["message"]
+
+    assert message.startswith(
+        "acm_switchover_execution is missing timeouts.klusterlet_request_seconds, "
+        "timeouts.klusterlet_worker_seconds, timeouts.klusterlet_recheck_seconds, "
+        "timeouts.klusterlet_recheck_interval_seconds."
+    )
+
+
+def test_extra_keys_are_not_refused():
+    # operation.decommission (the standalone discriminator), allow_zero_managed_clusters and
+    # execution.run_id are read but not table rows; only a missing key is refused.
+    params = _complete_settings()
+    params["operation"] = {**params["operation"], "decommission": True, "allow_zero_managed_clusters": False}
+    params["execution"] = {**params["execution"], "run_id": "run-1"}
+
+    assert not _settings_failures(params)
+
+
+class _ModuleExit(SystemExit):
+    def __init__(self, results):
+        super().__init__(0)
+        self.results = results
+
+
+def _run_module(monkeypatch, args: dict) -> dict:
+    from ansible.module_utils import basic
+    from ansible.module_utils.basic import AnsibleModule as RealAnsibleModule
+
+    class Capturing(RealAnsibleModule):
+        def exit_json(self, **kwargs):
+            raise _ModuleExit(kwargs)
+
+        def fail_json(self, **kwargs):
+            raise _ModuleExit({**kwargs, "failed": True})
+
+    monkeypatch.setattr(acm_input_validate, "AnsibleModule", Capturing)
+    monkeypatch.setattr(basic, "_ANSIBLE_ARGS", json.dumps({"ANSIBLE_MODULE_ARGS": args}).encode("utf-8"))
+    if hasattr(basic, "_ANSIBLE_PROFILE"):
+        monkeypatch.setattr(basic, "_ANSIBLE_PROFILE", "legacy")
+    with pytest.raises(_ModuleExit) as exited:
+        acm_input_validate.main()
+    return exited.value.results
+
+
+def test_the_settings_scope_needs_no_hub_or_operation(monkeypatch):
+    params = _complete_settings()
+    result = _run_module(
+        monkeypatch,
+        {"scope": "settings", "rbac_bootstrap": params["rbac_bootstrap"], "execution": params["execution"]},
+    )
+
+    assert result.get("failed") is not True
+    assert result["passed"] is True and result["changed"] is False
+
+
+def test_the_settings_scope_reports_a_partial_dictionary(monkeypatch):
+    result = _run_module(monkeypatch, {"scope": "settings", "rbac_bootstrap": {"role": "operator"}})
+
+    assert result["failed"] is True
+    assert result["passed"] is False
+    message = (
+        "acm_switchover_rbac_bootstrap is missing include_decommission, include_import_secret_read, "
+        "generate_kubeconfigs, validate_permissions, token_duration, output_dir."
+    )
+    assert result["results"][0]["message"].startswith(message)
+    assert message in result["msg"]
+
+
+def test_the_inputs_scope_still_requires_every_input(monkeypatch):
+    result = _run_module(monkeypatch, {"execution": _complete_settings()["execution"]})
+
+    assert result["failed"] is True
+    assert "hubs" in result["msg"] and "operation" in result["msg"] and "features" in result["msg"]
+
+
+def test_input_validate_module_declares_the_settings_options():
+    documentation = yaml.safe_load(acm_input_validate.DOCUMENTATION)
+
+    assert documentation["options"]["scope"]["choices"] == ["inputs", "settings"]
+    assert documentation["options"]["scope"]["default"] == "inputs"
+    assert documentation["options"]["rbac_bootstrap"]["type"] == "dict"
+    for option in ("hubs", "operation", "execution", "features"):
+        assert documentation["options"][option]["required"] is False

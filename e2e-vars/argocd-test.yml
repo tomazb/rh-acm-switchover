@@ -8,10 +8,36 @@ acm_switchover_hubs:
     context: mgmt1
     kubeconfig: /tmp/acm-switchover/kubeconfig
 acm_switchover_features:
+  manage_auto_import_strategy: false
+  token_expiry_warning_hours: 4
+  skip_observability_checks: false
+  skip_gitops_check: false
+  skip_rbac_validation: false
+  disable_observability_on_secondary: false
   argocd:
     manage: true
+    resume_on_failure: false
+  klusterlet:
+    strict_remediation: false
 acm_switchover_argocd:
   namespace: openshift-gitops
 acm_switchover_execution:
   mode: execute
-  run_id: "e2e-argocd-test-001"
+  verbose: false
+  force: false
+  report_dir: ./artifacts
+  checkpoint:
+    enabled: false
+    backend: file
+    path: .state/switchover.json
+    reset: false
+    reset_from: ''
+  concurrency:
+    klusterlet_probe_workers: 10
+    klusterlet_remediation_workers: 10
+  timeouts:
+    klusterlet_request_seconds: 30
+    klusterlet_worker_seconds: 180
+    klusterlet_recheck_seconds: 300
+    klusterlet_recheck_interval_seconds: 10
+  run_id: e2e-argocd-test-001

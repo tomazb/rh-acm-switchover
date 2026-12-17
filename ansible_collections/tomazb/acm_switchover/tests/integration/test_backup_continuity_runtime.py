@@ -26,6 +26,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_
     LEGACY_INVENTORY,
     FakeMigrationHub,
 )
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 ROOT = Path(__file__).resolve().parents[5]
 COLLECTION = ROOT / "ansible_collections/tomazb/acm_switchover"
@@ -255,6 +256,8 @@ def run_backup_entry(tmp_path):
             **(extra or {}),
         }
         vf = tmp_path / "vars.yml"
+        # A supplied settings dictionary must carry every documented key (#630).
+        variables = with_complete_settings(variables)
         vf.write_text(yaml.safe_dump(variables))
         if route == "role":
             playbook = tmp_path / "role.yml"

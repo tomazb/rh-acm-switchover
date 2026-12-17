@@ -19,6 +19,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api
     write_kubeconfig,
 )
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import LEGACY_INVENTORY
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import complete_settings, with_complete_settings
 
 PLAYBOOK_PATH = "ansible_collections/tomazb/acm_switchover/playbooks/restore_only.yml"
 
@@ -91,7 +92,8 @@ def _base_vars(tmp_path: Path, hubs: dict[str, dict[str, str]], *, mode: str = "
         },
         "ansible_python_interpreter": sys.executable,
     }
-    return payload, checkpoint_path, report_dir
+    # A supplied settings dictionary must carry every documented key (#630).
+    return with_complete_settings(payload), checkpoint_path, report_dir
 
 
 def _run_restore_only(
@@ -133,16 +135,19 @@ def _run_restore_only(
         {},
         {"restore_only": False, "method": "passive", "old_hub_action": "decommission"},
     ],
-    ids=["partial-manage-auto-import", "partial-allow-zero", "empty-map", "conflicting-pins"],
+    ids=["manage-auto-import", "allow-zero", "defaults", "conflicting-pins"],
 )
 def test_restore_only_pins_beat_cli_extra_vars_on_fresh_execute(tmp_path, cli_operation):
+    # A supplied operation is complete (#630); the playbook's pins still beat its values.
     primary, secondary, hubs = _setup_hubs(tmp_path)
     try:
         vars_payload, checkpoint_path, _report_dir = _base_vars(tmp_path, hubs, mode="execute")
         completed = _run_restore_only(
             tmp_path,
             vars_payload,
-            extra_vars_args=[json.dumps({"acm_switchover_operation": cli_operation})],
+            extra_vars_args=[
+                json.dumps({"acm_switchover_operation": complete_settings("acm_switchover_operation", cli_operation)})
+            ],
         )
     finally:
         primary_requests = primary.requests
@@ -159,6 +164,43 @@ def test_restore_only_pins_beat_cli_extra_vars_on_fresh_execute(tmp_path, cli_op
     assert identity["old_hub_action"] == "none"
     assert identity["primary_context"] == ""
     assert identity["primary_cluster_uid"] == ""
+
+
+@pytest.mark.parametrize(
+    "cli_operation",
+    [
+        {"manage_auto_import_strategy": True},
+        {"allow_zero_managed_clusters": True},
+        {},
+        {"restore_only": False, "method": "passive", "old_hub_action": "decommission"},
+    ],
+    ids=["partial-manage-auto-import", "partial-allow-zero", "empty-map", "conflicting-pins"],
+)
+def test_restore_only_refuses_a_partial_cli_operation_before_any_hub_request(tmp_path, cli_operation):
+    # #630: the playbook's pins used to fill a partial operation in; a partly supplied
+    # operation is now refused before any read, naming the keys it lacks.
+    primary, secondary, hubs = _setup_hubs(tmp_path)
+    try:
+        vars_payload, checkpoint_path, _report_dir = _base_vars(tmp_path, hubs, mode="execute")
+        completed = _run_restore_only(
+            tmp_path,
+            vars_payload,
+            extra_vars_args=[json.dumps({"acm_switchover_operation": cli_operation})],
+        )
+    finally:
+        primary_requests = primary.requests
+        secondary_requests = secondary.requests
+        primary.close()
+        secondary.close()
+
+    output = _output(completed)
+    assert completed.returncode != 0, output
+    assert "acm_switchover_operation is missing " in output, output
+    missing = output.split("acm_switchover_operation is missing ", 1)[1].split(".", 1)[0]
+    assert "activation_method" in missing
+    assert primary_requests == []
+    assert secondary_requests == []
+    assert not checkpoint_path.exists()
 
 
 def test_resumed_restore_only_accepts_checkpoint_and_reaches_minor_gate_with_conflicting_extra_vars(tmp_path):
@@ -206,7 +248,9 @@ def test_resumed_restore_only_accepts_checkpoint_and_reaches_minor_gate_with_con
         ),
         encoding="utf-8",
     )
-    conflicting = {"restore_only": False, "method": "passive", "old_hub_action": "decommission"}
+    conflicting = complete_settings(
+        "acm_switchover_operation", {"restore_only": False, "method": "passive", "old_hub_action": "decommission"}
+    )
     try:
         completed = _run_restore_only(
             tmp_path,
@@ -234,7 +278,15 @@ def test_restore_only_preserves_and_validates_caller_operation_fields_under_extr
         completed = _run_restore_only(
             tmp_path,
             vars_payload,
-            extra_vars_args=[json.dumps({"acm_switchover_operation": {"min_managed_clusters": -1}})],
+            extra_vars_args=[
+                json.dumps(
+                    {
+                        "acm_switchover_operation": complete_settings(
+                            "acm_switchover_operation", {"min_managed_clusters": -1}
+                        )
+                    }
+                )
+            ],
         )
     finally:
         primary_requests = primary.requests
@@ -489,29 +541,34 @@ def test_restore_only_pins_do_not_leak_into_subsequent_two_hub_preflight_play(tm
     preflight_report_dir = tmp_path / "preflight-artifacts"
     secondary_only_hubs = {"primary": {"context": "", "kubeconfig": ""}, "secondary": two_hubs["secondary"]}
 
-    common_vars = {
-        "ansible_python_interpreter": sys.executable,
-        "acm_switchover_features": {
-            "manage_auto_import_strategy": False,
-            "token_expiry_warning_hours": 4,
-            "skip_rbac_validation": True,
-            "skip_observability_checks": True,
-            "skip_gitops_check": True,
-            "argocd": {"manage": False},
-        },
-    }
+    common_vars = with_complete_settings(
+        {
+            "ansible_python_interpreter": sys.executable,
+            "acm_switchover_features": {
+                "manage_auto_import_strategy": False,
+                "token_expiry_warning_hours": 4,
+                "skip_rbac_validation": True,
+                "skip_observability_checks": True,
+                "skip_gitops_check": True,
+                "argocd": {"manage": False},
+            },
+        }
+    )
     plays: list[dict[str, Any]] = [
         {
             "name": "Play 1 restore-only validate",
             "ansible.builtin.import_playbook": str(_repo_root() / PLAYBOOK_PATH),
             "vars": {
                 "acm_switchover_hubs": secondary_only_hubs,
-                "acm_switchover_execution": {
-                    "mode": "validate",
-                    "run_id": "play1-restore-only",
-                    "report_dir": str(restore_report_dir),
-                    "checkpoint": {"enabled": False},
-                },
+                "acm_switchover_execution": complete_settings(
+                    "acm_switchover_execution",
+                    {
+                        "mode": "validate",
+                        "run_id": "play1-restore-only",
+                        "report_dir": str(restore_report_dir),
+                        "checkpoint": {"enabled": False},
+                    },
+                ),
                 "acm_switchover_test_overrides": {
                     "non_live_hub_identities": {"secondary": {"cluster_uid": "LIVE-SECONDARY"}},
                 },
@@ -524,19 +581,25 @@ def test_restore_only_pins_do_not_leak_into_subsequent_two_hub_preflight_play(tm
             ),
             "vars": {
                 "acm_switchover_hubs": two_hubs,
-                "acm_switchover_operation": {
-                    "restore_only": False,
-                    "method": "passive",
-                    "activation_method": "patch",
-                    "old_hub_action": "secondary",
-                    "allow_zero_managed_clusters": True,
-                },
-                "acm_switchover_execution": {
-                    "mode": "validate",
-                    "run_id": "play2-preflight",
-                    "report_dir": str(preflight_report_dir),
-                    "checkpoint": {"enabled": False},
-                },
+                "acm_switchover_operation": complete_settings(
+                    "acm_switchover_operation",
+                    {
+                        "restore_only": False,
+                        "method": "passive",
+                        "activation_method": "patch",
+                        "old_hub_action": "secondary",
+                        "allow_zero_managed_clusters": True,
+                    },
+                ),
+                "acm_switchover_execution": complete_settings(
+                    "acm_switchover_execution",
+                    {
+                        "mode": "validate",
+                        "run_id": "play2-preflight",
+                        "report_dir": str(preflight_report_dir),
+                        "checkpoint": {"enabled": False},
+                    },
+                ),
                 "acm_switchover_test_overrides": {
                     "non_live_hub_identities": {
                         "primary": {"cluster_uid": "LIVE-PRIMARY"},
@@ -577,29 +640,34 @@ def test_restore_only_pins_do_not_leak_into_subsequent_direct_role_expectation_p
     restore_report_dir = tmp_path / "restore-only-artifacts"
     out_file = tmp_path / "expectation-after-restore-only.json"
 
-    common_vars = {
-        "ansible_python_interpreter": sys.executable,
-        "acm_switchover_features": {
-            "manage_auto_import_strategy": False,
-            "token_expiry_warning_hours": 4,
-            "skip_rbac_validation": True,
-            "skip_observability_checks": True,
-            "skip_gitops_check": True,
-            "argocd": {"manage": False},
-        },
-    }
+    common_vars = with_complete_settings(
+        {
+            "ansible_python_interpreter": sys.executable,
+            "acm_switchover_features": {
+                "manage_auto_import_strategy": False,
+                "token_expiry_warning_hours": 4,
+                "skip_rbac_validation": True,
+                "skip_observability_checks": True,
+                "skip_gitops_check": True,
+                "argocd": {"manage": False},
+            },
+        }
+    )
     plays: list[dict[str, Any]] = [
         {
             "name": "Play 1 restore-only validate",
             "ansible.builtin.import_playbook": str(_repo_root() / PLAYBOOK_PATH),
             "vars": {
                 "acm_switchover_hubs": two_hubs,
-                "acm_switchover_execution": {
-                    "mode": "validate",
-                    "run_id": "play1-restore-only",
-                    "report_dir": str(restore_report_dir),
-                    "checkpoint": {"enabled": False},
-                },
+                "acm_switchover_execution": complete_settings(
+                    "acm_switchover_execution",
+                    {
+                        "mode": "validate",
+                        "run_id": "play1-restore-only",
+                        "report_dir": str(restore_report_dir),
+                        "checkpoint": {"enabled": False},
+                    },
+                ),
                 "acm_switchover_test_overrides": {
                     "non_live_hub_identities": {"secondary": {"cluster_uid": "LIVE-SECONDARY"}},
                 },
@@ -815,7 +883,9 @@ def test_direct_finalization_rejects_external_effective_operation_before_old_hub
     """
     primary, secondary, hubs = _setup_hubs(tmp_path, include_primary_in_hubs=True)
     vars_payload, checkpoint_path, _report_dir = _base_vars(tmp_path, hubs, mode="execute")
-    vars_payload["acm_switchover_operation"] = {"method": "passive", "old_hub_action": "none"}
+    vars_payload["acm_switchover_operation"] = complete_settings(
+        "acm_switchover_operation", {"method": "passive", "old_hub_action": "none"}
+    )
     plays: list[dict[str, Any]] = [
         {
             "name": "Direct finalization role entry",

@@ -130,8 +130,9 @@ Targeted release framework tests cover the new certification path; run `python -
 1. **Bootstrap RBAC** (prerequisite):
    ```bash
    ansible-playbook ansible_collections/tomazb/acm_switchover/playbooks/rbac_bootstrap.yml \
-     -e acm_switchover_hubs='...' \
-     -e acm_switchover_rbac_bootstrap='{"role":"operator","include_decommission":true}'
+     -i ansible_collections/tomazb/acm_switchover/examples/inventory.yml \
+     -e acm_switchover_hubs='{"primary":{"kubeconfig":"/path/to/primary","context":"primary-ctx"}}' \
+     -e acm_switchover_rbac_bootstrap='{"role":"operator","include_decommission":true,"include_import_secret_read":false,"generate_kubeconfigs":false,"validate_permissions":false,"token_duration":"24h","output_dir":"./kubeconfigs"}'
    ```
 
 2. **Enable certification**:

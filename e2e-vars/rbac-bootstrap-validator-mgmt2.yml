@@ -6,8 +6,28 @@ acm_switchover_hubs:
 acm_switchover_rbac_bootstrap:
   role: validator
   include_decommission: false
+  include_import_secret_read: false
   generate_kubeconfigs: true
   validate_permissions: true
+  token_duration: 24h
+  output_dir: ./kubeconfigs
   kubeconfig_path: /tmp/acm-switchover/r6-validator-kubeconfig
 acm_switchover_execution:
   mode: execute
+  verbose: false
+  force: false
+  report_dir: ./artifacts
+  checkpoint:
+    enabled: false
+    backend: file
+    path: .state/switchover.json
+    reset: false
+    reset_from: ''
+  concurrency:
+    klusterlet_probe_workers: 10
+    klusterlet_remediation_workers: 10
+  timeouts:
+    klusterlet_request_seconds: 30
+    klusterlet_worker_seconds: 180
+    klusterlet_recheck_seconds: 300
+    klusterlet_recheck_interval_seconds: 10

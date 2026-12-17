@@ -1,4 +1,9 @@
 ---
+# #630: refuse a partly supplied settings dictionary before this role's first read of one.
+# Untagged like the work it protects, so no tag selection runs that work without it.
+- name: Refuse a partly supplied settings dictionary at the role entry
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/require_complete_settings.yml"
+
 - name: Refuse an unknown execution mode before any API request
   ansible.builtin.assert:
     that:

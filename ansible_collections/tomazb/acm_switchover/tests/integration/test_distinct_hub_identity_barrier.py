@@ -162,9 +162,11 @@ def test_same_live_cluster_rejects_spoofed_distinct_extra_vars(
     assert _write_requests(run) == []
 
 
-def test_missing_execution_mode_uses_execute_identity_freshness(
+def test_missing_execution_mode_is_refused_before_any_identity_read(
     run_distinct_hub_playbook,
 ):
+    # #630: an execution dictionary without mode is no longer read as execute; it is refused
+    # before the first read, so the malicious identity overrides are never consulted either.
     run = run_distinct_hub_playbook(
         primary_uid="LIVE-SAME",
         secondary_uid="LIVE-SAME",
@@ -175,9 +177,10 @@ def test_missing_execution_mode_uses_execute_identity_freshness(
     output = _visible_output(run)
 
     assert run.completed.returncode != 0
-    assert EQUAL_UID_REFUSAL in output
-    assert len(_identity_gets(run.primary_requests)) == 1
-    assert len(_identity_gets(run.secondary_requests)) == 1
+    assert "acm_switchover_execution is missing mode." in output
+    assert EQUAL_UID_REFUSAL not in output
+    assert _identity_gets(run.primary_requests) == []
+    assert _identity_gets(run.secondary_requests) == []
     assert run.checkpoint_after is None
     assert _write_requests(run) == []
 

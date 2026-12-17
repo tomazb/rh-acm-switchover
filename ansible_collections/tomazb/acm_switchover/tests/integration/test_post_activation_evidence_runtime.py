@@ -18,6 +18,7 @@ import yaml
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 _MC_LIST = "/apis/cluster.open-cluster-management.io/v1/managedclusters"
 _MCH_LIST = "/apis/operator.open-cluster-management.io/v1/namespaces/open-cluster-management/multiclusterhubs"
@@ -161,6 +162,8 @@ def run_post_activation(tmp_path):
             encoding="utf-8",
         )
         vars_file = tmp_path / "vars.yml"
+        # A supplied settings dictionary must carry every documented key (#630).
+        variables = with_complete_settings(variables)
         vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
         before = checkpoint_path.read_bytes()
         stat_before = checkpoint_path.stat()

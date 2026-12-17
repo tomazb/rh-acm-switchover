@@ -8,7 +8,14 @@ acm_switchover_hubs:
     kubeconfig: /tmp/acm-switchover/kubeconfig
 
 acm_switchover_features:
-  skip_rbac_validation: false
+  manage_auto_import_strategy: false
+  token_expiry_warning_hours: 4
   skip_observability_checks: false
+  skip_gitops_check: false
+  skip_rbac_validation: false
+  disable_observability_on_secondary: false
   argocd:
     manage: false
+    resume_on_failure: false
+  klusterlet:
+    strict_remediation: false

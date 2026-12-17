@@ -31,7 +31,9 @@ class TestArgoCDManageMain:
         self.tasks = yaml.safe_load(ARGOCD_MAIN.read_text()) or []
 
     def test_discovery_is_the_first_import_and_follows_execution_mode_validation(self):
-        entry = self.tasks[0]
+        # Only the read-only settings check (#630) precedes it.
+        assert self.tasks[0]["ansible.builtin.include_tasks"].endswith("common/tasks/require_complete_settings.yml")
+        entry = self.tasks[1]
         assert entry["ansible.builtin.assert"]["that"] == [
             "(acm_switchover_execution.mode | default('dry_run')) in ['execute', 'dry_run', 'validate']"
         ]

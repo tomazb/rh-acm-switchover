@@ -21,8 +21,33 @@
   The legacy `acm_primary_*_info` and `acm_secondary_*_info` preflight fixtures
   are also test-only and apply in explicit `dry_run` or `validate`. Preflight
   uses fresh resource reads in `execute`, including native check mode and
-  invocations that omit the mode.
+  invocations that do not supply `acm_switchover_execution`, whose default mode is
+  `execute`.
 - Checkpoint files are collection-owned JSON state and are not interchangeable with Python CLI state files.
+
+## Supplying a settings dictionary
+
+A supplied settings dictionary must carry every key. `acm_switchover_operation`,
+`acm_switchover_features`, `acm_switchover_execution` and `acm_switchover_rbac_bootstrap` are
+nested dictionaries whose defaults live in the roles. Ansible does not merge a supplied
+dictionary into those defaults (`hash_behaviour=replace`): a value from the inventory,
+`group_vars` or `-e` replaces the whole dictionary, so every key it leaves out loses its
+default. A read without its own default would then fail mid-run, and a read with a different
+fallback would split the run (a dictionary without `mode` used to run preflight as `execute`
+and every later phase as a dry run).
+
+Every entry point therefore refuses a supplied dictionary that lacks any key the tables
+below list for it, nested keys included, before it reads one: every playbook, and every role
+at its own entry. The check is untagged, like the work it protects, so no `--tags` or
+`--skip-tags` selection runs that work without it. The refusal names the dictionary and
+every missing key. A key whose default is null or empty is still a key: write it with that
+value (`min_managed_clusters:` with no value is null). Extra keys, such as the optional
+`acm_switchover_execution.run_id` and
+`acm_switchover_operation.allow_zero_managed_clusters`, are not refused. A supplied value
+that is not a dictionary (a string, a list or null) is refused too. A dictionary that is not
+supplied at all keeps the defaults. Copy the whole dictionary from
+`examples/group_vars/all.yml` (for `acm_switchover_rbac_bootstrap`, from
+`roles/rbac_bootstrap/defaults/main.yml`) and change only the values you need.
 
 ## Core Input Variables
 
@@ -45,9 +70,14 @@
 | `min_managed_clusters` | int or null | null | Omitted/null derives expected non-local ManagedCluster names/count from preflight. Restore-only activation defaults to a minimum of one. To permit an empty destination through both activation and post-activation, explicitly set `min_managed_clusters: 0` and have no expected names. `allow_zero_managed_clusters` affects only post-activation resolution when the minimum is omitted and no names are expected. An explicit value is an additional count floor, like the Python CLI: it never clears the expected names, so explicit `0` permits an empty non-local ManagedCluster target only when no name is expected, and a positive value enforces that minimum count beside the names. `allow_zero_managed_clusters` likewise resolves to false whenever names are expected |
 | `skip_managed_cluster_expectations` | bool | `false` | Request the audited waiver of the expected ManagedCluster **name** check (never the count floor). Requires `managed_cluster_expectation_waiver` |
 | `managed_cluster_expectation_waiver.scope` | `activation`, `post_activation`, `both`, or null | null | Name check the waiver covers; required when `skip_managed_cluster_expectations` is true. Restore-only refuses every scope (`waiver_expected_names_empty`): it records no expected name |
-| `managed_cluster_expectation_waiver.actor` / `.reason` | str | `""` | Who requests the waiver and why; both non-empty when requested |
+| `managed_cluster_expectation_waiver.actor` | str | `""` | Who requests the waiver; non-empty when requested |
+| `managed_cluster_expectation_waiver.reason` | str | `""` | Why the waiver is requested; non-empty when requested |
 | `managed_cluster_expectation_waiver.request_id` | str or null | null | Optional change or ticket reference; cannot be empty when set |
-| `migration_cleanup_repair` | dict | all fields empty | Audited acknowledgement of a journaled Restore cleanup in `recovery_required`. Naming any field requests it, and then all are required: non-empty `actor` and `reason`, a non-empty `inspected_evidence` list, and the UUID `run_id` and `operation_id` the recovery error names. Accepted only in `recovery_required` after a fresh read proves the journaled Restore absent; clear it once the cleanup is repaired, since a repeated request is then refused |
+| `migration_cleanup_repair.actor` | str | `""` | Audited acknowledgement of a journaled Restore cleanup in `recovery_required`: who requests it. Naming any `migration_cleanup_repair` field requests it, and then all are required: non-empty `actor` and `reason`, a non-empty `inspected_evidence` list, and the UUID `run_id` and `operation_id` the recovery error names. Accepted only in `recovery_required` after a fresh read proves the journaled Restore absent; clear it once the cleanup is repaired, since a repeated request is then refused |
+| `migration_cleanup_repair.reason` | str | `""` | Why the cleanup repair is requested |
+| `migration_cleanup_repair.inspected_evidence` | list[str] | `[]` | References to the evidence the operator inspected |
+| `migration_cleanup_repair.run_id` | str | `""` | The UUID run ID the recovery error names |
+| `migration_cleanup_repair.operation_id` | str | `""` | The UUID operation ID the recovery error names |
 | `restore_only` | bool | `false` | Set by `playbooks/restore_only.yml`; direct role invocations must set it explicitly |
 
 A direct role invocation validates operator inputs before ordinary phase mutations. Finalization prepares its inputs and identity read-only before phase entry; any recorded Argo CD re-pause obligation still precedes Backup proof and ordinary phase work. A direct invocation of the `activation`, `post_activation`, or
@@ -181,6 +211,7 @@ managed-cluster client is built. See `docs/operations/usage.md`
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `manage_auto_import_strategy` | bool | `false` | Temporarily set ACM 2.14+ auto-import strategy for activation |
+| `token_expiry_warning_hours` | int | `4` | Preflight warns when a hub kubeconfig token expires within this many hours, as the Python CLI does at 4 hours |
 | `skip_observability_checks` | bool | `false` | Explicitly bypass Observability preflight, primary prep, post-activation, and old-hub finalization checks, except the critical preflight `thanos-object-storage` Secret check, which runs whenever preflight runs and the secondary hub has the observability namespace. Observability failures are blocking by default when this is `false`. On a resume past preflight, adding it is honoured from the resumed phase on and dropping it is refused when the run started with it while Observability was detected (see [Observability on a resume](#observability-on-a-resume)) |
 | `skip_gitops_check` | bool | `false` | Skip read-only GitOps marker checks |
 | `skip_rbac_validation` | bool | `false` | Skip RBAC self-validation in preflight |
@@ -193,7 +224,7 @@ managed-cluster client is built. See `docs/operations/usage.md`
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `mode` | `execute`, `validate`, `dry_run` | `execute` | Runtime mode. A template such as `"{{ run_mode }}"` behaves like the mode it renders, in the roles and in the checkpoint. Checkpoint tasks refuse any other value, and a template that renders to `omit`, and save nothing; leave the key out to get the default. When unset in a direct `argocd_manage` or `rbac_bootstrap` invocation it is `dry_run`, because those roles define no default mode. `validate` runs the checkpoint preflight (loading and verifying checkpoint state, including hub-identity binding) along the same path used by `execute`, but does not persist checkpoint transitions or perform mutations — so misconfigured checkpoints fail fast before any execute-mode run. `dry_run` also does not persist checkpoint transitions. In `validate` and `dry_run` no role writes to a cluster or writes durable local state: the writes run only in `execute`, or the role refuses the mode before any of them (decommission and the finalization old-hub Observability adapter refuse `validate`). Access reviews (never persisted) and report artifacts are the only objects and files a preview still creates. `validate` and `dry_run` results report what was planned, never a skipped write as applied (see [Preview results](#preview-results-validate-and-dry_run)). A direct `primary_prep` entry refuses any other mode before its first checkpoint action. Direct `decommission` and `argocd_manage` entries reject unknown modes before any API request, including under native check mode. `rbac_bootstrap` and `playbooks/argocd_resume.yml` refuse `validate` and any unknown mode before any read, as the Python CLI refuses `--validate-only` with `--setup` or `--argocd-resume-only`. Native Ansible check mode is non-mutating even when this is `execute`: it runs the execute branch, writes go to the API server as server-side dry runs (`kubernetes.core.k8s_scale` sends none), and published role results (`acm_switchover_pause_backups_result.changed`, `acm_switchover_restore_activation_result.changed`, the Argo CD `paused`/`restored` counts) report the would-change verdict under `--check`. The `old_hub_action: secondary` finalization adapter (`disable_old_hub_observability.yml`) refuses `mode: validate` explicitly, before any read or delete: its shared MultiClusterObservability teardown has no non-mutating validate path. |
+| `mode` | `execute`, `validate`, `dry_run` | `execute` | Runtime mode. A template such as `"{{ run_mode }}"` behaves like the mode it renders, in the roles and in the checkpoint. Checkpoint tasks refuse any other value, and a template that renders to `omit`, and save nothing. A mode left out of a supplied `acm_switchover_execution`, or rendered to `omit`, is refused at the entry (see [Supplying a settings dictionary](#supplying-a-settings-dictionary)). When the whole dictionary is not supplied to a direct `argocd_manage` or `rbac_bootstrap` invocation, `playbooks/argocd_resume.yml` or the standalone decommission, the mode is `dry_run`, because those define no default execution dictionary. `validate` runs the checkpoint preflight (loading and verifying checkpoint state, including hub-identity binding) along the same path used by `execute`, but does not persist checkpoint transitions or perform mutations — so misconfigured checkpoints fail fast before any execute-mode run. `dry_run` also does not persist checkpoint transitions. In `validate` and `dry_run` no role writes to a cluster or writes durable local state: the writes run only in `execute`, or the role refuses the mode before any of them (decommission and the finalization old-hub Observability adapter refuse `validate`). Access reviews (never persisted) and report artifacts are the only objects and files a preview still creates. `validate` and `dry_run` results report what was planned, never a skipped write as applied (see [Preview results](#preview-results-validate-and-dry_run)). A direct `primary_prep` entry refuses any other mode before its first checkpoint action. Direct `decommission` and `argocd_manage` entries reject unknown modes before any API request, including under native check mode. `rbac_bootstrap` and `playbooks/argocd_resume.yml` refuse `validate` and any unknown mode before any read, as the Python CLI refuses `--validate-only` with `--setup` or `--argocd-resume-only`. Native Ansible check mode is non-mutating even when this is `execute`: it runs the execute branch, writes go to the API server as server-side dry runs (`kubernetes.core.k8s_scale` sends none), and published role results (`acm_switchover_pause_backups_result.changed`, `acm_switchover_restore_activation_result.changed`, the Argo CD `paused`/`restored` counts) report the would-change verdict under `--check`. The `old_hub_action: secondary` finalization adapter (`disable_old_hub_observability.yml`) refuses `mode: validate` explicitly, before any read or delete: its shared MultiClusterObservability teardown has no non-mutating validate path. |
 | `verbose` | bool | `false` | Enable verbose collection output where roles expose additional debug detail |
 | `force` | bool | `false` | Operator override flag reserved for compatibility with Python CLI state-reset workflows |
 | `report_dir` | str | `./artifacts` | Directory for JSON report artifacts; validated by the safe-path policy. A report path that resolves to the checkpoint (`checkpoint.path`) or one of its lock files is refused before the file is touched (see [artifact-schema.md](artifact-schema.md#report-and-summary-paths-never-alias-the-checkpoint)) |
@@ -471,8 +502,11 @@ Standalone decommission requires non-empty
 `acm_switchover_hubs.primary.kubeconfig` and
 `acm_switchover_hubs.primary.context`. The role refuses to rely on Ansible's
 implicit or default kube context before any Kubernetes operation runs.
-The standalone playbook defaults to `dry_run` when the execution mode is omitted.
-It rejects unrecognized mode values before checkpoint entry or Kubernetes access.
+The standalone playbook defaults to `dry_run` when `acm_switchover_execution` is not
+supplied. Before any other task it refuses a partly supplied settings dictionary and
+`checkpoint.enabled: true` without a `checkpoint.path` (see
+[Supplying a settings dictionary](#supplying-a-settings-dictionary)). It rejects
+unrecognized mode values before checkpoint entry or Kubernetes access.
 The decommission role refuses `validate` outside native Ansible check mode.
 Live `execute` requires checkpointing.
 
@@ -491,7 +525,7 @@ the role — in execute mode an inconsistent identity is first written as
 |-----|------|---------|-------------|
 | `role` | str | `operator` | Role profile: `operator` (write), `validator` (read-only), or `both` |
 | `include_decommission` | bool | `false` | Append decommission-scoped ClusterRole manifests for `ClusterDeployment` list safety validation plus `ManagedCluster`, `MultiClusterHub`, and `MultiClusterObservability` delete; valid with `role: operator` or `role: both`; baseline operator RBAC already grants `MultiClusterObservability` delete for normal old-hub finalization |
-| `include_import_secret_read` | bool | `false` | Append the import Secret read extension (`deploy/rbac/extensions/import-secret-read/`: a ClusterRole and ClusterRoleBinding granting the operator service account `get` on `secrets` in every namespace); valid with `role: operator` or `role: both`. Needed on the new (secondary) hub when `acm_switchover_managed_clusters` entries carry a `kubeconfig`: klusterlet verification reads each cluster's `<cluster>-import` Secret there, and preflight refuses the run without the grant. With `validate_permissions`, the cluster-wide read is checked too. A settings dictionary without this key keeps the extension off |
+| `include_import_secret_read` | bool | `false` | Append the import Secret read extension (`deploy/rbac/extensions/import-secret-read/`: a ClusterRole and ClusterRoleBinding granting the operator service account `get` on `secrets` in every namespace); valid with `role: operator` or `role: both`. Needed on the new (secondary) hub when `acm_switchover_managed_clusters` entries carry a `kubeconfig`: klusterlet verification reads each cluster's `<cluster>-import` Secret there, and preflight refuses the run without the grant. With `validate_permissions`, the cluster-wide read is checked too |
 | `generate_kubeconfigs` | bool | `false` | Generate kubeconfigs after manifest apply |
 | `validate_permissions` | bool | `false` | Run `acm_rbac_validate` after apply |
 | `token_duration` | str | `24h` | Token validity duration for generated service account kubeconfigs |

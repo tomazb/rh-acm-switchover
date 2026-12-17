@@ -21,6 +21,7 @@ from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_en
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
 from ansible_collections.tomazb.acm_switchover.tests.integration.r3_02_fake_api import FakeR302API
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 WAIVER = {"actor": "operator@example.com", "reason": "stale inventory", "request_id": None}
 IDENTITY_PATH = "/api/v1/namespaces/kube-system"
@@ -131,6 +132,8 @@ def _run_role(
                 "checkpoint": {"enabled": checkpoint, "backend": "file", "path": str(checkpoint_path)},
             },
         }
+        # A supplied settings dictionary must carry every documented key (#630).
+        variables = with_complete_settings(variables)
         playbook = tmp_path / "direct-role.yml"
         playbook.write_text(
             yaml.safe_dump(
@@ -344,6 +347,8 @@ def _run_direct_obs_role(
         encoding="utf-8",
     )
     vars_file = tmp_path / "vars.yml"
+    # A supplied settings dictionary must carry every documented key (#630).
+    variables = with_complete_settings(variables)
     vars_file.write_text(json.dumps(variables), encoding="utf-8")
     return subprocess.run(
         ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],

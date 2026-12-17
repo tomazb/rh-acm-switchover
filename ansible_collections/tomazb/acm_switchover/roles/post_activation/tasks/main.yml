@@ -1,4 +1,9 @@
 ---
+# #630: refuse a partly supplied settings dictionary before this role's first read of one.
+# Untagged like the work it protects, so no tag selection runs that work without it.
+- name: Refuse a partly supplied settings dictionary at the role entry
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/require_complete_settings.yml"
+
 # #681: a direct entry proves, read-only and in every mode, that the hubs are the ones the
 # checkpoint is bound to, before the checkpoint enter, the Argo CD re-pause recovery and any
 # hub read or write.

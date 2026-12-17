@@ -9,6 +9,18 @@
   vars:
     acm_switchover_standalone_decommission: true
   pre_tasks:
+    # #630: before the first read of a settings dictionary, refuse a partly supplied one.
+    # Untagged like the work it protects, so no tag selection runs that work without it.
+    - name: Refuse a partly supplied settings dictionary before any read
+      ansible.builtin.include_role:
+        name: tomazb.acm_switchover.common
+        tasks_from: require_complete_settings
+
+    - name: Refuse an enabled checkpoint without a path before any read
+      ansible.builtin.include_role:
+        name: tomazb.acm_switchover.common
+        tasks_from: require_checkpoint_path
+
     - name: Require explicit primary hub target for decommission playbook
       ansible.builtin.assert:
         that:
@@ -33,10 +45,14 @@
     # This is the collection's equivalent of the Python CLI's `--decommission`, and
     # it is what makes `acm_switchover_decommission.acknowledge_observability_not_migrated`
     # refusable here: a standalone run has no destination hub to acknowledge.
+    #
+    # Only a supplied operation is marked: an omitted one stays omitted, so the settings
+    # check at the role entry does not meet a dictionary this playbook built with one key (#630).
     - name: Declare the standalone decommission entry point
       ansible.builtin.set_fact:
         acm_switchover_operation: >-
-          {{ (acm_switchover_operation | default({}, true)) | combine({'decommission': true}) }}
+          {{ acm_switchover_operation | combine({'decommission': true}) }}
+      when: acm_switchover_operation is defined
 
     # Exact parity with the Python CLI, which rejects
     # --acknowledge-observability-not-migrated alongside --decommission. Refused in

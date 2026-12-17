@@ -13,6 +13,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils import path_
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import (
     ARGOCD_RESUME_ON_FAILURE_REQUIRES_MANAGE_MESSAGE,
     ARGOCD_RESUME_ON_FAILURE_VALIDATE_MODE_MESSAGE,
+    SETTINGS_DICTIONARY_KEYS,
     VALIDATION_ACTIVATION_METHOD_CHOICES,
     VALIDATION_EXECUTION_MODE_CHOICES,
     VALIDATION_METHOD_CHOICES,
@@ -68,6 +69,42 @@ def validate_report_artifact_path(path: str) -> None:
 def validate_report_artifact_directory(path: str) -> None:
     """Validate a report artifact directory before the final filename is known."""
     path_safety.validate_report_artifact_directory(path)
+
+
+def _missing_keys(value: dict, dotted_keys: Sequence[str]) -> list[str]:
+    """Return, in order, each dotted key that ``value`` does not carry."""
+    missing = []
+    for dotted in dotted_keys:
+        node: object = value
+        for part in dotted.split("."):
+            if not isinstance(node, dict) or part not in node:
+                missing.append(dotted)
+                break
+            node = node[part]
+    return missing
+
+
+def validate_settings_dictionary(name: str, value: object) -> None:
+    """Refuse a supplied settings dictionary that lacks a documented key (#630).
+
+    Ansible replaces a dictionary wholesale, so a supplied dictionary that omits a key
+    drops the role default for it: a read without its own default then fails mid-run, and
+    one with a different default splits the run. Only missing keys are refused; extra keys
+    such as the standalone decommission discriminator are not.
+
+    Raises:
+        ValidationError: Naming the dictionary and every missing key.
+    """
+    if not isinstance(value, dict):
+        raise ValidationError(f"{name} must be a dictionary")
+    missing = _missing_keys(value, SETTINGS_DICTIONARY_KEYS[name])
+    if missing:
+        raise ValidationError(
+            f"{name} is missing {', '.join(missing)}. A supplied {name} replaces the whole dictionary "
+            "and its defaults, so it must carry every key docs/variable-reference.md lists for it; "
+            "copy the dictionary from examples/group_vars/all.yml (for acm_switchover_rbac_bootstrap, "
+            "from roles/rbac_bootstrap/defaults/main.yml) and change only the values you need."
+        )
 
 
 def _validate_choice(value: str, valid_choices: Sequence[str], field_name: str) -> None:

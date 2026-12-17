@@ -89,8 +89,8 @@ def test_a_shipped_playbook_runs_like_the_mode_its_template_renders(
 def test_a_shipped_playbook_refuses_an_omitted_mode_before_any_checkpoint_write(
     run_distinct_hub_playbook, restore_only, recorded
 ):
-    """Ansible drops the mode from the arguments, so the input check passes and the barrier would
-    take its default, execute. The roles see neither execute nor a preview."""
+    """Ansible drops the mode from the arguments, so the settings check (#630) sees a dictionary
+    without one and refuses it, where the barrier would have taken its default, execute."""
     run = run_distinct_hub_playbook(
         restore_only=restore_only,
         checkpoint_record=_bound_checkpoint(restore_only) if recorded else None,
@@ -99,10 +99,10 @@ def test_a_shipped_playbook_refuses_an_omitted_mode_before_any_checkpoint_write(
 
     output = _visible_output(run)
     assert run.completed.returncode != 0, output
-    assert "acm_switchover_execution.mode" in output and "place_holder" not in output
+    assert "acm_switchover_execution is missing mode." in output and "place_holder" not in output
     assert run.checkpoint_after == run.checkpoint_before
     assert run.checkpoint_stat_after == run.checkpoint_stat_before
-    assert _write_requests(run) == []
+    assert run.primary_requests == [] and run.secondary_requests == []
 
 
 @pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
@@ -152,18 +152,16 @@ def test_an_omitted_mode_in_a_whole_mapping_template_is_refused_before_any_read(
 
     output = _visible_output(run)
     assert run.completed.returncode != 0, output
-    assert "acm_switchover_execution.mode" in output and "place_holder" not in output
+    assert "acm_switchover_execution is missing mode." in output and "place_holder" not in output
     assert run.checkpoint_after == run.checkpoint_before
     assert run.checkpoint_stat_after == run.checkpoint_stat_before
     assert run.primary_requests == [] and run.secondary_requests == []
 
 
 @PLAYBOOKS
-def test_a_whole_mapping_template_without_a_mode_runs_like_its_literal(run_distinct_hub_playbook, playbook):
+def test_a_whole_mapping_template_runs_like_its_literal(run_distinct_hub_playbook, playbook):
     def run(**kwargs):
-        return run_distinct_hub_playbook(
-            playbook=playbook, restore_only=playbook == "restore_only.yml", omit_execution_mode=True, **kwargs
-        )
+        return run_distinct_hub_playbook(playbook=playbook, restore_only=playbook == "restore_only.yml", **kwargs)
 
     literal = run()
     _forget(literal)

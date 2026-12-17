@@ -35,6 +35,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.test_activation
 from ansible_collections.tomazb.acm_switchover.tests.integration.test_backup_continuity_runtime import (
     BackupLifecycleHub,
 )
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 RESTORES = "/apis/cluster.open-cluster-management.io/v1beta1/namespaces/open-cluster-management-backup/restores"
 WRITE_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
@@ -68,40 +69,42 @@ def flow(tmp_path):
 
     def play(*entries, mode="execute", directive=None, operation=None, variables=None, hub_fields=None, env=None):
         execution_mode, native_check = MODES.get(mode, (mode, False))
-        payload = {
-            "run_mode": "execute",
-            "acm_switchover_hubs": {
-                role: {
-                    "context": f"{role}-hub",
-                    "kubeconfig": str(tmp_path / f"{role}.kubeconfig"),
-                    **(hub_fields or {}),
-                }
-                for role in hubs
-            },
-            "acm_switchover_operation": {
-                "restore_only": False,
-                "method": "full",
-                "activation_method": "patch",
-                "old_hub_action": "none",
-                "min_managed_clusters": 1,
-                **(operation or {}),
-            },
-            "acm_switchover_execution": {
-                "mode": execution_mode,
-                "report_dir": str(tmp_path / "artifacts"),
-                "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint), **(directive or {})},
-            },
-            "acm_switchover_features": {
-                "manage_auto_import_strategy": False,
-                "skip_observability_checks": True,
-                "skip_rbac_validation": True,
-                "argocd": {"manage": False},
-            },
-            "_acm_restore_poll_delays": [0, 0, 0],
-            "_acm_mc_reconcile_pause_seconds": 0,
-            "_acm_mc_readiness_poll_delays": [0],
-            **(variables or {}),
-        }
+        payload = with_complete_settings(
+            {
+                "run_mode": "execute",
+                "acm_switchover_hubs": {
+                    role: {
+                        "context": f"{role}-hub",
+                        "kubeconfig": str(tmp_path / f"{role}.kubeconfig"),
+                        **(hub_fields or {}),
+                    }
+                    for role in hubs
+                },
+                "acm_switchover_operation": {
+                    "restore_only": False,
+                    "method": "full",
+                    "activation_method": "patch",
+                    "old_hub_action": "none",
+                    "min_managed_clusters": 1,
+                    **(operation or {}),
+                },
+                "acm_switchover_execution": {
+                    "mode": execution_mode,
+                    "report_dir": str(tmp_path / "artifacts"),
+                    "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint), **(directive or {})},
+                },
+                "acm_switchover_features": {
+                    "manage_auto_import_strategy": False,
+                    "skip_observability_checks": True,
+                    "skip_rbac_validation": True,
+                    "argocd": {"manage": False},
+                },
+                "_acm_restore_poll_delays": [0, 0, 0],
+                "_acm_mc_reconcile_pause_seconds": 0,
+                "_acm_mc_readiness_poll_delays": [0],
+                **(variables or {}),
+            }
+        )
         vars_file = tmp_path / "vars.yml"
         vars_file.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
         tasks = []
@@ -481,7 +484,7 @@ def test_finalization_with_an_omitted_mode_does_not_rewrite_another_schema(run_b
     """The input check sees no mode and passes, and the role skips its proof: on ansible-core 2.16 it
     compares a placeholder text with execute."""
     result, output = _other_schema_with_a_rewind(run_backup_entry, mode=OMITTED_MODE)
-    assert result.returncode != 0 and "acm_switchover_execution.mode" in output
+    assert result.returncode != 0 and "acm_switchover_execution is missing mode." in output
 
 
 @pytest.mark.parametrize("wrong", [False, True], ids=["same-hubs", "changed-hub"])
@@ -491,6 +494,6 @@ def test_finalization_with_an_omitted_mode_saves_nothing_without_a_proof(run_bac
     )
     output = result.stdout + result.stderr
     assert path.read_bytes() == before, output
-    assert result.returncode != 0 and "acm_switchover_execution.mode" in output
+    assert result.returncode != 0 and "acm_switchover_execution is missing mode." in output
     assert "place_holder" not in output
     assert primary.writes == [] and secondary.writes == []

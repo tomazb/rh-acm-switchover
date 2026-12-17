@@ -68,8 +68,8 @@ def _inventory_requests(hub, keys=_PRIMARY + _SECONDARY):
     return [request["path"] for request in hub.requests if request["path"] in paths]
 
 
-@pytest.mark.parametrize(("native_check", "omit_mode"), [(False, False), (True, False), (False, True)])
-def test_execute_preflight_uses_current_discovery(run_preflight_fixture, preflight_hubs, native_check, omit_mode):
+@pytest.mark.parametrize("native_check", [False, True])
+def test_execute_preflight_uses_current_discovery(run_preflight_fixture, preflight_hubs, native_check):
     primary = preflight_hubs["primary"]
     secondary = preflight_hubs["secondary"]
     primary.preflight_inventory["backups"].append({"metadata": {"name": "from-api"}, "status": {"phase": "Completed"}})
@@ -77,7 +77,6 @@ def test_execute_preflight_uses_current_discovery(run_preflight_fixture, preflig
         "passive_success.yml",
         overrides=_overrides(preflight_hubs, "execute"),
         native_check=native_check,
-        omit_execution_mode=omit_mode,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert _inventory_requests(primary) == [_PATHS[key] for key in _PRIMARY]
@@ -89,6 +88,23 @@ def test_execute_preflight_uses_current_discovery(run_preflight_fixture, preflig
     if not native_check:
         (check,) = [item for item in report["results"] if item["id"] == "preflight-backup-latest"]
         assert check["details"]["backup_count"] == 2
+
+
+def test_an_execution_dictionary_without_mode_is_refused_before_any_discovery_read(
+    run_preflight_fixture, preflight_hubs
+):
+    """#630: an omitted mode is refused instead of read as execute, so no hub is read at all."""
+    completed, report = run_preflight_fixture(
+        "passive_success.yml",
+        overrides=_overrides(preflight_hubs, "execute"),
+        omit_execution_mode=True,
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "acm_switchover_execution is missing mode." in output
+    assert report == {}
+    for hub in preflight_hubs.values():
+        assert hub.requests == []
 
 
 def test_preview_reads_only_the_unspecified_discovery_input(run_preflight_fixture, preflight_hubs):
@@ -464,17 +480,19 @@ def test_secret_content_never_reaches_output(run_preflight_fixture, preflight_hu
         assert SECRET_CANARY not in output
 
 
-def test_omitted_mode_ignores_a_seeded_secret_read(run_preflight_fixture, preflight_hubs):
-    """The seam alone would take an omitted mode as dry_run; preflight takes it as execute and reads live."""
+def test_omitted_mode_is_refused_before_a_seeded_secret_read(run_preflight_fixture, preflight_hubs):
+    """The seam alone would take an omitted mode as dry_run; #630 refuses the omitted mode before any read."""
     preflight_hubs["secondary"].preflight_inventory["object_storage_secret"] = []
     overrides = _overrides(preflight_hubs, "execute")
     overrides["acm_switchover_test_overrides"]["migration_reads"] = {
         _SECRET_READ_KEY: {"read_status": "ok", "resources": [], "resource_version": "1"}
     }
     completed, report = run_preflight_fixture("passive_success.yml", overrides=overrides, omit_execution_mode=True)
-    assert completed.returncode != 0, completed.stdout + completed.stderr
-    _assert_secret_check(report, "fail", "thanos-object-storage missing on secondary hub", "not_found")
-    assert _secret_requests(preflight_hubs["secondary"]) == [OBJECT_STORAGE_SECRET_PATH]
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "acm_switchover_execution is missing mode." in output
+    assert report == {}
+    assert _secret_requests(preflight_hubs["secondary"]) == []
 
 
 _PRESENT = "thanos-object-storage present on secondary hub"

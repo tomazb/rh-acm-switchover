@@ -18,6 +18,7 @@ import yaml
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, _seed_fixture_defaults
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub
 from ansible_collections.tomazb.acm_switchover.tests.integration.preflight_fake_api import take_preflight_inventory
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import complete_settings
 
 RUN_ID = "artifact-alias-run"
 _VECTORS = Path(__file__).resolve().parents[5] / "tests" / "fixtures" / "r4_04_migration_evidence_vectors.json"
@@ -147,13 +148,13 @@ def test_a_preflight_report_naming_the_checkpoint_is_refused_with_the_preflight_
 # --------------------------------------------- round 2: a checkpoint config the run accepts never fails a write
 #
 # The writers protect the default checkpoint path when the run's checkpoint has no usable path:
-# `checkpoint: null`, or checkpointing disabled with an empty or null path. Those configs are valid
-# for the run (checkpoint_phase ignores the path while disabled), so the report or summary must be
-# written and the run must succeed.
+# checkpointing disabled with an empty or null path. Those configs are valid for the run
+# (checkpoint_phase ignores the path while disabled), so the report or summary must be written and
+# the run must succeed. `checkpoint: null` is refused at the entry (#630).
 
 _REPO_ROOT = Path(__file__).resolve().parents[5]
-_UNUSABLE_CHECKPOINTS = [None, {"enabled": False, "path": ""}, {"enabled": False, "path": None}]
-_UNUSABLE_IDS = ["checkpoint-null", "disabled-empty-path", "disabled-null-path"]
+_UNUSABLE_CHECKPOINTS = [{"enabled": False, "path": ""}, {"enabled": False, "path": None}]
+_UNUSABLE_IDS = ["disabled-empty-path", "disabled-null-path"]
 
 
 def _run_discovery(tmp_path: Path, checkpoint, summary: Path, *, cwd: Path = _REPO_ROOT):
@@ -165,7 +166,9 @@ def _run_discovery(tmp_path: Path, checkpoint, summary: Path, *, cwd: Path = _RE
                 "acm_switchover_discovery_restore_state": "none",
                 "acm_switchover_discovery_managed_clusters": 0,
                 "summary_path": str(summary),
-                "acm_switchover_execution": {"checkpoint": checkpoint},
+                "acm_switchover_execution": complete_settings(
+                    "acm_switchover_execution", {"mode": "execute", "checkpoint": checkpoint}
+                ),
             }
         ),
         encoding="utf-8",

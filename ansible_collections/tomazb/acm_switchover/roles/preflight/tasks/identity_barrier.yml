@@ -1,4 +1,10 @@
 ---
+# #630: refuse a partly supplied settings dictionary before this role's first read of one,
+# whether it is entered through main or through this barrier.
+# Untagged like the work it protects, so no tag selection runs that work without it.
+- name: Refuse a partly supplied settings dictionary at the role entry
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/require_complete_settings.yml"
+
 - name: Initialize preflight result accumulator
   ansible.builtin.set_fact:
     acm_switchover_validation_results: []

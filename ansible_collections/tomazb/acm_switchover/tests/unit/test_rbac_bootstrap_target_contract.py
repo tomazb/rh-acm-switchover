@@ -93,6 +93,8 @@ def test_entry_check_is_untagged_unconditional_and_precedes_every_include_in_mai
     assert "tags" not in guard
     assert "when" not in guard
     assert "ignore_errors" not in guard and "failed_when" not in guard
-    first_include = min(index for index, task in enumerate(main) if any(key in task for key in INCLUDES))
+    # The read-only settings check (#630) is the one include ahead of it.
+    assert main[0]["ansible.builtin.include_tasks"].endswith("common/tasks/require_complete_settings.yml")
+    first_include = min(index for index, task in enumerate(main) if index and any(key in task for key in INCLUDES))
     assert guards[0] < first_include
     assert not any(key.startswith(CLUSTER_MODULES) for task in main for key in task)

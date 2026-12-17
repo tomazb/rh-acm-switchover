@@ -432,7 +432,11 @@ def test_restore_only_role_tasks_read_effective_operation():
         ROLES_DIR / "post_activation" / "tasks",
         ROLES_DIR / "finalization" / "tasks",
     ]
-    task_files = [path for root in task_roots for path in sorted(root.rglob("*.yml"))]
+    # The settings check (#630) reads the raw operator variable on purpose: it checks the
+    # shape of what was supplied, before any read, and the effective operation is a merge
+    # that a restore-only playbook builds from it. It only passes it to the shape check.
+    settings_check = ROLES_DIR / "common" / "tasks" / "require_complete_settings.yml"
+    task_files = [path for root in task_roots for path in sorted(root.rglob("*.yml")) if path != settings_check]
 
     unwrapped_lines = []
     for path in task_files:
