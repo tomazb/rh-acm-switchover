@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -225,7 +226,12 @@ def test_a_dictionary_that_does_not_render_is_not_taken_for_an_omitted_one(tmp_p
 
 
 def test_preflight_runs_the_shipped_example_as_shipped_through_input_validation(tmp_path):
-    output = _run(tmp_path, COLLECTION / "playbooks/preflight.yml", None, inventory=True)
+    # The example's kubeconfig path is relative, and Ansible resolves it beside the playbook. Run a
+    # copy from tmp_path, so an operator's own playbooks/kubeconfigs is never read.
+    playbook = tmp_path / "preflight.yml"
+    shutil.copy(COLLECTION / "playbooks/preflight.yml", playbook)
+
+    output = _run(tmp_path, playbook, None, inventory=True)
 
     assert _statuses(output, REFUSAL_TASK) == ["ok"], output
     assert _statuses(output, "Run collection-native input validation") == ["ok"], output
