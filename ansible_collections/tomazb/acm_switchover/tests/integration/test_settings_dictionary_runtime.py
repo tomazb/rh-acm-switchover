@@ -182,6 +182,51 @@ def test_no_tag_selection_runs_the_work_without_the_check(tmp_path, playbook, se
     _assert_refused(output, "acm_switchover_execution is missing mode.")
 
 
+STATIC_SELECTIONS = {
+    "tags-role": lambda role: ("--tags", role),
+    "tags-verify": lambda role: ("--tags", "verify"),
+    "tags-untagged": lambda role: ("--tags", "untagged"),
+    "skip-untagged": lambda role: ("--skip-tags", "untagged"),
+    "skip-always": lambda role: ("--skip-tags", "always"),
+}
+
+
+@pytest.mark.parametrize("role_tagged", [False, True], ids=["plain-role", "tagged-role"])
+@pytest.mark.parametrize("selection", STATIC_SELECTIONS)
+@pytest.mark.parametrize("role", ROLES)
+def test_no_tag_selection_of_a_role_listed_in_a_play_runs_work_without_the_check(
+    tmp_path, role, selection, role_tagged
+):
+    """`roles:` exposes each task's own tags to the selection, which an include_role hides."""
+    entry = {"role": f"tomazb.acm_switchover.{role}", **({"tags": [role]} if role_tagged else {})}
+    playbook = tmp_path / "static.yml"
+    playbook.write_text(
+        yaml.safe_dump([{"hosts": "localhost", "connection": "local", "gather_facts": False, "roles": [entry]}]),
+        encoding="utf-8",
+    )
+    variables = {
+        "acm_switchover_execution": _without("acm_switchover_execution", "report_dir"),
+        # Facts an earlier play may have left, with which a result could be published.
+        "acm_switchover_backup_completed_assessed": False,
+        "acm_switchover_cluster_verify_result": {"passed": True},
+    }
+
+    output = _run(tmp_path, playbook, variables, inventory=False, extra_args=STATIC_SELECTIONS[selection](role))
+
+    tasks = re.findall(r"^TASK \[(.*?)\] \*", output, flags=re.M)
+    selected = {
+        "tags-role": role_tagged,
+        "tags-verify": False,
+        "tags-untagged": not role_tagged,
+        "skip-untagged": role_tagged,
+        "skip-always": True,
+    }[selection]
+    if selected:
+        _assert_refused(output, "acm_switchover_execution is missing report_dir.")
+    else:
+        assert tasks == [], output
+
+
 @pytest.mark.parametrize("playbook", ["switchover", "restore_only", "decommission", "rbac_bootstrap", "argocd_resume"])
 def test_a_tag_no_task_carries_runs_neither_the_check_nor_the_work(tmp_path, playbook):
     variables = {
@@ -242,7 +287,11 @@ def test_preflight_runs_the_shipped_example_as_shipped_through_input_validation(
 # "{{ flag }}" renders to a boolean or to the text "True", depending on the ansible-core release;
 # the playbook's bool filter reads both as enabled.
 @pytest.mark.parametrize("enabled", [True, "yes", "{{ flag }}"], ids=["boolean", "text", "template"])
-@pytest.mark.parametrize("path", ["", None], ids=["empty", "null"])
+@pytest.mark.parametrize(
+    "path",
+    ["", None, True, 7, ["x"], {"file": "x"}],
+    ids=["empty", "null", "true", "integer", "list", "mapping"],
+)
 @pytest.mark.parametrize("entry", ["playbook", "role"])
 def test_decommission_refuses_an_enabled_checkpoint_without_a_path(tmp_path, entry, path, enabled):
     execution = _complete("acm_switchover_execution")
@@ -261,6 +310,24 @@ def test_decommission_refuses_an_enabled_checkpoint_without_a_path(tmp_path, ent
     assert "checkpoint.path is required when checkpoint.enabled=true" in output
     assert _last_task(output) == NO_PATH_TASK, output
     assert not (tmp_path / "work/.state").exists()
+
+
+@pytest.mark.parametrize("path", ["   ", ".state/run.json"], ids=["whitespace", "relative"])
+@pytest.mark.parametrize("entry", ["playbook", "role"])
+def test_decommission_accepts_an_enabled_checkpoint_with_any_non_empty_string_path(tmp_path, entry, path):
+    execution = _complete("acm_switchover_execution")
+    execution["mode"] = "not-a-mode"  # refused right after the path check, before any hub or checkpoint
+    execution["checkpoint"].update(enabled=True, path=path)
+
+    output = _run(
+        tmp_path,
+        COLLECTION / "playbooks/decommission.yml" if entry == "playbook" else _role_playbook(tmp_path, "decommission"),
+        {"acm_switchover_hubs": _hubs(tmp_path), "acm_switchover_execution": execution},
+        inventory=False,
+    )
+
+    assert _statuses(output, NO_PATH_TASK) == ["ok"], output
+    assert "xecution mode" in _last_task(output), output
 
 
 @pytest.mark.parametrize("enabled", [False, None], ids=["false", "null"])
@@ -292,6 +359,63 @@ def test_decommission_without_any_settings_dictionary_reaches_the_role(tmp_path)
     # and the standalone discriminator does not fabricate a partial operation.
     assert _statuses(output, REFUSAL_TASK) == ["ok", "ok"], output
     assert _statuses(output, "Refuse an unknown execution mode before any API request") == ["ok"], output
+
+
+def _documented_bootstrap_arguments(document: str) -> list[str]:
+    """The options of the documented command, exactly as the shell hands them to ansible-playbook."""
+    text = (REPO_ROOT / document).read_text(encoding="utf-8").replace("\\\n", " ")
+    (line,) = [
+        item for item in text.splitlines() if item.lstrip().startswith("ansible-playbook") and "rbac_boots" in item
+    ]
+    command = shlex.split(line)
+    assert command[1].endswith("playbooks/rbac_bootstrap.yml")
+    return command[2:]
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "docs/deployment/rbac-deployment.md",
+        "docs/deployment/rbac-live-certification.md",
+        "docs/deployment/rbac-live-certification-summary.md",
+    ],
+)
+def test_the_documented_bootstrap_arguments_give_ansible_complete_dictionaries(tmp_path, document):
+    """The exact arguments, over a play that only runs the settings check and contacts nothing."""
+    playbook = tmp_path / "check.yml"
+    tasks = [
+        {
+            "name": "Check the settings",
+            "ansible.builtin.include_role": {
+                "name": "tomazb.acm_switchover.common",
+                "tasks_from": "require_complete_settings",
+            },
+        },
+        {
+            "name": "Check the hub entry",
+            "ansible.builtin.assert": {
+                "that": ["acm_switchover_hubs is mapping", "acm_switchover_hubs.primary.context is string"]
+            },
+        },
+    ]
+    playbook.write_text(
+        yaml.safe_dump([{"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}]),
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        ["ansible-playbook", str(playbook), *_documented_bootstrap_arguments(document)],
+        cwd=REPO_ROOT,  # the documented inventory path is relative to the repository
+        env=_ansible_env(REPO_ROOT, tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert _statuses(output, REFUSAL_TASK) == ["ok"], output
 
 
 def _quick_start_command() -> list[str]:

@@ -222,8 +222,8 @@ Both are necessary for complete RBAC validation:
 # acm_switchover_rbac_bootstrap must carry every documented key.
 ansible-playbook ansible_collections/tomazb/acm_switchover/playbooks/rbac_bootstrap.yml \
   -i ansible_collections/tomazb/acm_switchover/examples/inventory.yml \
-  -e acm_switchover_hubs='{"primary":{"kubeconfig":"/path/to/primary","context":"primary-ctx"}}' \
-  -e acm_switchover_rbac_bootstrap='{"role":"operator","include_decommission":true,"include_import_secret_read":false,"generate_kubeconfigs":false,"validate_permissions":false,"token_duration":"24h","output_dir":"./kubeconfigs"}'
+  -e '{"acm_switchover_hubs":{"primary":{"kubeconfig":"/path/to/primary","context":"primary-ctx"}}}' \
+  -e '{"acm_switchover_rbac_bootstrap":{"role":"operator","include_decommission":true,"include_import_secret_read":false,"generate_kubeconfigs":false,"validate_permissions":false,"token_duration":"24h","output_dir":"./kubeconfigs"}}'
 
 # Enable live certification
 export ACM_ENABLE_LIVE_RBAC_CERTIFICATION=1

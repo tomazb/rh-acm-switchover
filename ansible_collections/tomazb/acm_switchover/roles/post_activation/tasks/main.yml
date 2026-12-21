@@ -144,9 +144,6 @@
           klusterlet_remediation: "{{ _klusterlet_remediation_result | default({}) }}"
           cleanup_auto_import: {}
           observability: {}
-      tags:
-        - post_activation
-        - verify
       when:
         - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
         - not (acm_switchover_cluster_verify_result.passed | default(false) | bool)
@@ -213,9 +210,6 @@
           klusterlet_remediation: "{{ _klusterlet_remediation_result | default({}) }}"
           cleanup_auto_import: "{{ acm_switchover_cleanup_auto_import_result | default({}) }}"
           observability: "{{ acm_switchover_observability_check_result | default({}) }}"
-      tags:
-        - post_activation
-        - verify
       when: acm_switchover_execution.mode | default('dry_run') != 'dry_run'
 
     # post_activation.completed_at, the last post-activation evidence transition: every

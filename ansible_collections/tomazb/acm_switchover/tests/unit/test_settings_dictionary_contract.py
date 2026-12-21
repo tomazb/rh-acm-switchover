@@ -127,14 +127,17 @@ def test_the_shipped_example_passes_the_settings_check():
 
 
 def _extra_vars(command: list[str]) -> dict:
-    """Apply each -e JSON value over the previous ones, as Ansible does (top level replaces)."""
+    """Apply each -e JSON value over the previous ones, as Ansible does (top level replaces).
+
+    Ansible reads ``-e name='{...}'`` as a string, never as a dictionary, so only a whole JSON
+    object is accepted here.
+    """
     merged: dict = {}
     for index, token in enumerate(command):
         if token == "-e":
             value = command[index + 1]
-            name, _, raw = value.partition("=") if not value.startswith("{") else ("", "", value)
-            payload = json.loads(raw) if not name else {name: json.loads(raw)}
-            merged.update(payload)
+            assert value.startswith("{"), f"-e {value} gives Ansible a string, not a dictionary"
+            merged.update(json.loads(value))
     return merged
 
 
@@ -246,6 +249,24 @@ def _assert_check_precedes_reads(tasks: list[dict], where: str) -> None:
     first_read = next(index for index, task in enumerate(flat) if _reads_settings_or_enters_other_work(task))
     assert checks, f"{where} never runs the settings check"
     assert checks[0] < first_read, f"{where} reads a settings dictionary before the settings check"
+
+
+def _every_task(tasks: list[dict]):
+    for task in tasks:
+        yield task
+        for section in ("block", "rescue", "always"):
+            yield from _every_task(task.get(section) or [])
+
+
+def test_no_role_task_carries_tags_of_its_own():
+    """A tagged task runs under selections that skip the untagged check, when a play lists the role."""
+    tagged = [
+        (str(path.relative_to(COLLECTION_ROOT)), task.get("name"))
+        for path in sorted(COLLECTION_ROOT.glob("roles/*/tasks/**/*.y*ml"))
+        for task in _every_task(yaml.safe_load(path.read_text(encoding="utf-8")) or [])
+        if "tags" in task
+    ]
+    assert tagged == []
 
 
 PLAYBOOKS = tuple(path.stem for path in sorted((COLLECTION_ROOT / "playbooks").glob("*.yml")))

@@ -44,8 +44,10 @@ every missing key. A key whose default is null or empty is still a key: write it
 value (`min_managed_clusters:` with no value is null). Extra keys, such as the optional
 `acm_switchover_execution.run_id` and
 `acm_switchover_operation.allow_zero_managed_clusters`, are not refused. A supplied value
-that is not a dictionary (a string, a list or null) is refused too. A dictionary that is not
-supplied at all keeps the defaults. Copy the whole dictionary from
+that is not a dictionary (a string, a list or null) is refused too. `-e name='{...}'` passes
+a string; pass a dictionary as `-e '{"name": {...}}'` or from a file. A refused run writes
+no report (see [Refusals before a report](artifact-schema.md#refusals-before-a-report)). A
+dictionary that is not supplied at all keeps the defaults. Copy the whole dictionary from
 `examples/group_vars/all.yml` (for `acm_switchover_rbac_bootstrap`, from
 `roles/rbac_bootstrap/defaults/main.yml`) and change only the values you need.
 
@@ -504,7 +506,7 @@ Standalone decommission requires non-empty
 implicit or default kube context before any Kubernetes operation runs.
 The standalone playbook defaults to `dry_run` when `acm_switchover_execution` is not
 supplied. Before any other task it refuses a partly supplied settings dictionary and
-`checkpoint.enabled: true` without a `checkpoint.path` (see
+`checkpoint.enabled: true` unless `checkpoint.path` is a non-empty string (see
 [Supplying a settings dictionary](#supplying-a-settings-dictionary)). It rejects
 unrecognized mode values before checkpoint entry or Kubernetes access.
 The decommission role refuses `validate` outside native Ansible check mode.
