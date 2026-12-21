@@ -44,14 +44,20 @@ writer receives a `checkpoint` mapping whose `path` is missing, `null`, or empty
 the default `.state/checkpoint.json` instead and still writes the report. That fallback is the
 writers' low-level behavior, not a list of inputs the playbooks accept:
 
-- When `acm_switchover_execution` is not supplied at all, role defaults provide
-  `checkpoint.path: .state/switchover.json`, so the run protects `.state/switchover.json`
-  rather than falling back to `.state/checkpoint.json`.
+- When `acm_switchover_execution` is not supplied at all, entries whose role defaults define
+  `acm_switchover_execution` (such as `preflight`, `switchover`, `restore_only`, and
+  `decommission`) provide `checkpoint.path: .state/switchover.json` and protect
+  `.state/switchover.json`. Entries without an `acm_switchover_execution` default (such as
+  standalone `discovery` and `rbac_bootstrap`, and `argocd_manage_test.yml`) pass an empty
+  mapping `{}` to their summary writer when execution is omitted, so the writer protects
+  `.state/checkpoint.json`.
 - When a complete `acm_switchover_execution` dictionary sets `checkpoint.path` to `null` or
-  `""`, the run passes settings admission and reaches the writer (which falls back to
-  `.state/checkpoint.json` for alias protection): with checkpointing disabled, `checkpoint_phase`
-  never reads the path; with checkpointing enabled, preflight refuses it in its ordinary input
-  check (`preflight-input-checkpoint-path`) and writes that report.
+  `""`, the run passes settings admission: with checkpointing disabled, `checkpoint_phase`
+  never reads the path and any report or summary writer reached falls back to protecting
+  `.state/checkpoint.json`; with checkpointing enabled, `preflight` refuses it in its ordinary
+  input check (`preflight-input-checkpoint-path`) and writes that report (protecting
+  `.state/checkpoint.json`), whereas standalone `decommission` refuses a `null` or empty path
+  before its summary task runs.
 - `checkpoint: null` or a missing `path` key is refused earlier at settings admission, before
   any caller task normalizes `checkpoint` or invokes a writer (see
   [Refusals before a report](#refusals-before-a-report)).
