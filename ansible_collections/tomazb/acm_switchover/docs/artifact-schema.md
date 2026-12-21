@@ -44,13 +44,13 @@ writer receives a `checkpoint` mapping whose `path` is missing, `null`, or empty
 the default `.state/checkpoint.json` instead and still writes the report. That fallback is the
 writers' low-level behavior, not a list of inputs the playbooks accept:
 
-- When `acm_switchover_execution` is not supplied at all, entries whose role defaults define
-  `acm_switchover_execution` (such as `preflight`, `switchover`, `restore_only`, and
-  `decommission`) provide `checkpoint.path: .state/switchover.json` and protect
-  `.state/switchover.json`. Entries without an `acm_switchover_execution` default (such as
-  standalone `discovery` and `rbac_bootstrap`, and `argocd_manage_test.yml`) pass an empty
-  mapping `{}` to their summary writer when execution is omitted, so the writer protects
-  `.state/checkpoint.json`.
+- When `acm_switchover_execution` is not supplied at all, the protected path depends on the
+  writer task: the `preflight` report (including when `preflight` runs inside `switchover` or
+  `restore_only`) uses `roles/preflight/defaults/main.yml` and protects
+  `.state/switchover.json`, whereas the play-level `switchover` and `restore_only` `always`
+  reports, the standalone `decommission` summary (when requested and reached), and the
+  standalone `discovery`, `rbac_bootstrap`, and `argocd_manage_test.yml` summaries pass `{}`
+  when execution is omitted and therefore protect `.state/checkpoint.json`.
 - When a complete `acm_switchover_execution` dictionary sets `checkpoint.path` to `null` or
   `""`, the run passes settings admission: with checkpointing disabled, `checkpoint_phase`
   never reads the path and any report or summary writer reached falls back to protecting
