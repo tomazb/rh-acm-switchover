@@ -37,29 +37,43 @@ too, and compares the opened file with the checkpoint again before truncating it
 The checkpoint path is `acm_switchover_execution.checkpoint.path`, resolved on the
 controller against the same working directory `checkpoint_phase` uses, whether or not
 checkpointing is enabled. Any string `path`, a whitespace-only one included, is protected
-exactly where `checkpoint_phase` resolves it (`os.path.abspath(path)`). When a writer is given no
-path (`checkpoint` unset or `null`, or `path` missing, `null` or empty) it protects the
-default `.state/checkpoint.json` instead and still writes the report. That is the writers' own
-fallback, not a list of inputs the playbooks accept. Of those cases a run reaches a writer when
-`acm_switchover_execution` is not supplied, or is complete with a `null` or empty `path`: with
-checkpointing disabled `checkpoint_phase` never reads the path, and with it enabled preflight
-refuses the path in its input check (`preflight-input-checkpoint-path`) and reports that.
-`checkpoint: null` or a missing `path` key is refused earlier, before any writer runs (see
-[Refusals before a report](#refusals-before-a-report)). A `path` that is not a string is refused. The refusal fails the task with a message naming both paths. In the switchover
-and restore-only `always` report write and the decommission summary, it fails the run without
-hiding an earlier failure: the message also names the run's own failure. A refused preflight
-report is followed by a failure that names the failed preflight findings the unwritten report
-would have held; that message stays static and does not repeat the raw write result. The Python
-CLI refuses the same case for `--report-dir` against `--state-file` (#530).
+exactly where `checkpoint_phase` resolves it (`os.path.abspath(path)`). Direct calls to a
+writer require `checkpoint` to be a mapping (omitting `checkpoint` or passing `checkpoint: null`
+fails with `checkpoint is required`, and a non-string `path` fails with a type error). When a
+writer receives a `checkpoint` mapping whose `path` is missing, `null`, or empty, it protects
+the default `.state/checkpoint.json` instead and still writes the report. That fallback is the
+writers' low-level behavior, not a list of inputs the playbooks accept:
+
+- When `acm_switchover_execution` is not supplied at all, role defaults provide
+  `checkpoint.path: .state/switchover.json`, so the run protects `.state/switchover.json`
+  rather than falling back to `.state/checkpoint.json`.
+- When a complete `acm_switchover_execution` dictionary sets `checkpoint.path` to `null` or
+  `""`, the run passes settings admission and reaches the writer (which falls back to
+  `.state/checkpoint.json` for alias protection): with checkpointing disabled, `checkpoint_phase`
+  never reads the path; with checkpointing enabled, preflight refuses it in its ordinary input
+  check (`preflight-input-checkpoint-path`) and writes that report.
+- `checkpoint: null` or a missing `path` key is refused earlier at settings admission, before
+  any caller task normalizes `checkpoint` or invokes a writer (see
+  [Refusals before a report](#refusals-before-a-report)).
+
+When an alias conflict is detected, the refusal fails the task with a message naming both paths.
+In the switchover and restore-only `always` report write and the decommission summary, an alias
+refusal fails the run without hiding an earlier failure: the message also names the run's own
+failure. A refused preflight report is followed by a failure that names the failed preflight
+findings the unwritten report would have held; that message stays static and does not repeat the
+raw write result. The Python CLI refuses the same alias case for `--report-dir` against
+`--state-file` (#530).
 
 ### Refusals before a report
 
 Every entry first checks that the supplied settings dictionaries are mappings and carry every
 documented key ([Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary)).
 A run refused there writes no report and no summary: the refusal is in the Ansible output only,
-because `report_dir` and `checkpoint.path` come from the dictionaries that were refused. A report
-from an earlier run may still be in `report_dir`, so check its `generated_at` before relying on it.
-The report guarantees below start once this check has passed.
+because `report_dir` and `checkpoint.path` come from the dictionaries that were refused. Any
+artifact already in `report_dir` predates the refused run; for reports that carry `generated_at`
+(such as `preflight-report.json`), check `generated_at`, and for other reports (such as
+`switchover-report.json`, which has no `generated_at` field) check the file timestamp or run
+context before relying on it. The report guarantees below start once this check has passed.
 
 ## Preflight Report Contract
 
