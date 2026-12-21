@@ -2,6 +2,8 @@
 
 import pytest
 
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import complete_settings
+
 
 def test_argocd_pause_and_resume_fixture(run_argocd_fixture):
     completed, summary = run_argocd_fixture("pause_and_resume.yml")
@@ -54,7 +56,10 @@ def test_argocd_resume_with_rehydrated_discovery_namespaces_fixture(run_argocd_f
     ["pause_and_resume.yml", "restore_only_pause.yml", "re_pause_clobber.yml"],
 )
 def test_argocd_mock_fixture_previews_without_applying(run_argocd_fixture, fixture_name, mode):
-    completed, summary = run_argocd_fixture(fixture_name, {"acm_switchover_execution": {"mode": mode}})
+    completed, summary = run_argocd_fixture(
+        fixture_name,
+        {"acm_switchover_execution": complete_settings("acm_switchover_execution", {"mode": mode})},
+    )
     assert completed.returncode == 0, completed.stderr
     assert summary["paused"] == 0
     assert summary["restored"] == 0
