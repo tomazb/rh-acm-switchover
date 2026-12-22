@@ -31,6 +31,7 @@ def test_identity_barrier_validates_inputs_before_unconditional_literal_action()
     action = tasks[action_index]
 
     assert [task["name"] for task in tasks[:action_index]] == [
+        "Refuse a partly supplied settings dictionary at the role entry",
         "Initialize preflight result accumulator",
         "Validate controller-side inputs",
         "Persist report and summary facts for invalid controller-side input",

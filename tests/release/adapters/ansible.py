@@ -93,15 +93,45 @@ class AnsibleAdapter:
                 "old_hub_action": "none" if restore_only else "secondary",
                 "activation_method": "patch",
                 "min_managed_clusters": None,
+                "skip_managed_cluster_expectations": False,
+                "managed_cluster_expectation_waiver": {
+                    "scope": None,
+                    "actor": "",
+                    "reason": "",
+                    "request_id": None,
+                },
+                "migration_cleanup_repair": {
+                    "actor": "",
+                    "reason": "",
+                    "inspected_evidence": [],
+                    "run_id": "",
+                    "operation_id": "",
+                },
                 "dry_run": False,
             },
+            # A supplied settings dictionary must carry every documented key (#630); these
+            # carry the collection defaults except where a scenario needs its own value.
             "acm_switchover_execution": {
                 "mode": "execute",
+                "verbose": False,
+                "force": False,
                 "report_dir": str(self.scenario_dir(scenario_id)),
                 "checkpoint": {
                     "enabled": True,
                     "backend": "file",
                     "path": str(self.scenario_dir(scenario_id) / "checkpoint.json"),
+                    "reset": False,
+                    "reset_from": "",
+                },
+                "concurrency": {
+                    "klusterlet_probe_workers": 10,
+                    "klusterlet_remediation_workers": 10,
+                },
+                "timeouts": {
+                    "klusterlet_request_seconds": 30,
+                    "klusterlet_worker_seconds": 180,
+                    "klusterlet_recheck_seconds": 300,
+                    "klusterlet_recheck_interval_seconds": 10,
                 },
             },
             "acm_switchover_features": {
@@ -115,6 +145,7 @@ class AnsibleAdapter:
                     "manage": scenario_id == "argocd-managed-switchover",
                     "resume_on_failure": False,
                 },
+                "klusterlet": {"strict_remediation": False},
             },
         }
         if scenario_id == "rbac-bootstrap":
@@ -124,8 +155,10 @@ class AnsibleAdapter:
             extra_vars["acm_switchover_rbac_bootstrap"] = {
                 "role": "operator",
                 "include_decommission": True,
+                "include_import_secret_read": False,
                 "generate_kubeconfigs": False,
                 "validate_permissions": False,
+                "token_duration": "24h",
                 "output_dir": str(self.scenario_dir(scenario_id) / "kubeconfigs"),
             }
         if scenario_id == "decommission":

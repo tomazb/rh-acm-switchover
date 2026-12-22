@@ -45,6 +45,67 @@ VALIDATION_EXECUTION_MODE_CHOICES = ("execute", "validate", "dry_run")
 ARGOCD_RESUME_ON_FAILURE_REQUIRES_MANAGE_MESSAGE = "argocd.resume_on_failure requires argocd.manage=true"
 ARGOCD_RESUME_ON_FAILURE_VALIDATE_MODE_MESSAGE = "argocd.resume_on_failure is not valid with execution.mode=validate"
 
+# #630: the keys docs/variable-reference.md documents for each settings dictionary,
+# nested keys in dotted form. Ansible replaces a dictionary wholesale, so a supplied
+# dictionary must carry every one of them; every role default that defines one of these
+# dictionaries carries exactly this set (tests/unit/test_settings_dictionary_contract.py).
+SETTINGS_DICTIONARY_KEYS = {
+    "acm_switchover_operation": (
+        "restore_only",
+        "method",
+        "old_hub_action",
+        "activation_method",
+        "min_managed_clusters",
+        "skip_managed_cluster_expectations",
+        "managed_cluster_expectation_waiver.scope",
+        "managed_cluster_expectation_waiver.actor",
+        "managed_cluster_expectation_waiver.reason",
+        "managed_cluster_expectation_waiver.request_id",
+        "migration_cleanup_repair.actor",
+        "migration_cleanup_repair.reason",
+        "migration_cleanup_repair.inspected_evidence",
+        "migration_cleanup_repair.run_id",
+        "migration_cleanup_repair.operation_id",
+    ),
+    "acm_switchover_features": (
+        "manage_auto_import_strategy",
+        "token_expiry_warning_hours",
+        "skip_observability_checks",
+        "skip_gitops_check",
+        "skip_rbac_validation",
+        "disable_observability_on_secondary",
+        "argocd.manage",
+        "argocd.resume_on_failure",
+        "klusterlet.strict_remediation",
+    ),
+    "acm_switchover_execution": (
+        "mode",
+        "verbose",
+        "force",
+        "report_dir",
+        "checkpoint.enabled",
+        "checkpoint.backend",
+        "checkpoint.path",
+        "checkpoint.reset",
+        "checkpoint.reset_from",
+        "concurrency.klusterlet_probe_workers",
+        "concurrency.klusterlet_remediation_workers",
+        "timeouts.klusterlet_request_seconds",
+        "timeouts.klusterlet_worker_seconds",
+        "timeouts.klusterlet_recheck_seconds",
+        "timeouts.klusterlet_recheck_interval_seconds",
+    ),
+    "acm_switchover_rbac_bootstrap": (
+        "role",
+        "include_decommission",
+        "include_import_secret_read",
+        "generate_kubeconfigs",
+        "validate_permissions",
+        "token_duration",
+        "output_dir",
+    ),
+}
+
 PASSIVE_SYNC_RESTORE_NAME = "restore-acm-passive-sync"
 ACTIVATION_RESTORE_NAME = "restore-acm-activate"
 FULL_RESTORE_NAME = "restore-acm-full"

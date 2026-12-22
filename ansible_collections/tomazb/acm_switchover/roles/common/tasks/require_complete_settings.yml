@@ -1,0 +1,33 @@
+---
+# #630: Ansible replaces a dictionary as a whole, so a supplied acm_switchover_operation,
+# acm_switchover_features, acm_switchover_execution or acm_switchover_rbac_bootstrap that
+# omits a key drops the role default for it. A read without its own default then fails
+# mid-run, and reads with different defaults split the run (a missing mode is execute for
+# some and dry_run for others). Every entry point includes this file before it reads one.
+#
+# The raw variables are checked, never a playbook's effective operation. An omitted
+# dictionary is not checked: the role defaults, which carry every documented key, or the
+# reads' own defaults stay in force. A supplied value that is not a mapping is refused by
+# name first: the module would take null as omitted and parse a "key=value" string.
+- name: Refuse a settings dictionary that is not a mapping
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.vars', item) is mapping
+    fail_msg: "{{ item }} must be a mapping when provided."
+    quiet: true
+  loop:
+    - acm_switchover_operation
+    - acm_switchover_features
+    - acm_switchover_execution
+    - acm_switchover_rbac_bootstrap
+  # By name, without rendering: ansible-core 2.16 takes a supplied value that does not render
+  # (an undefined variable in it) for an omitted one. Here it fails in the assertion instead.
+  when: lookup('ansible.builtin.varnames', '^' ~ item ~ '$') | length > 0
+
+- name: Refuse a partly supplied settings dictionary
+  tomazb.acm_switchover.acm_input_validate:
+    scope: settings
+    operation: "{{ acm_switchover_operation | default(omit) }}"
+    features: "{{ acm_switchover_features | default(omit) }}"
+    execution: "{{ acm_switchover_execution | default(omit) }}"
+    rbac_bootstrap: "{{ acm_switchover_rbac_bootstrap | default(omit) }}"

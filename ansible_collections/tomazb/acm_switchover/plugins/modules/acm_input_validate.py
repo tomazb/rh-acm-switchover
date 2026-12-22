@@ -9,27 +9,50 @@ short_description: Validate switchover input variables
 description:
   - Validates hub contexts, kubeconfig paths, and operation consistency before
     preflight or switchover execution. Returns a list of structured validation results.
+  - With C(scope=settings) it instead fails unless each supplied settings dictionary carries
+    every key docs/variable-reference.md documents for it. Every entry point
+    runs this before it reads a settings dictionary.
 author:
   - ACM Switchover Contributors (@tomazb)
 options:
+  scope:
+    description:
+      - C(inputs) validates the operator inputs of a two-hub or restore-only run and
+        requires O(hubs), O(operation), O(execution) and O(features).
+      - C(settings) checks each settings dictionary that is passed and ignores an omitted
+        one, whose defaults stay in force. Ansible replaces a supplied dictionary wholesale,
+        so a supplied one must carry every documented key, nested keys included.
+    type: str
+    choices: [inputs, settings]
+    default: inputs
   hubs:
     description: Hub connection configuration with C(primary) and C(secondary) sub-keys.
-    required: true
+    required: false
     type: dict
   operation:
     description:
       - Operation parameters including C(method) and C(activation_method).
       - C(skip_managed_cluster_expectations) with C(managed_cluster_expectation_waiver) and
         C(migration_cleanup_repair) are validated and returned in the operation result details.
-    required: true
+      - Required when O(scope=inputs).
+    required: false
     type: dict
   execution:
-    description: Execution mode and report directory configuration.
-    required: true
+    description:
+      - Execution mode and report directory configuration.
+      - Required when O(scope=inputs).
+    required: false
     type: dict
   features:
-    description: Feature flags including Argo CD mode and observability skip.
-    required: true
+    description:
+      - Feature flags including Argo CD mode and observability skip.
+      - Required when O(scope=inputs).
+    required: false
+    type: dict
+  rbac_bootstrap:
+    description:
+      - The C(acm_switchover_rbac_bootstrap) settings dictionary. Checked only when O(scope=settings).
+    required: false
     type: dict
   decommission:
     description:
@@ -50,6 +73,12 @@ EXAMPLES = r"""
     features: "{{ acm_switchover_features }}"
     decommission: "{{ acm_switchover_decommission | default({}) }}"
   register: validation_result
+
+- name: Refuse a partly supplied settings dictionary before reading it
+  tomazb.acm_switchover.acm_input_validate:
+    scope: settings
+    execution: "{{ acm_switchover_execution | default(omit) }}"
+    rbac_bootstrap: "{{ acm_switchover_rbac_bootstrap | default(omit) }}"
 """
 
 from collections.abc import Callable
@@ -66,7 +95,16 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation i
     validate_operation_inputs,
     validate_report_artifact_directory,
     validate_safe_path,
+    validate_settings_dictionary,
 )
+
+# Module parameter -> the settings dictionary variable it carries (#630).
+SETTINGS_PARAMETERS = {
+    "operation": "acm_switchover_operation",
+    "features": "acm_switchover_features",
+    "execution": "acm_switchover_execution",
+    "rbac_bootstrap": "acm_switchover_rbac_bootstrap",
+}
 
 
 def _pass_result(result_id: str, message: str, details: dict | None = None) -> dict:
@@ -87,6 +125,32 @@ def _fail_result(result_id: str, message: str, recommended_action: str) -> dict:
         message=message,
         recommended_action=recommended_action,
     ).to_dict()
+
+
+def build_settings_validation_results(params: dict) -> list[dict]:
+    """Check each supplied settings dictionary for every documented key (#630).
+
+    An omitted (None) dictionary is not checked: its role defaults, or the reads' own
+    defaults, stay in force.
+    """
+    results: list[dict] = []
+    for param, name in SETTINGS_PARAMETERS.items():
+        value = params.get(param)
+        if value is None:
+            continue
+        result_id = f"preflight-input-settings-{param.replace('_', '-')}"
+        try:
+            validate_settings_dictionary(name, value)
+            results.append(_pass_result(result_id, f"{name} carries every documented key"))
+        except ValidationError as exc:
+            results.append(
+                _fail_result(
+                    result_id,
+                    str(exc),
+                    f"Supply the complete {name}, or omit it to keep the collection defaults",
+                )
+            )
+    return results
 
 
 def build_input_validation_results(params: dict) -> list[dict]:
@@ -296,17 +360,25 @@ def summarize_input_validation(results: list[dict]) -> dict:
 def main() -> None:
     module = AnsibleModule(
         argument_spec={
-            "hubs": {"type": "dict", "required": True},
-            "operation": {"type": "dict", "required": True},
-            "execution": {"type": "dict", "required": True},
-            "features": {"type": "dict", "required": True},
+            "scope": {"type": "str", "choices": ["inputs", "settings"], "default": "inputs"},
+            "hubs": {"type": "dict", "required": False},
+            "operation": {"type": "dict", "required": False},
+            "execution": {"type": "dict", "required": False},
+            "features": {"type": "dict", "required": False},
             "decommission": {"type": "dict", "required": False, "default": {}},
+            "rbac_bootstrap": {"type": "dict", "required": False},
         },
+        required_if=[("scope", "inputs", ("hubs", "operation", "execution", "features"))],
         supports_check_mode=True,
     )
 
-    results = build_input_validation_results(module.params)
-    summary = summarize_input_validation(results)
+    if module.params["scope"] == "settings":
+        summary = summarize_input_validation(build_settings_validation_results(module.params))
+        if not summary["passed"]:
+            failures = " ".join(item["message"] for item in summary["results"] if item["status"] == "fail")
+            module.fail_json(msg=f"Refusing the operator settings before reading them: {failures}", **summary)
+    else:
+        summary = summarize_input_validation(build_input_validation_results(module.params))
     module.exit_json(changed=False, **summary)
 
 

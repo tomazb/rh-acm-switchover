@@ -6,6 +6,12 @@ Parity is tracked by shared scenarios and the parity matrix, not by internal imp
 
 Intentional divergence from a `dual-supported` capability requires explicit operator approval before implementation and must be documented in the parity matrix plus the relevant mapping/support docs in the same change.
 
+Settings input differs by form, not by behavior: the Python CLI takes one flag per setting, and a
+flag that is not given keeps its own default. The collection takes whole dictionaries, which
+Ansible replaces rather than merges, so it refuses a partly supplied one at every entry (#630).
+This refusal has no Python counterpart. See
+[Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary).
+
 ## Dual-Bug-Fix Policy
 
 Safety and correctness defects in dual-supported features must be evaluated for both implementations.

@@ -13,6 +13,7 @@ import yaml
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 
 def _repo_root() -> Path:
@@ -130,6 +131,8 @@ def test_execute_mode_primary_prep_ignores_stale_preseeded_facts_and_patches_liv
             encoding="utf-8",
         )
         vars_file = tmp_path / "vars.yml"
+        # A supplied settings dictionary must carry every documented key (#630).
+        variables = with_complete_settings(variables)
         vars_file.write_text(json.dumps(variables), encoding="utf-8")
         completed = subprocess.run(
             ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],

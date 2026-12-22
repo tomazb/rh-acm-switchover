@@ -1,5 +1,10 @@
 # CLI to Collection Migration Map
 
+The dotted names below name one key inside a settings dictionary. Ansible replaces a supplied
+dictionary as a whole, so supply the complete dictionary, not the one key: a partly supplied
+one is refused (see
+[Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary)).
+
 | Current CLI Flag | Collection Variable |
 | --- | --- |
 | `--primary-context` | `acm_switchover_hubs.primary.context` |

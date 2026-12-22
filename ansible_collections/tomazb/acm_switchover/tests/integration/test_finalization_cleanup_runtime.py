@@ -35,6 +35,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.test_activation
     _identity,
     complete_on_mutation,
 )
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 # Register the shared fixtures for pytest in this module.
 run_activation = activation.run_activation
@@ -261,6 +262,8 @@ def run_finalization(tmp_path):
             encoding="utf-8",
         )
         vars_file = tmp_path / "finalization-vars.yml"
+        # A supplied settings dictionary must carry every documented key (#630).
+        variables = with_complete_settings(variables)
         vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
         command = ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"]
         if check:

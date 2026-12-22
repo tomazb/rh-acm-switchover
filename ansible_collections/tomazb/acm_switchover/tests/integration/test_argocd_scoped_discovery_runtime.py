@@ -17,6 +17,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api
     application,
     write_kubeconfig,
 )
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 _DISCOVERY_PLAYBOOK = "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/argocd_discovery_role.yml"
 _DISCOVERY_FAILURE = "Argo CD discovery failed; verify controller access and input, then retry."
@@ -588,10 +589,13 @@ def _run_playbook(
     extra_args: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     vars_file = tmp_path / f"{Path(playbook).stem}-vars.yml"
-    playbook_variables = {
-        **variables,
-        "ansible_python_interpreter": sys.executable,
-    }
+    # A supplied settings dictionary must carry every documented key (#630); an omitted one stays omitted.
+    playbook_variables = with_complete_settings(
+        {
+            **variables,
+            "ansible_python_interpreter": sys.executable,
+        }
+    )
     vars_file.write_text(yaml.safe_dump(playbook_variables, sort_keys=False), encoding="utf-8")
     return subprocess.run(
         [

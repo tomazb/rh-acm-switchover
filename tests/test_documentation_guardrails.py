@@ -289,6 +289,44 @@ def test_collection_migration_map_tracks_current_cli_surface():
     assert "--log-format" in content
 
 
+def _settings_leaf_keys(value: dict, prefix: str = "") -> set[str]:
+    keys: set[str] = set()
+    for key, item in value.items():
+        if isinstance(item, dict):
+            keys |= _settings_leaf_keys(item, f"{prefix}{key}.")
+        else:
+            keys.add(f"{prefix}{key}")
+    return keys
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "acm_switchover_operation",
+        "acm_switchover_features",
+        "acm_switchover_execution",
+        "acm_switchover_rbac_bootstrap",
+    ],
+)
+def test_collection_settings_keys_agree_across_table_reference_defaults_and_example(name):
+    """#630: the keys the collection requires are the documented, defaulted and exemplified ones."""
+    from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import SETTINGS_DICTIONARY_KEYS
+
+    collection = REPO_ROOT / "ansible_collections/tomazb/acm_switchover"
+    required = set(SETTINGS_DICTIONARY_KEYS[name])
+
+    section = _read("ansible_collections/tomazb/acm_switchover/docs/variable-reference.md").split(f"### `{name}`\n")[1]
+    table = re.search(r"(?:^\|.*\n)+", section, flags=re.M)
+    assert table and set(re.findall(r"^\| `([a-z_.]+)` \|", table.group(0), flags=re.M)) == required
+
+    sources = [*sorted(collection.glob("roles/*/defaults/main.yml")), collection / "examples/group_vars/all.yml"]
+    supplied = {path: yaml.safe_load(path.read_text(encoding="utf-8")) or {} for path in sources}
+    defining = {path: value[name] for path, value in supplied.items() if name in value}
+    assert defining
+    for path, value in defining.items():
+        assert _settings_leaf_keys(value) == required, path.relative_to(REPO_ROOT)
+
+
 def test_collection_variable_reference_documents_checkpoint_and_klusterlet_controls():
     """Variable docs must cover the current checkpoint and post-activation control surface."""
     content = _read("ansible_collections/tomazb/acm_switchover/docs/variable-reference.md")

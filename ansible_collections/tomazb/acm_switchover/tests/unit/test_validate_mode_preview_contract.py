@@ -146,9 +146,26 @@ def _is_read_only(action: str, args: dict) -> bool:
     return False
 
 
-def _validate_refusal_error(tasks: list[dict]) -> str | None:
+def _read_only_include(path: Path, args: dict) -> bool:
+    """An include whose file resolves and holds only read-only tasks, such as the #630 settings check."""
+    target = str(args.get("_raw_params") or args.get("file") or "")
+    if path.is_relative_to(ROLES_DIR):
+        target = target.replace("{{ role_path }}", str(ROLES_DIR / path.relative_to(ROLES_DIR).parts[0]))
+    included = (path.parent / target).resolve()
+    if not target or "{{" in target or not included.is_file():
+        return False
+    for task in yaml.safe_load(included.read_text(encoding="utf-8")) or []:
+        action, included_args, _error = _resolve(task)
+        if action is None or not _is_read_only(action, included_args):
+            return False
+    return True
+
+
+def _validate_refusal_error(tasks: list[dict], path: Path) -> str | None:
     for task in tasks:
         action, args, _error = _resolve(task)
+        if action in _TASK_INCLUDES and _read_only_include(path, args):
+            continue
         if action == "ansible.builtin.assert" and _REFUSAL_ASSERTION in _as_list(args.get("that")):
             if task.get("when") != _REFUSAL_WHEN:
                 return "validate refusal must run outside native check mode and dry_run"
@@ -179,7 +196,7 @@ class _Scan:
         self.visited.add(where)
         tasks = yaml.safe_load(path.read_text(encoding="utf-8"))
         if where in REFUSES_VALIDATE:
-            error = _validate_refusal_error(tasks)
+            error = _validate_refusal_error(tasks, path)
             if error:
                 self.offenders.append(f"{where}: {error}")
             return
@@ -313,7 +330,7 @@ def test_the_walk_sees_the_writes_it_guards():
 
 
 @pytest.mark.parametrize("where", sorted(REFUSES_VALIDATE))
-@pytest.mark.parametrize("mutation", ["write-before", "never-runs", "only-known-modes"])
+@pytest.mark.parametrize("mutation", ["write-before", "include-write-before", "never-runs", "only-known-modes"])
 def test_scanner_detects_weakened_validate_refusal(tmp_path, monkeypatch, where, mutation):
     tasks = yaml.safe_load((ROLES_DIR / where).read_text(encoding="utf-8"))
     refusal_index = next(
@@ -321,9 +338,14 @@ def test_scanner_detects_weakened_validate_refusal(tmp_path, monkeypatch, where,
         for i, task in enumerate(tasks)
         if _REFUSAL_ASSERTION in _as_list(task.get("ansible.builtin.assert", {}).get("that"))
     )
+    extra: dict = {}
     if mutation == "write-before":
         tasks.insert(refusal_index, {"name": "Unexpected write", "ansible.builtin.copy": {"dest": "/unused"}})
         error = "Unexpected write may write before validate is refused"
+    elif mutation == "include-write-before":
+        tasks.insert(refusal_index, {"name": "Include a writer", "ansible.builtin.include_tasks": "writer.yml"})
+        extra[str(Path(where).parent / "writer.yml")] = _WRITE
+        error = "Include a writer may write before validate is refused"
     else:
         tasks[refusal_index]["when"] = (
             False
@@ -334,7 +356,11 @@ def test_scanner_detects_weakened_validate_refusal(tmp_path, monkeypatch, where,
             ]
         )
         error = "validate refusal must run outside native check mode and dry_run"
-    assert _tree(tmp_path, monkeypatch, {where: yaml.safe_dump(tasks)}, entry=where) == [f"{where}: {error}"]
+    # The entry's read-only settings checks (#630) precede the refusal, so the tree carries them.
+    checks = ("common/tasks/require_complete_settings.yml", "common/tasks/require_checkpoint_path.yml")
+    files = {where: yaml.safe_dump(tasks), **extra}
+    files.update({check: (ROLES_DIR / check).read_text(encoding="utf-8") for check in checks})
+    assert _tree(tmp_path, monkeypatch, files, entry=where) == [f"{where}: {error}"]
 
 
 def test_a_not_dry_run_gate_does_not_count_as_execute():

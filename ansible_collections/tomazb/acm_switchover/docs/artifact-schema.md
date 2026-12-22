@@ -37,22 +37,55 @@ too, and compares the opened file with the checkpoint again before truncating it
 The checkpoint path is `acm_switchover_execution.checkpoint.path`, resolved on the
 controller against the same working directory `checkpoint_phase` uses, whether or not
 checkpointing is enabled. Any string `path`, a whitespace-only one included, is protected
-exactly where `checkpoint_phase` resolves it (`os.path.abspath(path)`). When the run has no
-path (`checkpoint` unset or `null`, or `path` missing, `null` or empty) the writers protect the
-default `.state/checkpoint.json` instead and still write the report: with checkpointing
-disabled `checkpoint_phase` never reads the path, and with it enabled the run refuses an
-empty path itself (`preflight-input-checkpoint-path`), so the default is the only checkpoint
-such a run can find. A `path` that is not a string is refused. The refusal fails the task with a message naming both paths. In the switchover
-and restore-only `always` report write and the decommission summary, it fails the run without
-hiding an earlier failure: the message also names the run's own failure. A refused preflight
-report is followed by a failure that names the failed preflight findings the unwritten report
-would have held; that message stays static and does not repeat the raw write result. The Python
-CLI refuses the same case for `--report-dir` against `--state-file` (#530).
+exactly where `checkpoint_phase` resolves it (`os.path.abspath(path)`). Direct calls to a
+writer require `checkpoint` to be a mapping (omitting `checkpoint` or passing `checkpoint: null`
+fails with `checkpoint is required`, and a non-string `path` fails with a type error). When a
+writer receives a `checkpoint` mapping whose `path` is missing, `null`, or empty, it protects
+the default `.state/checkpoint.json` instead and still writes the report. That fallback is the
+writers' low-level behavior, not a list of inputs the playbooks accept:
+
+- When `acm_switchover_execution` is not supplied at all, the protected path depends on the
+  writer task: the `preflight` report (including when `preflight` runs inside `switchover` or
+  `restore_only`) uses `roles/preflight/defaults/main.yml` and protects
+  `.state/switchover.json`, whereas the play-level `switchover` and `restore_only` `always`
+  reports, the standalone `decommission` summary (when requested and reached), and the
+  standalone `discovery`, `rbac_bootstrap`, and `argocd_manage_test.yml` summaries pass `{}`
+  when execution is omitted and therefore protect `.state/checkpoint.json`.
+- When a complete `acm_switchover_execution` dictionary sets `checkpoint.path` to `null` or
+  `""`, the run passes settings admission: with checkpointing disabled, `checkpoint_phase`
+  never reads the path and any report or summary writer reached falls back to protecting
+  `.state/checkpoint.json`; with checkpointing enabled, `preflight` refuses it in its ordinary
+  input check (`preflight-input-checkpoint-path`) and writes that report (protecting
+  `.state/checkpoint.json`), whereas standalone `decommission` refuses a `null` or empty path
+  before its summary task runs.
+- `checkpoint: null` or a missing `path` key is refused earlier at settings admission, before
+  any caller task normalizes `checkpoint` or invokes a writer (see
+  [Refusals before a report](#refusals-before-a-report)).
+
+When an alias conflict is detected, the refusal fails the task with a message naming both paths.
+In the switchover and restore-only `always` report write and the decommission summary, an alias
+refusal fails the run without hiding an earlier failure: the message also names the run's own
+failure. A refused preflight report is followed by a failure that names the failed preflight
+findings the unwritten report would have held; that message stays static and does not repeat the
+raw write result. The Python CLI refuses the same alias case for `--report-dir` against
+`--state-file` (#530).
+
+### Refusals before a report
+
+Every entry first checks that the supplied settings dictionaries are mappings and carry every
+documented key ([Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary)).
+A run refused there writes no report and no summary: the refusal is in the Ansible output only,
+because `report_dir` and `checkpoint.path` come from the dictionaries that were refused. Any
+artifact already in `report_dir` predates the refused run; for reports that carry `generated_at`
+(such as `preflight-report.json`), check `generated_at`, and for other reports (such as
+`switchover-report.json`, which has no `generated_at` field) check the file timestamp or run
+context before relying on it. The report guarantees below start once this check has passed.
 
 ## Preflight Report Contract
 
 - Path: `{{ acm_switchover_execution.report_dir }}/preflight-report.json`
-- Written before the role fails on critical findings
+- Written before the role fails on critical findings, once the settings check has passed (see
+  [Refusals before a report](#refusals-before-a-report))
 - Path is validated with the collection safe-path policy before any controller-side file write
 - Never written over the checkpoint: see [Report and summary paths never alias the checkpoint](#report-and-summary-paths-never-alias-the-checkpoint)
 - `status=pass` means no critical findings failed
@@ -70,7 +103,8 @@ CLI refuses the same case for `--report-dir` against `--state-file` (#530).
 ## Core Switchover Report Contract
 
 - Path: `{{ acm_switchover_execution.report_dir }}/switchover-report.json`
-- Written in an `always` block — present even when the play fails on post-activation
+- Written in an `always` block — present even when the play fails on post-activation, but not
+  when the settings check refuses the run (see [Refusals before a report](#refusals-before-a-report))
 - Path is validated with the collection safe-path policy before any controller-side file write
 - Never written over the checkpoint: see [Report and summary paths never alias the checkpoint](#report-and-summary-paths-never-alias-the-checkpoint)
 - `schema_version: "1.0"`, `source: tomazb.acm_switchover`

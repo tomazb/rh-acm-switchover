@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.release.adapters.ansible import AnsibleAdapter
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import validate_settings_dictionary
+from tests.release.adapters.ansible import SUPPORTED_SCENARIO_IDS, AnsibleAdapter
 from tests.release.reporting.artifacts import ReleaseArtifacts
 
 
@@ -104,6 +105,27 @@ def test_build_extra_vars_includes_all_operation_defaults(tmp_path: Path) -> Non
     features = extra_vars["acm_switchover_features"]
     assert "token_expiry_warning_hours" in features
     assert "skip_observability_checks" in features
+
+
+@pytest.mark.parametrize("scenario_id", sorted(SUPPORTED_SCENARIO_IDS))
+def test_build_extra_vars_supplies_only_complete_settings_dictionaries(tmp_path: Path, scenario_id: str) -> None:
+    # #630: the collection refuses a partly supplied settings dictionary before any read.
+    extra_vars = _make_adapter(tmp_path).build_extra_vars(scenario_id)
+
+    names = [
+        name
+        for name in (
+            "acm_switchover_operation",
+            "acm_switchover_features",
+            "acm_switchover_execution",
+            "acm_switchover_rbac_bootstrap",
+        )
+        if name in extra_vars
+    ]
+
+    assert names
+    for name in names:
+        validate_settings_dictionary(name, extra_vars[name])
 
 
 def test_build_extra_vars_sets_method_full_for_restore_only(tmp_path: Path) -> None:

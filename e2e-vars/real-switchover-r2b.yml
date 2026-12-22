@@ -8,21 +8,54 @@ acm_switchover_hubs:
     kubeconfig: /tmp/acm-switchover/kubeconfig
 
 acm_switchover_operation:
+  restore_only: false
   method: passive
-  activation_method: patch
   old_hub_action: secondary
+  activation_method: patch
   min_managed_clusters: 3
+  skip_managed_cluster_expectations: false
+  managed_cluster_expectation_waiver:
+    scope: null
+    actor: ''
+    reason: ''
+    request_id: null
+  migration_cleanup_repair:
+    actor: ''
+    reason: ''
+    inspected_evidence: []
+    run_id: ''
+    operation_id: ''
 
 acm_switchover_features:
   manage_auto_import_strategy: false
-  skip_rbac_validation: true
+  token_expiry_warning_hours: 4
   skip_observability_checks: false
   skip_gitops_check: false
+  skip_rbac_validation: true
   disable_observability_on_secondary: true
   argocd:
     manage: false
+    resume_on_failure: false
+  klusterlet:
+    strict_remediation: false
 
 acm_switchover_execution:
   mode: execute
+  verbose: false
+  force: false
   report_dir: ./artifacts
+  checkpoint:
+    enabled: false
+    backend: file
+    path: .state/switchover.json
+    reset: false
+    reset_from: ''
+  concurrency:
+    klusterlet_probe_workers: 10
+    klusterlet_remediation_workers: 10
+  timeouts:
+    klusterlet_request_seconds: 30
+    klusterlet_worker_seconds: 180
+    klusterlet_recheck_seconds: 300
+    klusterlet_recheck_interval_seconds: 10
   verbosity: 1

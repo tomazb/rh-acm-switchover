@@ -36,6 +36,9 @@ acm_switchover_features:
   disable_observability_on_secondary: false
   argocd:
     manage: false
+    resume_on_failure: false
+  klusterlet:
+    strict_remediation: false
 
 acm_switchover_execution:
   mode: execute
@@ -52,3 +55,11 @@ acm_switchover_execution:
     path: .state/switchover.json
     reset: false
     reset_from: ""
+  concurrency:
+    klusterlet_probe_workers: 10
+    klusterlet_remediation_workers: 10
+  timeouts:
+    klusterlet_request_seconds: 30
+    klusterlet_worker_seconds: 180
+    klusterlet_recheck_seconds: 300
+    klusterlet_recheck_interval_seconds: 10

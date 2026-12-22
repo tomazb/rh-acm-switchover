@@ -47,6 +47,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants im
     MCH_OWNED_CRD,
     OPERATOR_IDENTITY_DISCOVERY_METHOD,
 )
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import complete_settings
 
 ROLES_DIR = pathlib.Path(__file__).resolve().parents[2] / "roles"
 PLAYBOOKS_DIR = pathlib.Path(__file__).resolve().parents[2] / "playbooks"
@@ -3102,13 +3103,14 @@ def run_decommission_role(
         }
         if decommission_confirmed is not None:
             decommission_vars["confirmed"] = decommission_confirmed
+        # A supplied settings dictionary must carry every documented key (#630).
         vars_payload: Dict[str, Any] = {
             "acm_switchover_hubs": {"primary": {"context": "primary-hub", "kubeconfig": str(kubeconfig)}},
-            "acm_switchover_execution": execution,
-            "acm_switchover_features": {
-                "skip_rbac_validation": skip_rbac_validation,
-                "skip_gitops_check": skip_gitops_check,
-            },
+            "acm_switchover_execution": complete_settings("acm_switchover_execution", execution),
+            "acm_switchover_features": complete_settings(
+                "acm_switchover_features",
+                {"skip_rbac_validation": skip_rbac_validation, "skip_gitops_check": skip_gitops_check},
+            ),
             "acm_switchover_decommission": decommission_vars,
         }
         if mch_drain_retries is not None:
@@ -3121,21 +3123,27 @@ def run_decommission_role(
                 "kubeconfig": str(secondary_kubeconfig),
             }
         if integrated_finalization_secondary:
-            vars_payload["acm_switchover_operation"] = {
-                "restore_only": False,
-                "method": "passive",
-                "old_hub_action": "secondary",
-                "activation_method": "patch",
-            }
+            vars_payload["acm_switchover_operation"] = complete_settings(
+                "acm_switchover_operation",
+                {
+                    "restore_only": False,
+                    "method": "passive",
+                    "old_hub_action": "secondary",
+                    "activation_method": "patch",
+                },
+            )
         if integrated_finalization:
             # This is what routes handle_old_hub.yml into its decommission branch.
             # The finalization role's own defaults say `secondary`; extra vars win.
-            vars_payload["acm_switchover_operation"] = {
-                "restore_only": False,
-                "method": "passive",
-                "old_hub_action": "decommission",
-                "activation_method": "patch",
-            }
+            vars_payload["acm_switchover_operation"] = complete_settings(
+                "acm_switchover_operation",
+                {
+                    "restore_only": False,
+                    "method": "passive",
+                    "old_hub_action": "decommission",
+                    "activation_method": "patch",
+                },
+            )
         if extra_vars_overrides:
             vars_payload.update(extra_vars_overrides)
         vars_file = workspace / "vars.yml"
@@ -3574,11 +3582,21 @@ def test_playbook_enters_the_decommission_phase_before_including_the_role():
     tests ``action in _task_actions(task)`` and ``_task_actions`` returns the task's
     raw mapping keys, so the short names never match.
 
+    Match the decommission role's include by name: the play's first include_role is the
+    read-only settings check (#630), which runs before the checkpoint on purpose.
+
     Kill condition: moving the enter below the include, or dropping either.
     """
     tasks = _flatten_tasks(decommission_playbook_tasks())
     enter = index_of_task_using(tasks, "tomazb.acm_switchover.checkpoint_phase")
-    include = index_of_task_using(tasks, "ansible.builtin.include_role")
+    include = next(
+        (
+            index
+            for index, task in enumerate(tasks)
+            if (task.get("ansible.builtin.include_role") or {}).get("name") == "tomazb.acm_switchover.decommission"
+        ),
+        -1,
+    )
     assert enter != -1 and include != -1 and enter < include
 
 
@@ -4189,7 +4207,9 @@ def test_direct_decommission_role_with_decommission_operation_still_ignores_embe
         decommission_confirmed=False,
         extra_vars_overrides={
             "_acm_embedded_decommission_confirmed": True,
-            "acm_switchover_operation": {"old_hub_action": "decommission"},
+            "acm_switchover_operation": complete_settings(
+                "acm_switchover_operation", {"old_hub_action": "decommission"}
+            ),
         },
     )
 
@@ -4205,7 +4225,9 @@ def test_standalone_decommission_playbook_ignores_embedded_confirmation_extra_va
         decommission_confirmed=False,
         extra_vars_overrides={
             "_acm_embedded_decommission_confirmed": True,
-            "acm_switchover_operation": {"old_hub_action": "decommission"},
+            "acm_switchover_operation": complete_settings(
+                "acm_switchover_operation", {"old_hub_action": "decommission"}
+            ),
         },
     )
 

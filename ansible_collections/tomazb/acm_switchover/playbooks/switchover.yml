@@ -34,6 +34,13 @@
       tags:
         - always
 
+    # #630: before the first read of a settings dictionary, refuse a partly supplied one.
+    # Untagged like the work it protects, so no tag selection runs that work without it.
+    - name: Refuse a partly supplied settings dictionary before any read
+      ansible.builtin.include_role:
+        name: tomazb.acm_switchover.common
+        tasks_from: require_complete_settings
+
     - name: Reject externally supplied internal effective operation variable
       ansible.builtin.assert:
         that:

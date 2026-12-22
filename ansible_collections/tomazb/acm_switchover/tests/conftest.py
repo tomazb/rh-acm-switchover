@@ -240,7 +240,6 @@ def _seed_fixture_defaults(vars_payload: dict) -> None:
             },
         )
 
-    vars_payload.setdefault("acm_switchover_features", {}).setdefault("token_expiry_warning_hours", 4)
     vars_payload.setdefault("acm_secondary_backups_info", {"resources": deepcopy(LEGACY_INVENTORY)})
     vars_payload.setdefault("acm_secondary_backup_schedules_info", {"resources": []})
     velero_pods = {"resources": [{"metadata": {"name": "velero"}}]}

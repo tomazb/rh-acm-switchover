@@ -1,4 +1,9 @@
 ---
+# #630: refuse a partly supplied settings dictionary before this role's first read of one.
+# Untagged like the work it protects, so no tag selection runs that work without it.
+- name: Refuse a partly supplied settings dictionary at the role entry
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/require_complete_settings.yml"
+
 # #284 decision 4: refuse a misspelled mode before the first checkpoint action. The
 # checkpoint action treats only dry_run and validate as non-mutating, and every write
 # below runs only in execute, so an unknown mode would otherwise record primary_prep as

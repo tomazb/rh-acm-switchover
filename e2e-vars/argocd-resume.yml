@@ -11,4 +11,21 @@ acm_switchover_argocd:
   namespace: openshift-gitops
 acm_switchover_execution:
   mode: execute
-  run_id: "e2e-argocd-test-001"
+  verbose: false
+  force: false
+  report_dir: ./artifacts
+  checkpoint:
+    enabled: false
+    backend: file
+    path: .state/switchover.json
+    reset: false
+    reset_from: ''
+  concurrency:
+    klusterlet_probe_workers: 10
+    klusterlet_remediation_workers: 10
+  timeouts:
+    klusterlet_request_seconds: 30
+    klusterlet_worker_seconds: 180
+    klusterlet_recheck_seconds: 300
+    klusterlet_recheck_interval_seconds: 10
+  run_id: e2e-argocd-test-001

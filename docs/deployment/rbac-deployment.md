@@ -51,14 +51,21 @@ cd rh-acm-switchover
 ansible-playbook ansible_collections/tomazb/acm_switchover/playbooks/rbac_bootstrap.yml \
   -i ansible_collections/tomazb/acm_switchover/examples/inventory.yml \
   -e '{"acm_switchover_hubs":{"primary":{"kubeconfig":"/home/admin/.kube/admin.yaml","context":"primary-hub"}}}' \
-  -e '{"acm_switchover_execution":{"mode":"execute"}}' \
-  -e '{"acm_switchover_rbac_bootstrap":{"role":"operator","generate_kubeconfigs":true,"validate_permissions":true,"output_dir":"./kubeconfigs"}}'
+  -e '{"acm_switchover_rbac_bootstrap":{"role":"operator","include_decommission":false,"include_import_secret_read":false,"generate_kubeconfigs":true,"validate_permissions":true,"token_duration":"24h","output_dir":"./kubeconfigs"}}'
 
 # The playbook will:
 # 1. Deploy selected RBAC resources (namespace, SA, roles, bindings)
 # 2. Generate role-specific kubeconfig files with unique user names
 # 3. Validate selected role permissions with the collection RBAC validator
 ```
+
+The shipped inventory loads `examples/group_vars/all.yml`, whose `acm_switchover_execution`
+sets `mode: execute`. `acm_switchover_rbac_bootstrap` above carries every key the
+[variable reference](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#supplying-a-settings-dictionary)
+lists for it: Ansible replaces a supplied dictionary as a whole, so the playbook refuses one
+that leaves a key out, naming the key. To preview the bootstrap, or to change any execution
+setting, supply the whole `acm_switchover_execution` dictionary from that example with your
+values (for example `"mode":"dry_run"`), not one key.
 
 The collection kubeconfig generator sanitizes context names containing `/` or
 `:` for safe output filenames while using the original value for all cluster API

@@ -26,6 +26,7 @@ import yaml
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 IDENTITY_PATH = "/api/v1/namespaces/kube-system"
 CHECKPOINT_MISMATCH = "Checkpoint operation identity does not match the current execution."
@@ -34,7 +35,6 @@ ENTER_TASK = "Enter checkpointed phase"
 RESET_IGNORED = "ignores checkpoint.reset and checkpoint.reset_from in every mode"
 RESTORE_ONLY_REFUSAL = "primary_prep refuses a restore-only operation"
 ENABLED_REFUSAL = "acm_switchover_execution.checkpoint.enabled must be true or false"
-MISSING = object()
 # The API discovery the Kubernetes client performs before the identity read.
 DISCOVERY = {"/api", "/apis", "/version", "/api/v1"}
 BOUND = {"primary": "uid-bound-primary", "secondary": "uid-bound-secondary"}
@@ -169,33 +169,38 @@ def run_direct_role(tmp_path):
             if checkpoint_update is not None:
                 checkpoint_update(record)
             checkpoint_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-            checkpoint_config = {"backend": "file", "path": str(checkpoint_path), **(directive or {})}
-            if enabled is not MISSING:
-                checkpoint_config = {"enabled": enabled, **checkpoint_config}
-            variables = {
-                "acm_switchover_hubs": {
-                    hub_role: {"context": f"{hub_role}-hub", "kubeconfig": str(tmp_path / f"{hub_role}.kubeconfig")}
-                    for hub_role in hubs
-                },
-                "acm_switchover_operation": {
-                    "restore_only": False,
-                    "method": "full",
-                    "activation_method": "patch",
-                    "old_hub_action": "secondary",
-                    **(operation_update or {}),
-                },
-                "acm_switchover_execution": {
-                    "mode": execution_mode,
-                    "report_dir": str(tmp_path / "artifacts"),
-                    "checkpoint": checkpoint_config,
-                },
-                # Bounded waits: a role that gets past its entry (the positive runs, or a copy
-                # without the barrier) must not poll for the fake controller's Restore.
-                "_acm_restore_poll_delays": [0, 0, 0],
-                "_acm_mc_reconcile_pause_seconds": 0,
-                "_acm_mc_readiness_poll_delays": [0],
-                **(variables_update or {}),
+            checkpoint_config = {
+                "enabled": enabled,
+                "backend": "file",
+                "path": str(checkpoint_path),
+                **(directive or {}),
             }
+            variables = with_complete_settings(
+                {
+                    "acm_switchover_hubs": {
+                        hub_role: {"context": f"{hub_role}-hub", "kubeconfig": str(tmp_path / f"{hub_role}.kubeconfig")}
+                        for hub_role in hubs
+                    },
+                    "acm_switchover_operation": {
+                        "restore_only": False,
+                        "method": "full",
+                        "activation_method": "patch",
+                        "old_hub_action": "secondary",
+                        **(operation_update or {}),
+                    },
+                    "acm_switchover_execution": {
+                        "mode": execution_mode,
+                        "report_dir": str(tmp_path / "artifacts"),
+                        "checkpoint": checkpoint_config,
+                    },
+                    # Bounded waits: a role that gets past its entry (the positive runs, or a copy
+                    # without the barrier) must not poll for the fake controller's Restore.
+                    "_acm_restore_poll_delays": [0, 0, 0],
+                    "_acm_mc_reconcile_pause_seconds": 0,
+                    "_acm_mc_readiness_poll_delays": [0],
+                    **(variables_update or {}),
+                }
+            )
             vars_file = tmp_path / "vars.yml"
             vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
             playbook = tmp_path / "direct-role.yml"
@@ -425,9 +430,12 @@ def test_a_checkpoint_enabled_that_is_not_a_boolean_is_refused_before_any_hub_re
     assert run.unwritten
 
 
-@pytest.mark.parametrize("value", [True, False, MISSING], ids=["true", "false", "missing"])
+@pytest.mark.parametrize("value", [True, False], ids=["true", "false"])
 def test_a_boolean_checkpoint_enabled_decides_the_identity_proof(run_direct_role, value):
-    """H1 controls: a real boolean is accepted, and only true runs the comparison."""
+    """H1 controls: a real boolean is accepted, and only true runs the comparison.
+
+    A dictionary without the key is refused before either (#630).
+    """
     run = run_direct_role("primary_prep", mode="execute", drifted="primary", enabled=value, patches_served=True)
     assert ENABLED_REFUSAL not in run.output
     if value is True:

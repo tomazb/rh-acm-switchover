@@ -21,6 +21,7 @@ import yaml
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
 from ansible_collections.tomazb.acm_switchover.tests.integration.rbac_fake_api import FakeRBACAPI
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 PLAYBOOK = "ansible_collections/tomazb/acm_switchover/playbooks/rbac_bootstrap.yml"
 HARNESS = "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks"
@@ -70,20 +71,22 @@ class _Hubs:
 
 
 def _variables(tmp_path: Path, primary: dict, mode: str, *, generate: bool, validate: bool = False) -> dict:
-    return {
-        "acm_switchover_hubs": {"primary": primary},
-        "acm_switchover_execution": {"mode": mode},
-        "acm_switchover_rbac_bootstrap": {
-            "role": "operator",
-            "include_decommission": False,
-            "include_import_secret_read": False,
-            "generate_kubeconfigs": generate,
-            "validate_permissions": validate,
-            "token_duration": "1h",
-            "output_dir": str(tmp_path / "generated-kubeconfigs"),
-        },
-        "summary_path": str(tmp_path / "rbac-summary.json"),
-    }
+    return with_complete_settings(
+        {
+            "acm_switchover_hubs": {"primary": primary},
+            "acm_switchover_execution": {"mode": mode},
+            "acm_switchover_rbac_bootstrap": {
+                "role": "operator",
+                "include_decommission": False,
+                "include_import_secret_read": False,
+                "generate_kubeconfigs": generate,
+                "validate_permissions": validate,
+                "token_duration": "1h",
+                "output_dir": str(tmp_path / "generated-kubeconfigs"),
+            },
+            "summary_path": str(tmp_path / "rbac-summary.json"),
+        }
+    )
 
 
 def _run(

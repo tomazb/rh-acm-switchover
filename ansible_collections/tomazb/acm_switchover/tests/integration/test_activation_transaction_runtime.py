@@ -29,6 +29,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_
     complete,
     passive_restore,
 )
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 KIND_OPERATION = {
     "passive_patch": {"method": "passive", "activation_method": "patch"},
@@ -167,6 +168,8 @@ def run_activation(tmp_path):
             encoding="utf-8",
         )
         vars_file = tmp_path / "vars.yml"
+        # A supplied settings dictionary must carry every documented key (#630).
+        variables = with_complete_settings(variables)
         vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
         before = checkpoint_path.read_bytes()
         command = ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"]
@@ -620,6 +623,8 @@ def test_the_whole_activation_role_runs_the_transaction_and_completes_the_phase(
             encoding="utf-8",
         )
         vars_file = tmp_path / "vars.yml"
+        # A supplied settings dictionary must carry every documented key (#630).
+        variables = with_complete_settings(variables)
         vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
         completed = subprocess.run(
             ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],
@@ -750,6 +755,8 @@ def _run_whole_role(
             encoding="utf-8",
         )
         vars_file = tmp_path / "vars.yml"
+        # A supplied settings dictionary must carry every documented key (#630).
+        variables = with_complete_settings(variables)
         vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
         if snapshot is not None:
             snapshot["before"] = checkpoint_path.read_bytes()
@@ -1062,6 +1069,8 @@ def _run_full_restore(tmp_path, fake, delays, operation):
         encoding="utf-8",
     )
     vars_file = tmp_path / "vars.yml"
+    # A supplied settings dictionary must carry every documented key (#630).
+    variables = with_complete_settings(variables)
     vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
     completed = subprocess.run(
         ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],

@@ -19,6 +19,7 @@ import yaml
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 SCHEDULE = {
     "apiVersion": "cluster.open-cluster-management.io/v1beta1",
@@ -98,6 +99,8 @@ def _run_primary_prep(tmp_path: Path, primary: FakeMigrationHub, secondary: Fake
         encoding="utf-8",
     )
     vars_file = tmp_path / "vars.yml"
+    # A supplied settings dictionary must carry every documented key (#630).
+    variables = with_complete_settings(variables)
     vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
     completed = subprocess.run(
         ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],

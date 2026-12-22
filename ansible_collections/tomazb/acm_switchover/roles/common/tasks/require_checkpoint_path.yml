@@ -1,0 +1,18 @@
+---
+# #630: an enabled checkpoint without a path would fall back to .state/checkpoint.json, so an
+# intended resume would start over. Preflight refuses it in its input validation, with a report;
+# the standalone decommission never runs that, so it includes this file. The settings check runs
+# first, so a supplied dictionary is complete here. A whitespace-only string is a path, as it is
+# for the checkpoint and the report writers (docs/artifact-schema.md).
+- name: Refuse an enabled checkpoint without a path
+  ansible.builtin.assert:
+    that:
+      - acm_switchover_execution.checkpoint.path is string
+      - acm_switchover_execution.checkpoint.path | length > 0
+    fail_msg: >-
+      checkpoint.path is required when checkpoint.enabled=true, as a non-empty string.
+      Set acm_switchover_execution.checkpoint.path to a safe writable path.
+    quiet: true
+  when:
+    - acm_switchover_execution is defined
+    - acm_switchover_execution.checkpoint.enabled | default(false, true) | bool

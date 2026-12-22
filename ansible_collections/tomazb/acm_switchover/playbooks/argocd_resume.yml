@@ -17,6 +17,13 @@
       tags:
         - always
 
+    # #630: before the first read of a settings dictionary, refuse a partly supplied one.
+    # Untagged like the work it protects, so no tag selection runs that work without it.
+    - name: Refuse a partly supplied settings dictionary before any read
+      ansible.builtin.include_role:
+        name: tomazb.acm_switchover.common
+        tasks_from: require_complete_settings
+
     # #284: resume has no non-mutating validate path, and the Python CLI refuses
     # --validate-only together with --argocd-resume-only. Refused before any read, in
     # every mode including native check mode; an unknown mode is refused the same way.

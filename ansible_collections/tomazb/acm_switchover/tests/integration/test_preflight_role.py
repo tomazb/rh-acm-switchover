@@ -974,17 +974,23 @@ def test_restore_only_rbac_with_secondary_only_hub_reports_secondary_validation(
     assert results_by_id["preflight-kubeconfig-secondary-connectivity"]["status"] == "pass"
 
 
-def test_preflight_fixture_without_execution_block_defaults_to_execute_identity_reads(
+def test_preflight_refuses_partly_supplied_settings_naming_every_missing_key(
     run_preflight_fixture,
 ):
-    completed, report = run_preflight_fixture("missing_execution_block.yml")
+    # #630: the fixture supplies operation and features in part and the runner supplies an
+    # execution dictionary holding only report_dir. Each is refused before the first read,
+    # with every missing key named, instead of being read as if the gaps held defaults.
+    completed, report = run_preflight_fixture("partial_settings.yml")
     output = completed.stdout + completed.stderr
 
     assert completed.returncode != 0
     assert (
-        "Unable to verify the primary hub physical identity from the live kube-system Namespace UID. "
-        "Refusing the normal two-hub switchover."
+        "acm_switchover_operation is missing restore_only, old_hub_action, min_managed_clusters, "
+        "skip_managed_cluster_expectations, managed_cluster_expectation_waiver.scope,"
     ) in output
+    assert "acm_switchover_features is missing manage_auto_import_strategy, token_expiry_warning_hours," in output
+    assert "acm_switchover_execution is missing mode, verbose, force, checkpoint.enabled," in output
+    assert "Unable to verify the primary hub physical identity" not in output
     assert report == {}
 
 

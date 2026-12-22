@@ -324,12 +324,15 @@ def run_distinct_hub_playbook(tmp_path):
             }
             if restore_only:
                 # Extra vars outrank the playbook's pinned flags, so the run supplies them itself.
-                vars_payload["acm_switchover_operation"] = {
-                    "restore_only": True,
-                    "method": "full",
-                    "old_hub_action": "none",
-                    "activation_method": "patch",
-                }
+                # The fixture's operation is complete (#630); only the restore-only flags change.
+                vars_payload["acm_switchover_operation"].update(
+                    {
+                        "restore_only": True,
+                        "method": "full",
+                        "old_hub_action": "none",
+                        "activation_method": "patch",
+                    }
+                )
             report_dir = tmp_path / "identity-barrier-artifacts"
             checkpoint_store = tmp_path / "checkpoint-store" if checkpoint_dir_read_only else tmp_path
             checkpoint_store.mkdir(exist_ok=True)
@@ -338,17 +341,10 @@ def run_distinct_hub_playbook(tmp_path):
                 # #683: the checkpoint is the very file one of the run's reports would be written to.
                 report_dir.mkdir(parents=True, exist_ok=True)
                 checkpoint_path = report_dir / checkpoint_report_alias
-            vars_payload["acm_switchover_execution"] = {
-                "run_id": "identity-barrier-run",
-                "report_dir": str(report_dir),
-                "checkpoint": {
-                    "enabled": checkpoint_enabled,
-                    "backend": "file",
-                    "path": str(checkpoint_path),
-                },
-            }
-            if not omit_execution_mode:
-                vars_payload["acm_switchover_execution"]["mode"] = mode
+            # Keep the fixture's complete execution dictionary (#630) and set only what this run needs.
+            vars_payload["acm_switchover_execution"].update(
+                {"run_id": "identity-barrier-run", "report_dir": str(report_dir), "mode": mode}
+            )
             if variables:
                 _merge_test_vars(vars_payload, variables)
             if omit_execution_mode:

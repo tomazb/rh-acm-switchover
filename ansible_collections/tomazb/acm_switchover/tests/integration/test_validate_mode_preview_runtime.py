@@ -27,6 +27,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
 from ansible_collections.tomazb.acm_switchover.tests.integration.r3_02_fake_api import FakeR302API
 from ansible_collections.tomazb.acm_switchover.tests.integration.rbac_fake_api import FakeRBACAPI
+from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
 
 PLAYBOOKS = "ansible_collections/tomazb/acm_switchover/playbooks"
 HARNESS = "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks"
@@ -80,8 +81,11 @@ def _run(
     fast_sleep: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     vars_file = tmp_path / f"{Path(playbook).stem}-vars.yml"
+    # A supplied settings dictionary must carry every documented key (#630); an omitted one stays omitted.
     vars_file.write_text(
-        yaml.safe_dump({**variables, "ansible_python_interpreter": sys.executable}, sort_keys=False),
+        yaml.safe_dump(
+            with_complete_settings({**variables, "ansible_python_interpreter": sys.executable}), sort_keys=False
+        ),
         encoding="utf-8",
     )
     env = _ansible_env(_repo_root(), tmp_path)

@@ -1739,17 +1739,33 @@ checkpointing is unavailable:
 ```yaml
 acm_switchover_execution:
   mode: execute
+  verbose: false
+  force: false
+  report_dir: ./artifacts
   checkpoint:
     enabled: true
     backend: file
     path: .state/switchover.json
+    reset: false
+    reset_from: ""
+  concurrency:
+    klusterlet_probe_workers: 10
+    klusterlet_remediation_workers: 10
+  timeouts:
+    klusterlet_request_seconds: 30
+    klusterlet_worker_seconds: 180
+    klusterlet_recheck_seconds: 300
+    klusterlet_recheck_interval_seconds: 10
 ```
 
-The shipped generic example `examples/group_vars/all.yml` sets
-`checkpoint.enabled: false`. It is shared switchover configuration, so it is **not**
-a complete standalone-decommission configuration — set `enabled: true` in your own
-inventory or group vars rather than editing the shared example, which would alter
-unrelated workflows.
+A supplied `acm_switchover_execution` must carry every key, as above. Standalone
+decommission refuses a partial one, and `checkpoint.enabled: true` without a `path`,
+before any read (see
+[Supplying a settings dictionary](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#supplying-a-settings-dictionary)).
+The shipped generic example `examples/group_vars/all.yml` carries this dictionary
+with `checkpoint.enabled: true`; copy the whole dictionary into your own inventory or
+group vars and change only the values you need, rather than editing the shared
+example, which would alter unrelated workflows.
 
 **Physical identity is established before teardown and revalidated on resume.** A
 fresh standalone run reads the primary hub's `kube-system` Namespace UID and records
