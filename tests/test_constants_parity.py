@@ -123,7 +123,8 @@ def test_observability_workload_wait_matches_the_collection_retries():
     """#599: the collection's existence wait has the Python CLI's limit and interval."""
     path = Path(ans_constants.__file__).parents[2] / "roles" / "post_activation" / "tasks" / "verify_observability.yml"
     module = "tomazb.acm_switchover.acm_observability_workloads"
-    (wait,) = [task for task in yaml.safe_load(path.read_text(encoding="utf-8")) if module in task]
+    # The first of the two tasks waits for the workloads to exist, the second for them to be ready.
+    wait = next(task for task in yaml.safe_load(path.read_text(encoding="utf-8")) if module in task)
 
     assert wait["delay"] == py_constants.OBSERVABILITY_WORKLOAD_WAIT_INTERVAL
     assert wait["retries"] * wait["delay"] == py_constants.OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT

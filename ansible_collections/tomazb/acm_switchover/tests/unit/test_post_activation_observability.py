@@ -2,12 +2,11 @@
 
 import pathlib
 
-import pytest
 import yaml
-from jinja2.nativetypes import NativeEnvironment
 
 ROLES_DIR = pathlib.Path(__file__).resolve().parents[2] / "roles"
 POST_ACTIVATION_TASKS = ROLES_DIR / "post_activation" / "tasks"
+WORKLOADS_MODULE = "tomazb.acm_switchover.acm_observability_workloads"
 CONSTANTS_FILE = pathlib.Path(__file__).resolve().parents[2] / "plugins" / "module_utils" / "constants.py"
 
 
@@ -52,24 +51,24 @@ def test_verify_observability_performs_real_health_checks():
     tasks = _load_yaml("verify_observability.yml")
     text = (POST_ACTIVATION_TASKS / "verify_observability.yml").read_text()
 
-    deployment_checks = [task for task in tasks if task.get("kubernetes.core.k8s_info", {}).get("kind") == "Deployment"]
+    workload_checks = [task for task in tasks if WORKLOADS_MODULE in task]
     pod_checks = [task for task in tasks if task.get("kubernetes.core.k8s_info", {}).get("kind") == "Pod"]
 
-    assert deployment_checks, "verify_observability.yml must query observability Deployments"
+    assert len(workload_checks) == 2, "verify_observability.yml must read the workloads before and after the restart"
     assert pod_checks, "verify_observability.yml must query observability Pods"
     assert "observatorium-api" in text, "verify_observability.yml must verify observatorium-api readiness"
     assert "thanos-compact" in text, "verify_observability.yml must verify thanos-compact readiness"
     assert "manual verification" not in text.lower(), "verify_observability.yml must not remain a placeholder"
     assert any(
-        "retries" in task and "delay" in task for task in deployment_checks + pod_checks
+        "retries" in task and "delay" in task for task in workload_checks + pod_checks
     ), "verify_observability.yml must poll until workloads recover"
     fail_tasks = [task for task in tasks if "ansible.builtin.fail" in task]
     assert fail_tasks, "verify_observability.yml must fail when Observability health checks do not pass"
     assert (
         "status:" in text and "'failed'" in text
     ), "verify_observability.yml must publish failed status for unhealthy observability"
-    wait_tasks = [task for task in deployment_checks + pod_checks if "retries" in task and "delay" in task]
-    assert len(wait_tasks) == 2, "the rollout wait and the Pod wait must stay bounded before the explicit failure"
+    wait_tasks = [task for task in workload_checks + pod_checks if "retries" in task and "delay" in task]
+    assert len(wait_tasks) == 3, "both workload waits and the Pod wait must stay bounded before the explicit failure"
     assert all(
         task.get("failed_when") is False for task in wait_tasks
     ), "observability wait timeouts must continue to publish deterministic failure facts"
@@ -81,8 +80,7 @@ def test_verify_observability_performs_real_health_checks():
 def test_the_workloads_are_read_by_one_task_and_a_failed_read_fails_before_anything_uses_it():
     """#599: one register feeds the missing list and both scale tasks, so no older read can decide."""
     tasks = _load_yaml("verify_observability.yml")
-    module = "tomazb.acm_switchover.acm_observability_workloads"
-    (index,) = [number for number, task in enumerate(tasks) if module in task]
+    index = next(number for number, task in enumerate(tasks) if WORKLOADS_MODULE in task)
     register = "_acm_secondary_observability_workloads"
 
     assert tasks[index]["register"] == register
@@ -97,54 +95,17 @@ def test_the_workloads_are_read_by_one_task_and_a_failed_read_fails_before_anyth
         assert f"({register}.replicas['{workload}'] | int) == 0" in scale["when"]
 
 
-def test_observatorium_rollout_gate_requires_updated_replicas():
-    """Deployment rollout gate must reject stale ready replicas from the old ReplicaSet."""
+def test_the_readiness_wait_follows_the_restart_and_precedes_the_pod_wait():
+    """What counts as ready is tested in test_acm_observability_workloads.py."""
     tasks = _load_yaml("verify_observability.yml")
-    rollout_tasks = [
-        task for task in tasks if task.get("name") == "Wait for observatorium-api Deployment rollout to stabilize"
-    ]
-    assert rollout_tasks, "verify_observability.yml must wait for observatorium-api rollout"
+    names = [task["name"] for task in tasks]
+    readiness = names.index("Wait for the Observability workloads to become ready")
 
-    until = str(rollout_tasks[0].get("until", ""))
-    assert "observedGeneration" in until
-    assert "updatedReplicas" in until
-    assert "availableReplicas" in until
-    assert "readyReplicas" in until
-    assert "unavailableReplicas" in until
-    assert ".get('status', {}).get('replicas'" in until
-    assert ".get('spec', {}).get('replicas'" in until
-
-
-@pytest.mark.parametrize(
-    ("status_override", "expected"),
-    [
-        ({}, True),
-        ({"observedGeneration": 1}, False),
-        ({"updatedReplicas": 0}, False),
-        ({"replicas": 3}, False),
-    ],
-)
-def test_observatorium_rollout_expressions_evaluate_deployment_status(status_override, expected):
-    tasks = _load_yaml("verify_observability.yml")
-    wait = next(task for task in tasks if task["name"] == "Wait for observatorium-api Deployment rollout to stabilize")
-    fact = next(task for task in tasks if task["name"] == "Record observatorium-api rollout readiness")
-    deployment = {
-        "metadata": {"generation": 2},
-        "spec": {"replicas": 2},
-        "status": {
-            "observedGeneration": 2,
-            "updatedReplicas": 2,
-            "availableReplicas": 2,
-            "readyReplicas": 2,
-            **status_override,
-        },
-    }
-    env = NativeEnvironment()
-    for expression in (wait["until"], fact["ansible.builtin.set_fact"]["_acm_observatorium_rollout_ready"]):
-        actual = env.from_string(expression).render(
-            _acm_secondary_observatorium_api_ready_info={"resources": [deployment]}
-        )
-        assert actual is expected
+    assert names.index("Restart observatorium-api rollout") < readiness
+    assert readiness < names.index("Wait for critical observability Pods to become healthy")
+    assert (tasks[readiness]["retries"], tasks[readiness]["delay"]) == (60, 10)
+    assert "ansible.builtin.fail" in tasks[readiness + 1]
+    assert "_acm_observability_not_ready_workloads" in str(tasks[-1]["when"])
 
 
 def test_observability_publish_and_failure_gates_default_readiness_to_failed():

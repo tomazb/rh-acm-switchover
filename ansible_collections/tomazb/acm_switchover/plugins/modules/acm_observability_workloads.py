@@ -12,10 +12,13 @@ short_description: Read the two Observability workloads of a hub in one strict p
 description:
   - Reads the C(observability-observatorium-api) Deployment and the C(observability-thanos-compact)
     StatefulSet in C(open-cluster-management-observability), one strict GET each, and reports which
-    are missing and how many replicas each one asks for. Every value comes from the same pass, so a
-    caller that retries this task never combines an old read of one with a new read of the other.
+    are missing, how many replicas each one asks for, and which are not ready. Every value comes from
+    the same pass, so a caller that retries this task never combines an old read of one with a new
+    read of the other.
   - A workload is missing only when its absence is proved, by a 404 on a route that live discovery
-    still serves. Any other unsuccessful read is C(error), never a missing workload.
+    still serves. Any other unsuccessful read is C(error), never a missing workload. So is a reply
+    that is not the requested object, or whose C(spec.replicas) is not a whole number of 0 or more;
+    the API server always sets it. No other part of a reply is returned.
   - Read-only. Owns no retry, limit or scaling policy.
 options:
   kubeconfig:
@@ -69,7 +72,19 @@ unreadable:
   elements: str
   returned: always
 replicas:
-  description: C(spec.replicas) of each workload that exists, by the same names; 0 when it is not set.
+  description: C(spec.replicas) of each workload that was read, by the same names.
+  type: dict
+  returned: always
+not_ready:
+  description:
+    - The workloads that were read but are not ready, in the same order. A workload is ready when it
+      asks for at least one replica, its status covers its current generation, and all its replicas
+      are ready. C(observatorium-api) must also have finished its rollout.
+  type: list
+  elements: str
+  returned: always
+ready_replicas:
+  description: C(status.readyReplicas) of each workload that was read; 0 when it is not a valid count.
   type: dict
   returned: always
 """
@@ -98,11 +113,53 @@ WORKLOADS = (
 )
 
 
+def _at_least(value: Any, minimum: Any) -> bool:
+    return type(value) is int and type(minimum) is int and value >= minimum
+
+
+def _is_requested(workload: Any, kind: str, name: str) -> bool:
+    """The reply is the object that was asked for and has a usable replica count."""
+    if not isinstance(workload, dict) or workload.get("kind") not in (None, kind):
+        return False
+    metadata, spec = workload.get("metadata"), workload.get("spec")
+    return (
+        isinstance(metadata, dict)
+        and isinstance(spec, dict)
+        and (metadata.get("name"), metadata.get("namespace")) == (name, OBSERVABILITY_NAMESPACE)
+        and _at_least(spec.get("replicas"), 0)
+    )
+
+
+def _status(workload: dict) -> dict:
+    status = workload.get("status")
+    return status if isinstance(status, dict) else {}
+
+
+def _is_ready(workload: dict, kind: str) -> bool:
+    """At least one replica is asked for, and a status of the current generation has them all ready."""
+    desired, status = workload["spec"]["replicas"], _status(workload)
+    if desired == 0:
+        return False
+    current = _at_least(status.get("observedGeneration"), workload["metadata"].get("generation"))
+    if kind == "StatefulSet":
+        return current and _at_least(status.get("readyReplicas"), desired)
+    return (
+        current
+        and all(
+            _at_least(status.get(count), desired) for count in ("updatedReplicas", "availableReplicas", "readyReplicas")
+        )
+        and _at_least(status["updatedReplicas"], status.get("replicas") or 0)
+        and _at_least(0, status.get("unavailableReplicas") or 0)
+    )
+
+
 def read_workloads(api_client) -> dict[str, Any]:
     """Read both workloads once and return the module result."""
     missing: list[str] = []
     unreadable: list[str] = []
     replicas: dict[str, int] = {}
+    not_ready: list[str] = []
+    ready_replicas: dict[str, int] = {}
     for label, kind, resource_name, name in WORKLOADS:
         status, resources, _revision = strict_read(
             api_client,
@@ -113,8 +170,13 @@ def read_workloads(api_client) -> dict[str, Any]:
             namespace=OBSERVABILITY_NAMESPACE,
             name=name,
         )
-        if status == "ok":
-            replicas[label] = resources[0].get("spec", {}).get("replicas", 0)
+        if status == "ok" and _is_requested(resources[0], kind, name):
+            workload = resources[0]
+            replicas[label] = workload["spec"]["replicas"]
+            if not _is_ready(workload, kind):
+                not_ready.append(label)
+            ready = _status(workload).get("readyReplicas")
+            ready_replicas[label] = ready if _at_least(ready, 0) else 0
         elif status == "not_found":
             missing.append(label)
         else:
@@ -122,7 +184,14 @@ def read_workloads(api_client) -> dict[str, Any]:
             # so discovery without them is a broken answer, not a workload still to be created.
             unreadable.append(label)
     read_status = "error" if unreadable else "not_found" if missing else "ok"
-    return {"read_status": read_status, "missing": missing, "unreadable": unreadable, "replicas": replicas}
+    return {
+        "read_status": read_status,
+        "missing": missing,
+        "unreadable": unreadable,
+        "replicas": replicas,
+        "not_ready": not_ready,
+        "ready_replicas": ready_replicas,
+    }
 
 
 def run_module(module: AnsibleModule) -> None:
@@ -132,6 +201,7 @@ def run_module(module: AnsibleModule) -> None:
     except Exception:  # noqa: BLE001 -- client construction failures echo kubeconfig content
         labels = [label for label, *_ in WORKLOADS]
         result = {"read_status": "error", "missing": [], "unreadable": labels, "replicas": {}}
+        result.update(not_ready=[], ready_replicas={})
     module.exit_json(changed=False, **result)
 
 

@@ -37,8 +37,8 @@
     msg: >-
       Observability verification failed: could not read
       {{ _acm_secondary_observability_workloads.unreadable | default(['observatorium-api', 'thanos-compact']) | join(', ') }}
-      in open-cluster-management-observability on the secondary hub. The read failed; this does not
-      say that a workload is missing. Nothing was scaled or restarted. Check API access and
+      in open-cluster-management-observability on the secondary hub. The read failed or its reply was not
+      usable; this does not say that a workload is missing. Nothing was scaled or restarted. Check API access and
       permissions, then run again.
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
@@ -105,80 +105,59 @@
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - (_acm_observability_missing_workloads | length) == 0
 
-- name: Wait for observatorium-api Deployment rollout to stabilize
-  kubernetes.core.k8s_info:
-    api_version: apps/v1
-    kind: Deployment
-    name: observability-observatorium-api
-    namespace: open-cluster-management-observability
+# #599: the Pod wait below cannot see a StatefulSet that has not created its Pod, so both workloads
+# must report their own replicas ready. A failed read is retried within the limit, as the rollout wait
+# always did, and must not be the last word.
+- name: Wait for the Observability workloads to become ready
+  tomazb.acm_switchover.acm_observability_workloads:
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: _acm_secondary_observatorium_api_ready_info
+  register: _acm_secondary_observability_readiness
   retries: 60
   delay: 10
   until: >-
-    {{
-      (_acm_secondary_observatorium_api_ready_info.resources | default([]) | length) > 0
-      and (
-        (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('observedGeneration', 0)) | int)
-        >= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('metadata', {}).get('generation', 0)) | int)
-      )
-      and (
-        (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('updatedReplicas', 0)) | int)
-        >= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('spec', {}).get('replicas', 1)) | int)
-      )
-      and (
-        (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('availableReplicas', 0)) | int)
-        >= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('spec', {}).get('replicas', 1)) | int)
-      )
-      and (
-        (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('readyReplicas', 0)) | int)
-        >= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('spec', {}).get('replicas', 1)) | int)
-      )
-      and (
-        (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('replicas', (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('spec', {}).get('replicas', 1))))) | int)
-        <= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('updatedReplicas', 0)) | int)
-      )
-      and (
-        (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('unavailableReplicas', 0)) | int)
-        == 0
-      )
-    }}
+    ansible_check_mode
+    or (
+      _acm_secondary_observability_readiness.read_status | default('error') == 'ok'
+      and (_acm_secondary_observability_readiness.not_ready | length) == 0
+    )
   failed_when: false
+  no_log: true
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - (_acm_observability_missing_workloads | length) == 0
+
+- name: Fail when the readiness of the Observability workloads could not be read
+  ansible.builtin.fail:
+    msg: >-
+      Observability verification failed: could not read whether
+      {{ _acm_secondary_observability_readiness.unreadable | default(['observatorium-api', 'thanos-compact']) | join(', ') }}
+      in open-cluster-management-observability on the secondary hub became ready. The read failed or
+      its reply was not usable. Check API access and permissions, then run again.
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - (_acm_observability_missing_workloads | length) == 0
+    - _acm_secondary_observability_readiness.read_status | default('error') == 'error'
+
+# Check mode only previews the scale-up, so a workload still at 0 replicas is no failure there.
+- name: Record the Observability workloads that are not ready
+  ansible.builtin.set_fact:
+    _acm_observability_not_ready_workloads: >-
+      {{
+        (_acm_secondary_observability_readiness.missing + _acm_secondary_observability_readiness.not_ready)
+        | difference(
+          (_acm_secondary_observability_readiness.replicas | dict2items
+           | selectattr('value', 'equalto', 0) | map(attribute='key') | list)
+          if ansible_check_mode else []
+        )
+      }}
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - (_acm_observability_missing_workloads | length) == 0
 
 - name: Record observatorium-api rollout readiness
   ansible.builtin.set_fact:
-    _acm_observatorium_rollout_ready: >-
-      {{
-        (_acm_secondary_observatorium_api_ready_info.resources | default([]) | length) > 0
-        and (
-          (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('observedGeneration', 0)) | int)
-          >= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('metadata', {}).get('generation', 0)) | int)
-        )
-        and (
-          (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('updatedReplicas', 0)) | int)
-          >= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('spec', {}).get('replicas', 1)) | int)
-        )
-        and (
-          (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('availableReplicas', 0)) | int)
-          >= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('spec', {}).get('replicas', 1)) | int)
-        )
-        and (
-          (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('readyReplicas', 0)) | int)
-          >= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('spec', {}).get('replicas', 1)) | int)
-        )
-        and (
-          (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('replicas', (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('spec', {}).get('replicas', 1))))) | int)
-          <= (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('updatedReplicas', 0)) | int)
-        )
-        and (
-          (((_acm_secondary_observatorium_api_ready_info.resources | first | default({})).get('status', {}).get('unavailableReplicas', 0)) | int)
-          == 0
-        )
-      }}
+    _acm_observatorium_rollout_ready: "{{ 'observatorium-api' not in _acm_observability_not_ready_workloads }}"
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - (_acm_observability_missing_workloads | length) == 0
@@ -277,6 +256,7 @@
           'failed'
           if (
             (_acm_observability_missing_workloads | default([]) | length) > 0
+            or (_acm_observability_not_ready_workloads | default([]) | length) > 0
             or (_acm_secondary_unhealthy_observability_pods | default([]) | length) > 0
             or not (_acm_observatorium_rollout_ready | default(false) | bool)
             or not (_acm_observability_pods_ready | default(false) | bool)
@@ -289,11 +269,7 @@
         observatorium_rollout_ready: "{{ _acm_observatorium_rollout_ready | default(false) }}"
         observability_pods_ready: "{{ _acm_observability_pods_ready | default(false) }}"
       observatorium_ready_replicas: >-
-        {{
-          ((_acm_secondary_observatorium_api_ready_info.resources | default([]) | first | default({}))
-          .get('status', {})
-          .get('readyReplicas', 0))
-        }}
+        {{ (_acm_secondary_observability_readiness.ready_replicas | default({})).get('observatorium-api', 0) }}
       unhealthy_pods: "{{ _acm_secondary_unhealthy_observability_pods | default([]) }}"
   when: acm_switchover_execution.mode | default('dry_run') == 'execute'
 
@@ -307,6 +283,7 @@
     msg: >-
       Observability verification failed. Missing workloads={{ _acm_observability_missing_workloads | default([]) | join(', ') }};
       unhealthy pods={{ _acm_secondary_unhealthy_observability_pods | default([]) | join(', ') }};
+      workloads not ready={{ _acm_observability_not_ready_workloads | default([]) | join(', ') }};
       observatorium rollout ready={{ _acm_observatorium_rollout_ready | default(false) }};
       observability pods ready={{ _acm_observability_pods_ready | default(false) }}.
       Set acm_switchover_features.skip_observability_checks=true only when explicitly bypassing Observability checks.
@@ -314,6 +291,7 @@
     acm_switchover_execution.mode | default('dry_run') == 'execute'
     and (
       (_acm_observability_missing_workloads | default([]) | length) > 0
+      or (_acm_observability_not_ready_workloads | default([]) | length) > 0
       or (_acm_secondary_unhealthy_observability_pods | default([]) | length) > 0
       or not (_acm_observatorium_rollout_ready | default(false) | bool)
       or not (_acm_observability_pods_ready | default(false) | bool)

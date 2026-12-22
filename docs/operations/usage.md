@@ -1354,8 +1354,13 @@ collection shows Ansible's retry lines. When the limit passes, the phase fails a
 names each workload still missing. A read that fails (for example, forbidden) ends the
 wait at once with a message that says so: it is not a missing workload. Check the
 MultiClusterObservability resource and its operator on the new hub, then run the same
-command again. Every attempt reads both workloads again and waits with a full limit,
-also when an earlier attempt had already found and scaled them.
+command again.
+
+**Every attempt proves the result again.** Post-activation passes only when, in the same
+attempt, both workloads exist with at least one replica, all replicas of both are ready,
+the observatorium-api rollout is complete, and the Pod check passes. A resumed CLI run
+repeats these checks also when an earlier attempt had passed them; it does not repeat a
+restart that is already recorded. On a healthy hub this costs a few reads and no wait.
 
 **On a resume.** Preflight records the Observability decision once, and a resume
 past preflight keeps it, with two rules for a flag that changes between runs:
