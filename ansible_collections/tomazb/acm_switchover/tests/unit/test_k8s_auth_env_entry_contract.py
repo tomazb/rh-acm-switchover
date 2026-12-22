@@ -126,3 +126,36 @@ def test_the_playbooks_that_reach_kubernetes_before_a_role_entry_refuse_themselv
         if any(_is_check(task) for task in _load(f"playbooks/{playbook}.yml")[0].get("pre_tasks", []))
     }
     assert checking == SELF_CHECKING_PLAYBOOKS
+
+
+def _tags(node: dict) -> list:
+    tags = node.get("tags") or []
+    return [tags] if isinstance(tags, str) else list(tags)
+
+
+def _tagged_kubernetes_work(tasks: list[dict], inherited: list):
+    """Tasks that reach Kubernetes or enter a role, with the tags they carry or inherit."""
+    for task in tasks or []:
+        effective = inherited + _tags(task)
+        reaches = _reaches_kubernetes(task) or "tomazb.acm_switchover.checkpoint_phase" in task
+        enters = any(key in task for key in ("ansible.builtin.include_role", "ansible.builtin.import_role"))
+        if effective and (reaches or enters) and not any(task.get(s) for s in ("block", "rescue", "always")):
+            yield task.get("name"), effective
+        for section in ("block", "rescue", "always"):
+            yield from _tagged_kubernetes_work(task.get(section) or [], effective)
+
+
+@pytest.mark.parametrize("playbook", PLAYBOOKS)
+def test_no_playbook_task_that_reaches_kubernetes_carries_or_inherits_a_tag(playbook):
+    # The check is untagged, so a tag on Kubernetes work written in a playbook would let --tags
+    # select that work without it. Role tasks are pinned untagged by the #630 contract; tags a play
+    # puts on a role apply to the role's entry check as well.
+    plays = _load(f"playbooks/{playbook}.yml")
+    assert len(plays) == 1, f"playbooks/{playbook}.yml has more than one play: review #669 coverage"
+    play = plays[0]
+    tagged = [
+        found
+        for section in ("pre_tasks", "tasks", "post_tasks", "handlers")
+        for found in _tagged_kubernetes_work(play.get(section) or [], _tags(play))
+    ]
+    assert tagged == [], f"playbooks/{playbook}.yml tags Kubernetes work: {tagged}"

@@ -62,14 +62,15 @@ not load the kubeconfig at all. The collection's UID-guarded deletes and its spo
 build their clients from the kubeconfig, so such variables could make one run read one
 cluster and change another.
 
-Every entry point therefore refuses a run whose environment sets any variable whose name
-starts with `K8S_AUTH_`, whatever its value, an empty value included, before its first
-Kubernetes request (#669):
+Every entry point that reaches Kubernetes therefore refuses a run whose environment sets any
+variable whose name starts with `K8S_AUTH_`, whatever its value, an empty value included,
+before its first Kubernetes request (#669):
 
 - the `switchover`, `restore_only`, `decommission` and `argocd_resume` playbooks, directly
-  after their settings check; every other playbook enters a role first and refuses there;
-- every role at its own entry, directly after the settings check, and the documented
-  `tasks_from` entries (`preflight` `identity_barrier.yml`, `finalization`
+  after their settings check; every other playbook except `discovery` enters a role first and
+  refuses there;
+- every role except `discovery` at its own entry, directly after the settings check, and the
+  documented `tasks_from` entries (`preflight` `identity_barrier.yml`, `finalization`
   `handle_old_hub.yml` and `disable_old_hub_observability.yml`);
 - each collection module that builds a Kubernetes client (`acm_backup_continuity`,
   `acm_k8s_read_outcome`, `acm_klusterlet_probe`, `acm_klusterlet_remediate`,
@@ -83,7 +84,7 @@ setting turns it off. Like the settings check it is untagged, so no `--tags` or
 reads the environment the modules see, so a play's `environment:` keyword is covered; the
 `checkpoint_phase` action reads only the controller's environment and leaves a value set
 through `environment:` to the entry checks. A refused run writes no checkpoint and no
-report. The discovery playbook sends no Kubernetes request and has no check.
+report. The `discovery` playbook and role send no Kubernetes request and have no check.
 
 Unset every `K8S_AUTH_*` variable before a run. In Ansible Automation Platform, do not attach
 an **OpenShift or Kubernetes API Bearer Token** credential to these job templates: it sets

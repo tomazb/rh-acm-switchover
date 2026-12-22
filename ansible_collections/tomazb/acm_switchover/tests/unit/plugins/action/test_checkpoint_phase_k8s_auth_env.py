@@ -56,6 +56,18 @@ def test_the_identity_barrier_refuses_before_its_live_read(tmp_path, clean_env, 
     assert not (tmp_path / "checkpoint.json").exists()
 
 
+def test_the_rescue_identity_proof_refuses_before_its_live_read(tmp_path, clean_env):
+    """The playbook rescues compare through ``proof_hubs``, which takes the same barrier read."""
+    clean_env.setenv("K8S_AUTH_KUBECONFIG", "/elsewhere/kubeconfig")
+    action = _make_checkpoint_action({**_identity_barrier_args(tmp_path), "proof_hubs": ["primary", "secondary"]})
+    action._play_context.check_mode = True
+
+    result = _run_barrier_with_live_uids(action, _task_vars_for_mode("execute"))
+
+    _assert_refused(result, action, ["K8S_AUTH_KUBECONFIG"])
+    assert not (tmp_path / "checkpoint.json").exists()
+
+
 def test_the_identity_barrier_reads_without_k8s_auth_names(tmp_path, clean_env):
     """Control: the same barrier reads both hubs when no K8S_AUTH_* name is set."""
     action = _make_checkpoint_action(_identity_barrier_args(tmp_path))

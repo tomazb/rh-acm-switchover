@@ -1239,9 +1239,10 @@ again.
 
 - **No `K8S_AUTH_*` connection overrides.** `kubernetes.core` takes its API server and
   credentials from `K8S_AUTH_*` environment variables in place of the hub kubeconfig and
-  context, so every collection entry point, every client-building collection module and the
-  `checkpoint_phase` action refuse a run that sets any of them, empty values included, before
-  the first Kubernetes request, in check mode too and under any tag selection (#669). The
+  context, so every collection entry point that reaches Kubernetes (all but `discovery`),
+  every client-building collection module and the `checkpoint_phase` action refuse a run that
+  sets any of them, empty values included, before the first Kubernetes request, in check mode
+  too and under any tag selection (#669). The
   refusal names the variables, never their values. Unset them; in Ansible Automation Platform
   do not attach an **OpenShift or Kubernetes API Bearer Token** credential to these jobs, and
   supply the hub kubeconfig files through `acm_switchover_hubs`. `--start-at-task` can start

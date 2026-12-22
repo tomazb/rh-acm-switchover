@@ -349,9 +349,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kubernetes.core` took the API server and credentials from these variables in place of the
   hub kubeconfig and context, while the UID-guarded deletes and spoke clients used the
   kubeconfig, so one run could read one cluster and change another. The `switchover`,
-  `restore_only`, `decommission` and `argocd_resume` playbooks, every role entry, the
-  documented `tasks_from` entries, the eight collection modules that build a Kubernetes
-  client and the `checkpoint_phase` action now refuse first, in check mode too and under any
+  `restore_only`, `decommission` and `argocd_resume` playbooks, every role entry but
+  `discovery`'s (which sends no Kubernetes request), the documented `tasks_from` entries, the
+  eight collection modules that build a Kubernetes client and the `checkpoint_phase` action
+  now refuse first, in check mode too and under any
   tag selection, naming the variables but never their values; there is no opt-out. Unset
   them, and in Ansible Automation Platform do not attach an "OpenShift or Kubernetes API
   Bearer Token" credential; supply the hub kubeconfig files through `acm_switchover_hubs`.
