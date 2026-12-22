@@ -1436,6 +1436,9 @@ To return to the original hub after a switchover, perform a **reverse switchover
 > annotation gets no write, the hub being demoted keeps it, and post-activation still checks that
 > it is gone. A dry run lists the clusters it would clear; collection check mode reports them,
 > and the collection's `dry_run` and `validate` modes skip the step.
+> Neither form factor can tell a stale annotation from one you set on purpose, so every activation
+> attempt and post-activation remove both. To keep a cluster on the destination from being imported,
+> set the annotation after the switchover completes.
 
 ### Step 1: Verify Old Hub Has Passive Sync
 
