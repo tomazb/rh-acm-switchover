@@ -53,6 +53,7 @@ CASES: dict[str, tuple[dict[str, Any], str | None]] = {
         "run_module",
     ),
     "acm_managed_cluster_detachment": (dict(HUB), "run_module"),
+    "acm_observability_workloads": (dict(HUB), "run_module"),
     "acm_restore_guarded_mutation": (
         {
             "action": "create",

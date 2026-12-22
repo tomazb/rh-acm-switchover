@@ -77,7 +77,7 @@ whatever its value, an empty value included, before its first Kubernetes request
   `handle_old_hub.yml` and `disable_old_hub_observability.yml`) as their first task;
 - each collection module that builds a Kubernetes client (`acm_backup_continuity`,
   `acm_k8s_read_outcome`, `acm_klusterlet_probe`, `acm_klusterlet_remediate`,
-  `acm_managed_cluster_detachment`, `acm_pod_owner_classify`,
+  `acm_managed_cluster_detachment`, `acm_observability_workloads`, `acm_pod_owner_classify`,
   `acm_restore_guarded_mutation`, `acm_uid_guarded_delete`), on its own, before it builds
   one;
 - the `checkpoint_phase` action, on every call, for names in the controller environment and the
@@ -521,10 +521,11 @@ succeed. Set `skip_observability_checks: true` only as an explicit bypass when
 Observability will be handled separately.
 
 In `execute` mode, `post_activation` first waits until the `observability-observatorium-api`
-Deployment and the `observability-thanos-compact` StatefulSet both exist: 60 retries, 10
-seconds apart, shared by the two reads and not configurable. Check mode reads once and does
-not wait. If one is still missing, the role fails and names it, without scaling, restarting
-or waiting for Pods.
+Deployment and the `observability-thanos-compact` StatefulSet both exist. Each pass reads
+both, for up to 60 retries, 10 seconds apart; the limit is not configurable. Check mode reads
+once and does not wait. If one is still missing in the last pass, the role fails and names it.
+A failed read ends the wait at once, with a message that names the workload it could not read.
+In both cases the role fails without scaling, restarting or waiting for Pods.
 
 ### Observability on a resume
 

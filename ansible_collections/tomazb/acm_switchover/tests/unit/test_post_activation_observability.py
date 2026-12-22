@@ -68,12 +68,7 @@ def test_verify_observability_performs_real_health_checks():
     assert (
         "status:" in text and "'failed'" in text
     ), "verify_observability.yml must publish failed status for unhealthy observability"
-    # The existence wait (#599) is the opposite: a failed read must fail, so it is excluded here.
-    wait_tasks = [
-        task
-        for task in deployment_checks + pod_checks
-        if "retries" in task and "delay" in task and task["register"] != "_acm_secondary_observatorium_api_info"
-    ]
+    wait_tasks = [task for task in deployment_checks + pod_checks if "retries" in task and "delay" in task]
     assert len(wait_tasks) == 2, "the rollout wait and the Pod wait must stay bounded before the explicit failure"
     assert all(
         task.get("failed_when") is False for task in wait_tasks
@@ -81,6 +76,25 @@ def test_verify_observability_performs_real_health_checks():
     fail_when = str(fail_tasks[-1].get("when", ""))
     assert "_acm_observatorium_rollout_ready" in fail_when
     assert "_acm_observability_pods_ready" in fail_when
+
+
+def test_the_workloads_are_read_by_one_task_and_a_failed_read_fails_before_anything_uses_it():
+    """#599: one register feeds the missing list and both scale tasks, so no older read can decide."""
+    tasks = _load_yaml("verify_observability.yml")
+    module = "tomazb.acm_switchover.acm_observability_workloads"
+    (index,) = [number for number, task in enumerate(tasks) if module in task]
+    register = "_acm_secondary_observability_workloads"
+
+    assert tasks[index]["register"] == register
+    assert tasks[index]["no_log"] is True and tasks[index]["failed_when"] is False
+    assert f"{register}.read_status | default('error') == 'error'" in tasks[index + 1]["when"]
+    assert "ansible.builtin.fail" in tasks[index + 1]
+    for workload, name in (
+        ("observatorium-api", "Scale observatorium-api"),
+        ("thanos-compact", "Scale thanos-compact"),
+    ):
+        (scale,) = [task for task in tasks if task["name"].startswith(name)]
+        assert f"({register}.replicas['{workload}'] | int) == 0" in scale["when"]
 
 
 def test_observatorium_rollout_gate_requires_updated_replicas():

@@ -1172,9 +1172,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#599). The Observability operator creates them some time after activation restores
   MultiClusterObservability. Python used to fail on the first read that missed one, and the
   Collection polled the Pods for 10 minutes and then failed on its first read even when both
-  workloads had appeared. Nothing is scaled or restarted before both exist, a failed read still
-  fails at once, and the failure names every workload still missing. The Collection no longer
-  runs the rollout or Pod wait while a workload is missing (#641 item 4).
+  workloads had appeared. Nothing is scaled or restarted before both exist, a failed read
+  fails at once, and the failure names every workload still missing. A resumed Python run checks
+  both again even when an earlier attempt had scaled them. The Collection reads both in one pass
+  with the new read-only `acm_observability_workloads` module, which no longer takes an HTTP 400
+  or a failed `apps/v1` discovery for a missing workload, and it no longer runs the rollout or
+  Pod wait while a workload is missing (#641 item 4).
 
 - Post-activation verifies the observatorium-api rollout in both the Python CLI and Ansible
   Collection. Python reads the SDK's Deployment status fields and Ansible evaluates both rollout
