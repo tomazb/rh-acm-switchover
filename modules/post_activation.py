@@ -501,6 +501,7 @@ class PostActivationVerification:
 
         A reply that is not the requested object, or whose spec.replicas is not a whole number of 0 or
         more, is a failed read: the API server always sets it. Nothing is scaled or waited for on it.
+        The count is checked as the client library decodes it.
         """
         try:
             workload = read(name=name, namespace=OBSERVABILITY_NAMESPACE)
@@ -515,6 +516,7 @@ class PostActivationVerification:
         if not (
             parts
             and all(isinstance(part, dict) for part in parts)
+            and workload.get("api_version") in (None, "apps/v1")
             and workload.get("kind") in (None, kind)
             and (parts[0].get("name"), parts[0].get("namespace")) == (name, OBSERVABILITY_NAMESPACE)
             and _at_least(parts[1].get("replicas"), 0)
@@ -589,8 +591,8 @@ class PostActivationVerification:
         - thanos-compact: 1 replica (default single replica)
 
         thanos-compact must then have its replicas ready, whether or not this attempt scaled it.
-        observatorium-api is waited for here only when it was scaled: the restart that follows is
-        the workaround for a broken one.
+        observatorium-api is not waited for here: a broken one may need the restart that follows, and
+        its rollout is checked after that in every attempt.
 
         These defaults are consistent across RHACM versions 2.3 through 2.14.
         """
@@ -648,17 +650,6 @@ class PostActivationVerification:
             if isinstance(e, SwitchoverError):
                 raise
             raise SwitchoverError(f"Failed to check/scale thanos-compact: {e}") from e
-
-        if deployment["spec"]["replicas"] == 0:
-            logger.info("Waiting for observatorium-api pods to be ready...")
-            if not self.secondary.wait_for_pods_ready(
-                namespace=OBSERVABILITY_NAMESPACE,
-                label_selector="app.kubernetes.io/name=observatorium-api",
-                timeout=OBSERVABILITY_POD_TIMEOUT,
-                expected_count=OBSERVATORIUM_API_REPLICAS,
-            ):
-                raise SwitchoverError("observatorium-api pods did not become ready in time")
-            logger.info("observatorium-api pods are ready")
 
         logger.info("Checking that the thanos-compact replicas are ready...")
         if not self._wait_until_ready("thanos-compact", self._read_thanos_compact, _thanos_compact_ready):

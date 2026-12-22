@@ -1360,7 +1360,7 @@ command again.
 attempt, both workloads exist with at least one replica, all replicas of both are ready,
 the observatorium-api rollout is complete, and the Pod check passes. A resumed CLI run
 repeats these checks also when an earlier attempt had passed them; it does not repeat a
-restart that is already recorded. On a healthy hub this costs a few reads and no wait.
+restart that is already recorded. On a healthy hub the repeat costs a few reads and no wait.
 
 **On a resume.** Preflight records the Observability decision once, and a resume
 past preflight keeps it, with two rules for a flag that changes between runs:

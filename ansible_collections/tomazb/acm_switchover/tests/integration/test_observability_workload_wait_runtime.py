@@ -51,6 +51,7 @@ class ObservabilityHub(FakeMigrationHub):
         self.api_replicas_during_the_wait: int | None = None
         # Workloads whose replicas never become ready, and n-th GETs answered with a changed object.
         self.never_ready: set[str] = set()
+        self.ready_only_after_restart = False
         self.replies: dict[tuple[str, int], Any] = {}
         self.workload_patches: list[tuple[str, dict]] = []
         self.workloads = {
@@ -103,6 +104,12 @@ class ObservabilityHub(FakeMigrationHub):
         if not self.exists(path):
             return None, 404
         workload = copy.deepcopy(self.workloads[path])
+        if (
+            self.ready_only_after_restart
+            and path == API
+            and "annotations" not in workload["spec"]["template"]["metadata"]
+        ):
+            workload["status"]["readyReplicas"] = 0
         if path in self.never_ready:
             workload["status"]["readyReplicas"] = 0
         self.replies.get((path, number), lambda _workload: None)(workload)
@@ -174,6 +181,7 @@ class Run:
     completed: subprocess.CompletedProcess
     delays: list[float]
     checkpoint: dict
+    published: dict
 
     @property
     def output(self) -> str:
@@ -287,9 +295,25 @@ def run_post_activation(tmp_path):
         )
         vars_file = tmp_path / "vars.yml"
         vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+        published = tmp_path / "published.json"
         role = {"name": "tomazb.acm_switchover.post_activation"}
         tasks = [
-            {"name": "Run post_activation", "ansible.builtin.include_role": role},
+            {
+                "name": "Run post_activation and keep what it published, also when it fails",
+                "block": [{"name": "Run post_activation", "ansible.builtin.include_role": role}],
+                "always": [
+                    {
+                        "name": "Keep the published results",
+                        "ansible.builtin.copy": {
+                            "dest": str(published),
+                            "content": "{{ {'result': acm_switchover_observability_check_result | default(none), "
+                            "'alias': acm_observability_check_result | default(none)} | to_json }}",
+                            "mode": "0600",
+                        },
+                        "check_mode": False,
+                    }
+                ],
+            },
             {"name": "Report the phase", "ansible.builtin.debug": {"msg": "POST_ACTIVATION=ok"}},
         ]
         play = {"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}
@@ -313,6 +337,7 @@ def run_post_activation(tmp_path):
             completed,
             [float(line) for line in delays.read_text(encoding="utf-8").split()],
             json.loads(checkpoint.read_text(encoding="utf-8")),
+            json.loads(published.read_text(encoding="utf-8")),
         )
 
     yield _run
@@ -362,6 +387,9 @@ def test_present_workloads_are_read_and_nothing_waits(run_post_activation, make_
     assert hub.workload_reads[COMPACT] == 2, "once for the scaling and once for the readiness"
     assert _scaled(hub) == []
     assert _restarts(hub) == 1
+    assert run.published["alias"] == run.published["result"]
+    assert run.published["result"]["status"] == "pass"
+    assert run.published["result"]["failures"]["not_ready_workloads"] == []
 
 
 def test_workloads_that_appear_during_the_wait_are_scaled_from_the_read_that_found_them(run_post_activation, make_hub):
@@ -491,6 +519,8 @@ def _drop_replicas(workload: dict) -> None:
 INVALID_REPLIES = {
     "another-name": _set("metadata.name", "other"),
     "another-namespace": _set("metadata.namespace", "other"),
+    "another-group": _set("apiVersion", "other.io/v1"),
+    "another-version": _set("apiVersion", "apps/v1beta1"),
     "another-kind": _set("kind", "DaemonSet"),
     "replicas-missing": _drop_replicas,
     "replicas-null": _set("spec.replicas", None),
@@ -529,6 +559,27 @@ def test_a_workload_without_ready_replicas_fails_although_every_listed_pod_is_he
     assert f"unhealthy pods=; workloads not ready={label};" in run.flat_output
     assert run.delays == [DELAY] * RETRIES
     assert "post_activation" not in run.checkpoint["completed_phases"]
+    for published in (run.published["result"], run.published["alias"]):
+        assert published["status"] == "failed"
+        assert published["failures"] == {
+            "missing_workloads": [],
+            "not_ready_workloads": [label],
+            "unhealthy_pods": [],
+            "observatorium_rollout_ready": path != API,
+            "observability_pods_ready": True,
+        }
+
+
+def test_a_scaled_and_broken_observatorium_api_reaches_the_restart_in_the_first_attempt(run_post_activation, make_hub):
+    """The CLI twin has the same name in tests/test_post_activation.py."""
+    hub = make_hub(api_replicas=0)
+    hub.ready_only_after_restart = True
+    run = run_post_activation(hub)
+
+    _assert_passed(run)
+    assert _scaled(hub) == [(API, 2)]
+    assert _restarts(hub) == 1
+    assert run.delays == []
 
 
 def test_a_readiness_read_that_never_becomes_usable_fails_before_the_pods_are_read(run_post_activation, make_hub):

@@ -30,6 +30,7 @@ def _workload(resource_name, desired, /, **status):
     """A workload with every one of its replicas updated and ready, except where ``status`` says otherwise."""
     counts = {key: desired for key in ("replicas", "updatedReplicas", "availableReplicas", "readyReplicas")}
     return {
+        "apiVersion": "apps/v1",
         "kind": KINDS[resource_name],
         "metadata": {"name": NAMES[resource_name], "namespace": OBSERVABILITY_NAMESPACE, "generation": 3},
         "spec": {"replicas": desired},
@@ -85,6 +86,8 @@ INVALID: dict[str, dict[str, Any]] = {
     "another-namespace": {},
     "no-name": {"metadata": {"namespace": OBSERVABILITY_NAMESPACE}},
     "no-metadata": {"metadata": None},
+    "another-group": {"apiVersion": "secret.example.com/v1"},
+    "another-version": {"apiVersion": "apps/v1beta1"},
     "another-kind": {"kind": "DaemonSet"},
     "no-spec": {"spec": None},
     "spec-is-text": {"spec": "secret-value"},
@@ -116,9 +119,10 @@ def test_an_invalid_reply_is_unreadable_and_nothing_of_it_is_returned(monkeypatc
     assert "secret" not in json.dumps(result)
 
 
-def test_a_reply_without_a_kind_is_accepted(monkeypatch, module):
+@pytest.mark.parametrize("field", ["apiVersion", "kind"])
+def test_a_reply_without_its_type_is_accepted(monkeypatch, module, field):
     reply = _workload("deployments", 1)
-    del reply["kind"]
+    del reply[field]
 
     assert _read(monkeypatch, module, reply, 1)[0]["read_status"] == "ok"
 

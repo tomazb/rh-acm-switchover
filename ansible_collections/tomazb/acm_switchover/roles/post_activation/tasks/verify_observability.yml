@@ -265,6 +265,7 @@
         }}
       failures:
         missing_workloads: "{{ _acm_observability_missing_workloads | default([]) }}"
+        not_ready_workloads: "{{ _acm_observability_not_ready_workloads | default([]) }}"
         unhealthy_pods: "{{ _acm_secondary_unhealthy_observability_pods | default([]) }}"
         observatorium_rollout_ready: "{{ _acm_observatorium_rollout_ready | default(false) }}"
         observability_pods_ready: "{{ _acm_observability_pods_ready | default(false) }}"

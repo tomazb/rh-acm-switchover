@@ -119,7 +119,9 @@ def _at_least(value: Any, minimum: Any) -> bool:
 
 def _is_requested(workload: Any, kind: str, name: str) -> bool:
     """The reply is the object that was asked for and has a usable replica count."""
-    if not isinstance(workload, dict) or workload.get("kind") not in (None, kind):
+    if not isinstance(workload, dict):
+        return False
+    if workload.get("apiVersion") not in (None, "apps/v1") or workload.get("kind") not in (None, kind):
         return False
     metadata, spec = workload.get("metadata"), workload.get("spec")
     return (
