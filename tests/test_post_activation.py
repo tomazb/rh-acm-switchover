@@ -2525,13 +2525,12 @@ class TestScaleUpObservability:
         mock_secondary_client.scale_statefulset.side_effect = lambda **_: setattr(
             mock_secondary_client.get_statefulset, "return_value", _thanos_compact(1)
         )
-        mock_secondary_client.wait_for_pods_ready.return_value = True
 
         pav._scale_up_observability_components()
 
         mock_secondary_client.scale_deployment.assert_called_once()
         mock_secondary_client.scale_statefulset.assert_called_once()
-        assert mock_secondary_client.wait_for_pods_ready.call_count == 1, "observatorium-api; thanos-compact by status"
+        mock_secondary_client.wait_for_pods_ready.assert_not_called()
 
     def test_already_running_no_scale(self, mock_secondary_client, mock_state_manager):
         """Already-running components should not be scaled."""
@@ -2574,19 +2573,6 @@ class TestScaleUpObservability:
         mock_secondary_client.scale_deployment.assert_not_called()
         assert "Failed to check/scale thanos-compact" in str(exc_info.value)
         mock_secondary_client.wait_for_pods_ready.assert_not_called()
-
-    def test_pods_not_ready_blocks(self, mock_secondary_client, mock_state_manager):
-        """Pods failing to become ready should block Observability scale-up."""
-        pav = _make_pav(mock_secondary_client, mock_state_manager, obs=True)
-
-        mock_secondary_client.get_deployment.return_value = _observatorium_api(0)
-        mock_secondary_client.get_statefulset.return_value = _thanos_compact(0)
-        mock_secondary_client.wait_for_pods_ready.return_value = False
-
-        with pytest.raises(SwitchoverError) as exc_info:
-            pav._scale_up_observability_components()
-
-        assert "observatorium-api pods did not become ready in time" in str(exc_info.value)
 
 
 class _Clock:
@@ -2827,6 +2813,8 @@ _INVALID_WORKLOAD_REPLIES = {
     "another-name": lambda reply: {**reply, "metadata": {**reply["metadata"], "name": "secret-value"}},
     "another-namespace": lambda reply: {**reply, "metadata": {**reply["metadata"], "namespace": "secret-value"}},
     "no-metadata": lambda reply: {**reply, "metadata": None},
+    "another-group": lambda reply: {**reply, "api_version": "secret-value/v1"},
+    "another-version": lambda reply: {**reply, "api_version": "apps/v1beta1"},
     "another-kind": lambda reply: {**reply, "kind": "secret-value"},
     "no-spec": lambda reply: {**reply, "spec": None},
     "replicas-missing": lambda reply: {**reply, "spec": {}},
@@ -2964,6 +2952,38 @@ class TestObservabilityIsProvedInEveryAttempt:
 
         assert attempt()[0] is True
         assert hub.writes == ["restart"]
+
+    def test_a_scaled_and_broken_observatorium_api_reaches_the_restart_in_the_first_attempt(self, attempt, clock):
+        """Waiting for its Pods after the scale-up failed the attempt before the workaround could run."""
+        hub = attempt.hub
+        hub.desired["api"], hub.never_ready = 0, {"api"}
+        attempt.client.rollout_restart_deployment.side_effect = lambda name, namespace: (
+            hub.writes.append("restart"),
+            hub.never_ready.clear(),
+        )
+
+        result, completed_at = attempt()
+
+        assert result is True and completed_at is not None
+        assert hub.writes == ["scale api", "restart"] and clock.sleeps == []
+
+    def test_a_scaled_observatorium_api_that_the_restart_does_not_repair_blocks_completion(self, attempt):
+        hub = attempt.hub
+        hub.desired["api"], hub.never_ready = 0, {"api"}
+
+        assert attempt() == (False, None)
+        assert hub.writes == ["scale api", "restart"]
+        assert attempt() == (False, None)
+        assert hub.writes == ["scale api", "restart", "restart"], "the first restart was not recorded as complete"
+
+    def test_a_dry_run_from_zero_replicas_records_no_step(self, attempt, tmp_path):
+        attempt.hub.desired["api"] = 0
+        state = StateManager(str(tmp_path / "state.json"))
+
+        _evidence_verifier(state, attempt.client, has_observability=True, dry_run=True)._verify_observability_full()
+
+        assert not state.is_step_completed("restart_observatorium_api")
+        attempt.client.scale_deployment.assert_not_called()
 
     def test_a_dry_run_with_every_marker_reads_nothing_of_observability(self, attempt, clock, tmp_path):
         attempt(interrupted=True)

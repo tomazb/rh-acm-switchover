@@ -1181,8 +1181,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in both the Python CLI and the Ansible Collection (#599). A Python resume skipped the checks that
   an earlier attempt had completed, so it could finish while a workload had no ready replica; it
   now repeats every check and skips only a recorded restart. Both used to pass while
-  `observability-thanos-compact` had no Pod at all. A reply that is not the requested workload, or
-  has no valid replica count, is now a failed read and changes nothing.
+  `observability-thanos-compact` had no Pod at all. A reply that names another object, kind or
+  API version, or whose replica count is missing or invalid, is now a failed read and changes
+  nothing; the CLI checks the count as the Kubernetes client library decodes it. The CLI no longer
+  waits for observatorium-api Pods between a scale-up from 0 and the restart, so a broken
+  observatorium-api gets the restart in the first attempt. The Collection's published result lists
+  the workloads that are not ready in `failures.not_ready_workloads`.
 
 - Post-activation verifies the observatorium-api rollout in both the Python CLI and Ansible
   Collection. Python reads the SDK's Deployment status fields and Ansible evaluates both rollout

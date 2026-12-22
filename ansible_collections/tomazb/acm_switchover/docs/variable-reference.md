@@ -523,7 +523,7 @@ Observability will be handled separately.
 In `execute` mode, `post_activation` first waits until the `observability-observatorium-api`
 Deployment and the `observability-thanos-compact` StatefulSet both exist. Each pass reads
 both, for up to 60 retries, 10 seconds apart; the limit is not configurable. Check mode reads
-once and does not wait. If one is still missing in the last pass, the role fails and names it.
+both once and does not wait for them. If one is still missing in the last pass, the role fails and names it.
 A failed read ends the wait at once, with a message that names the workload it could not read.
 A reply that is not the requested workload, or has no valid `spec.replicas`, is a failed read.
 In all these cases the role fails without scaling, restarting or waiting for Pods.
@@ -531,7 +531,9 @@ In all these cases the role fails without scaling, restarting or waiting for Pod
 After the restart, the role waits again, for up to 60 retries, 10 seconds apart, until every
 desired replica of both workloads is ready and the observatorium-api rollout is complete. Then it
 waits for the Pods. A StatefulSet that has not created its Pod does not show in the Pod list, so
-the role fails and names it in `workloads not ready` even when every listed Pod is healthy.
+the role fails and names it in `workloads not ready` even when every listed Pod is healthy. The
+published `acm_switchover_observability_check_result` (alias `acm_observability_check_result`)
+lists the same workloads in `failures.not_ready_workloads`.
 
 ### Observability on a resume
 
