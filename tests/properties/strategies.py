@@ -179,6 +179,10 @@ class ArgocdParentChildCase:
     child: dict[str, Any]
     parent: dict[str, Any]
     evidence: str
+    # The child's metadata names the parent with its namespace.
+    qualified: bool
+    # The parent's resource list has the child: "no", "source", or "pruning" when only live.
+    listed: str
     parent_discovered: bool
     parent_autosync_enabled: bool
 
@@ -1594,13 +1598,14 @@ def argocd_parent_child_cases(draw: st.DrawFn) -> ArgocdParentChildCase:
         )
     )
     parent = parent_case.app
-    evidence = draw(st.sampled_from(("none", "listed", "tracking-id", "tracking-id-copied", "label", "generic-label")))
-    instance = draw(st.sampled_from((parent_name, f"{parent_namespace}_{parent_name}")))
-    if evidence == "listed":
-        parent["status"]["resources"].append(
-            {"group": "argoproj.io", "kind": "Application", "namespace": child_namespace, "name": child_name}
-        )
-    elif evidence == "tracking-id":
+    evidence = draw(st.sampled_from(("none", "tracking-id", "tracking-id-copied", "label", "generic-label")))
+    qualified = draw(st.booleans())
+    instance = f"{parent_namespace}_{parent_name}" if qualified else parent_name
+    listed = draw(st.sampled_from(("no", "source", "pruning")))
+    if listed != "no":
+        entry = {"group": "argoproj.io", "kind": "Application", "namespace": child_namespace, "name": child_name}
+        parent["status"]["resources"].append({**entry, "requiresPruning": True} if listed == "pruning" else entry)
+    if evidence == "tracking-id":
         tracked = f"argoproj.io/Application:{child_namespace}/{child_name}"
         child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = f"{instance}:{tracked}"
     elif evidence == "tracking-id-copied":
@@ -1610,12 +1615,12 @@ def argocd_parent_child_cases(draw: st.DrawFn) -> ArgocdParentChildCase:
         child["metadata"]["labels"] = {"argocd.argoproj.io/instance": instance}
     elif evidence == "generic-label":
         child["metadata"]["labels"] = {"app.kubernetes.io/instance": instance}
-    if draw(st.booleans()):
-        child["status"]["controllerNamespace"] = parent_namespace
     return ArgocdParentChildCase(
         child=child,
         parent=parent,
         evidence=evidence,
+        qualified=qualified,
+        listed=listed,
         parent_discovered=draw(st.booleans()),
         parent_autosync_enabled=parent_case.autosync_enabled,
     )

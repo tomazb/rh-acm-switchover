@@ -518,10 +518,11 @@ pytest tests/test_backup_schedule.py -q
   present with generated flags, including `enabled: false`), and
   `status.resources` lists mixing ACM-relevant and unrelated kinds, including
   absent, empty and malformed ones.
-- Parent and child `Application` pairs linked by the parent's resource list,
-  the child's tracking ID or instance label, or not at all, with the parent
-  discovered or not, its auto-sync on or off, the child's own name or another,
-  and `status.controllerNamespace` present or absent.
+- Parent and child `Application` pairs linked by the parent's resource list
+  (from its source, or only waiting for pruning), by the child's tracking ID or
+  instance label (with or without a namespace), by both, or not at all, with the
+  parent discovered or not, its auto-sync on or off, and the child's own name or
+  another.
 - Application lists use unique generated `(namespace, name)` identities so
   selection and blocker correspondence are unambiguous.
 
@@ -551,7 +552,7 @@ pytest tests/test_backup_schedule.py -q
   does every auto-sync-enabled Application whose ACM impact is unknown due
   to absent, empty, or malformed `status.resources`, and every
   auto-sync-enabled, ACM-touching Application whose parent Application has
-  auto-sync on or is named but not discovered. Applications matching no rule
+  auto-sync on or is named but not identified. Applications matching no rule
   are never reported as blockers. An Application matching several is reported
   once: ApplicationSet-managed first, then unknown impact, then parent.
 - **Marker reliability contract**: `detect_gitops_markers` in both form

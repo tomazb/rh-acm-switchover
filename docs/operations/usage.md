@@ -2008,15 +2008,17 @@ Application is aggregated, filtered, or patched. A failed, skipped,
 unreachable, malformed, incomplete, or mixed present/absent namespace result
 invalidates the entire discovery; partial Applications are never mutated.
 
-**Managed pause safety checks.** The Applications of both hubs are checked for these blockers before the first pause patch, so a run refused for one of them pauses nothing:
+**Managed pause safety checks.** The Applications of both hubs are checked for these blockers before the first pause patch. A run refused by that first check pauses nothing:
 - ApplicationSet-managed child Applications that touch ACM resources are not patched and stop the run, also when their auto-sync is off. The ApplicationSet controller can revert child edits, so pause or update the parent ApplicationSet, generator, or template, then retry.
-- A child Application whose parent is another Application (app-of-apps) is not patched while the parent can restore its auto-sync. This applies to an auto-sync Application that touches ACM resources. The run is refused, naming the parent, when:
+- A child Application whose parent is another Application (app-of-apps) is not patched while the parent can restore its auto-sync. This applies to an auto-sync Application that touches ACM resources. The run is refused when:
   - a parent found on the same hub has auto-sync on. Turn off auto-sync on the parent Application, then retry. The run is refused even if it would pause that parent too: the parent can sync between the two patches.
-  - the child names a parent that was not found on that hub, so its auto-sync state is unknown. Turn off the child's auto-sync at its source, or remove the tracking metadata if that parent no longer manages the child, then retry.
+  - the child names a parent with its namespace, and that parent was not found on that hub, so its auto-sync state is unknown. Turn off the child's auto-sync at its source, or remove the tracking metadata if that parent no longer manages the child, then retry.
+  - the child names a parent without a namespace, and no Application with that name lists the child from its source. Argo CD writes such a plain name for an Application in its own namespace, and the metadata does not say which Argo CD instance wrote it. An Application with that name and auto-sync off lets the run continue only when its `status.resources` lists the child without `requiresPruning: true`; one whose list is missing, empty, or outdated does not. Refresh the parent with its auto-sync off until it lists the child. While Argo CD cannot load the parent's source, it marks every resource of the parent with `requiresPruning`, so fix that error first. An Application that manages itself is its own parent here, so refresh it until it lists itself. Or turn off the child's auto-sync at its source, or remove outdated tracking metadata. Then retry.
 - Auto-sync Applications whose `status.resources` is missing, empty, or malformed (an entry without a usable kind or namespace) block the workflow because ACM impact cannot be ruled out. Refresh/sync the Application until Argo CD reports its resources, or inspect and pause it manually.
 
 A later refusal or failure can stop the run when some Applications are already paused:
 - After each pause patch, the tool re-reads the Application and fails if `spec.syncPolicy.automated` remains enabled. A patch that fails stops the run too.
+- Ansible collection only: each hub is discovered again when its own pause starts. A blocker that appeared on the secondary hub since the first check, such as a parent whose auto-sync was turned on, is refused after the primary hub's Applications were paused. The re-pause on a retry checks and pauses the hubs in the same way.
 - Ansible collection only: an auto-sync Application that still carries the saved sync policy of another run (the `acm-switchover.argoproj.io/original-sync-policy` annotation without this run's `paused-by` marker) is refused when the pause of its own hub starts. On the secondary hub that is after the primary hub's Applications were paused.
 - The Python CLI has no such refusal. It pauses the Application under its own run ID and keeps the current sync policy in its state file. A resume of the earlier run then reports a marker mismatch and leaves the Application alone.
 
@@ -2029,8 +2031,8 @@ A parent is recognised in two ways: its `status.resources` lists the child (grou
 What these checks cannot see:
 - The tool judges an Application by the resource list Argo CD last reported. Argo CD has no field that says whether that list is still current, so an Application that started to manage ACM resources after its last report is not recognised.
 - The generic `app.kubernetes.io/instance` label is not used as evidence of a parent, because Helm and others set it too. Where Argo CD tracks resources with that label only, a parent is found only through its own `status.resources`.
-- When the tracking metadata gives a parent name without a namespace, it means the namespace of the Argo CD instance, which the tool takes from the child's `status.controllerNamespace` (Argo CD v2.8 and later). That is the instance that manages the child; if another instance manages the parent, the parent is found only through its own `status.resources`. Without the field, every other Application with that name on the hub counts as a possible parent.
-- An Application that names itself without a namespace is taken as self-managed only if its own `status.resources` lists it. Otherwise a parent with the same name can be hidden, and the run is refused.
+- When two Argo CD instances each have an Application with the same name, and both have the child in their source, the one with auto-sync off can hide the other if discovery does not return that other one, or if its resource list does not have the child yet.
+- A parent on another cluster is not discovered. The child is refused if it names that parent, unless an Application on this hub fits the name as described above.
 - Only the direct parent is checked, not the parent's own parent. After turning off a parent's auto-sync, make sure nothing turns it back on.
 - An `ignoreDifferences` rule on the parent does not lift the block, because the tool cannot see its effect.
 

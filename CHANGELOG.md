@@ -1208,13 +1208,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are the same in the Python CLI and the Ansible Collection.
   - New refusal: an auto-sync Application that touches ACM and is a child of another Application
     (app-of-apps) stops the run instead of being paused when that parent has auto-sync on, or when
-    the child names a parent that was not found on that hub. Before, the child was paused and the
-    parent could turn its auto-sync back on during the switchover. Turn off auto-sync on the parent
-    first. The parent is recognised by its own `status.resources`, or by the child's
-    `argocd.argoproj.io/tracking-id` annotation or `argocd.argoproj.io/instance` label. A parent
-    named without a namespace is looked for in the child's `status.controllerNamespace`. A child
-    that has the name of its missing parent is refused too, unless its own resource list shows that
-    it manages itself.
+    the child names a parent that could not be identified on that hub. Before, the child was paused
+    and the parent could turn its auto-sync back on during the switchover. Turn off auto-sync on the
+    parent first. The parent is recognised by its own `status.resources`, or by the child's
+    `argocd.argoproj.io/tracking-id` annotation or `argocd.argoproj.io/instance` label. A name
+    without a namespace does not say which Argo CD instance it belongs to. It identifies a parent
+    with auto-sync off, or a child that manages itself, only when the `status.resources` of that
+    Application lists the child from its source. If that list is missing, empty, or outdated,
+    refresh the Application, or remove outdated tracking metadata.
   - New refusal: a malformed entry in `status.resources` makes the ACM impact unknown, which stops
     the run for an auto-sync Application.
   - `syncPolicy.automated.enabled: false` now counts as auto-sync off. Such an Application is not
@@ -1228,9 +1229,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     in primary prep and in the re-pause on a retry, as the Python CLI already did. Before, an
     Application that could not be paused safely on the secondary hub stopped the run after the
     primary hub's Applications were paused. This reads the secondary hub's Applications one more
-    time; it needs no new permission. The refusal to overwrite the saved sync policy of another run
-    still comes with the pause of each hub, so on the secondary hub it can leave the primary hub's
-    Applications paused.
+    time; it needs no new permission. Each hub is still discovered again when its own pause starts.
+    A blocker that appeared on the secondary hub in between, or the refusal to overwrite the saved
+    sync policy of another run, can therefore leave the primary hub's Applications paused.
 
 - The Python CLI and Ansible Collection distinguish an unserved Argo CD Application API
   from a failed cluster-wide discovery or LIST. Both require fresh API discovery to establish

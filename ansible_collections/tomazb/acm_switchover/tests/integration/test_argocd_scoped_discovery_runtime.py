@@ -934,19 +934,10 @@ def test_a_child_of_a_syncing_parent_refuses_the_run_before_any_patch(tmp_path, 
         secondary.close()
 
 
-@pytest.mark.parametrize(
-    ("controller_namespace", "parent"),
-    [("openshift-gitops", "openshift-gitops/fleet"), (None, "fleet (namespace unknown)")],
-    ids=["controller-namespace-known", "controller-namespace-unknown"],
-)
-def test_a_parent_outside_the_discovery_scope_with_the_childs_name_refuses_the_run(
-    tmp_path, controller_namespace, parent
-):
+def test_a_parent_outside_the_discovery_scope_with_the_childs_name_refuses_the_run(tmp_path):
     """#638: openshift-gitops/fleet manages team/fleet, and discovery is scoped to team on both hubs."""
     child = application("team", "fleet", automated=True)
     child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = "fleet:argoproj.io/Application:team/fleet"
-    if controller_namespace is not None:
-        child["status"]["controllerNamespace"] = controller_namespace
     root = application("openshift-gitops", "fleet", automated=True, acm_touching=False)
     root["status"]["resources"].append(
         {"group": "argoproj.io", "kind": "Application", "namespace": "team", "name": "fleet"}
@@ -958,8 +949,77 @@ def test_a_parent_outside_the_discovery_scope_with_the_childs_name_refuses_the_r
 
         assert completed.returncode != 0, output
         assert "parent-application-managed" in output
-        assert f"names Application {parent} as its parent" in output
+        assert "Application team/fleet names fleet as its parent" in output
+        assert "The parent is unknown." in output
         assert primary.writes == []
+        assert secondary.writes == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
+@pytest.mark.parametrize(
+    ("namespace", "blue_root_entry", "red_root_lists_child", "known"),
+    [
+        ("blue", None, True, "The parent is unknown."),
+        ("blue", {"requiresPruning": True}, True, "The parent is unknown."),
+        (None, {"requiresPruning": True}, False, "Auto-syncing Application red/root may be that parent."),
+    ],
+    ids=["scoped", "scoped-and-tracked-by-the-namesake", "full-with-an-outdated-parent-list"],
+)
+def test_a_manual_namesake_does_not_hide_the_parent_of_another_argocd_instance(
+    tmp_path, namespace, blue_root_entry, red_root_lists_child, known
+):
+    """#638: red/root manages blue/child, and blue/root only shares its plain name.
+
+    Argo CD in blue finds the child by that name and lists it under blue/root as waiting for pruning.
+    """
+    entry = {"group": "argoproj.io", "kind": "Application", "namespace": "blue", "name": "child"}
+    child = application("blue", "child", automated=True)
+    child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = "root:argoproj.io/Application:blue/child"
+    blue_root = application("blue", "root", automated=False, acm_touching=False)
+    if blue_root_entry is not None:
+        blue_root["status"]["resources"].append({**entry, **blue_root_entry})
+    red_root = application("red", "root", automated=True, acm_touching=False)
+    if red_root_lists_child:
+        red_root["status"]["resources"].append(entry)
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("blue", "owned", automated=True)])
+    secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[child, blue_root, red_root])
+    try:
+        completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary, namespace=namespace)
+
+        assert completed.returncode != 0, output
+        assert "Application blue/child names root as its parent" in output
+        assert known in output
+        assert primary.writes == []
+        assert secondary.writes == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
+def test_a_blocker_that_appears_after_the_first_check_leaves_the_primary_paused(tmp_path):
+    """The documented limit of the first check: the secondary's own pause discovers it again (#638)."""
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("argocd", "owned", automated=True)])
+    secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid",
+        applications=[
+            application("argocd", "child", automated=True),
+            application("argocd", "root", automated=False, acm_touching=False, children=("child",)),
+        ],
+    )
+
+    def turn_on_the_parent_once_the_primary_is_paused(_path):
+        if primary.patches:
+            secondary.set_automated("argocd", "root", True)
+
+    secondary.on_get = turn_on_the_parent_once_the_primary_is_paused
+    try:
+        completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary)
+
+        assert completed.returncode != 0, output
+        assert "Application argocd/child is a child of auto-syncing Application argocd/root" in output
+        assert [entry["name"] for entry in primary.patches] == ["owned"]
         assert secondary.writes == []
     finally:
         primary.close()
