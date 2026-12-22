@@ -132,10 +132,10 @@ Known limits:
   a user-written `tasks_from` entry into a task file other than those above. A collection module
   that builds a client and the report-writing `always` and `rescue` sections still refuse, and
   `checkpoint_phase` still refuses names in the controller environment and the keyword. But a
-  task that calls `kubernetes.core` directly can then run with the override, and with names that
-  only the module interpreter adds the checkpoint can record a phase transition or a failed phase
-  before the collection's own modules refuse. Do not combine either with `K8S_AUTH_*`
-  variables.
+  task that calls `kubernetes.core` directly can then run with the override, and such a run can
+  change the checkpoint and replace an earlier report even though a module refuses (see
+  [Refusals before a report](artifact-schema.md#refusals-before-a-report)). Do not combine either
+  with `K8S_AUTH_*` variables.
 - An `environment` keyword whose variable names change between tasks is checked only as it
   resolves at the entry (see above); it is unsupported in 2.0.
 

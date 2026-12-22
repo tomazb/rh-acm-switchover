@@ -1256,9 +1256,8 @@ again.
   it can print them at normal verbosity when it rejects an invalid keyword; the collection's
   entries dispatch no module while the keyword sets `K8S_AUTH_*`, but other keyword values,
   a caller's own tasks and log capture are outside the collection. `--start-at-task` starts past
-  the entry checks and is unsupported in 2.0: with names that only the module interpreter adds,
-  such a run can record a checkpoint phase transition or failure before the collection's own
-  modules refuse. The Python CLI does not use `kubernetes.core` and is unaffected. See
+  the entry checks and is unsupported in 2.0: such a run can change the checkpoint and replace an
+  earlier report even though a module refuses. The Python CLI does not use `kubernetes.core` and is unaffected. See
   [Kubernetes connection environment](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#kubernetes-connection-environment-k8s_auth_).
 - **Execute mode needs the checkpoint.** The journal lives only in the checkpoint, so an
   executing `activation` refuses before any Restore mutation unless

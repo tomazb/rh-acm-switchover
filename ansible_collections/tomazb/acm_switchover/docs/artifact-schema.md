@@ -78,26 +78,33 @@ then checks that the supplied settings dictionaries are mappings and carry every
 ([Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary)).
 A run refused by either check writes no report, no summary and no checkpoint: the refusal is in
 the Ansible output only. For the settings check that is because `report_dir` and
-`checkpoint.path` come from the dictionaries that were refused. A run started past the entry
-check with `--start-at-task` is unsupported in 2.0 (#515). In such a run the switchover and
-restore-only reports, the decommission summary and the preflight report still stay as they were,
-because every `always` or `rescue` section that writes one of them starts with the same check.
-The checkpoint is protected only in part: every `checkpoint_phase` call refuses `K8S_AUTH_*` set
-in the controller environment or the `environment` keyword, but names that only the module
-interpreter or a remote host adds are found by the entry checks and before each live identity
-read, so after a late start the checkpoint can record a phase transition or a failed phase
-before the collection's own modules refuse. These guarantees
-assume an `environment` keyword that resolves to the same variable names for every task of the
-run, as the [variable reference](variable-reference.md#kubernetes-connection-environment-k8s_auth_)
-requires. Any artifact already in `report_dir` predates the
-refused run; for reports that carry `generated_at` (such as `preflight-report.json`), check
-`generated_at`, and for other reports (such as `switchover-report.json`, which has no
-`generated_at` field) check the file timestamp or run context before relying on it. The report
-guarantees below start once both checks have passed. The `discovery` summary is outside this
-rule: discovery sends no Kubernetes request and carries no `K8S_AUTH_*` check, so a configured
-`summary_path` is written either way. Other reports reached after a `--start-at-task` past the
-entry check, a start at a report task itself and a user-written `tasks_from` entry into a
-report task file belong to the documented `--start-at-task` limit.
+`checkpoint.path` come from the dictionaries that were refused. Any artifact already in
+`report_dir` therefore predates a run refused at its entry check; for reports that carry
+`generated_at` (such as `preflight-report.json`), check `generated_at`, and for other reports
+(such as `switchover-report.json`, which has no `generated_at` field) check the file timestamp or
+run context before relying on it.
+
+A run started past the entry check with `--start-at-task` is unsupported in 2.0 (#515), and it can
+change both reports and the checkpoint:
+
+- The `always` and `rescue` sections that write the switchover and restore-only reports, the
+  decommission summary and the preflight failure report start with the same `K8S_AUTH_*` check.
+  Where that check runs and refuses, the report stays as it was. A late start can pass over these
+  checks, or reach a report written elsewhere, such as the preflight report on invalid input, and
+  replace an earlier report. A user-written `tasks_from` entry into a report task file has the
+  same limit. Do not assume that existing files predate such a run.
+- Every `checkpoint_phase` call refuses `K8S_AUTH_*` set in the controller environment or the
+  `environment` keyword. Names that only the module interpreter or a remote host adds are found by
+  the entry checks and before each live identity read. After a late start the checkpoint can
+  therefore record that a phase was entered, and, once a collection module has refused, that the
+  phase failed.
+
+These guarantees assume an `environment` keyword that resolves to the same variable names for
+every task of the run, as the
+[variable reference](variable-reference.md#kubernetes-connection-environment-k8s_auth_) requires.
+The report guarantees below start once both checks have passed. The `discovery` summary is outside
+this rule: discovery sends no Kubernetes request and carries no `K8S_AUTH_*` check, so a configured
+`summary_path` is written either way.
 
 ## Preflight Report Contract
 

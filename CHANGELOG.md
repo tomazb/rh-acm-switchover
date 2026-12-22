@@ -369,9 +369,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `-vvv` module commands and, for an invalid keyword, can print them even at normal verbosity.
   In Ansible Automation Platform do not attach an "OpenShift or Kubernetes API Bearer Token"
   credential; supply the hub kubeconfig files through `acm_switchover_hubs`.
-  `--start-at-task` starts past the entry checks and is unsupported in 2.0 (#515); with names
-  that only the module interpreter adds, such a run can record a checkpoint phase transition or
-  failure before the collection's own modules refuse. The Python CLI is unaffected.
+  `--start-at-task` starts past the entry checks and is unsupported in 2.0 (#515); such
+  a run can change the checkpoint and replace an earlier report even though a module refuses. The
+  Python CLI is unaffected.
 
 - **Collection execute mode requires the checkpoint (R4-04).** An executing `activation` refuses
   without `acm_switchover_execution.checkpoint.enabled: true`, because the journal lives there.
