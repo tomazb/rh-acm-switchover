@@ -26,6 +26,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.test_k8s_auth_e
     _statuses,
     _tasks,
     _url,
+    _variables,
     recording_hubs,
 )
 
@@ -234,3 +235,66 @@ def test_an_ordinary_late_failure_still_writes_its_report(tmp_path, hubs, playbo
     assert REFUSAL not in output, output
     assert report.read_bytes() != content, output
     assert yaml.safe_load(report.read_text(encoding="utf-8"))["schema_version"] == "1.0"
+
+
+# --- Medium 4, role sections: the decommission always block and the preflight rescue. ---
+
+DECOMMISSION_LATE_START = "Judge whether the ManagedClusters this decommission would delete are detached"
+PREFLIGHT_LATE_START = "Record whether full preflight validation should run"
+
+
+def _late_role_run(tmp_path: Path, hubs, role_section: str, environ: dict) -> tuple[_Output, Path, bytes]:
+    """Start a caller's play past the role's entry check, over an earlier report or summary."""
+    variables = _variables(tmp_path, hubs)
+    if role_section == "decommission":
+        report = tmp_path / "work/artifacts/decommission-summary.json"
+        variables["summary_path"] = str(report)
+        task = {"ansible.builtin.import_role": {"name": "tomazb.acm_switchover.decommission"}}
+        start = DECOMMISSION_LATE_START
+    else:
+        report = tmp_path / "work/artifacts/preflight-report.json"
+        variables["acm_switchover_preflight_summary"] = {"passed": True, "critical_failures": 0, "warning_failures": 0}
+        variables["acm_switchover_validation_results"] = []
+        task = {
+            "ansible.builtin.import_role": {"name": "tomazb.acm_switchover.preflight", "tasks_from": "post_identity"}
+        }
+        start = PREFLIGHT_LATE_START
+    report.parent.mkdir(parents=True)
+    content = b'{"earlier": "evidence"}\n'
+    report.write_bytes(content)
+    output = _run(
+        tmp_path,
+        hubs,
+        _playbook(tmp_path, {"tasks": [task]}),
+        environ,
+        extra_args=("--start-at-task", start),
+        variables=variables,
+    )
+    return output, report, content
+
+
+@pytest.mark.parametrize("role_section", ["decommission", "preflight"])
+def test_a_late_refusal_inside_a_role_leaves_the_earlier_report_unchanged(tmp_path, hubs, role_section):
+    output, report, content = _late_role_run(tmp_path, hubs, role_section, _keyword_environment(_url(hubs["override"])))
+
+    assert output.rc != 0, output
+    assert REFUSAL in output and "K8S_AUTH_API_KEY, K8S_AUTH_HOST" in output, output
+    assert SECRET not in output
+    if role_section == "decommission":
+        # Every Kubernetes task of the decommission substeps refuses on its own.
+        assert hubs["override"].requests == []
+    # A caller entering preflight through tasks_from post_identity, a task file that is not a
+    # documented entry, reaches a direct kubernetes.core read with the override: the documented
+    # --start-at-task and tasks_from limit. The rescue still writes no report after it.
+    assert not (tmp_path / "work/.state").exists(), "a checkpoint was written"
+    assert report.read_bytes() == content, "the refused run replaced the earlier report"
+
+
+@pytest.mark.parametrize("role_section", ["decommission", "preflight"])
+def test_an_ordinary_late_failure_inside_a_role_still_writes_its_report(tmp_path, hubs, role_section):
+    """Control: without K8S_AUTH_* the same late start fails in its own way and still reports."""
+    output, report, content = _late_role_run(tmp_path, hubs, role_section, {})
+
+    assert output.rc != 0, output
+    assert REFUSAL not in output, output
+    assert report.read_bytes() != content, output

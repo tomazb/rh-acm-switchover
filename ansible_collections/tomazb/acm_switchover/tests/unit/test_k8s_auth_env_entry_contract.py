@@ -8,7 +8,8 @@ entry without it. It carries a literal ``ignore_errors: false``, so a caller's i
 ahead of the settings check, and the first pre_task of the playbooks that reach a Kubernetes
 call before any role entry: its action plugin decides on the controller, so no module command,
 which ``-vvv`` prints with the task's environment keyword, is dispatched before it. The report
-``always`` blocks start with it too, so a refused run writes no report.
+``always`` blocks of the switchover and restore-only playbooks, the decommission ``always`` block
+and the preflight ``rescue`` start with it too, so a refused run writes no report.
 """
 
 from __future__ import annotations
@@ -199,20 +200,51 @@ def _guard_occurrences():
 
 def test_every_k8s_auth_guard_is_untagged_unconditional_and_never_ignored():
     guards = list(_guard_occurrences())
-    # 8 role entries, 2 adapters, 4 playbook pre_tasks and 2 report always blocks.
-    assert len(guards) == 16, [where for where, _ in guards]
+    # 8 role entries, 2 adapters, 4 playbook pre_tasks and 4 report-writing rescue/always sections.
+    assert len(guards) == 18, [where for where, _ in guards]
     for where, task in guards:
         _assert_unconditional(task, where)
 
 
-@pytest.mark.parametrize("playbook", sorted(SELF_CHECKING_PLAYBOOKS))
-def test_every_report_always_block_starts_with_the_guard(playbook):
-    """A refused run, also one started past the entry check, writes no report over earlier evidence."""
-    play = _load(f"playbooks/{playbook}.yml")[0]
-    writers = 0
-    for task in _every_task(play.get("tasks", [])):
-        always = task.get("always") or []
-        if any("acm_report_artifact" in yaml.safe_dump(item) for item in always):
-            writers += 1
-            assert _is_check(always[0]), f"playbooks/{playbook}.yml: a report always block must start with the guard"
-    assert writers == (1 if playbook in {"switchover", "restore_only"} else 0)
+# Tasks that write a report or summary on the controller: the report modules, and the preflight
+# report task file they are reached through.
+REPORT_WRITERS = ("acm_report_artifact", "acm_preflight_report", "write_report.yml")
+
+
+def _report_writing_sections():
+    """Every rescue or always section, in a role task file or a playbook, that writes a report."""
+    for path in sorted(COLLECTION_ROOT.glob("roles/*/tasks/**/*.y*ml")) + sorted(
+        (COLLECTION_ROOT / "playbooks").glob("*.yml")
+    ):
+        document = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        tasks = document
+        if path.parent.name == "playbooks":
+            tasks = [
+                task
+                for play in document
+                for section in ("pre_tasks", "tasks", "post_tasks")
+                for task in play.get(section) or []
+            ]
+        for task in _every_task(tasks):
+            for section in ("rescue", "always"):
+                items = task.get(section) or []
+                if any(writer in yaml.safe_dump(items) for writer in REPORT_WRITERS):
+                    yield f"{path.relative_to(COLLECTION_ROOT)}: {task.get('name', '(unnamed)')} {section}", items
+
+
+def test_every_report_writing_rescue_or_always_section_starts_with_the_guard():
+    """A run refused for K8S_AUTH_*, also one started past the entry check, writes no report.
+
+    A failed block runs its rescue and always sections; one that writes a report would replace
+    earlier evidence after the refusal, so it refuses first.
+    """
+    sections = list(_report_writing_sections())
+    where = sorted(name for name, _ in sections)
+    assert where == [
+        "playbooks/restore_only.yml: Run restore-only phases always",
+        "playbooks/switchover.yml: Run switchover phases with reporting always",
+        "roles/decommission/tasks/main.yml: Execute decommission substeps always",
+        "roles/preflight/tasks/post_identity.yml: Run preflight phase rescue",
+    ], where
+    for name, items in sections:
+        assert _is_check(items[0]), f"{name} must start with the K8S_AUTH_* guard"

@@ -87,8 +87,9 @@ Check mode refuses too. The refusal names the variables, sorted, and never their
 nothing. No setting turns it off. Like the settings check it is untagged, so no `--tags` or
 `--skip-tags` selection, `--skip-tags always` included, runs Kubernetes work without it. Each
 entry check sets `ignore_errors: false`, so a caller's inherited `ignore_errors: true` does not
-carry a role past it. A refused run writes no checkpoint and no report; the switchover and
-restore-only report `always` blocks start with the same check (see
+carry a role past it. A refused run writes no checkpoint and no report; every `always` or
+`rescue` section that writes a report (the switchover and restore-only reports, the
+decommission summary, the preflight report on failure) starts with the same check (see
 [Refusals before a report](artifact-schema.md#refusals-before-a-report)). The `discovery`
 playbook and role are a local-only operation: they send no Kubernetes request and have no
 check, and a configured `summary_path` is still written.

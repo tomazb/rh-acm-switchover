@@ -355,8 +355,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `argocd_resume` playbooks, in every role entry but `discovery`'s (which sends no Kubernetes
   request) and in the documented `tasks_from` entries, untagged and with
   `ignore_errors: false`; the eight collection modules that build a Kubernetes client and every
-  `checkpoint_phase` call refuse on their own, and the switchover and restore-only report
-  `always` blocks start with it, so a refused run writes no checkpoint and no report. It
+  `checkpoint_phase` call refuse on their own, and every `always` or `rescue` section that
+  writes a report (the switchover and restore-only reports, the decommission summary, the
+  preflight report on failure) starts with it, so a refused run writes no checkpoint and no
+  report. It
   refuses in check mode too and under any tag selection, naming the variables but never their
   values; there is no opt-out. Unset them, put no credentials in `environment` keywords, and in
   Ansible Automation Platform do not attach an "OpenShift or Kubernetes API Bearer Token"

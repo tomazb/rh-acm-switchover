@@ -79,18 +79,18 @@ then checks that the supplied settings dictionaries are mappings and carry every
 A run refused by either check writes no report, no summary and no checkpoint: the refusal is in
 the Ansible output only. For the settings check that is because `report_dir` and
 `checkpoint.path` come from the dictionaries that were refused. For `K8S_AUTH_*`, the
-switchover and restore-only reports and the checkpoint stay as they were also when the run
-started past the entry check with `--start-at-task`: those report `always` blocks start with the
-same check, and the `checkpoint_phase` action refuses every call. Any artifact already in `report_dir` predates the
+switchover and restore-only reports, the decommission summary, the preflight report and the
+checkpoint stay as they were also when the run started past the entry check with
+`--start-at-task`: every `always` or `rescue` section that writes one of those reports starts
+with the same check, and the `checkpoint_phase` action refuses every call. Any artifact already in `report_dir` predates the
 refused run; for reports that carry `generated_at` (such as `preflight-report.json`), check
 `generated_at`, and for other reports (such as `switchover-report.json`, which has no
 `generated_at` field) check the file timestamp or run context before relying on it. The report
 guarantees below start once both checks have passed. The `discovery` summary is outside this
 rule: discovery sends no Kubernetes request and carries no `K8S_AUTH_*` check, so a configured
 `summary_path` is written either way. Other reports reached after a `--start-at-task` past the
-entry check (such as the preflight report its rescue writes), a start at a report task itself
-and a user-written `tasks_from` entry into a report task file belong to the documented
-`--start-at-task` limit.
+entry check, a start at a report task itself and a user-written `tasks_from` entry into a
+report task file belong to the documented `--start-at-task` limit.
 
 ## Preflight Report Contract
 
