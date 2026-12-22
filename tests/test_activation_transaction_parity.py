@@ -445,8 +445,18 @@ def test_a_5_0_destination_freezes_the_active_2_17_contract_identically(tmp_path
 @pytest.mark.parametrize("version", ["2.18.0", "5.1.0", "2.13.7", "2.12.9"])
 @pytest.mark.parametrize("kind", KINDS)
 def test_an_unknown_acm_minor_blocks_identically(tmp_path, kind, version):
+    """#616: each form refuses on its own; agreement alone would also hold if both accepted the minor."""
     forms = Forms(tmp_path, version=version)
-    forms.assert_same(forms.run(kind))
+    outcomes = forms.run(kind)
+    python, collection = outcomes
+    for form, outcome, hub, journal in (
+        ("python", python, forms.py_hub, RunRecord(forms.state).migration_backups()),
+        ("collection", collection, forms.col_hub, col_checkpoint.migration_backups(forms.store)),
+    ):
+        assert outcome is not None and "unknown_acm_minor" in outcome, f"{form} did not refuse: {outcome}"
+        assert hub.mutations == [], f"{form} mutated the hub"
+        assert journal is None, f"{form} recorded a restore"
+    forms.assert_same(outcomes)
 
 
 def _frozen_patch(tmp_path):

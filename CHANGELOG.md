@@ -259,8 +259,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#629](https://github.com/tomazb/rh-acm-switchover/issues/629).
 
 - **Breaking: the ACM support set for 2.0 is 2.14, 2.15, 2.16, 2.17 and 5.0 (Python + Collection +
-  Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: preflight refuses them with
-  `unknown_acm_minor` before any change, as do the primary-preparation and activation entry gates.
+  Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: in the Python CLI and the collection,
+  preflight refuses them with `unknown_acm_minor` before any change, as do the primary-preparation
+  and activation entry gates. The Bash `scripts/preflight-check.sh` only warns about them and still
+  exits 0 when no other check fails, so its exit status is not the refusal gate.
   ACM 5.0 is accepted on the `active_2_17` controller contract; 2.14–2.16 stay on
   `legacy_2_12_2_16` (contract names are historical identifiers and are not renamed). Each minor is
   re-pinned to the cluster-backup-operator commit of its newest z-stream on 2026-12-01: 2.14
@@ -1685,8 +1687,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its restore-on-failure rescue. The CLI no longer deletes a BackupSchedule to pause it: primary
   preparation and finalization refuse a version below 2.12 with `SwitchoverError` before any
   BackupSchedule read or write, where they previously deleted it (pause) or skipped it ("handled via
-  restore"). Preflight already refuses ACM 2.11, so a supported run never reached that path. The
-  saved-schedule recreate path on a hub without a BackupSchedule is unchanged. Refs
+  restore"). Preflight already refuses ACM 2.11, so a supported run never reached that path. The same
+  check comes first on the path that recreates the saved schedule on a hub without a BackupSchedule:
+  there too, the CLI and the collection refuse a version below 2.12, or one that does not parse,
+  before any BackupSchedule write. Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 
 - **Breaking: Python 3.10 is no longer supported by the Python CLI.** Python 3.10 reached end of

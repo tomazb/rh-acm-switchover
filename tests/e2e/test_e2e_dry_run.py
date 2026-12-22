@@ -1,24 +1,18 @@
 """
 E2E Dry-Run Tests.
 
-This module contains CI-friendly tests that validate the E2E infrastructure
-without requiring real cluster access. These tests use dry-run mode to verify
-orchestrator logic, phase handler invocation, and artifact generation.
+These tests check the orchestrator's cycle control, result structures, resume state
+and metrics files. Cycle execution is always replaced by a fake, so no test creates a
+cluster client. They carry no `e2e` marker, so the root CI job selects them.
 
 Usage:
-    # Run all dry-run tests (no cluster required)
-    pytest -m e2e --e2e-dry-run tests/e2e/test_e2e_dry_run.py
-
-    # Run in CI pipeline
-    pytest -m e2e --e2e-dry-run -v tests/e2e/
+    python -m pytest tests/e2e/test_e2e_dry_run.py
 """
 
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from tests.e2e.orchestrator import E2EOrchestrator, RunConfig
 from tests.e2e.phase_handlers import CycleResult, PhaseResult
@@ -71,7 +65,6 @@ def make_cycle_result(
     )
 
 
-@pytest.mark.e2e
 class TestE2EDryRun:
     """Dry-run tests that don't require real clusters."""
 
@@ -291,7 +284,6 @@ class TestE2EDryRun:
         assert output_dir in orchestrator.run_output_dir.parents or orchestrator.run_output_dir.parent == output_dir
 
 
-@pytest.mark.e2e
 class TestPhaseHandlersDryRun:
     """Tests for phase handlers in dry-run mode."""
 
@@ -348,7 +340,6 @@ class TestPhaseHandlersDryRun:
         assert result.duration_seconds == 330.0  # 5 minutes 30 seconds
 
 
-@pytest.mark.e2e
 class TestRunConfigValidation:
     """Tests for RunConfig validation."""
 
@@ -408,7 +399,6 @@ class TestRunConfigValidation:
         assert isinstance(config.state_dir, Path)
 
 
-@pytest.mark.e2e
 class TestCycleResultStructure:
     """Tests for CycleResult structure."""
 
@@ -487,7 +477,6 @@ class TestCycleResultStructure:
         assert "finalization" in phase_names
 
 
-@pytest.mark.e2e
 class TestRunResultStructure:
     """Tests for RunResult structure."""
 
@@ -542,7 +531,6 @@ class TestRunResultStructure:
         assert result.total_duration_seconds == 9000.0  # 2.5 hours
 
 
-@pytest.mark.e2e
 class TestSoakControls:
     """Tests for soak testing controls (run-hours, max-failures, resume)."""
 
@@ -781,7 +769,6 @@ class TestSoakControls:
         assert manifest["config"]["resume"] is True
 
 
-@pytest.mark.e2e
 class TestMetricsLogging:
     """Tests for JSONL metrics logging integration with orchestrator."""
 

@@ -254,93 +254,10 @@ echo "=== Phase 4: Post-flight Validation ===" | tee -a $LOG_FILE
 echo "E2E Validation completed at $(date)" | tee -a $LOG_FILE
 ```
 
-## Automated Test Execution Framework
+## Automated Tests
 
-### Master Test Orchestrator
-
-Create `tests/e2e/run_e2e_tests.sh`:
-```bash
-#!/bin/bash
-# Master E2E Test Orchestrator
-
-set -e
-
-PRIMARY_CONTEXT=${1:-mgmt1}
-SECONDARY_CONTEXT=${2:-mgmt2}
-MANAGED_CLUSTERS=${3:-prod1,prod2,prod3}
-TEST_SCENARIOS=${4:-all}
-REPORT_DIR=${5:-./e2e-results}
-
-# Create report directory
-mkdir -p $REPORT_DIR
-
-echo "======================================"
-echo "ACM Switchover E2E Test Suite"
-echo "======================================"
-echo "Primary Hub: $PRIMARY_CONTEXT"
-echo "Secondary Hub: $SECONDARY_CONTEXT"
-echo "Managed Clusters: $MANAGED_CLUSTERS"
-echo "Test Scenarios: $TEST_SCENARIOS"
-echo "Report Directory: $REPORT_DIR"
-echo ""
-
-# Run environment validation
-echo "=== Environment Validation ==="
-./tests/e2e/environment-validator.sh \
-  --primary $PRIMARY_CONTEXT \
-  --secondary $SECONDARY_CONTEXT \
-  --clusters $MANAGED_CLUSTERS \
-  --report-dir $REPORT_DIR
-
-# Run test scenarios based on selection
-case $TEST_SCENARIOS in
-  "all")
-    echo "=== Running All Test Scenarios ==="
-    ./tests/e2e/scenario-complete-switchover.sh $PRIMARY_CONTEXT $SECONDARY_CONTEXT $REPORT_DIR
-    ./tests/e2e/scenario-failure-recovery.sh $PRIMARY_CONTEXT $SECONDARY_CONTEXT $REPORT_DIR
-    ./tests/e2e/scenario-edge-cases.sh $PRIMARY_CONTEXT $SECONDARY_CONTEXT $REPORT_DIR
-    ;;
-  "switchover")
-    echo "=== Running Complete Switchover Scenario ==="
-    ./tests/e2e/scenario-complete-switchover.sh $PRIMARY_CONTEXT $SECONDARY_CONTEXT $REPORT_DIR
-    ;;
-  "recovery")
-    echo "=== Running Failure Recovery Scenario ==="
-    ./tests/e2e/scenario-failure-recovery.sh $PRIMARY_CONTEXT $SECONDARY_CONTEXT $REPORT_DIR
-    ;;
-  "edge-cases")
-    echo "=== Running Edge Cases Scenario ==="
-    ./tests/e2e/scenario-edge-cases.sh $PRIMARY_CONTEXT $SECONDARY_CONTEXT $REPORT_DIR
-    ;;
-esac
-
-# Generate final report
-echo "=== Generating Test Report ==="
-./tests/e2e/generate-report.sh $REPORT_DIR
-
-echo ""
-echo "E2E Test Suite completed successfully!"
-echo "Report available at: $REPORT_DIR/final-report.html"
-```
-
-### Test Components Structure
-
-```text
-tests/e2e/
-├── run_e2e_tests.sh              # Master orchestrator
-├── environment-validator.sh       # Environment readiness checks
-├── scenario-complete-switchover.sh  # Full switchover tests
-├── scenario-failure-recovery.sh     # Failure injection tests
-├── scenario-edge-cases.sh           # Edge case tests
-├── generate-report.sh               # Report generation
-├── lib/
-│   ├── test-utils.sh             # Common test utilities
-│   ├── state-monitor.sh          # State monitoring
-│   └── cleanup-manager.sh        # Environment cleanup
-└── templates/
-    ├── test-report.html          # Report template
-    └── validation-checklist.md   # Validation checklist
-```
+The automated E2E tests are a pytest suite under `tests/e2e/`. See
+[`tests/e2e/README.md`](../../tests/e2e/README.md) for its files, options and commands.
 
 ## Troubleshooting Guide
 
@@ -414,20 +331,6 @@ kubectl --context prod3 get klusterlet -n open-cluster-management-agent
 kubectl --context mgmt1 get backupschedules -n openshift-adp
 kubectl --context mgmt2 get backupschedules -n openshift-adp
 ```
-
-2. **Create Test Framework**
-   ```bash
-   # Create E2E test directory structure
-   mkdir -p tests/e2e/{lib,templates}
-   
-   # Implement test scripts (refer to framework structure above)
-   ```
-
-3. **Baseline Validation**
-   ```bash
-   # Run initial validation to establish baseline
-   ./tests/e2e/environment-validator.sh --primary mgmt1 --secondary mgmt2 --clusters prod1,prod2,prod3
-   ```
 
 ### Recommended Validation Sequence
 
