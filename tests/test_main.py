@@ -1039,7 +1039,7 @@ class TestSwitchoverPhaseFlow:
         coordinator.pause_hubs.assert_called_once_with([(secondary, HUB_ROLE_SECONDARY)])
         fail_phase.assert_called_once_with(
             state,
-            "Argo CD auto-sync pause blocked for 1 Application(s); pause the owning ApplicationSet first",
+            "Argo CD auto-sync pause blocked for 1 Application(s); follow the remediation logged above for each one first",
             logger,
         )
         state.mark_step_completed.assert_not_called()
@@ -3863,6 +3863,21 @@ class TestPreflightPhase:
         assert not any(
             "Consider --argocd-manage" in t for t in warning_texts
         ), f"Advisory warning should NOT appear when argocd_manage=True, got: {warning_texts}"
+
+    @pytest.mark.parametrize("automated, warned", [({}, True), ({"enabled": False, "prune": True}, False)])
+    def test_argocd_advisory_counts_autosync_as_the_pause_does(self, automated, warned):
+        """An empty automated map syncs; automated.enabled: false does not (#638)."""
+        app = {
+            "metadata": {"namespace": "openshift-gitops", "name": "acm-config"},
+            "spec": {"syncPolicy": {"automated": automated}},
+            "status": {"resources": [{"kind": "BackupSchedule", "namespace": "open-cluster-management-backup"}]},
+        }
+        logger = Mock()
+
+        with patch("acm_switchover.argocd_lib.list_argocd_applications", return_value=[app]):
+            _report_argocd_acm_impact(Mock(), Mock(), logger, argocd_manage=False)
+
+        assert any("Consider --argocd-manage" in call.args[0] for call in logger.warning.call_args_list) is warned
 
     def test_argocd_advisory_warning_only_for_autosync_apps(self):
         """No advisory warning when ACM-touching apps exist but none have auto-sync."""

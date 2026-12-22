@@ -9,7 +9,10 @@ short_description: Filter Argo CD Applications to only ACM-touching ones
 description:
   - Accepts a list of Argo CD Application resources and returns only those
     that manage ACM-related resources (by namespace or kind). No API calls
-    are made; the filtering is based on C(status.resources) in each Application.
+    are made; the filtering is based on C(status.resources) in each Application,
+    the resource list Argo CD last reported.
+  - Each returned Application also carries C(autosync_enabled). C(blocked) lists the
+    Applications that make a managed auto-sync pause unsafe, with a reason and a message.
 author:
   - ACM Switchover Contributors (@tomazb)
 options:

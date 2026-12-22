@@ -1,5 +1,7 @@
 """Tests for the acm_argocd_filter module."""
 
+import pytest
+
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.argocd import (
     PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED,
     PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT,
@@ -91,16 +93,39 @@ def test_autosync_app_with_no_status_resources_is_blocked():
     assert "cannot determine whether it touches ACM" in blockers[0]["message"]
 
 
-def test_autosync_app_with_stale_status_resources_is_blocked():
-    app = _app("stale-impact", [{"kind": "Deployment", "namespace": "default"}])
-    app["metadata"]["generation"] = 7
+@pytest.mark.parametrize("entry", [None, "BackupSchedule", {"namespace": "default"}, {"kind": ["BackupSchedule"]}])
+def test_module_reports_a_malformed_status_resource_as_a_blocker(monkeypatch, entry):
+    app = _app("malformed", [{"kind": "Deployment", "namespace": "default"}, entry])
     app["spec"] = {"syncPolicy": {"automated": {"prune": True}}}
-    app["status"]["observedGeneration"] = 6
 
-    blockers = find_argocd_pause_blockers([app])
+    result = _module_result(monkeypatch, [app])
 
-    assert len(blockers) == 1
-    assert blockers[0]["reason"] == PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT
+    assert result["applications"] == []
+    assert [blocker["reason"] for blocker in result["blocked"]] == ["unknown-acm-impact"]
+
+
+@pytest.mark.parametrize(
+    ("automated", "expected"), [({"prune": True}, True), ({"enabled": False}, False), (None, False)]
+)
+def test_module_publishes_the_autosync_state_of_each_target(monkeypatch, automated, expected):
+    app = _app("acm-app", [{"kind": "BackupSchedule", "namespace": "open-cluster-management-backup"}])
+    app["spec"] = {"syncPolicy": {"automated": automated}}
+
+    (target,) = _module_result(monkeypatch, [app])["applications"]
+
+    assert target["autosync_enabled"] is expected
+
+
+def test_module_reports_the_parent_of_a_child_it_would_pause(monkeypatch):
+    child = _app("child", [{"kind": "BackupSchedule", "namespace": "open-cluster-management-backup"}])
+    parent = _app("root", [{"group": "argoproj.io", "kind": "Application", "namespace": "argocd", "name": "child"}])
+    for app in (child, parent):
+        app["spec"] = {"syncPolicy": {"automated": {"selfHeal": True}}}
+
+    (blocker,) = _module_result(monkeypatch, [child, parent])["blocked"]
+
+    assert (blocker["name"], blocker["reason"]) == ("child", "parent-application-managed")
+    assert "argocd/root" in blocker["message"]
 
 
 def test_applicationset_owned_acm_app_is_blocked():
@@ -135,16 +160,10 @@ def test_blocks_applicationset_owned_acm_app_even_when_autosync_is_already_disab
     assert "parent-set" in blockers[0]["message"]
 
 
-def test_applicationset_owned_stale_empty_status_resources_prefers_unknown_impact_blocker():
+def test_applicationset_owned_empty_status_resources_prefers_unknown_impact_blocker():
     app = _app("child-app", [])
-    app["metadata"].update(
-        {
-            "generation": 4,
-            "ownerReferences": [{"kind": "ApplicationSet", "name": "parent-set"}],
-        }
-    )
+    app["metadata"]["ownerReferences"] = [{"kind": "ApplicationSet", "name": "parent-set"}]
     app["spec"] = {"syncPolicy": {"automated": {"selfHeal": True}}}
-    app["status"]["observedGeneration"] = 3
 
     blockers = find_argocd_pause_blockers([app])
 

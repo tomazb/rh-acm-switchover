@@ -497,8 +497,7 @@ pytest tests/test_backup_schedule.py -q
 
 **Target code**
 - Python: `lib/argocd.py` — `is_autosync_enabled`,
-  `has_applicationset_owner`, `_count_acm_resources`,
-  `find_acm_touching_apps`, `find_argocd_pause_blockers`, `is_resume_noop`,
+  `has_applicationset_owner`, `find_acm_touching_apps`, `find_argocd_pause_blockers`, `is_resume_noop`,
   `_pause_ground_truth_applied`, and the discovery/pause/resume result
   dataclasses; `lib/gitops_detector.py` — `detect_gitops_markers`;
   coordination surfaces in `lib/argocd_register.py` and
@@ -516,8 +515,12 @@ pytest tests/test_backup_schedule.py -q
   (labels/annotations including GitOps markers and the unreliable
   `app.kubernetes.io/instance` label), `ownerReferences` (with and without
   `ApplicationSet` owners), `spec.syncPolicy` (absent, empty, `automated`
-  present with generated flags), and valid-shaped `status.resources` lists
-  mixing ACM-relevant and unrelated kinds, including stale/absent status.
+  present with generated flags, including `enabled: false`), and
+  `status.resources` lists mixing ACM-relevant and unrelated kinds, including
+  absent, empty and malformed ones.
+- Parent and child `Application` pairs linked by the parent's resource list,
+  the child's tracking ID or instance label, or not at all, with the parent
+  discovered or not and its auto-sync on or off.
 - Application lists use unique generated `(namespace, name)` identities so
   selection and blocker correspondence are unambiguous.
 
@@ -534,22 +537,22 @@ pytest tests/test_backup_schedule.py -q
   for each item in `selected`, in the same order — not the original input
   dictionaries as a literal subset. Each output preserves the selected
   input's original top-level fields except the enrichment keys
-  `acm_resource_count`, `namespace`, and `name`, which are set to the
-  computed values. The function does not mutate the input list or input
+  `acm_resource_count`, `autosync_enabled`, `namespace`, and `name`, which
+  are set to the computed values. The function does not mutate the input list or input
   dictionaries.
-- **Filter freshness boundary**: `filter_acm_applications` classifies from
-  the reported `status.resources` contents and does not consult
-  `observedGeneration`. Absent or empty resource lists yield no selection;
-  stale lists may still yield selection when they report ACM resources. No
-  property treats filter omission as proof that ACM impact is known absent.
+- **Filter evidence boundary**: `filter_acm_applications` classifies from
+  the `status.resources` contents Argo CD last reported. Absent or empty
+  resource lists yield no selection. No property treats filter omission as
+  proof that ACM impact is known absent.
 - **Blocker completeness**: every generated Application that is
   `ApplicationSet`-owned **and** ACM-touching appears in
   `find_argocd_pause_blockers` output (regardless of auto-sync state), as
   does every auto-sync-enabled Application whose ACM impact is unknown due
-  to absent, empty, or stale `status.resources`; Applications matching
-  neither rule are never reported as blockers. An Application matching both
-  conditions is reported once with the ApplicationSet-managed reason, which
-  has precedence in the shipped helper.
+  to absent, empty, or malformed `status.resources`, and every
+  auto-sync-enabled, ACM-touching Application whose parent Application has
+  auto-sync on or is named but not discovered. Applications matching no rule
+  are never reported as blockers. An Application matching several is reported
+  once: ApplicationSet-managed first, then unknown impact, then parent.
 - **Marker reliability contract**: `detect_gitops_markers` in both form
   factors never treats `app.kubernetes.io/instance` as a definitive marker;
   that key is returned only with the `UNRELIABLE` qualifier.
@@ -561,7 +564,7 @@ pytest tests/test_backup_schedule.py -q
 - No modeling of Argo CD controller reconciliation behavior.
 
 **Acceptance criteria**
-- Patch-safety/non-mutation, selection/enrichment, filter-freshness, blocker,
+- Patch-safety/non-mutation, selection/enrichment, filter-evidence, blocker,
   marker, and no-op properties implemented; both form factors covered with
   agreement asserted where the rule is shared (ACM-touching classification,
   blocker rules, marker reliability); suite passes derandomized and existing

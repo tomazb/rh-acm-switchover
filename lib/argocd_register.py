@@ -38,8 +38,8 @@ class PauseSummary:
 
     Every counter describes work this run did (or, in dry-run, would do); none
     of them report pre-existing register contents. ``blocked`` and ``failed``
-    are deliberately distinct: a blocker means the tool refused to pause (an
-    ApplicationSet owns the Application), a failure means the patch itself
+    are deliberately distinct: a blocker means the tool refused to pause (see
+    ``argocd_lib.find_argocd_pause_blockers``), a failure means the patch itself
     did not succeed. ``dry_run`` tells callers which mode produced these
     counters, so they need not consult their own flag to phrase the outcome.
 
@@ -52,8 +52,8 @@ class PauseSummary:
     - ``recovered``: the register claimed an unconfirmed pause and the live
       pause marker proved it had landed, so the entry was confirmed.
     - ``failed``: a pause patch was attempted and did not succeed.
-    - ``blocked``: the tool refused to pause because an ApplicationSet owns
-      the Application.
+    - ``blocked``: the tool refused to pause because something can turn
+      auto-sync back on, or because the ACM impact is unknown.
     """
 
     newly_paused: int = 0

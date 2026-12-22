@@ -153,7 +153,7 @@ class PrimaryPreparation:
         if summary.blocked:
             raise SwitchoverError(
                 f"Argo CD auto-sync pause blocked for {summary.blocked} Application(s); "
-                "pause the owning ApplicationSet first"
+                "follow the remediation logged above for each one first"
             )
         if summary.failed:
             raise SwitchoverError(f"Argo CD auto-sync pause failed for {summary.failed} Application(s)")

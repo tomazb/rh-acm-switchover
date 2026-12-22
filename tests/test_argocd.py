@@ -228,28 +228,6 @@ class TestFindArgocdPauseBlockers:
         assert blockers[0].reason == argocd_lib.PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT
         assert "cannot determine whether it touches ACM" in blockers[0].message
 
-    def test_blocks_autosync_app_with_stale_resources(self):
-        apps = [
-            {
-                "metadata": {
-                    "namespace": "argocd",
-                    "name": "stale-impact",
-                    "generation": 5,
-                },
-                "spec": {"syncPolicy": {"automated": {"prune": True}}},
-                "status": {
-                    "observedGeneration": 4,
-                    "resources": [{"kind": "Deployment", "namespace": "default"}],
-                },
-            }
-        ]
-
-        blockers = argocd_lib.find_argocd_pause_blockers(apps)
-
-        assert len(blockers) == 1
-        assert blockers[0].reason == argocd_lib.PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT
-        assert "status.resources is empty or stale" in blockers[0].message
-
     def test_blocks_applicationset_owned_acm_app(self):
         apps = [
             {

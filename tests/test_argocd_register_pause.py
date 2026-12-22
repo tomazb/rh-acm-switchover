@@ -6,12 +6,14 @@ branches and PauseSummary reporting live in
 tests/test_argocd_register_discovery.py.
 """
 
+import copy
 from unittest.mock import Mock, patch
 
 import pytest
 
 from lib import argocd as argocd_lib
 from lib.argocd_register import ArgocdPauseRegister
+from lib.strict_read import StrictReadOutcome
 from tests.argocd_register_helpers import (
     _discovery_with_crd,
     _make_app,
@@ -421,6 +423,69 @@ class TestIdempotentRepause:
         persisted = state._config["argocd_paused_apps"]
         assert persisted[0]["pause_applied"] is True
         assert "pause_state" not in persisted[0]
+
+
+class _FakeHub:
+    """One hub's Applications behind the KubeClient calls pause_hubs() makes."""
+
+    def __init__(self, *apps):
+        self.dry_run = False
+        self.apps = {(app["metadata"]["namespace"], app["metadata"]["name"]): copy.deepcopy(app) for app in apps}
+        self.patched = []
+
+    def list_optional_namespaced_resources_strict(self, **_kwargs):
+        return StrictReadOutcome.from_items(copy.deepcopy(list(self.apps.values())))
+
+    def get_custom_resource(self, *, namespace, name, **_kwargs):
+        return copy.deepcopy(self.apps[(namespace, name)])
+
+    def patch_custom_resource(self, *, namespace, name, patch, **_kwargs):
+        self.patched.append(f"{namespace}/{name}")
+        self.apps[(namespace, name)]["spec"]["syncPolicy"] = copy.deepcopy(patch["spec"]["syncPolicy"])
+
+
+@pytest.mark.unit
+class TestParentApplicationBlocksBothHubs:
+    """#638: a child whose parent can undo the pause refuses the run before any patch."""
+
+    CHILD_ENTRY = {"group": "argoproj.io", "kind": "Application", "namespace": "argocd", "name": "child"}
+
+    @pytest.mark.parametrize("blocked_hub", ["primary", "secondary"])
+    def test_a_refused_run_patches_neither_hub(self, blocked_hub, caplog):
+        blocked = _FakeHub(_make_app("argocd", "child"), _make_app("argocd", "root", resources=[self.CHILD_ENTRY]))
+        pausable = _FakeHub(_make_app("argocd", "app-1"))
+        primary, secondary = (blocked, pausable) if blocked_hub == "primary" else (pausable, blocked)
+        state = _make_state_manager({"argocd_run_id": None, "argocd_paused_apps": []})
+
+        summary = ArgocdPauseRegister(state).pause_hubs([(primary, "primary"), (secondary, "secondary")])
+
+        assert (summary.blocked, summary.newly_paused, summary.failed) == (1, 0, 0)
+        assert primary.patched == [] and secondary.patched == []
+        assert state._config["argocd_paused_apps"] == []
+        assert f"Argo CD pause blocked on {blocked_hub}: Application argocd/child is a child of" in caplog.text
+        assert "argocd/root" in caplog.text
+
+    def test_the_run_continues_once_the_parent_autosync_is_off(self):
+        parent = _make_app("argocd", "root", automated=False, resources=[self.CHILD_ENTRY])
+        primary = _FakeHub(_make_app("argocd", "app-1"))
+        secondary = _FakeHub(_make_app("argocd", "child"), parent)
+        state = _make_state_manager({"argocd_run_id": None, "argocd_paused_apps": []})
+
+        summary = ArgocdPauseRegister(state).pause_hubs([(primary, "primary"), (secondary, "secondary")])
+
+        assert (summary.blocked, summary.newly_paused, summary.failed) == (0, 2, 0)
+        assert primary.patched == ["argocd/app-1"] and secondary.patched == ["argocd/child"]
+
+    def test_a_parent_on_the_other_hub_is_not_the_parent_here(self):
+        """Applications are matched per hub: the other hub's root says nothing about this child."""
+        primary = _FakeHub(_make_app("argocd", "child"))
+        secondary = _FakeHub(_make_app("argocd", "root", resources=[self.CHILD_ENTRY]))
+        state = _make_state_manager({"argocd_run_id": None, "argocd_paused_apps": []})
+
+        summary = ArgocdPauseRegister(state).pause_hubs([(primary, "primary"), (secondary, "secondary")])
+
+        assert (summary.blocked, summary.newly_paused) == (0, 1)
+        assert primary.patched == ["argocd/child"] and secondary.patched == []
 
 
 @pytest.mark.unit
