@@ -117,7 +117,7 @@ def _check_action(environment, transport):
         templar=Templar(loader=DataLoader(), variables={}),
         shared_loader_obj=MagicMock(),
     )
-    action._execute_module = MagicMock(return_value={"changed": False})
+    action._execute_module = MagicMock(return_value={"changed": False, "k8s_auth_env_clean": True})
     return action
 
 
@@ -168,9 +168,41 @@ def test_a_clean_check_action_lets_the_module_check_the_environment_it_runs_in(c
 
 def test_the_check_action_returns_the_module_refusal(clean_env):
     action = _check_action(None, "local")
-    refusal = {"failed": True, "changed": False, "msg": "Refusing before any Kubernetes request: ..."}
+    refusal = {
+        "failed": True,
+        "changed": False,
+        "msg": "Refusing before any Kubernetes request: the environment sets K8S_AUTH_HOST. Unset it.",
+    }
     action._execute_module.return_value = refusal
 
     result = action.run(task_vars={})
 
     assert result["failed"] is True and result["msg"] == refusal["msg"]
+
+
+# --- Round 4: only a positive clean result from the module counts. ---
+
+INCOMPLETE = "Refusing before any Kubernetes request: the K8S_AUTH_* check"
+INCOMPLETE_RESULTS = {
+    "empty": {},
+    "skipped": {"skipped": True, "changed": False},
+    "rc": {"rc": 1, "msg": "check unavailable"},
+    "failed-int": {"failed": 1, "msg": "check unavailable"},
+    "failed-other": {"failed": True, "msg": "check unavailable"},
+    "clean-and-skipped": {"k8s_auth_env_clean": True, "skipped": True},
+    "clean-not-literal": {"k8s_auth_env_clean": "yes"},
+    "not-a-mapping": "check unavailable",
+}
+
+
+@pytest.mark.parametrize("transport", ["local", "ssh"])
+@pytest.mark.parametrize("returned", INCOMPLETE_RESULTS)
+def test_a_check_result_without_a_positive_clean_flag_fails_closed(clean_env, returned, transport):
+    action = _check_action(None, transport)
+    action._execute_module.return_value = INCOMPLETE_RESULTS[returned]
+
+    result = action.run(task_vars={})
+
+    assert result.get("failed") is True, result
+    assert result["msg"].startswith(INCOMPLETE), result
+    assert "check unavailable" not in str(result)

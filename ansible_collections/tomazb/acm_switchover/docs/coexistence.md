@@ -15,7 +15,7 @@ This refusal has no Python counterpart. See
 The collection also refuses any `K8S_AUTH_*` variable in the process environment, an Ansible
 `environment` keyword (on the controller, before any module is dispatched) or the module
 interpreter environment before its first Kubernetes request (#669), because `kubernetes.core` would take its connection from them in place of
-the hub kubeconfig and context; a refused run writes no checkpoint and no report. The
+the hub kubeconfig and context; a run refused at its entry check writes no checkpoint and no report. The
 `environment` keyword must resolve to the same variable names for every task; keywords whose
 names change between tasks are unsupported in 2.0. The Python CLI builds its clients from the
 kubeconfig without `kubernetes.core` and has no such override, so this guard is

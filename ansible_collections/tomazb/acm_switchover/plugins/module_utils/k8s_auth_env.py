@@ -30,6 +30,9 @@ def k8s_auth_env_names(environ=None):
 # Every K8S_AUTH_* refusal starts with this text; an action plugin that dispatches the check
 # module recognizes the module's refusal by it.
 K8S_AUTH_REFUSAL_PREFIX = "Refusing before any Kubernetes request: the environment sets "
+# The check module returns this key, set to True, only when it ran and found no K8S_AUTH_* name.
+# The action plugins that dispatch it accept nothing else as clean.
+K8S_AUTH_ENV_CLEAN_KEY = "k8s_auth_env_clean"
 
 
 def k8s_auth_env_message(names):

@@ -24,10 +24,45 @@ from collections.abc import Mapping
 from typing import Any
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import (
+    K8S_AUTH_ENV_CLEAN_KEY,
     K8S_AUTH_ENV_PREFIX,
+    K8S_AUTH_REFUSAL_PREFIX,
     k8s_auth_env_message,
     k8s_auth_env_names,
 )
+
+CHECK_MODULE = "tomazb.acm_switchover.acm_k8s_auth_env_check"
+
+CHECK_INCOMPLETE_MESSAGE = (
+    "Refusing before any Kubernetes request: the K8S_AUTH_* check of the environment the task's "
+    "modules run in did not complete, so that environment is unverified. Make sure the module "
+    "interpreter (ansible_python_interpreter) runs collection modules normally, and set no "
+    "K8S_AUTH_* variable in it."
+)
+
+
+def k8s_auth_env_check_refusal(result):
+    """The failed result to return for a check module result, or ``None`` when it proves clean.
+
+    Clean only when ``result`` is a mapping whose clean key is literal ``True`` and which carries
+    no failure indicator: no truthy ``failed`` or ``skipped`` and no non-zero ``rc``. A genuine
+    names-only refusal from the module is passed on as its message. Anything else, an empty,
+    skipped or malformed result included, fails closed with a fixed message that never repeats
+    the module's own output.
+    """
+    if isinstance(result, Mapping):
+        message = result.get("msg")
+        if result.get("failed") is True and isinstance(message, str) and message.startswith(K8S_AUTH_REFUSAL_PREFIX):
+            return {"failed": True, "changed": False, "msg": message}
+        if (
+            result.get(K8S_AUTH_ENV_CLEAN_KEY) is True
+            and not result.get("failed")
+            and not result.get("skipped")
+            and result.get("rc", 0) == 0
+        ):
+            return None
+    return {"failed": True, "changed": False, "msg": CHECK_INCOMPLETE_MESSAGE}
+
 
 UNRESOLVED_ENVIRONMENT_MESSAGE = (
     "Refusing before any Kubernetes request: the task's environment keyword could not be resolved, "

@@ -355,10 +355,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `decommission` and `argocd_resume` playbooks, in every role entry but `discovery`'s (which
   sends no Kubernetes request) and in the documented `tasks_from` entries, untagged and with
   `ignore_errors: false`; the eight collection modules that build a Kubernetes client refuse on
-  their own, every `checkpoint_phase` call refuses and checks the module environment of each
-  live identity read, and every `always` or `rescue` section that writes a report (the
+  their own, every `checkpoint_phase` call refuses names in the process environment and the
+  keyword and checks the module environment before each live identity read (accepting only a
+  positive clean result from the check), and every `always` or `rescue` section that writes a
+  report (the
   switchover and restore-only reports, the decommission summary, the preflight report on
-  failure) starts with it, so a refused run writes no checkpoint and no report. It refuses in
+  failure) starts with it, so a run refused at its entry check writes no checkpoint and no report. It refuses in
   check mode too and under every tag selection that runs protected Kubernetes work, naming the
   variables but never their values; there is no opt-out. The `environment` keyword must resolve
   to the same variable names for every task of the run: the entry check sees it once, at entry,
@@ -367,7 +369,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `-vvv` module commands and, for an invalid keyword, can print them even at normal verbosity.
   In Ansible Automation Platform do not attach an "OpenShift or Kubernetes API Bearer Token"
   credential; supply the hub kubeconfig files through `acm_switchover_hubs`.
-  `--start-at-task` can still start past the entry checks. The Python CLI is unaffected.
+  `--start-at-task` starts past the entry checks and is unsupported in 2.0 (#515); with names
+  that only the module interpreter adds, such a run can record a checkpoint phase transition or
+  failure before the collection's own modules refuse. The Python CLI is unaffected.
 
 - **Collection execute mode requires the checkpoint (R4-04).** An executing `activation` refuses
   without `acm_switchover_execution.checkpoint.enabled: true`, because the journal lives there.

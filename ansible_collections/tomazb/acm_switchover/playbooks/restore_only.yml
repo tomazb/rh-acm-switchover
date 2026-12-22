@@ -429,9 +429,9 @@
                   }}
 
       always:
-        # #669: a run whose environment sets K8S_AUTH_* was refused before any Kubernetes request, also
-        # when it started past the entry check; it writes no report over earlier evidence, and its
-        # report writer dispatches no module carrying a keyword-supplied credential.
+        # #669: a run whose environment sets K8S_AUTH_* is refused here before it writes the report,
+        # also when it started past the entry check, so it leaves earlier evidence as it was; a
+        # keyword that sets them is refused before any module of this block is dispatched.
         - name: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
           tomazb.acm_switchover.acm_k8s_auth_env_check: {}
           ignore_errors: false

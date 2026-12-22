@@ -80,10 +80,13 @@ whatever its value, an empty value included, before its first Kubernetes request
   `acm_managed_cluster_detachment`, `acm_pod_owner_classify`,
   `acm_restore_guarded_mutation`, `acm_uid_guarded_delete`), on its own, before it builds
   one;
-- the `checkpoint_phase` action, on every call, before any identity read or checkpoint write,
-  including the barrier, the failure-rescue identity proof and the standalone decommission
-  identity; before each live identity read it also runs the check module with exactly the task
-  variables, interpreter included, that the read uses.
+- the `checkpoint_phase` action, on every call, for names in the controller environment and the
+  `environment` keyword, before any identity read or checkpoint write, including the barrier,
+  the failure-rescue identity proof and the standalone decommission identity; before each live
+  identity read it also runs the check module with exactly the task variables, interpreter
+  included, that the read uses, and accepts only its positive clean result. Names that only the
+  module interpreter or a remote host adds are found by the entry checks and before each live
+  identity read, not by every `checkpoint_phase` call.
 
 The `environment` keyword must resolve to the same variable names for every task of the run.
 The entry check sees it once, at entry: a template whose result differs between tasks, for
@@ -98,7 +101,7 @@ turns the check off. Like the settings check it is untagged, so no `--tags` or `
 selection that runs protected Kubernetes work, `--skip-tags always` included, runs that work
 without it. Each
 entry check sets `ignore_errors: false`, so a caller's inherited `ignore_errors: true` does not
-carry a role past it. A refused run writes no checkpoint and no report; every `always` or
+carry a role past it. A run refused at its entry check writes no checkpoint and no report; every `always` or
 `rescue` section that writes a report (the switchover and restore-only reports, the
 decommission summary, the preflight report on failure) starts with the same check (see
 [Refusals before a report](artifact-schema.md#refusals-before-a-report)). The `discovery`
@@ -125,11 +128,14 @@ anything a callback plugin or log capture records, are outside it: do not put cr
 
 Known limits:
 
-- `--start-at-task` starts past the entry checks, and so does a user-written `tasks_from` entry
-  into a task file other than those above. A collection module that builds a client, the
-  `checkpoint_phase` action and the report-writing `always` and `rescue` sections still refuse,
-  but a task that calls `kubernetes.core` directly can then run with the override. Do not
-  combine either with `K8S_AUTH_*` variables.
+- `--start-at-task` is unsupported in 2.0 (#515): it starts past the entry checks, and so does
+  a user-written `tasks_from` entry into a task file other than those above. A collection module
+  that builds a client and the report-writing `always` and `rescue` sections still refuse, and
+  `checkpoint_phase` still refuses names in the controller environment and the keyword. But a
+  task that calls `kubernetes.core` directly can then run with the override, and with names that
+  only the module interpreter adds the checkpoint can record a phase transition or a failed phase
+  before the collection's own modules refuse. Do not combine either with `K8S_AUTH_*`
+  variables.
 - An `environment` keyword whose variable names change between tasks is checked only as it
   resolves at the entry (see above); it is unsupported in 2.0.
 

@@ -203,6 +203,20 @@ def test_each_client_module_runs_without_k8s_auth_names(monkeypatch, name):
         assert reached == [CASES[name][1]]
 
 
+@pytest.mark.parametrize("check_mode", [False, True], ids=["run", "check"])
+def test_the_check_module_reports_a_positive_clean_result(monkeypatch, check_mode):
+    """The action plugins accept only ``k8s_auth_env_clean: true`` as clean (#669 round 4)."""
+    result, _ = _run(monkeypatch, "acm_k8s_auth_env_check", {"KUBECONFIG": "/dev/null"}, check_mode=check_mode)
+
+    assert result == {"changed": False, "k8s_auth_env_clean": True}, result
+
+
+def test_a_check_module_refusal_never_claims_clean(monkeypatch):
+    result, _ = _run(monkeypatch, "acm_k8s_auth_env_check", ENVIRONMENTS["host-and-api-key"])
+
+    assert result.get("failed") is True and "k8s_auth_env_clean" not in result, result
+
+
 # --- The covered set is derived from the code, not listed by hand. ---
 
 # A call that constructs a Kubernetes client, or loads a kubeconfig into one.

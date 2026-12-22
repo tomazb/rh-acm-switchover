@@ -305,12 +305,22 @@ def test_an_ordinary_late_failure_inside_a_role_still_writes_its_report(tmp_path
 # --- Round 3, High A: the environment a module actually runs in, under a local interpreter. ---
 
 
-def _launcher(tmp_path: Path, environ: dict) -> str:
-    """A private interpreter launcher that sets ``environ`` for modules only, then runs this Python."""
+def _launcher(tmp_path: Path, environ: dict, *, check_answer: str | None = None) -> str:
+    """A private interpreter launcher that sets ``environ`` for modules only, then runs this Python.
+
+    With ``check_answer`` it answers the K8S_AUTH_* check module with that JSON and exit code 1
+    instead of running it (a check that did not complete); every other module runs normally.
+    """
     path = tmp_path / "launcher" / "python"
     path.parent.mkdir()
     exports = "".join(f"export {name}={shlex.quote(value)}\n" for name, value in environ.items())
-    path.write_text(f'#!/bin/sh\n{exports}exec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+    answer = ""
+    if check_answer is not None:
+        answer = (
+            'case "$1" in *AnsiballZ_acm_k8s_auth_env_check.py) '
+            f"printf '%s' {shlex.quote(check_answer)}; exit 1;; esac\n"
+        )
+    path.write_text(f'#!/bin/sh\n{exports}{answer}exec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
     path.chmod(0o700)
     return str(path)
 
@@ -421,3 +431,49 @@ def test_a_keyword_value_is_refused_before_dispatch_under_a_clean_interpreter_an
     assert SECRET not in output
     assert "EXEC" not in output.split(f"TASK [{CHECK_TASK}]")[1], output
     _assert_refused(output, tmp_path, hubs, ["K8S_AUTH_API_KEY", "K8S_AUTH_HOST"])
+
+
+# --- Round 4, High 2: a check that did not complete never counts as clean. ---
+
+SKIPPED_CHECK = '{"skipped": true, "changed": false}'
+INCOMPLETE = "Refusing before any Kubernetes request: the K8S_AUTH_* check"
+
+
+def test_the_shipped_decommission_playbook_refuses_a_check_that_did_not_complete(tmp_path, hubs):
+    """The launcher sets K8S_AUTH_* for modules and answers the check with a skipped object."""
+    launcher = _launcher(tmp_path, _interpreter_k8s_auth(hubs), check_answer=SKIPPED_CHECK)
+
+    output = _run(
+        tmp_path,
+        hubs,
+        COLLECTION / "playbooks/decommission.yml",
+        {},
+        variables=_interpreter_variables(tmp_path, hubs, launcher),
+    )
+
+    assert output.rc != 0, output
+    assert _statuses(output, CHECK_TASK)[-1:] == ["fatal"], output
+    assert INCOMPLETE in output, output
+    assert SECRET not in output
+    assert hubs["routed"].requests == [] and hubs["override"].requests == []
+    assert not (tmp_path / "work/.state").exists(), "a checkpoint was written"
+    assert not (tmp_path / "work/artifacts").exists(), "a report was written"
+
+
+def test_a_direct_standalone_checkpoint_call_refuses_a_check_that_did_not_complete(tmp_path, hubs):
+    launcher = _launcher(tmp_path, _interpreter_k8s_auth(hubs), check_answer=SKIPPED_CHECK)
+
+    output = _run(
+        tmp_path,
+        hubs,
+        _checkpoint_task_play(tmp_path, "standalone"),
+        {},
+        variables=_interpreter_variables(tmp_path, hubs, launcher),
+    )
+
+    assert output.rc != 0, output
+    assert _statuses(output, STANDALONE_TASK)[-1:] == ["fatal"], output
+    assert "Unable to verify the primary hub physical identity" in output, output
+    assert SECRET not in output
+    assert hubs["routed"].requests == [] and hubs["override"].requests == []
+    assert not (tmp_path / "work/.state").exists(), "a checkpoint was written"

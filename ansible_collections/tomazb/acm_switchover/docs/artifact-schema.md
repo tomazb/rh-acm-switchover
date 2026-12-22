@@ -78,11 +78,15 @@ then checks that the supplied settings dictionaries are mappings and carry every
 ([Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary)).
 A run refused by either check writes no report, no summary and no checkpoint: the refusal is in
 the Ansible output only. For the settings check that is because `report_dir` and
-`checkpoint.path` come from the dictionaries that were refused. For `K8S_AUTH_*`, the
-switchover and restore-only reports, the decommission summary, the preflight report and the
-checkpoint stay as they were also when the run started past the entry check with
-`--start-at-task`: every `always` or `rescue` section that writes one of those reports starts
-with the same check, and the `checkpoint_phase` action refuses every call. These guarantees
+`checkpoint.path` come from the dictionaries that were refused. A run started past the entry
+check with `--start-at-task` is unsupported in 2.0 (#515). In such a run the switchover and
+restore-only reports, the decommission summary and the preflight report still stay as they were,
+because every `always` or `rescue` section that writes one of them starts with the same check.
+The checkpoint is protected only in part: every `checkpoint_phase` call refuses `K8S_AUTH_*` set
+in the controller environment or the `environment` keyword, but names that only the module
+interpreter or a remote host adds are found by the entry checks and before each live identity
+read, so after a late start the checkpoint can record a phase transition or a failed phase
+before the collection's own modules refuse. These guarantees
 assume an `environment` keyword that resolves to the same variable names for every task of the
 run, as the [variable reference](variable-reference.md#kubernetes-connection-environment-k8s_auth_)
 requires. Any artifact already in `report_dir` predates the

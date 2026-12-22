@@ -26,7 +26,10 @@ description:
     run; the check sees it as it resolves for this task.
   - The collection's playbooks and role entries that reach Kubernetes run this check first,
     untagged and with C(ignore_errors) false. The collection modules that build their own
-    clients and the C(checkpoint_phase) action refuse the same names on their own.
+    clients refuse the same names on their own. Every C(checkpoint_phase) call refuses names in
+    the controller environment and the C(environment) keyword, and runs this module before each
+    live identity read; names that only the module interpreter or a remote host adds are not
+    checked by its other calls.
   - Reads only environment variable names; always reports C(changed=false) and runs unchanged
     in check mode.
 author:
@@ -44,11 +47,20 @@ changed:
   description: Always false; the check reads only environment variable names.
   returned: always
   type: bool
+k8s_auth_env_clean:
+  description:
+    - True when the check ran and found no C(K8S_AUTH_*) variable. The collection's action
+      plugins accept only this literal true as a clean result; an empty, skipped or failed
+      result does not count.
+  returned: success
+  type: bool
+  sample: true
 """
 
 from ansible.module_utils.basic import AnsibleModule  # noqa: E402
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import (  # noqa: E402
+    K8S_AUTH_ENV_CLEAN_KEY,
     refuse_k8s_auth_env,
 )
 
@@ -56,7 +68,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env
 def main() -> None:
     module = AnsibleModule(argument_spec={}, supports_check_mode=True)
     refuse_k8s_auth_env(module)
-    module.exit_json(changed=False)
+    module.exit_json(changed=False, **{K8S_AUTH_ENV_CLEAN_KEY: True})
 
 
 if __name__ == "__main__":
