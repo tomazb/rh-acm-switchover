@@ -292,9 +292,10 @@ class PostActivationVerification:
         Includes scaling up components, restarting API, verifying pods,
         and checking metrics collection.
         """
-        with self._step("scale_up_observability_components") as should_run:
-            if should_run:
-                self._scale_up_observability_components()
+        # #599: it runs on every attempt; a completed marker does not prove what the hub holds now.
+        # With both workloads present and scaled, a repeat only reads them.
+        with self._step("scale_up_observability_components"):
+            self._scale_up_observability_components()
 
         with self._step("restart_observatorium_api") as should_run:
             if should_run:

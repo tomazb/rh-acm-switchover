@@ -122,19 +122,13 @@ def test_shared_constants_parity():
 def test_observability_workload_wait_matches_the_collection_retries():
     """#599: the collection's existence wait has the Python CLI's limit and interval."""
     path = Path(ans_constants.__file__).parents[2] / "roles" / "post_activation" / "tasks" / "verify_observability.yml"
-    registers = ("_acm_secondary_observatorium_api_info", "_acm_secondary_thanos_compact_info")
-    waits = {
-        task["register"]: task
-        for task in yaml.safe_load(path.read_text(encoding="utf-8"))
-        if task.get("register") in registers
-    }
+    module = "tomazb.acm_switchover.acm_observability_workloads"
+    (wait,) = [task for task in yaml.safe_load(path.read_text(encoding="utf-8")) if module in task]
 
-    assert tuple(waits) == registers
-    for task in waits.values():
-        assert task["delay"] == py_constants.OBSERVABILITY_WORKLOAD_WAIT_INTERVAL
-        assert task["retries"] * task["delay"] == py_constants.OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT
-        # The attempt that `until` accepts at the limit follows the last retry.
-        assert task["until"].rstrip().endswith(f"> {task['retries']}")
+    assert wait["delay"] == py_constants.OBSERVABILITY_WORKLOAD_WAIT_INTERVAL
+    assert wait["retries"] * wait["delay"] == py_constants.OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT
+    # The attempt that `until` accepts at the limit follows the last retry.
+    assert wait["until"].rstrip().endswith(f"> {wait['retries']}")
 
 
 # Closed vocabularies whose Python owner is lib/teardown_record.py, not lib/constants.py.

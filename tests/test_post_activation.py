@@ -2775,6 +2775,61 @@ class TestObservabilityWorkloadWait:
         assert state.is_step_completed("scale_up_observability_components")
         restart.assert_called_once_with()
 
+    def _state_after_a_failed_restart(self, client, clock, path):
+        """Both workloads present, restart refused with 403: the state a new process loads."""
+        state = StateManager(str(path))
+        self._serve(client, clock, replicas=1)
+        client.rollout_restart_deployment.side_effect = ApiException(status=403)
+        with pytest.raises(ApiException):
+            _make_pav(client, state, obs=True)._verify_observability_full()
+        state.flush_state()
+        client.reset_mock()
+        client.rollout_restart_deployment.side_effect = None
+
+        reloaded = StateManager(str(path))
+        assert reloaded.is_step_completed("scale_up_observability_components")
+        assert not reloaded.is_step_completed("restart_observatorium_api")
+        return reloaded
+
+    def test_a_resume_past_the_scale_up_marker_fails_without_a_restart_when_a_workload_is_gone(
+        self, mock_secondary_client, tmp_path, clock
+    ):
+        state = self._state_after_a_failed_restart(mock_secondary_client, clock, tmp_path / "state.json")
+        self._serve(mock_secondary_client, clock, statefulset_after=None, replicas=1)
+
+        with pytest.raises(SwitchoverError) as exc_info:
+            _make_pav(mock_secondary_client, state, obs=True)._verify_observability_full()
+
+        mock_secondary_client.rollout_restart_deployment.assert_not_called()
+        assert str(exc_info.value) == "Observability workloads still missing after 600s: thanos-compact StatefulSet"
+        assert clock.sleeps == [self.INTERVAL] * (self.LIMIT // self.INTERVAL)
+        self._assert_nothing_scaled(mock_secondary_client)
+
+    def test_a_resume_past_the_scale_up_marker_scales_a_returned_workload_before_the_restart(
+        self, mock_secondary_client, tmp_path, clock
+    ):
+        """thanos-compact is gone when the resume starts and is created again at 0 replicas."""
+        state = self._state_after_a_failed_restart(mock_secondary_client, clock, tmp_path / "state.json")
+        self._serve(mock_secondary_client, clock, statefulset_after=40)
+        mock_secondary_client.get_deployment.side_effect = lambda **_: {"spec": {"replicas": 2}}
+        mock_secondary_client.get_pods.return_value = []
+        pav = _make_pav(mock_secondary_client, state, obs=True)
+
+        with (
+            patch.object(pav, "_wait_for_observatorium_api_rollout", return_value=True),
+            patch.object(pav, "_verify_observability_pods"),
+            patch.object(pav, "_verify_metrics_collection"),
+        ):
+            pav._verify_observability_full()
+
+        writes = [
+            name
+            for name, _args, _kwargs in mock_secondary_client.method_calls
+            if name in ("scale_deployment", "scale_statefulset", "rollout_restart_deployment")
+        ]
+        assert writes == ["scale_statefulset", "rollout_restart_deployment"]
+        assert clock.sleeps == [self.INTERVAL] * 4
+
     def test_dry_run_neither_reads_nor_waits(self, mock_secondary_client, mock_state_manager, clock):
         self._serve(mock_secondary_client, clock, deployment_after=None, statefulset_after=None)
 

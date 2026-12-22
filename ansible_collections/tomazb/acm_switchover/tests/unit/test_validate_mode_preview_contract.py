@@ -51,6 +51,7 @@ READ_ONLY_ACTIONS = frozenset(
         "kubernetes.core.k8s_info",
         "tomazb.acm_switchover.acm_k8s_read_outcome",
         "tomazb.acm_switchover.acm_klusterlet_probe",
+        "tomazb.acm_switchover.acm_observability_workloads",
         "tomazb.acm_switchover.acm_restore_info",
         # pure planners and validators: inputs in, result out, no I/O
         "tomazb.acm_switchover.acm_argocd_filter",

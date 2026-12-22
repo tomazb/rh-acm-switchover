@@ -32,6 +32,7 @@ COMPACT = f"/apis/apps/v1/namespaces/{NAMESPACE}/statefulsets/observability-than
 PODS = f"/api/v1/namespaces/{NAMESPACE}/pods"
 NEVER = 10**6
 RETRIES, DELAY = 60, 10
+REASONS = {400: "BadRequest", 403: "Forbidden", 404: "NotFound"}
 
 
 def _repo_root() -> Path:
@@ -46,8 +47,8 @@ class ObservabilityHub(FakeMigrationHub):
         self.workload_reads = {API: 0, COMPACT: 0}
         # (path, n) -> HTTP status answered to the n-th GET of that workload.
         self.read_failures: dict[tuple[str, int], int] = {}
-        # Set on the Deployment when thanos-compact appears, as an operator reconciling meanwhile.
-        self.api_replicas_once_compact_appears: int | None = None
+        # Set on the Deployment one pass before thanos-compact appears, as an operator reconciling meanwhile.
+        self.api_replicas_during_the_wait: int | None = None
         self.workload_patches: list[tuple[str, dict]] = []
         self.workloads = {
             API: self._workload("Deployment", "observability-observatorium-api", api_replicas),
@@ -93,11 +94,11 @@ class ObservabilityHub(FakeMigrationHub):
         failure = self.read_failures.get((path, number))
         if failure is not None:
             return None, failure
+        if path == COMPACT and number == self.appears_at[path] - 1 and self.api_replicas_during_the_wait is not None:
+            self.workloads[API]["spec"]["replicas"] = self.api_replicas_during_the_wait
+            self._converge(self.workloads[API])
         if not self.exists(path):
             return None, 404
-        if path == COMPACT and number == self.appears_at[path] and self.api_replicas_once_compact_appears is not None:
-            self.workloads[API]["spec"]["replicas"] = self.api_replicas_once_compact_appears
-            self._converge(self.workloads[API])
         return copy.deepcopy(self.workloads[path]), 200
 
     def _patch_workload(self, path: str, body: dict) -> dict:
@@ -121,7 +122,7 @@ class ObservabilityHub(FakeMigrationHub):
                     with hub._lock:
                         workload, status = hub._read_workload(path)
                     if workload is None:
-                        self._status(status, {403: "Forbidden", 404: "NotFound"}.get(status, "InternalError"))
+                        self._status(status, REASONS.get(status, "InternalError"))
                     else:
                         self._json(workload)
                 elif path == PODS:
@@ -357,7 +358,7 @@ def test_workloads_that_appear_during_the_wait_are_scaled_from_the_read_that_fou
     run = run_post_activation(hub)
 
     _assert_passed(run)
-    assert run.delays == [DELAY] * 5, "2 retries for observatorium-api, then 3 for thanos-compact"
+    assert run.delays == [DELAY] * 3, "each pass reads both, so the later one decides"
     assert _scaled(hub) == [(API, 2), (COMPACT, 1)]
     assert _restarts(hub) == 1
     assert hub.pod_reads == 1
@@ -367,7 +368,7 @@ def test_a_deployment_reconciled_while_thanos_compact_is_awaited_is_not_scaled_f
     run_post_activation, make_hub
 ):
     hub = make_hub(compact_at=3, api_replicas=0)
-    hub.api_replicas_once_compact_appears = 3
+    hub.api_replicas_during_the_wait = 3
     run = run_post_activation(hub)
 
     _assert_passed(run)
@@ -375,48 +376,92 @@ def test_a_deployment_reconciled_while_thanos_compact_is_awaited_is_not_scaled_f
     assert hub.workloads[API]["spec"]["replicas"] == 3
 
 
+def _gone_from(path: str, first: int, last: int = RETRIES + 1) -> dict[tuple[str, int], int]:
+    return {(path, number): 404 for number in range(first, last + 1)}
+
+
+def test_a_workload_that_disappears_and_comes_back_within_the_limit_passes(run_post_activation, make_hub):
+    """thanos-compact appears while observatorium-api is gone: one pass must find both."""
+    hub = make_hub(compact_at=2)
+    hub.read_failures = _gone_from(API, 2, 4)
+    run = run_post_activation(hub)
+
+    _assert_passed(run)
+    assert run.delays == [DELAY] * 4
+    assert hub.workload_reads[COMPACT] == 5
+    assert _restarts(hub) == 1
+
+
 @pytest.mark.parametrize(
-    ("appears", "missing", "reads"),
+    ("appears", "gone", "missing"),
     [
-        ({"api_at": NEVER, "compact_at": NEVER}, "observatorium-api, thanos-compact", (RETRIES + 1, 1)),
-        ({"api_at": NEVER, "compact_at": 1}, "observatorium-api", (RETRIES + 1, 1)),
-        # One limit for both: the 20 retries observatorium-api took are not given again.
-        ({"api_at": 21, "compact_at": NEVER}, "thanos-compact", (21, RETRIES + 1 - 20)),
+        ({"api_at": NEVER, "compact_at": NEVER}, {}, "observatorium-api, thanos-compact"),
+        ({"api_at": NEVER, "compact_at": 1}, {}, "observatorium-api"),
+        ({"api_at": 21, "compact_at": NEVER}, {}, "thanos-compact"),
+        # The last pass decides, not the read that once found observatorium-api.
+        ({"api_at": 1, "compact_at": 21}, _gone_from(API, 21), "observatorium-api"),
+        ({"api_at": 1, "compact_at": NEVER}, _gone_from(API, 21), "observatorium-api, thanos-compact"),
     ],
-    ids=["none-appears", "observatorium-api-never-appears", "thanos-compact-never-appears"],
+    ids=[
+        "none-appears",
+        "observatorium-api-never-appears",
+        "thanos-compact-never-appears",
+        "observatorium-api-gone-when-thanos-compact-appears",
+        "observatorium-api-gone-and-thanos-compact-never-appears",
+    ],
 )
 def test_the_shared_limit_passes_and_every_missing_workload_is_named(
-    run_post_activation, make_hub, appears, missing, reads
+    run_post_activation, make_hub, appears, gone, missing
 ):
     hub = make_hub(**appears)
+    hub.read_failures = gone
     run = run_post_activation(hub)
 
     _assert_missing(run, hub, missing)
-    assert (hub.workload_reads[API], hub.workload_reads[COMPACT]) == reads
+    assert hub.workload_reads == {API: RETRIES + 1, COMPACT: RETRIES + 1}
     assert run.delays == [DELAY] * RETRIES
 
 
-@pytest.mark.parametrize(
-    ("appears", "failing", "status", "reads"),
-    [
-        ({"api_at": NEVER, "compact_at": NEVER}, (API, 3), 500, (3, 0)),
-        ({"api_at": 2, "compact_at": NEVER}, (COMPACT, 3), 403, (2, 3)),
-    ],
-    ids=["observatorium-api-500", "thanos-compact-403"],
-)
-def test_a_read_error_during_the_wait_fails_at_once_and_is_not_reported_missing(
-    run_post_activation, make_hub, appears, failing, status, reads
-):
-    hub = make_hub(**appears)
-    hub.read_failures[failing] = status
-    run = run_post_activation(hub)
-
+def _assert_unreadable(run: Run, hub: ObservabilityHub, unreadable: str) -> None:
     assert run.completed.returncode != 0, run.output
-    assert (hub.workload_reads[API], hub.workload_reads[COMPACT]) == reads
-    assert run.delays == [DELAY] * (sum(reads) - (1 if reads[1] == 0 else 2))
-    assert "Missing workloads=" not in run.output
+    assert f"could not read {unreadable} in {NAMESPACE} on the secondary hub" in run.flat_output
+    assert "Missing workloads=" not in run.output, "a failed read is not a missing workload"
     assert hub.workload_patches == []
     assert hub.pod_reads == 0
+    assert "post_activation" not in run.checkpoint["completed_phases"]
+
+
+@pytest.mark.parametrize(
+    ("path", "number", "status", "unreadable"),
+    [
+        (API, 1, 400, "observatorium-api"),
+        (API, 3, 400, "observatorium-api"),
+        (COMPACT, 3, 400, "thanos-compact"),
+        (API, 3, 500, "observatorium-api"),
+        (COMPACT, 3, 403, "thanos-compact"),
+    ],
+)
+def test_a_read_error_ends_the_wait_at_once_and_is_not_reported_missing(
+    run_post_activation, make_hub, path, number, status, unreadable
+):
+    """The other workload is still missing in that pass, so only the error can end the wait."""
+    hub = make_hub(api_at=NEVER, compact_at=NEVER)
+    hub.read_failures[(path, number)] = status
+    run = run_post_activation(hub)
+
+    _assert_unreadable(run, hub, unreadable)
+    assert hub.workload_reads == {API: number, COMPACT: number}
+    assert run.delays == [DELAY] * (number - 1)
+
+
+def test_failed_apps_v1_discovery_ends_the_wait_at_once_and_is_not_reported_missing(run_post_activation, make_hub):
+    hub = make_hub()
+    hub.failures[("GET", "/apis/apps/v1")] = 503
+    run = run_post_activation(hub)
+
+    _assert_unreadable(run, hub, "observatorium-api, thanos-compact")
+    assert hub.workload_reads == {API: 0, COMPACT: 0}
+    assert run.delays == []
 
 
 def test_a_resume_after_the_limit_waits_again_and_passes(run_post_activation, make_hub):
@@ -427,7 +472,7 @@ def test_a_resume_after_the_limit_waits_again_and_passes(run_post_activation, ma
     run = run_post_activation(hub)
 
     _assert_passed(run)
-    assert run.delays == [DELAY] * 2
+    assert run.delays == [DELAY]
     assert "post_activation" in run.checkpoint["completed_phases"]
 
 
