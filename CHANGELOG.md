@@ -1208,18 +1208,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the child names a parent that was not found on that hub. Before, the child was paused and the
     parent could turn its auto-sync back on during the switchover. Turn off auto-sync on the parent
     first. The parent is recognised by its own `status.resources`, or by the child's
-    `argocd.argoproj.io/tracking-id` annotation or `argocd.argoproj.io/instance` label.
+    `argocd.argoproj.io/tracking-id` annotation or `argocd.argoproj.io/instance` label. A parent
+    named without a namespace is looked for in the child's `status.controllerNamespace`. A child
+    that has the name of its missing parent is refused too, unless its own resource list shows that
+    it manages itself.
   - New refusal: a malformed entry in `status.resources` makes the ACM impact unknown, which stops
     the run for an auto-sync Application.
   - `syncPolicy.automated.enabled: false` now counts as auto-sync off. Such an Application is not
-    paused and does not block.
+    paused and does not block, except that a child of an ApplicationSet that touches ACM still blocks
+    when its auto-sync is off. The advisory of the collection's preflight and of the CLI now counts
+    only Applications whose auto-sync is on.
   - The check for a stale `status.resources` is removed. It compared `status.observedGeneration`,
     which Argo CD Applications do not have, so it never took effect. Applications are judged by the
     resource list Argo CD last reported.
-  - The collection now checks the Applications of both hubs before it pauses any, in primary prep and
-    in the re-pause on a retry, as the Python CLI already did. Before, an Application that could not
-    be paused safely on the secondary hub stopped the run after the primary hub's Applications were
-    paused. This reads the secondary hub's Applications one more time; it needs no new permission.
+  - The collection now checks the Applications of both hubs for these blockers before it pauses any,
+    in primary prep and in the re-pause on a retry, as the Python CLI already did. Before, an
+    Application that could not be paused safely on the secondary hub stopped the run after the
+    primary hub's Applications were paused. This reads the secondary hub's Applications one more
+    time; it needs no new permission. The refusal to overwrite the saved sync policy of another run
+    still comes with the pause of each hub, so on the secondary hub it can leave the primary hub's
+    Applications paused.
 
 - The Python CLI and Ansible Collection distinguish an unserved Argo CD Application API
   from a failed cluster-wide discovery or LIST. Both require fresh API discovery to establish

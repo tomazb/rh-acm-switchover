@@ -160,8 +160,9 @@
 
     # #638: discovery in pause mode fails on an Application that is unsafe to pause. The
     # primary hub is discovered and paused in one include below, so the secondary hub is
-    # checked first: a refused run then patches neither hub, as in the Python CLI. The
-    # secondary pause still discovers its own targets.
+    # checked first: a run refused for such an Application then patches neither hub, as in the
+    # Python CLI. The secondary pause still discovers its own targets and checks its pause
+    # annotations, so a refusal there leaves the primary paused.
     - name: Check secondary hub Argo CD Applications before the first pause
       ansible.builtin.include_role:
         name: tomazb.acm_switchover.argocd_manage

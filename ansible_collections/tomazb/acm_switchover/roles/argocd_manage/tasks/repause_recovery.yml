@@ -66,7 +66,7 @@
           }}
 
     # #638: the loop below discovers and pauses one hub at a time, so the hubs after the first
-    # are checked here: a blocked re-pause then patches no hub.
+    # are checked here: a re-pause blocked by an unsafe Application then patches no hub.
     - name: Check the later hubs' Argo CD Applications before the first re-pause
       ansible.builtin.include_role:
         name: tomazb.acm_switchover.argocd_manage

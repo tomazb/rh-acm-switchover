@@ -520,7 +520,8 @@ pytest tests/test_backup_schedule.py -q
   absent, empty and malformed ones.
 - Parent and child `Application` pairs linked by the parent's resource list,
   the child's tracking ID or instance label, or not at all, with the parent
-  discovered or not and its auto-sync on or off.
+  discovered or not, its auto-sync on or off, the child's own name or another,
+  and `status.controllerNamespace` present or absent.
 - Application lists use unique generated `(namespace, name)` identities so
   selection and blocker correspondence are unambiguous.
 
