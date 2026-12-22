@@ -128,7 +128,8 @@ An equal ID means the same check, not the same entry:
 
 - `severity` can differ. `preflight-tooling-cluster-cli` is `critical` in Python and `warning` in
   the collection.
-- Python writes only `pass` and `fail` as `status`. The collection can also write `error` and `warn`.
+- Python writes only `pass` and `fail` as `status`. The collection can also write `error`, `warn`
+  and `skip`.
 - A result can be missing on one side. For example, Python writes
   `preflight-managed-clusters-after-latest-backup` only when that check fails.
 - An ID that starts with `preflight-unmapped-` is a Python check with no assigned ID. That is a
