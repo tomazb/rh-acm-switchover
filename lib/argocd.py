@@ -546,7 +546,7 @@ def _status_resources(app: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
     return resources
 
 
-def _claimed_parent(app: Dict[str, Any]) -> Optional[tuple[Optional[str], str]]:
+def _claimed_parent(app: Dict[str, Any], listed_applications: frozenset) -> Optional[tuple[Optional[str], str]]:
     """Return the parent Application named by this Application's own tracking metadata.
 
     The tracking ID is ``<app>:<group>/<kind>:<namespace>/<name>`` and counts only when the
@@ -555,6 +555,11 @@ def _claimed_parent(app: Dict[str, Any]) -> Optional[tuple[Optional[str], str]]:
     (and truncates it) when it writes both. ``<app>`` is ``<name>``, or ``<namespace>_<name>``
     for an Application outside the control-plane namespace (Argo CD v2.13.1, v3.1.0, v3.2.0:
     util/argo/resource_tracking.go and InstanceName). Kubernetes names contain no underscore.
+
+    A plain ``<name>`` is resolved with ``status.controllerNamespace``, which Argo CD reports since
+    v2.8. That is the controller of the child, and another Argo CD instance can have written the
+    claim, so it does not prove that the Application manages itself: a self-managed Application is
+    also in its own resource list. The namespace is None when it is not known.
     """
     metadata = app.get("metadata") or {}
     namespace, name = _app_identity(app)
@@ -571,36 +576,42 @@ def _claimed_parent(app: Dict[str, Any]) -> Optional[tuple[Optional[str], str]]:
     if not isinstance(instance, str) or not instance:
         return None
     parent_namespace, separator, parent_name = instance.partition("_")
-    return (parent_namespace, parent_name) if separator else (None, instance)
+    if separator:
+        return parent_namespace, parent_name
+    controller_namespace = (app.get("status") or {}).get("controllerNamespace")
+    if not isinstance(controller_namespace, str) or not controller_namespace:
+        return None, instance
+    claim = (controller_namespace, instance)
+    return (None, instance) if claim == (namespace, name) and claim not in listed_applications else claim
 
 
 def _classify_application(app: Dict[str, Any]) -> _ApplicationClassification:
     """Evaluate one Application once, for blocker detection and target selection alike."""
     resources = _status_resources(app) or []
     entries = [resource for resource in resources if isinstance(resource, dict)]
+    listed_applications = frozenset(
+        (resource["namespace"], resource["name"])
+        for resource in entries
+        if resource.get("group") == ARGOCD_APP_GROUP
+        and resource.get("kind") == "Application"
+        and isinstance(resource.get("namespace"), str)
+        and isinstance(resource.get("name"), str)
+    )
     return _ApplicationClassification(
         app=app,
         identity=_app_identity(app),
         autosync_enabled=is_autosync_enabled(app),
         acm_resource_count=sum(1 for resource in entries if _resource_touches_acm(resource)),
         acm_impact_known=bool(resources) and not any(_resource_is_malformed(resource) for resource in resources),
-        listed_applications=frozenset(
-            (resource["namespace"], resource["name"])
-            for resource in entries
-            if resource.get("group") == ARGOCD_APP_GROUP
-            and resource.get("kind") == "Application"
-            and isinstance(resource.get("namespace"), str)
-            and isinstance(resource.get("name"), str)
-        ),
-        claimed_parent=_claimed_parent(app),
+        listed_applications=listed_applications,
+        claimed_parent=_claimed_parent(app, listed_applications),
     )
 
 
 def _claim_names(claim: Optional[tuple[Optional[str], str]], identity: tuple[str, str]) -> bool:
     """Return True if a claimed parent can be the Application with this identity.
 
-    A claim without a namespace means the control-plane namespace, which the Application list
-    does not show, so it matches the name in every namespace.
+    A claim whose namespace is not known matches the name in every namespace.
     """
     return claim is not None and claim[1] == identity[1] and claim[0] in (None, identity[0])
 
@@ -645,19 +656,22 @@ def _parent_application_message(
     """Return why a parent Application makes pausing this child unsafe, or None."""
     namespace, name = child.identity
     claim = child.claimed_parent
+    others = [application for application in applications if application.identity != child.identity]
     syncing_parents = sorted(
         "/".join(application.identity)
-        for application in applications
-        if application.identity != child.identity
-        and application.autosync_enabled
+        for application in others
+        if application.autosync_enabled
         and (child.identity in application.listed_applications or _claim_names(claim, application.identity))
     )
     if syncing_parents:
         return _syncing_parent_message(namespace, name, ", ".join(syncing_parents))
-    # The child is in this list too, so an Application that tracks itself has no unknown parent.
-    if claim is not None and not any(_claim_names(claim, application.identity) for application in applications):
-        return _undiscovered_parent_message(namespace, name, "/".join(part for part in claim if part))
-    return None
+    # Its own name alone does not show that an Application manages itself: a parent in the
+    # control-plane namespace can have the same name.
+    manages_itself = claim == child.identity or (claim == (None, name) and child.identity in child.listed_applications)
+    if claim is None or manages_itself or any(_claim_names(claim, application.identity) for application in others):
+        return None
+    parent = f"{claim[0]}/{claim[1]}" if claim[0] else f"{claim[1]} (namespace unknown)"
+    return _undiscovered_parent_message(namespace, name, parent)
 
 
 def find_argocd_pause_blockers(apps: List[Dict[str, Any]]) -> List[ArgocdPauseBlocker]:

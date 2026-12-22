@@ -37,6 +37,7 @@ def _app(
     automated: Any = True,
     tracking_id: Any = None,
     labels: dict[str, str] | None = None,
+    controller_namespace: Any = None,
     applicationset: str | None = None,
 ) -> dict[str, Any]:
     metadata: dict[str, Any] = {"namespace": namespace, "name": name}
@@ -46,10 +47,13 @@ def _app(
         metadata["labels"] = labels
     if applicationset is not None:
         metadata["ownerReferences"] = [{"kind": "ApplicationSet", "name": applicationset}]
+    status: dict[str, Any] = {"resources": list(resources)}
+    if controller_namespace is not None:
+        status["controllerNamespace"] = controller_namespace
     return {
         "metadata": metadata,
         "spec": {"syncPolicy": {"automated": {} if automated is True else automated}},
-        "status": {"resources": list(resources)},
+        "status": status,
     }
 
 
@@ -177,7 +181,7 @@ DECISIONS: dict[str, tuple[list[dict[str, Any]], list[tuple[str, str]]]] = {
     ),
     "tracking-id-names-undiscovered-parent": (
         [_child(tracking_id=f"root:{SELF_TRACKING_ID}")],
-        [(PARENT, "names Application root as its parent")],
+        [(PARENT, "names Application root (namespace unknown) as its parent")],
     ),
     "tracking-id-names-undiscovered-qualified-parent": (
         [_child(tracking_id=f"team-a_root:{SELF_TRACKING_ID}"), _app("root", OTHER_RESOURCE, **OFF)],
@@ -194,8 +198,101 @@ DECISIONS: dict[str, tuple[list[dict[str, Any]], list[tuple[str, str]]]] = {
     ),
     "tracking-id-of-unrelated-child": ([_child(OTHER_RESOURCE, tracking_id=f"root:{SELF_TRACKING_ID}")], []),
     "tracking-id-of-child-without-autosync": ([_child(tracking_id=f"root:{SELF_TRACKING_ID}", **OFF)], []),
-    "tracking-id-names-itself": ([_child(tracking_id=f"child:{SELF_TRACKING_ID}")], []),
+    # The plain name of the child is also the plain name of a control-plane parent called the same.
+    "own-plain-name-without-controller-namespace": (
+        [_child(tracking_id=f"child:{SELF_TRACKING_ID}")],
+        [(PARENT, "names Application child (namespace unknown) as its parent")],
+    ),
+    "own-plain-name-of-undiscovered-control-plane-parent": (
+        [_child(tracking_id=f"child:{SELF_TRACKING_ID}", controller_namespace="control")],
+        [(PARENT, "names Application control/child as its parent")],
+    ),
+    # The child's own controller can differ from the one that wrote the claim.
+    "own-plain-name-in-the-control-plane-namespace": (
+        [_child(tracking_id=f"child:{SELF_TRACKING_ID}", controller_namespace="gitops")],
+        [(PARENT, "names Application child (namespace unknown) as its parent")],
+    ),
+    "own-plain-name-beside-a-listed-self-of-another-controller": (
+        [
+            _child(
+                ACM_RESOURCE, _lists("child"), tracking_id=f"child:{SELF_TRACKING_ID}", controller_namespace="control"
+            )
+        ],
+        [(PARENT, "names Application control/child as its parent")],
+    ),
+    "own-plain-name-beside-a-namesake-without-autosync": (
+        [
+            _child(tracking_id=f"child:{SELF_TRACKING_ID}"),
+            _app("child", OTHER_RESOURCE, namespace="control", **OFF),
+        ],
+        [],
+    ),
+    "own-plain-name-beside-a-syncing-namesake": (
+        [_child(tracking_id=f"child:{SELF_TRACKING_ID}"), _app("child", OTHER_RESOURCE, namespace="control")],
+        [(PARENT, "child of auto-syncing Application control/child;")],
+    ),
+    # A self-managed Application is in its own resource list.
+    "self-managed-in-the-control-plane-namespace": (
+        [_child(ACM_RESOURCE, _lists("child"), tracking_id=f"child:{SELF_TRACKING_ID}", controller_namespace="gitops")],
+        [],
+    ),
+    "self-managed-without-controller-namespace": (
+        [_child(ACM_RESOURCE, _lists("child"), tracking_id=f"child:{SELF_TRACKING_ID}")],
+        [],
+    ),
+    "self-managed-in-another-namespace": (
+        [
+            _child(
+                ACM_RESOURCE,
+                _lists("child"),
+                tracking_id=f"gitops_child:{SELF_TRACKING_ID}",
+                controller_namespace="control",
+            )
+        ],
+        [],
+    ),
     "tracking-id-names-itself-qualified": ([_child(tracking_id=f"gitops_child:{SELF_TRACKING_ID}")], []),
+    # With a known controller namespace a plain name means exactly one Application.
+    "control-plane-parent-undiscovered": (
+        [_child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace="control")],
+        [(PARENT, "names Application control/root as its parent")],
+    ),
+    "control-plane-parent-syncing": (
+        [
+            _child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace="control"),
+            _app("root", OTHER_RESOURCE, namespace="control"),
+        ],
+        [(PARENT, "child of auto-syncing Application control/root;")],
+    ),
+    "control-plane-parent-without-autosync-beside-a-syncing-namesake": (
+        [
+            _child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace="control"),
+            _app("root", OTHER_RESOURCE, namespace="control", **OFF),
+            _app("root", OTHER_RESOURCE, namespace="third"),
+        ],
+        [],
+    ),
+    "control-plane-parent-undiscovered-beside-a-namesake": (
+        [
+            _child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace="control"),
+            _app("root", OTHER_RESOURCE, namespace="third", **OFF),
+        ],
+        [(PARENT, "names Application control/root as its parent")],
+    ),
+    "control-plane-parent-named-by-label": (
+        [_child(labels={"argocd.argoproj.io/instance": "root"}, controller_namespace="control")],
+        [(PARENT, "names Application control/root as its parent")],
+    ),
+    **{
+        f"controller-namespace-{name}-is-ignored": (
+            [
+                _child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace=value),
+                _app("root", OTHER_RESOURCE, namespace="third"),
+            ],
+            [(PARENT, "child of auto-syncing Application third/root;")],
+        )
+        for name, value in {"empty": "", "number": 7, "list": ["control"]}.items()
+    },
     "tracking-id-copied-from-another-name": (
         [_child(tracking_id="root:argoproj.io/Application:gitops/other"), _app("root", OTHER_RESOURCE)],
         [],

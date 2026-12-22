@@ -138,44 +138,39 @@
     - (_gitops_secondary_argocd_discovery_status | default({})).get('status', '') != 'error'
     - (_gitops_secondary_argocd_acm_apps | default([]) | length) > 0
 
-- name: Report restore-only Argo CD advisory recommendation
-  ansible.builtin.debug:
-    msg: >-
-      Argo CD advisory:
-      {{
-        (_gitops_primary_argocd_acm_apps | default([]) | length)
-        + (_gitops_secondary_argocd_acm_apps | default([]) | length)
-      }}
-      ACM-touching Application(s) with auto-sync detected. Use argocd.manage=true
-      to pause auto-sync on the secondary hub before restore. Without pausing,
-      Argo CD may revert restored resources.
+- name: Recommend an Argo CD pause when ACM-touching Applications sync automatically
   when:
     - not (acm_switchover_features.skip_gitops_check | default(false))
     - not (acm_switchover_features.argocd.manage | default(false))
-    - (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false)
-    - >-
-      (
-        (_gitops_primary_argocd_acm_apps | default([]) | length)
-        + (_gitops_secondary_argocd_acm_apps | default([]) | length)
-      ) > 0
+    - _gitops_autosync_count | int > 0
+  vars:
+    _gitops_restore_only: >-
+      {{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) }}
+    _gitops_autosync_count: >-
+      {{
+        (
+          (_gitops_primary_argocd_acm_apps | default([]))
+          + (_gitops_secondary_argocd_acm_apps | default([]))
+        )
+        | selectattr('autosync_enabled')
+        | list
+        | length
+      }}
+  block:
+    - name: Report restore-only Argo CD advisory recommendation
+      ansible.builtin.debug:
+        msg: >-
+          Argo CD advisory: {{ _gitops_autosync_count }}
+          ACM-touching Application(s) with auto-sync detected. Use argocd.manage=true
+          to pause auto-sync on the secondary hub before restore. Without pausing,
+          Argo CD may revert restored resources.
+      when: _gitops_restore_only | bool
 
-- name: Report switchover Argo CD advisory recommendation
-  ansible.builtin.debug:
-    msg: >-
-      Argo CD advisory:
-      {{
-        (_gitops_primary_argocd_acm_apps | default([]) | length)
-        + (_gitops_secondary_argocd_acm_apps | default([]) | length)
-      }}
-      ACM-touching Application(s) with auto-sync detected. Consider
-      argocd.manage=true to pause auto-sync during switchover. Without pausing,
-      Argo CD may revert switchover changes.
-  when:
-    - not (acm_switchover_features.skip_gitops_check | default(false))
-    - not (acm_switchover_features.argocd.manage | default(false))
-    - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
-    - >-
-      (
-        (_gitops_primary_argocd_acm_apps | default([]) | length)
-        + (_gitops_secondary_argocd_acm_apps | default([]) | length)
-      ) > 0
+    - name: Report switchover Argo CD advisory recommendation
+      ansible.builtin.debug:
+        msg: >-
+          Argo CD advisory: {{ _gitops_autosync_count }}
+          ACM-touching Application(s) with auto-sync detected. Consider
+          argocd.manage=true to pause auto-sync during switchover. Without pausing,
+          Argo CD may revert switchover changes.
+      when: not (_gitops_restore_only | bool)

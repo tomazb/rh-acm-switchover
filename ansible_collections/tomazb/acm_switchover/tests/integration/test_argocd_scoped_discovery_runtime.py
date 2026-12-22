@@ -891,14 +891,17 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
         secondary.close()
 
 
-def _run_two_hub_primary_prep(tmp_path, primary, secondary):
+def _run_two_hub_primary_prep(tmp_path, primary, secondary, *, namespace=None):
     """Run the shipped primary_prep role with Argo CD management on both hubs."""
     primary.preflight_inventory = {"mch": [PINNED_MCH], "backup_schedules": []}
     secondary.multiclusterhubs = [PINNED_MCH]
+    variables = _primary_prep_variables(_write_hub_inputs(tmp_path, primary, secondary), tmp_path / "checkpoint.json")
+    if namespace is not None:
+        variables["acm_switchover_argocd"] = {"namespace": namespace}
     completed = _run_playbook(
         tmp_path,
         "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/argocd_primary_prep_retry.yml",
-        _primary_prep_variables(_write_hub_inputs(tmp_path, primary, secondary), tmp_path / "checkpoint.json"),
+        variables,
     )
     return completed, completed.stdout + completed.stderr
 
@@ -929,6 +932,101 @@ def test_a_child_of_a_syncing_parent_refuses_the_run_before_any_patch(tmp_path, 
     finally:
         primary.close()
         secondary.close()
+
+
+@pytest.mark.parametrize(
+    ("controller_namespace", "parent"),
+    [("openshift-gitops", "openshift-gitops/fleet"), (None, "fleet (namespace unknown)")],
+    ids=["controller-namespace-known", "controller-namespace-unknown"],
+)
+def test_a_parent_outside_the_discovery_scope_with_the_childs_name_refuses_the_run(
+    tmp_path, controller_namespace, parent
+):
+    """#638: openshift-gitops/fleet manages team/fleet, and discovery is scoped to team on both hubs."""
+    child = application("team", "fleet", automated=True)
+    child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = "fleet:argoproj.io/Application:team/fleet"
+    if controller_namespace is not None:
+        child["status"]["controllerNamespace"] = controller_namespace
+    root = application("openshift-gitops", "fleet", automated=True, acm_touching=False)
+    root["status"]["resources"].append(
+        {"group": "argoproj.io", "kind": "Application", "namespace": "team", "name": "fleet"}
+    )
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("team", "owned", automated=True)])
+    secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[child, root])
+    try:
+        completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary, namespace="team")
+
+        assert completed.returncode != 0, output
+        assert "parent-application-managed" in output
+        assert f"names Application {parent} as its parent" in output
+        assert primary.writes == []
+        assert secondary.writes == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
+def test_a_pause_annotation_of_another_run_on_the_secondary_leaves_the_primary_paused(tmp_path):
+    """The documented limit of the early check: the ownership guard runs with each hub's own pause (#638)."""
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("argocd", "owned", automated=True)])
+    secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid",
+        applications=[application("argocd", "protected", automated=True, run_id="previous")],
+    )
+    try:
+        completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary)
+
+        assert completed.returncode != 0, output
+        assert "Refusing to pause argocd/protected" in output
+        assert [entry["name"] for entry in primary.patches] == ["owned"]
+        assert secondary.writes == []
+        # What a retry or argocd_resume.yml needs to give the primary's Application back.
+        recorded = json.loads((tmp_path / "checkpoint.json").read_text(encoding="utf-8"))["operational_data"]
+        annotations = primary.get_application("argocd", "owned")["metadata"]["annotations"]
+        assert recorded["argocd_run_id"] == annotations["acm-switchover.argoproj.io/paused-by"]
+        assert recorded["argocd_discovery_namespaces"]["primary"] == ["argocd"]
+    finally:
+        primary.close()
+        secondary.close()
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+@pytest.mark.parametrize(("enabled", "per_hub"), [(True, 1), (False, 0)], ids=["one-syncing", "none-syncing"])
+def test_the_preflight_advisory_counts_only_applications_with_autosync_on(tmp_path, restore_only, enabled, per_hub):
+    """automated.enabled: false is off, so it is inventory but not a recommendation to pause (#638)."""
+    applications = [application("argocd", name, automated=True) for name in ("first", "second")]
+    for item, automated_enabled in zip(applications, (enabled, False)):
+        item["spec"]["syncPolicy"]["automated"]["enabled"] = automated_enabled
+    playbook = _direct_role_playbook(
+        tmp_path,
+        [
+            {"ansible.builtin.set_fact": {"acm_switchover_validation_results": []}},
+            {
+                "ansible.builtin.include_role": {
+                    "name": "tomazb.acm_switchover.preflight",
+                    "tasks_from": "validate_gitops",
+                }
+            },
+        ],
+    )
+
+    completed = _run_playbook(
+        tmp_path,
+        playbook,
+        {
+            "acm_switchover_argocd_mock_apps": applications,
+            "acm_switchover_features": {"argocd": {"manage": False}},
+            "acm_switchover_operation": {"restore_only": restore_only},
+        },
+    )
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert "[secondary] ACM resources detected in 2 Argo CD Application(s)" in output
+    hubs = 1 if restore_only else 2
+    counted = f"Argo CD advisory: {hubs * per_hub} ACM-touching Application(s) with auto-sync detected."
+    assert (counted in output) is (per_hub > 0), output
+    assert ("with auto-sync detected" in output) is (per_hub > 0), output
 
 
 def test_a_parent_without_autosync_lets_both_hubs_pause(tmp_path):

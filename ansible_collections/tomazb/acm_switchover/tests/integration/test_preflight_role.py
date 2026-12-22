@@ -1059,10 +1059,9 @@ def test_mock_filter_failure_preserves_advisory_and_strict_semantics(
     completed = run_argocd_discovery_fixture(
         advisory=advisory,
         mock_apps=[
-            {
-                "metadata": {"name": "mock-filter-secret"},
-                "status": {"resources": ["Bearer mock-filter-secret\n\x1b[31m"]},
-            }
+            # Not a mapping, so the filter fails. A malformed status.resources entry is judged, not
+            # a failure (#638).
+            {"metadata": "Bearer mock-filter-secret\n\x1b[31m", "status": {"resources": []}}
         ],
     )
 

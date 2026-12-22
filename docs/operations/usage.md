@@ -2002,22 +2002,29 @@ Application is aggregated, filtered, or patched. A failed, skipped,
 unreachable, malformed, incomplete, or mixed present/absent namespace result
 invalidates the entire discovery; partial Applications are never mutated.
 
-**Managed pause safety checks** (both hubs are checked before the first pause patch, so a refused run pauses nothing):
-- ApplicationSet-managed child Applications are not patched. The ApplicationSet controller can revert child edits, so pause or update the parent ApplicationSet, generator, or template, then retry.
+**Managed pause safety checks.** The Applications of both hubs are checked for these blockers before the first pause patch, so a run refused for one of them pauses nothing:
+- ApplicationSet-managed child Applications that touch ACM resources are not patched and stop the run, also when their auto-sync is off. The ApplicationSet controller can revert child edits, so pause or update the parent ApplicationSet, generator, or template, then retry.
 - A child Application whose parent is another Application (app-of-apps) is not patched while the parent can restore its auto-sync. This applies to an auto-sync Application that touches ACM resources. The run is refused, naming the parent, when:
   - a parent found on the same hub has auto-sync on. Turn off auto-sync on the parent Application, then retry. The run is refused even if it would pause that parent too: the parent can sync between the two patches.
   - the child names a parent that was not found on that hub, so its auto-sync state is unknown. Turn off the child's auto-sync at its source, or remove the tracking metadata if that parent no longer manages the child, then retry.
 - Auto-sync Applications whose `status.resources` is missing, empty, or malformed (an entry without a usable kind or namespace) block the workflow because ACM impact cannot be ruled out. Refresh/sync the Application until Argo CD reports its resources, or inspect and pause it manually.
-- After each pause patch, the tool re-reads the Application and fails if `spec.syncPolicy.automated` remains enabled.
 
-Auto-sync counts as off when `spec.syncPolicy.automated` is absent or null, or when `automated.enabled` is the boolean `false`. Any other value of `enabled` counts as on.
+A later refusal or failure can stop the run when some Applications are already paused:
+- After each pause patch, the tool re-reads the Application and fails if `spec.syncPolicy.automated` remains enabled. A patch that fails stops the run too.
+- Ansible collection only: an auto-sync Application that still carries the saved sync policy of another run (the `acm-switchover.argoproj.io/original-sync-policy` annotation without this run's `paused-by` marker) is refused when the pause of its own hub starts. On the secondary hub that is after the primary hub's Applications were paused.
+- The Python CLI has no such refusal. It pauses the Application under its own run ID and keeps the current sync policy in its state file. A resume of the earlier run then reports a marker mismatch and leaves the Application alone.
+
+After such a stop, fix the reported cause and retry the switchover, or give up and resume what this run paused: `--argocd-resume-only` for the Python CLI, `playbooks/argocd_resume.yml` for the collection, which takes the run ID from the configured checkpoint. Without a checkpoint, set `acm_switchover_argocd.run_id` to the value of the `paused-by` annotation of a paused Application. Until then those Applications stay paused.
+
+Auto-sync counts as off when `spec.syncPolicy.automated` is absent or null, or when `automated.enabled` is the boolean `false`. Any other value of `enabled` counts as on. An Application with auto-sync off is not paused and does not block, except for the ApplicationSet case above.
 
 A parent is recognised in two ways: its `status.resources` lists the child (group `argoproj.io`, kind `Application`, same name and namespace), or the child carries the `argocd.argoproj.io/tracking-id` annotation for itself or the `argocd.argoproj.io/instance` label.
 
 What these checks cannot see:
 - The tool judges an Application by the resource list Argo CD last reported. Argo CD has no field that says whether that list is still current, so an Application that started to manage ACM resources after its last report is not recognised.
 - The generic `app.kubernetes.io/instance` label is not used as evidence of a parent, because Helm and others set it too. Where Argo CD tracks resources with that label only, a parent is found only through its own `status.resources`.
-- When the tracking metadata gives a parent name without a namespace, every other Application with that name on the hub counts as a possible parent.
+- When the tracking metadata gives a parent name without a namespace, it means the namespace of the Argo CD instance, which the tool takes from the child's `status.controllerNamespace` (Argo CD v2.8 and later). That is the instance that manages the child; if another instance manages the parent, the parent is found only through its own `status.resources`. Without the field, every other Application with that name on the hub counts as a possible parent.
+- An Application that names itself without a namespace is taken as self-managed only if its own `status.resources` lists it. Otherwise a parent with the same name can be hidden, and the run is refused.
 - Only the direct parent is checked, not the parent's own parent. After turning off a parent's auto-sync, make sure nothing turns it back on.
 - An `ignoreDifferences` rule on the parent does not lift the block, because the tool cannot see its effect.
 

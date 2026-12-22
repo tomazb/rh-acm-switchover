@@ -1571,6 +1571,9 @@ def argocd_parent_child_cases(draw: st.DrawFn) -> ArgocdParentChildCase:
     """Generate an ACM-touching, auto-syncing child and one parent with known evidence."""
     child_namespace, parent_namespace = draw(st.tuples(_dns_label(max_size=16), _dns_label(max_size=16)))
     child_name, parent_name = draw(st.lists(_dns_label(max_size=16), min_size=2, max_size=2, unique=True))
+    # A parent in another namespace can carry the child's own name.
+    if child_namespace != parent_namespace and draw(st.booleans()):
+        parent_name = child_name
     child = draw(
         argocd_application_cases(
             namespace=child_namespace,
@@ -1607,6 +1610,8 @@ def argocd_parent_child_cases(draw: st.DrawFn) -> ArgocdParentChildCase:
         child["metadata"]["labels"] = {"argocd.argoproj.io/instance": instance}
     elif evidence == "generic-label":
         child["metadata"]["labels"] = {"app.kubernetes.io/instance": instance}
+    if draw(st.booleans()):
+        child["status"]["controllerNamespace"] = parent_namespace
     return ArgocdParentChildCase(
         child=child,
         parent=parent,
