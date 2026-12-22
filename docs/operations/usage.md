@@ -1086,7 +1086,9 @@ accepted outcome. A selected or recorded Backup in a phase that is neither pendi
 `backup_not_completed`; one with no status is refused with `invalid_backup_status`. Python
 selection skips a Backup in any other phase, including a status without a phase, so
 finalization can instead end at the verification timeout; it refuses an ACM-owned Backup with
-no status at once with `invalid_backup_status`. Preflight waits only for the pending phases;
+no status at once with `invalid_backup_status`. Collection selection skips only a Backup
+without a phase, which Velero has not started yet, and refuses when the newest other Backup
+failed. Preflight waits only for the pending phases;
 Bash postflight warns about them and also accepts the legacy `Finished` as complete. Postflight
 treats as latest the Backup with the newest `status.startTimestamp`, using the creation timestamp
 for a Backup that has not started, and measures its age from that same time, so a freshly synced

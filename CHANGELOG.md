@@ -791,6 +791,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer takes a Backup named `error` for a failed query. The Collection wait messages now
   read "still in progress after waiting"; result IDs are unchanged
   ([#429](https://github.com/tomazb/rh-acm-switchover/issues/429)).
+- Collection finalization no longer fails with `backup_not_completed` because the newest ACM
+  Backup has no phase yet. On Velero 1.17 and earlier a Backup has no phase until Velero
+  starts it, so this could happen after any schedule tick. The Collection now skips such a
+  Backup when it selects one, as Python does: it uses the newest Backup that has a phase, or
+  keeps waiting within the existing timeout. It still refuses when that Backup failed
+  ([#572](https://github.com/tomazb/rh-acm-switchover/issues/572)).
+
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
