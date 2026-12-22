@@ -469,8 +469,8 @@ python -m pytest tests/ --ignore=tests/release --ignore=tests/ansible_engine -v 
 End-to-end tests validate complete switchover cycles on real clusters:
 
 ```bash
-# Dry-run (no cluster changes)
-pytest -m e2e tests/e2e/ --e2e-dry-run
+# Offline checks of the E2E harness (no cluster needed; root CI runs them too)
+pytest -m "not e2e" tests/e2e/
 
 # Real switchover with soak testing controls
 pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cycle_switchover \

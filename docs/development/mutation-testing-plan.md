@@ -306,10 +306,11 @@ Baseline note for reruns:
   mutant workspace. Without that copy, parity-test imports drift from the
   mutant environment and the baseline is not comparable.
 
-Direct pause-patch payload drift is already comparatively well-covered by
-`tests/test_argocd_constants_parity.py` plus collection
-`test_acm_argocd_autosync.py`; the top surviving Argo CD mutants cluster around
-post-patch ground-truth verification, ApplicationSet safety boundaries,
+Direct pause-patch payload drift was already comparatively well-covered at this
+baseline by `tests/test_argocd_constants_parity.py` plus collection
+`test_acm_argocd_autosync.py` (since removed; the collection's Argo CD role
+contract tests now guard the shipped patch); the top surviving Argo CD mutants
+cluster around post-patch ground-truth verification, ApplicationSet safety boundaries,
 discovery helper mocks, and resume-on-failure replay paths instead.
 
 | Survivor group | Representative survivors | Class | Why it survived / parity read |

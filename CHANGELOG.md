@@ -259,8 +259,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#629](https://github.com/tomazb/rh-acm-switchover/issues/629).
 
 - **Breaking: the ACM support set for 2.0 is 2.14, 2.15, 2.16, 2.17 and 5.0 (Python + Collection +
-  Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: preflight refuses them with
-  `unknown_acm_minor` before any change, as do the primary-preparation and activation entry gates.
+  Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: in the Python CLI and the collection,
+  preflight refuses them with `unknown_acm_minor` before any change, as do the primary-preparation
+  and activation entry gates. The Bash `scripts/preflight-check.sh` only warns about them and still
+  exits 0 when no other check fails, so its exit status is not the refusal gate.
   ACM 5.0 is accepted on the `active_2_17` controller contract; 2.14–2.16 stay on
   `legacy_2_12_2_16` (contract names are historical identifiers and are not renamed). Each minor is
   re-pinned to the cluster-backup-operator commit of its newest z-stream on 2026-12-01: 2.14
@@ -307,6 +309,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The local test runner retains temporary directories for failed root and release-helper tests from one recent
   session. The opt-in E2E lane keeps its results in a separate temporary root with pytest's default retention.
+
+- **Result IDs in the Python CLI's `preflight-report.json` changed (#606).** A check that the
+  collection also runs now has the collection's `id`, for example
+  `preflight-kubeconfig-primary-connectivity` instead of `preflight-api-connectivity-(primary)`. No
+  ID contains parentheses any more. `details.check`, `status`, `severity`, `source`, the number of
+  results and the exit codes are unchanged, and so are the collection's IDs. No tagged release
+  contained the old IDs. If you parse Python reports made from the `ansible` branch, match the new
+  IDs, or match `details.check`, which did not change. Six checks that the two form factors split
+  differently keep different IDs; they are listed under "Preflight result IDs" in the collection's
+  `docs/artifact-schema.md`.
 
 - **Root tests no longer need Ansible; engine-parity tests have their own CI lane (#371).** The two
   tests that hard-require the Ansible engine moved to `tests/ansible_engine/`, which errors (never
@@ -454,6 +466,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gate remains blocked. Fake API tests and Phase 9B artifacts remain non-certification; Phase 9C stays
   blocked.
 - Refreshed `AGENTS.md` into a policy-first durable repository authority (#245). It now states repository-wide invariants and delegates changing detail to named authority documents, adding a mandatory start gate, an ordered authority hierarchy for resolving conflicts, a governed finding-disposition model, and a verification matrix keyed to the changed surface. Removed stale content that the repository had outgrown: the "monolithic orchestrator" description of the Python CLI, the claim that each phase handler checks the current phase, the "Phase 9B remains blocked" status, a command mislabelled as the full suite, and duplicated parity and module inventories. Release governance now names all eight enforced version surfaces, including `ansible_collections/tomazb/acm_switchover/galaxy.yml`, and defers to the collection compatibility authority for supported versions. Claude-specific hook, SKILLS, and graphify mechanics moved to `CLAUDE.md`; documentation guardrails now assert durable policy semantics instead of historical issue-specific sentences.
+- **The collection archive now contains the MIT license text (#567).** The collection directory holds
+  a copy of the repository's `LICENSE`, a test keeps the two identical, and the archive check fails for
+  an archive without it. The `galaxy.yml` description no longer calls the collection a "foundation": it
+  names the workflows the collection runs. `galaxy.yml` also gains the `issues` URL. The version and
+  the `license` key are unchanged. Refs [#567](https://github.com/tomazb/rh-acm-switchover/issues/567).
+
 - **Ansible Collection supported-version contract (breaking for `ansible-core` 2.15 users).** The collection now requires `ansible-core >=2.16.0,<2.22` (was `>=2.15.0`, unbounded) and `kubernetes.core >=6.0.0,<7.0.0` (was `>=3.0.0`, unbounded). `ansible-core` 2.15 has been EOL since November 2024 and is rejected by every `kubernetes.core` release from 5.4.4 onward; the previous unbounded constraints resolved `kubernetes.core` 6.5.0 against a 2.15 lane, which warned `does not support Ansible version` while CI still reported success. Collection CI now runs a two-lane matrix (`ansible-core` 2.16 on Python 3.11, 2.21 on Python 3.12) on pull requests **and** on pushes to `ansible`, and fails instead of warning when a resolved collection does not support the lane. The collection `requirements.txt` floor moves to `kubernetes>=28.0.0`, matching the repository root. `ansible_collections/tomazb/acm_switchover/docs/compatibility.md` is the new single authority for supported versions, the AAP posture, and the local validation commands (#244).
 - Repaired the collection execution-environment definition, whose base image `quay.io/ansible/ansible-runner:stable-2.15-latest` did not exist — that image repository has been unmaintained since 2022. It now builds from `docker.io/redhat/ubi9:latest` with an explicit `ansible-core` pin, and is documented as a build input that is not repository-tested. No AAP or certification claim is made (#244).
 - Clarified that ordinary development accumulates under `[Unreleased]` without version bumps or tags, while explicit releases synchronize every version location and tag the exact release commit.
@@ -720,6 +738,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   do. The later checks stay; refusal codes are unchanged, and a run without a journal is
   unaffected. See `docs/operations/usage.md` (Migration Evidence). Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
+
+- **A resumed Python activation clears a `disable-auto-import` that came back on the destination
+  hub (#623).** Once the step `clear_destination_disable_auto_import` was recorded complete, a
+  resume skipped it. If the annotation returned before the resume, for example because GitOps
+  re-applied old state, activation went on to `immediate-import`, which the import controller
+  ignores on such a cluster, and the run stalled at the wait for connected clusters. Every
+  activation attempt now runs the clear again, as the collection already did, and fails before
+  `immediate-import` when a removal does not hold. A hub without the annotation costs one read and
+  no write. A CLI dry run over such a state now also reads the destination's ManagedClusters and
+  reports the clusters it would clear; it still writes nothing. Refs
+  [#623](https://github.com/tomazb/rh-acm-switchover/issues/623).
 
 - **Container image documentation matches what the release publishes (#545):**
   `docs/getting-started/container.md`, `docs/getting-started/install.md` and `docs/operations/quickref.md` now
@@ -1687,8 +1716,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its restore-on-failure rescue. The CLI no longer deletes a BackupSchedule to pause it: primary
   preparation and finalization refuse a version below 2.12 with `SwitchoverError` before any
   BackupSchedule read or write, where they previously deleted it (pause) or skipped it ("handled via
-  restore"). Preflight already refuses ACM 2.11, so a supported run never reached that path. The
-  saved-schedule recreate path on a hub without a BackupSchedule is unchanged. Refs
+  restore"). Preflight already refuses ACM 2.11, so a supported run never reached that path. The same
+  check comes first on the path that recreates the saved schedule on a hub without a BackupSchedule:
+  there too, the CLI and the collection refuse a version below 2.12, or one that does not parse,
+  before any BackupSchedule write. Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 
 - **Breaking: Python 3.10 is no longer supported by the Python CLI.** Python 3.10 reached end of

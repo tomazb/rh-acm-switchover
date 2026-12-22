@@ -73,6 +73,11 @@ def test_missing_rbac_bootstrap_file_is_reported(tmp_path, expected):
     assert _problems(tmp_path, expected, expected - {RBAC_SCRIPT}) == [f"missing: {RBAC_SCRIPT}"]
 
 
+def test_missing_license_is_reported(tmp_path, expected):
+    """The MIT license requires its text in every copy, so an archive without it must not be published."""
+    assert _problems(tmp_path, expected, expected - {"LICENSE"}) == ["missing: LICENSE"]
+
+
 def test_galaxy_yml_in_the_archive_is_unexpected(tmp_path, expected):
     """ansible-galaxy replaces galaxy.yml with MANIFEST.json; an archive that carries it was not built."""
     assert _problems(tmp_path, expected, expected | {"galaxy.yml"}) == ["unexpected: galaxy.yml"]
@@ -139,7 +144,7 @@ def test_duplicate_member_is_reported(tmp_path, expected):
 
 
 def test_expected_files_hold_runtime_assets_and_nothing_under_tests(expected):
-    for required in ("meta/runtime.yml", "README.md", "MANIFEST.json", "FILES.json", RBAC_SCRIPT):
+    for required in ("meta/runtime.yml", "README.md", "LICENSE", "MANIFEST.json", "FILES.json", RBAC_SCRIPT):
         assert required in expected
 
     assert "galaxy.yml" not in expected

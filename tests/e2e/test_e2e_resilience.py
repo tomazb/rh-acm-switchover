@@ -1,6 +1,5 @@
-"""Fake-backed failure injection tests and a skipped real-cluster recovery example."""
+"""Fake-backed failure injection tests."""
 
-from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -463,45 +462,3 @@ class TestOrchestratorWithInjection:
         assert activation_called is False
         assert result.success is False
         assert any(pr.phase_name == "failure_injection" and not pr.success for pr in result.phase_results)
-
-
-@pytest.mark.e2e
-@pytest.mark.resilience
-@pytest.mark.skip(reason="Example only: real-cluster recovery is unconditionally skipped")
-class TestRealClusterResilience:
-    """Illustrative recovery scenario. Pytest skips it even when both hub contexts are supplied."""
-
-    def test_real_cluster_pause_backup_recovery(
-        self,
-        e2e_config,
-        require_cluster_contexts,
-        validate_cluster_access,
-        cycle_output_dir,
-    ):
-        """
-        Test that system recovers after backup is paused mid-cycle.
-
-        This test:
-        1. Injects pause-backup failure before primary preparation
-        2. Verifies the cycle handles the failure
-        3. Runs a second cycle to verify recovery
-        """
-        if e2e_config.dry_run:
-            pytest.skip("Skipping real cluster test in dry-run mode")
-
-        config = replace(
-            e2e_config,
-            inject_failure="pause-backup",
-            inject_at_phase="primary_prep",
-            cycles=2,  # Run 2 cycles to test recovery
-            stop_on_failure=False,
-            output_dir=cycle_output_dir,
-        )
-
-        orchestrator = E2EOrchestrator(config)
-        result = orchestrator.run_all_cycles()
-
-        # Even with injection, we should complete cycles
-        assert len(result.cycles) == 2
-        # Recovery cycle should succeed if injection was cleaned up
-        assert result.cycles[1].success is True

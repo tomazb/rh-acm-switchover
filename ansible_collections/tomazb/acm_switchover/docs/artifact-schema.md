@@ -125,6 +125,49 @@ this rule: discovery sends no Kubernetes request and carries no `K8S_AUTH_*` che
   - `details`
   - `recommended_action`
 
+### Preflight result IDs
+
+A check that both form factors run has the same `id` in the Python CLI report and in the
+collection report. Use `source` to tell the two reports apart. The full list of report IDs is
+`tests/fixtures/preflight_result_ids.json` in the project repository; a test compares it with the
+IDs in both sources.
+
+These checks are split differently, so their IDs stay different. `<hub>` is `primary` or
+`secondary`.
+
+| Python CLI | Collection | Difference |
+| --- | --- | --- |
+| `preflight-acm-version-<hub>` | `preflight-version-secondary` | Python records detection for each hub on every run. The collection records it for restore-only, and otherwise inside `preflight-version-compatibility` |
+| `preflight-acm-observability` | `preflight-observability-primary` | Python has one result for both hubs, the collection one for the primary |
+| `preflight-rbac-permissions` | `preflight-rbac-<hub>` | Python has one result for both hubs, the collection one per hub |
+| `preflight-backup-schedule-configuration` | `preflight-backup-schedule`, `preflight-backup-schedule-use-managed-service-account` | Python checks presence and `useManagedServiceAccount` in one result |
+| `preflight-backup-status` | `preflight-backup-latest`, `preflight-backup-latest-completed`, `preflight-backup-in-progress-after-wait`, each also with the suffix `-restore-only` | Python has one result for presence, the wait and completion |
+| `preflight-namespace-<namespace>-<hub>` | `preflight-namespaces-<hub>` | Python checks the ACM and the backup namespace separately, the collection checks the backup namespace |
+
+Only the Python CLI writes `preflight-kubeconfig-user-names` and `preflight-kubeconfig-load`. Only
+the collection writes the results of its input checks (`preflight-input-operation`,
+`preflight-input-primary-context`, `preflight-input-secondary-context`,
+`preflight-input-distinct-hub-contexts`, `preflight-input-primary-kubeconfig`,
+`preflight-input-secondary-kubeconfig`, `preflight-input-report-dir` and
+`preflight-input-checkpoint-path`), `preflight-gitops-warning`, `preflight-auto-import-orphan`,
+`preflight-auto-import-orphan-check`, `preflight-clusterdeployments`,
+`preflight-managed-cluster-backups` and `preflight-runtime-error`.
+
+The settings check that runs before the report exists also names its results
+(`preflight-input-settings-<setting>`), but they never appear in a report: see
+[Refusals before a report](#refusals-before-a-report).
+
+An equal ID means the same check, not the same entry:
+
+- `severity` can differ. `preflight-tooling-cluster-cli` is `critical` in Python and `warning` in
+  the collection.
+- Python writes only `pass` and `fail` as `status`. The collection can also write `error`, `warn`
+  and `skip`.
+- A result can be missing on one side. For example, Python writes
+  `preflight-managed-clusters-after-latest-backup` only when that check fails.
+- An ID that starts with `preflight-unmapped-` is a Python check with no assigned ID. That is a
+  defect to report; the result itself is valid.
+
 ## Core Switchover Report Contract
 
 - Path: `{{ acm_switchover_execution.report_dir }}/switchover-report.json`

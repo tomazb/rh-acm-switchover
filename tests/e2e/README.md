@@ -45,11 +45,13 @@ cp .env.example .env
 # adjust contexts, cycles, output dir if needed
 ```
 
-2) Run a dry-run smoke (no cluster changes):
+2) Run the offline harness checks (no cluster needed; the root CI job runs them too):
 
 ```bash
-pytest tests/e2e -m e2e --e2e-dry-run
+pytest tests/e2e -m "not e2e"
 ```
+
+`--e2e-dry-run` is not a preview against real hubs: the live tests (`-m e2e`) are all skipped with it.
 
 3) Run a single real switchover (passive + secondary):
 
@@ -180,7 +182,7 @@ python3 tests/e2e/e2e_analyzer.py \
 
 ## Testing Scenarios (Pytest)
 
-- **Smoke (dry-run):** `pytest tests/e2e -m e2e --e2e-dry-run`
+- **Offline harness checks:** `pytest tests/e2e -m "not e2e"`
 - **Single cycle:** `pytest tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_single_switchover_cycle -m e2e --primary-context mgmt1 --secondary-context mgmt2 --e2e-cycles 1`
 - **Multi-cycle soak:** select `TestE2ESwitchover::test_multi_cycle_switchover` and set `--e2e-cycles N`
 - **Stop the soak on its first failure:** add `--e2e-max-failures 1`
@@ -231,9 +233,8 @@ and whether dry-run injectors leave cluster resources untouched. Run them locall
 python -m pytest tests/e2e -m "resilience and not e2e"
 ```
 
-Pytest always skips the `TestRealClusterResilience` recovery example, even with
-both hub contexts supplied. The on-demand switchover tests accept the failure
-injection options for live runs.
+No test checks recovery from an injected failure on real hubs. The on-demand
+switchover tests accept the failure injection options for live runs.
 
 **Chaos test with multiple random failures:**
 
@@ -339,11 +340,9 @@ Enable verbose logging with pytest’s `-v` and review per-cycle logs/metrics un
 ### GitHub Actions Example (Recommended)
 
 ```yaml
-- name: Run E2E Tests
+- name: Run offline E2E harness checks
   run: |
-    pytest -m e2e tests/e2e/ \
-      --e2e-dry-run \
-      --e2e-cycles 1 \
+    pytest -m "not e2e" tests/e2e/ \
       --junitxml=junit.xml
     
 - name: Upload test results
@@ -352,13 +351,6 @@ Enable verbose logging with pytest’s `-v` and review per-cycle logs/metrics un
   with:
     name: e2e-test-results
     path: junit.xml
-    
-- name: Analyze Results
-  if: always()
-  run: |
-    python3 tests/e2e/e2e_analyzer.py \
-      --results-dir ./e2e-results-* \
-      --output ./e2e-report.html
 ```
 
 ### Jenkins Pipeline Example (Recommended)

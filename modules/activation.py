@@ -279,9 +279,9 @@ class SecondaryActivation:
 
             # #600: the import controller skips a ManagedCluster that carries disable-auto-import,
             # whatever immediate-import says; clear the destination's stale annotation first.
-            with self.state.step("clear_destination_disable_auto_import", logger) as should_run:
-                if should_run:
-                    self._clear_destination_disable_auto_import()
+            # #623: it runs on every attempt; a completed marker does not prove what the hub holds now.
+            with self.state.step("clear_destination_disable_auto_import", logger):
+                self._clear_destination_disable_auto_import()
 
             # Apply immediate-import annotations when ImportOnly is in effect (ACM 2.14+)
             with self.state.step("apply_immediate_import_annotations", logger) as should_run:

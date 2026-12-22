@@ -65,7 +65,7 @@ pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cy
   --e2e-output-dir ./e2e-soak-test
 ```
 
-### Dry-Run Test (CI)
+### Offline Test (CI)
 
 **Before (bash, removed in 2.0):**
 ```bash
@@ -74,8 +74,11 @@ pytest -m e2e tests/e2e/test_e2e_switchover.py::TestE2ESwitchover::test_multi_cy
 
 **After (pytest):**
 ```bash
-pytest -m e2e tests/e2e/ --e2e-dry-run
+pytest -m "not e2e" tests/e2e/
 ```
+
+These tests check the harness with fakes and contact no cluster. With `--e2e-dry-run`, the live
+tests (`-m e2e`) are all skipped.
 
 ### Interrupted runs
 
@@ -149,11 +152,9 @@ print(f"Success rate: {result.success_rate:.1f}%")
 
 **After (pytest in workflow):**
 ```yaml
-- name: Run E2E Tests
+- name: Run offline E2E harness checks
   run: |
-    pytest -m e2e tests/e2e/ \
-      --e2e-cycles 3 \
-      --e2e-dry-run \
+    pytest -m "not e2e" tests/e2e/ \
       --junitxml=junit.xml
       
 - name: Upload test results

@@ -41,8 +41,9 @@ The archive that `ansible-galaxy collection build` produces holds exactly the
 collection files that git tracks outside `tests/`, without `galaxy.yml`, plus
 the `MANIFEST.json` and `FILES.json` that the build generates: the roles,
 plugins, playbooks, examples, these documents, `meta/runtime.yml`, the README,
-and the dependency files (`requirements.yml`, `requirements.txt`, `bindep.txt`,
-`execution-environment.yml`).
+the MIT license text (`LICENSE`, an identical copy of the file at the repository
+root), and the dependency files (`requirements.yml`, `requirements.txt`,
+`bindep.txt`, `execution-environment.yml`).
 
 `build_ignore` in `galaxy.yml` keeps these out:
 
