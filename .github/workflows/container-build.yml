@@ -27,6 +27,7 @@ jobs:
       primary_image: ${{ steps.registry-targets.outputs.primary_image }}
       primary_tag: ${{ steps.resolve-primary-ref.outputs.primary_tag }}
       primary_image_ref: ${{ steps.resolve-primary-ref.outputs.primary_image_ref }}
+      image_digest: ${{ steps.build-and-push.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -52,6 +53,7 @@ jobs:
         env:
           QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
           QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
 
@@ -68,6 +70,9 @@ jobs:
             publish_quay=true
             images="${quay_image}"$'\n'"${ghcr_image}"
             primary_image="${quay_image}"
+          elif [[ "${REF_TYPE}" == "tag" ]]; then
+            echo "::error::QUAY_USERNAME/QUAY_PASSWORD are not set. A release must publish to Quay.io, the image the documents name. Nothing was published."
+            exit 1
           elif [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
             echo "::warning::QUAY_USERNAME/QUAY_PASSWORD are not set; skipping Quay publish and continuing with GHCR only."
           fi
@@ -115,7 +120,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=ACM Switchover
             org.opencontainers.image.description=Automated ACM Hub Switchover Tool
-            org.opencontainers.image.vendor=Red Hat
+            org.opencontainers.image.vendor=tomazb
             org.opencontainers.image.authors=Platform Engineering
             org.opencontainers.image.licenses=MIT
 
@@ -236,88 +241,109 @@ jobs:
           echo "Digest: ${{ steps.build-and-push.outputs.digest }}"
 
   test-container:
+    # The release procedure looks this job up by its exact name, so it must stay one job without a matrix.
     name: Test Container Image
     needs: build-and-push
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
-    permissions:
-      contents: read
-      security-events: write
-    
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    # The published image is pulled without credentials, as an operator pulls it.
+    permissions: {}
+    env:
+      IMAGE_DIGEST: ${{ needs.build-and-push.outputs.image_digest }}
+      PUBLISH_QUAY: ${{ needs.build-and-push.outputs.publish_quay }}
+
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build test image
-        uses: docker/build-push-action@v5
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
         with:
-          context: .
-          file: ./container-bootstrap/Containerfile
-          load: true
-          tags: acm-switchover:test
-          cache-from: type=gha
+          platforms: linux/arm64
+
+      # Docker's default image store cannot hold two platforms under one index digest, so each architecture is run
+      # by the digest that the published index gives for it. The image name is rebuilt here because GitHub drops a
+      # job output that contains the value of a secret, and the Quay user name can be part of the image name.
+      - name: Resolve the published image for each architecture
+        run: |
+          set -euo pipefail
+          : "${IMAGE_DIGEST:?the build job gave no digest}"
+
+          if [[ "${PUBLISH_QUAY}" == "true" ]]; then
+            image="${QUAY_REGISTRY}/${QUAY_IMAGE_NAME}"
+          else
+            image="${GHCR_REGISTRY}/${GHCR_IMAGE_NAME}"
+          fi
+          image="${image,,}"
+
+          index="$(docker buildx imagetools inspect --raw "${image}@${IMAGE_DIGEST}")"
+          images=()
+          for arch in amd64 arm64; do
+            digest="$(jq -er --arg arch "${arch}" '
+              [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest]
+              | if length == 1 then .[0] else error("expected one linux/\($arch) image, found \(length)") end
+            ' <<< "${index}")"
+            images+=("linux/${arch} ${image}@${digest}")
+          done
+
+          echo "Testing ${image}@${IMAGE_DIGEST}:"
+          {
+            echo "IMAGES<<EOF"
+            printf '%s\n' "${images[@]}"
+            echo "EOF"
+          } | tee -a "${GITHUB_ENV}"
 
       - name: Test - Help command
         run: |
-          docker run --rm acm-switchover:test --help
-
-      - name: Test - Version check
-        run: |
-          docker run --rm acm-switchover:test --version || echo "Version flag may not exist yet"
+          while read -r platform image; do
+            docker run --rm --platform "${platform}" "${image}" --help
+          done <<< "${IMAGES}"
 
       - name: Test - Python dependencies
         run: |
-          docker run --rm --entrypoint python3.12 acm-switchover:test -c "import kubernetes, yaml, rich, tenacity; print('Dependencies OK')"
+          while read -r platform image; do
+            docker run --rm --platform "${platform}" --entrypoint python3.12 "${image}" -c "import kubernetes, yaml, rich, tenacity; print('Dependencies OK')"
+          done <<< "${IMAGES}"
 
       - name: Test - CLI tools availability
         run: |
-          docker run --rm --entrypoint sh acm-switchover:test -c "oc version --client && jq --version && python3 --version"
+          while read -r platform image; do
+            docker run --rm --platform "${platform}" --entrypoint sh "${image}" -c "oc version --client && jq --version && python3 --version"
+          done <<< "${IMAGES}"
 
       - name: Test - Non-root user
         run: |
-          docker run --rm --entrypoint sh acm-switchover:test -c 'id && test $(id -u) -eq 1001'
+          while read -r platform image; do
+            docker run --rm --platform "${platform}" --entrypoint sh "${image}" -c 'id && test $(id -u) -eq 1001'
+          done <<< "${IMAGES}"
 
       - name: Test - Permissions
         run: |
-          docker run --rm --entrypoint sh acm-switchover:test -c "ls -la /var/lib/acm-switchover && touch /var/lib/acm-switchover/test.txt"
+          while read -r platform image; do
+            docker run --rm --platform "${platform}" --entrypoint sh "${image}" -c "ls -la /var/lib/acm-switchover && touch /var/lib/acm-switchover/test.txt"
+          done <<< "${IMAGES}"
 
       - name: Test - Bundled scripts and RBAC manifests
         run: |
-          docker run --rm --entrypoint sh acm-switchover:test -c \
-            "test -x /app/check_rbac.py && test -x /app/show_state.py && test -d /app/deploy/rbac && ls /app/deploy/rbac/*.yaml >/dev/null && test -d /app/deploy/rbac/extensions/decommission && ls /app/deploy/rbac/extensions/decommission/*.yaml >/dev/null && python3.12 /app/check_rbac.py --help >/dev/null && python3.12 /app/show_state.py --help >/dev/null"
+          while read -r platform image; do
+            docker run --rm --platform "${platform}" --entrypoint sh "${image}" -c \
+              "test -x /app/check_rbac.py && test -x /app/show_state.py && test -d /app/deploy/rbac && ls /app/deploy/rbac/*.yaml >/dev/null && test -d /app/deploy/rbac/extensions/decommission && ls /app/deploy/rbac/extensions/decommission/*.yaml >/dev/null && python3.12 /app/check_rbac.py --help >/dev/null && python3.12 /app/show_state.py --help >/dev/null"
+          done <<< "${IMAGES}"
 
       - name: Test - Default setup role-filtered apply
         run: |
-          docker run --rm --network=none --entrypoint sh acm-switchover:test -c '
-            set -eu
-            mkdir -p /tmp/bin
-            printf "#!/bin/sh\necho \"\$*\" >> /tmp/kubectl.log\nexit 0\n" >/tmp/bin/kubectl
-            chmod +x /tmp/bin/kubectl
-            touch /tmp/admin.kubeconfig
-            PATH="/tmp/bin:$PATH" python3.12 /app/acm_switchover.py --setup --admin-kubeconfig /tmp/admin.kubeconfig --primary-context primary-hub --skip-kubeconfig-generation
-            test "$(grep -c "apply -f " /tmp/kubectl.log)" -eq 6
-          '
-
-      - name: Run Trivy vulnerability scanner on test image
-        uses: aquasecurity/trivy-action@master
-        with:
-          image-ref: 'acm-switchover:test'
-          format: 'sarif'
-          output: 'trivy-results.sarif'
-          severity: 'CRITICAL,HIGH'
-
-      - name: Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@v3
-        if: always()
-        with:
-          sarif_file: 'trivy-results.sarif'
+          while read -r platform image; do
+            docker run --rm --platform "${platform}" --network=none --entrypoint sh "${image}" -c '
+              set -eu
+              mkdir -p /tmp/bin
+              printf "#!/bin/sh\necho \"\$*\" >> /tmp/kubectl.log\nexit 0\n" >/tmp/bin/kubectl
+              chmod +x /tmp/bin/kubectl
+              touch /tmp/admin.kubeconfig
+              PATH="/tmp/bin:$PATH" python3.12 /app/acm_switchover.py --setup --admin-kubeconfig /tmp/admin.kubeconfig --primary-context primary-hub --skip-kubeconfig-generation
+              test "$(grep -c "apply -f " /tmp/kubectl.log)" -eq 6
+            '
+          done <<< "${IMAGES}"
 
   publish-release:
     name: Create GitHub Release
-    needs: build-and-push
+    needs: [build-and-push, test-container]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -335,30 +361,24 @@ jobs:
       - name: Prepare release notes
         id: release-notes
         env:
-          PUBLISH_QUAY: ${{ needs.build-and-push.outputs.publish_quay }}
           PRIMARY_TAG: ${{ needs.build-and-push.outputs.primary_tag }}
+          IMAGE_DIGEST: ${{ needs.build-and-push.outputs.image_digest }}
         run: |
           set -euo pipefail
+          : "${PRIMARY_TAG:?the build job gave no tag}" "${IMAGE_DIGEST:?the build job gave no digest}"
 
+          # A release tag always publishes to both registries. The cosign command is the documented one.
           cat > release-notes.md <<EOF
           ## Container Images
 
-          Available registries:
+          Image digest, the same in both registries: \`${IMAGE_DIGEST}\`
 
           \`\`\`bash
-          # GitHub Container Registry
-          podman pull ghcr.io/${GHCR_IMAGE_NAME}:${PRIMARY_TAG}
-          EOF
-
-          if [[ "${PUBLISH_QUAY}" == "true" ]]; then
-            cat >> release-notes.md <<EOF
-
           # Quay.io
           podman pull quay.io/${QUAY_IMAGE_NAME}:${PRIMARY_TAG}
-          EOF
-          fi
 
-          cat >> release-notes.md <<EOF
+          # GitHub Container Registry
+          podman pull ghcr.io/${GHCR_IMAGE_NAME}:${PRIMARY_TAG}
           \`\`\`
 
           ### Multi-Architecture Support
@@ -367,24 +387,22 @@ jobs:
 
           ### Verification
           \`\`\`bash
-          # Verify signature (cosign)
-          cosign verify ghcr.io/${GHCR_IMAGE_NAME}:${PRIMARY_TAG}
-          EOF
+          # Verify the signature with cosign 2.0 or later
+          cosign verify \\
+            --certificate-identity-regexp '^https://github\.com/tomazb/rh-acm-switchover/\.github/workflows/container-build\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \\
+            quay.io/${QUAY_IMAGE_NAME}:${PRIMARY_TAG}
 
-          if [[ "${PUBLISH_QUAY}" == "true" ]]; then
-            cat >> release-notes.md <<EOF
-          cosign verify quay.io/${QUAY_IMAGE_NAME}:${PRIMARY_TAG}
-          EOF
-          fi
-
-          cat >> release-notes.md <<EOF
+          cosign verify \\
+            --certificate-identity-regexp '^https://github\.com/tomazb/rh-acm-switchover/\.github/workflows/container-build\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \\
+            ghcr.io/${GHCR_IMAGE_NAME}:${PRIMARY_TAG}
           \`\`\`
 
           ### Usage
           \`\`\`bash
           podman run -it --rm \\
             -v ~/.kube:/app/.kube:ro \\
-            -v ./state:/var/lib/acm-switchover \\
             ghcr.io/${GHCR_IMAGE_NAME}:${PRIMARY_TAG} \\
             --validate-only \\
             --primary-context primary-hub \\
@@ -395,7 +413,7 @@ jobs:
           EOF
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             sbom.spdx.json

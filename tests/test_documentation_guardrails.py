@@ -1,8 +1,10 @@
 """Regression checks for maintained support documentation."""
 
 import ast
+import os
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -3526,6 +3528,188 @@ def test_container_build_signing_probes(old, new, rejected):
     assert bool(_signing_problem(workflow.replace(old, new, 1))) is rejected
 
 
+_RELEASE_NOTES = "the generated release notes"
+_RELEASE_DIGEST = "sha256:" + "0123456789abcdef" * 4
+_STATE_TARGET = "/var/lib/acm-switchover"
+
+
+def _render_release_notes(workflow_text: str, directory: Path) -> str:
+    """Run the workflow's release-notes script as for tag v2.0.0 and return the file it writes."""
+    workflow = yaml.safe_load(workflow_text)
+    step = next(step for step in workflow["jobs"]["publish-release"]["steps"] if step.get("id") == "release-notes")
+    env = {
+        **os.environ,
+        **workflow["env"],
+        "GHCR_IMAGE_NAME": f"{UPSTREAM_REPOSITORY.split('/')[0]}/acm-switchover",
+        "PRIMARY_TAG": "2.0.0",
+        "IMAGE_DIGEST": _RELEASE_DIGEST,
+    }
+    subprocess.run(["bash", "-e", "-c", step["run"]], cwd=directory, env=env, check=True, capture_output=True)
+    return (directory / "release-notes.md").read_text(encoding="utf-8")
+
+
+def _release_notes_problems(notes: str) -> list[str]:
+    """How the notes' digest and verification commands differ from what the documents describe."""
+    problems: list[str] = []
+    code, commands = _code(_RELEASE_NOTES, notes, problems)
+    if _RELEASE_DIGEST not in [text for _, text in code]:
+        problems.append("the notes do not name the image digest")
+    found = [words for _, words in _cosign_commands(commands)]
+    expected = [[*COSIGN_VERIFY, f"{name}:2.0.0"] for name in _published_image_names()]
+    if found != expected:
+        problems.append(f"the notes verify the image with {found}, not {expected}")
+    return problems
+
+
+def test_release_notes_verify_the_image_as_documented(tmp_path):
+    """The generated notes carry the documented cosign command for both images, and the image digest (#573)."""
+    problems = _release_notes_problems(_render_release_notes(_read(CONTAINER_BUILD_WORKFLOW), tmp_path))
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        (
+            "            --certificate-oidc-issuer https://token.actions.githubusercontent.com \\\\\n",
+            "",
+            "the notes verify",
+        ),
+        ("@refs/tags/v[0-9]+", "@refs/heads/main[0-9]*", "the notes verify"),
+        ("            quay.io/${QUAY_IMAGE_NAME}:${PRIMARY_TAG}\n", "            quay.io/x\n", "the notes verify"),
+        ("\\`${IMAGE_DIGEST}\\`", "in the workflow log", "do not name the image digest"),
+    ],
+    ids=["no-issuer", "other-identity", "other-image", "no-digest"],
+)
+def test_release_notes_guard_detects_changes(tmp_path, old, new, reason):
+    """Each change to the release-notes script must make the guard name that change."""
+    workflow = _read(CONTAINER_BUILD_WORKFLOW)
+    assert old in workflow, f"{CONTAINER_BUILD_WORKFLOW} no longer holds the probe's anchor {old!r}"
+    problems = _release_notes_problems(_render_release_notes(workflow.replace(old, new, 1), tmp_path))
+    assert any(reason in problem for problem in problems), "\n".join(problems) or "the guard found nothing"
+
+
+def _state_mount_problems(path: str, content: str, directory: Path) -> tuple[int, list[str]]:
+    """(mounts checked, problems): run each command that mounts the state directory with a stub `podman`, from a
+    directory whose path holds a space, and look at the volume arguments that podman receives."""
+    problems: list[str] = []
+    commands = _code(path, content, problems)[1]
+    here = directory / "a b"
+    log = directory / "podman.log"
+    stub = directory / "bin" / "podman"
+    if not here.exists():
+        here.mkdir()
+        stub.parent.mkdir()
+        stub.write_text(f"#!/bin/bash\nprintf '%s\\0' \"$@\" > '{log}'\n", encoding="utf-8")
+        stub.chmod(0o755)
+    checked = 0
+    for line, command in commands:
+        if f"/state:{_STATE_TARGET}" not in command:
+            continue
+        checked += 1
+        script = command
+        if command.startswith("-v "):  # the option on its own
+            script = f"podman run {command}"
+        elif command.startswith("alias acm-switchover="):
+            script = f"shopt -s expand_aliases\n{command}\nacm-switchover --help"
+        log.write_text("", encoding="utf-8")
+        env = {"PATH": str(stub.parent), "HOME": "/home/operator"}  # only the stub can run
+        subprocess.run(["/bin/bash", "-c", script], cwd=here, env=env, check=False, capture_output=True)
+        words = log.read_text(encoding="utf-8").split("\0")
+        volumes = [value for option, value in zip(words, words[1:]) if option == "-v"]
+        good = [
+            value
+            for value in volumes
+            if value.startswith((f"{here}/state:{_STATE_TARGET}", f"./state:{_STATE_TARGET}"))
+        ]
+        if len(good) != 1:
+            problems.append(f"{path}:{line}: `{command}` mounts {volumes} when the current path holds a space")
+    prepared = [command for _, command in commands]
+    if checked and not {"mkdir -p state", "chmod g+rwx state"} <= set(prepared):
+        problems.append(f"{path}: mounts the state directory but does not say how to prepare it")
+    return checked, problems
+
+
+def test_state_mount_examples_survive_a_path_with_a_space(tmp_path):
+    """Every state mount works when pasted into a directory whose path holds a space, once prepared (#573)."""
+    texts = {path: _read(path) for path in (*OPERATOR_IMAGE_DOCS, CI_SETUP_DOC)}
+    texts[_RELEASE_NOTES] = _render_release_notes(_read(CONTAINER_BUILD_WORKFLOW), tmp_path)
+    results = {path: _state_mount_problems(path, content, tmp_path) for path, content in texts.items()}
+    problems = [problem for _, found in results.values() for problem in found]
+    assert not problems, "\n".join(problems)
+    # container.md has ten and quickref.md five. The floor stops the guard passing while it reads nothing.
+    assert sum(checked for checked, _ in results.values()) >= 15, results
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new", "reason"),
+    [
+        (_CONTAINER, '"$(pwd)/state:/var/lib/acm-switchover"', "$(pwd)/state:/var/lib/acm-switchover", "holds a space"),
+        (
+            _CONTAINER,
+            '"$(pwd)/state:/var/lib/acm-switchover:Z"',
+            "$(pwd)/state:/var/lib/acm-switchover:Z",
+            "holds a space",
+        ),
+        (
+            _QUICKREF,
+            '`-v "$(pwd)/state:/var/lib/acm-switchover"`',
+            "`-v $(pwd)/state:/var/lib/acm-switchover`",
+            "holds a",
+        ),
+        (_QUICKREF, "chmod g+rwx state\n", "", "how to prepare it"),
+        (
+            _INSTALL,
+            "acm-switchover:2 --help\n",
+            "acm-switchover:2 --help\n-v ./state:/var/lib/acm-switchover\n",
+            "how to",
+        ),
+    ],
+    ids=["unquoted", "unquoted-selinux", "unquoted-table", "no-preparation", "mount-without-preparation"],
+)
+def test_state_mount_guard_detects_changes(tmp_path, path, old, new, reason):
+    """Each change to a document must make the guard name that change."""
+    content = _read(path)
+    assert old in content, f"{path} no longer holds the probe's anchor {old!r}"
+    problems = _state_mount_problems(path, content.replace(old, new, 1), tmp_path)[1]
+    assert any(reason in problem for problem in problems), "\n".join(problems) or "the guard found nothing"
+
+
+def test_state_mount_guard_reads_the_alias(tmp_path):
+    """The quickref alias is one long quoted word, so an unquoted `$(pwd)` in it must be seen too (#573)."""
+    before, alias, after = _read(_QUICKREF).partition("alias acm-switchover=")
+    assert alias
+    unquoted = after.replace('"$(pwd)/state:/var/lib/acm-switchover"', "$(pwd)/state:/var/lib/acm-switchover", 1)
+    assert unquoted != after
+    problems = _state_mount_problems(_QUICKREF, before + alias + unquoted, tmp_path)[1]
+    assert len(problems) == 1 and "alias acm-switchover=" in problems[0], problems
+
+
+def test_help_example_in_install_guide_mounts_no_state_directory():
+    """`--help` needs no state, and podman refuses a bind mount whose source is missing (#573)."""
+    commands = [command for _, command in _code(_INSTALL, _read(_INSTALL), [])[1]]
+    help_runs = [command for command in commands if command.startswith("podman run") and command.endswith(" --help")]
+    assert help_runs
+    assert not [command for command in help_runs if _STATE_TARGET in command]
+
+
+def test_custom_registry_section_names_only_workflow_settings():
+    """The settings in ci.md's "Custom Image Registry" section must exist in container-build.yml (#573)."""
+    section = _read(CI_SETUP_DOC).split("### Custom Image Registry\n", 1)[1].split("\n### ", 1)[0]
+    workflow_text = _read(CONTAINER_BUILD_WORKFLOW)
+    settings = {*yaml.safe_load(workflow_text)["env"], *re.findall(r"\bsecrets\.(\w+)", workflow_text)}
+    code = " ".join(text for _, text in _code(CI_SETUP_DOC, section, [])[0])
+    assert set(re.findall(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b", code)) == settings
+
+
+def test_container_documents_link_to_existing_repository_pages():
+    """A GitHub URL below this repository needs a page name that GitHub has; `/docs` is a 404 (#573)."""
+    pages = {"actions", "archive", "blob", "issues", "releases", "tree"}
+    for path in (*OPERATOR_IMAGE_DOCS, CI_SETUP_DOC):
+        found = set(re.findall(rf"https://github\.com/{UPSTREAM_REPOSITORY}/([\w-]+)", _read(path)))
+        assert found <= pages, f"{path} links to {sorted(found - pages)} below the repository URL"
+
+
 # Operator documents whose CLI examples must get past the argument parser (#543). Globs are
 # relative to the repository root, and each must match at least one file.
 CLI_EXAMPLE_DOCS = (
@@ -3573,7 +3757,7 @@ _VARIABLE_REFERENCE = re.compile(r"\$(?:(\w+)|\{(\w+)\}|\{[^}]*\})")
 _CLI_MENTION_LINES = (
     "-v ./state:/var/lib/acm-switchover",
     "alias acm-switchover=podman run -it --rm \n  -v ~/.kube:/app/.kube:ro \n"
-    "  -v $(pwd)/state:/var/lib/acm-switchover \n  quay.io/tomazborstnar/acm-switchover:2",
+    '  -v "$(pwd)/state:/var/lib/acm-switchover" \n  quay.io/tomazborstnar/acm-switchover:2',
     "chmod +x acm_switchover.py",
     "sudo chmod +x /usr/local/bin/acm-switchover",
     "sudo cp acm_switchover.py /usr/local/bin/acm-switchover",
