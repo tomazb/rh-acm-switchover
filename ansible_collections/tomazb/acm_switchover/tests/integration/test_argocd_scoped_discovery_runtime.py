@@ -1016,6 +1016,31 @@ def test_a_child_in_one_argocd_instance_pauses_once_its_parent_is_off(tmp_path, 
         secondary.close()
 
 
+def test_a_tracking_id_does_not_hide_the_parent_that_the_label_names(tmp_path):
+    """#638: the child moved from blue/old to an Application of another Argo CD, which tracks by label."""
+    child = application("blue", "child", automated=True)
+    child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = "blue_old:argoproj.io/Application:blue/child"
+    child["metadata"]["labels"] = {"argocd.argoproj.io/instance": "active"}
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("blue", "owned", automated=True)])
+    secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid",
+        applications=[
+            child,
+            application("blue", "old", automated=False, acm_touching=False),
+            application("openshift-gitops", "active", automated=True, acm_touching=False),
+        ],
+    )
+    try:
+        completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary, namespace="blue")
+
+        assert completed.returncode == 2, output
+        assert "names the parent active, which discovery limited to one namespace cannot identify" in output
+        assert primary.patches == [] and secondary.patches == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
 def test_a_blocker_that_appears_after_the_first_check_leaves_the_primary_paused(tmp_path):
     """The documented limit of the first check: the secondary's own pause discovers it again (#638)."""
     primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("argocd", "owned", automated=True)])

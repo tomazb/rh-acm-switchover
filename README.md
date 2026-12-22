@@ -216,7 +216,7 @@ Managed pause fails closed in these cases:
 - `status.resources` is missing, empty, or malformed for an auto-sync Application.
 - A live re-read shows auto-sync still enabled after patching.
 
-For ApplicationSet-managed apps, pause or update the parent ApplicationSet, generator, or template rather than the generated child Application. For a child of another Application, turn off auto-sync on the parent first. See [Managed pause safety checks](docs/operations/usage.md#argo-cd-detection-and-management) for what the checks can and cannot see.
+Follow the remedy in the message: it differs by cause. For ApplicationSet-managed apps, pause or update the parent ApplicationSet, generator, or template rather than the generated child Application. For a child of another Application, turning off auto-sync on the parent is not enough when the parent could not be identified. See [Managed pause safety checks](docs/operations/usage.md#argo-cd-detection-and-management) for each cause and remedy, and for what the checks can and cannot see.
 
 ### Resume from Previous Run
 

@@ -183,6 +183,8 @@ class ArgocdParentChildCase:
     qualified: bool
     # The parent's resource list has the child.
     listed: bool
+    # The child's Argo CD label names a parent that does not exist, beside its tracking ID.
+    label_names_another: bool
     parent_discovered: bool
     parent_autosync_enabled: bool
 
@@ -1615,12 +1617,17 @@ def argocd_parent_child_cases(draw: st.DrawFn) -> ArgocdParentChildCase:
         child["metadata"]["labels"] = {"argocd.argoproj.io/instance": instance}
     elif evidence == "generic-label":
         child["metadata"]["labels"] = {"app.kubernetes.io/instance": instance}
+    # Longer than any generated name, so no Application has it.
+    label_names_another = evidence.startswith("tracking-id") and draw(st.booleans())
+    if label_names_another:
+        child["metadata"]["labels"] = {"argocd.argoproj.io/instance": f"{instance}-not-on-this-hub"}
     return ArgocdParentChildCase(
         child=child,
         parent=parent,
         evidence=evidence,
         qualified=qualified,
         listed=listed,
+        label_names_another=label_names_another,
         parent_discovered=draw(st.booleans()),
         parent_autosync_enabled=parent_case.autosync_enabled,
     )

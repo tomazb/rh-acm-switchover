@@ -1210,7 +1210,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     switchover. Turn off auto-sync on the Applications named in the message first. An Application may
     be the parent when its `status.resources` lists the child, or when the child's
     `argocd.argoproj.io/tracking-id` annotation or `argocd.argoproj.io/instance` label names it. A
-    name without a namespace means every Application with that name on the hub.
+    name without a namespace means every Application with that name on the hub. When the annotation
+    and the label name different parents, both must be found.
   - New refusal: the generic `app.kubernetes.io/instance` label on such a child also stops the run
     when an Application with that name on the same hub has auto-sync on. Argo CD 2 uses this label
     for tracking by default, but Helm sets it too, so a child with a Helm label can be refused because

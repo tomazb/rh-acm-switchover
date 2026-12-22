@@ -250,16 +250,28 @@ DECISIONS: dict[str, tuple[list[dict[str, Any]], list[tuple[str, str]]]] = {
         ],
         [(PARENT, "gitops/root (named by the child's argocd.argoproj.io/instance label) may manage it")],
     ),
-    # With annotation+label tracking the label is a copy cut to 63 characters.
-    "label-yields-to-a-valid-tracking-id": (
-        [
-            _child(
-                labels={"argocd.argoproj.io/instance": "r" * 63},
-                tracking_id=f"{'r' * 70}:{SELF_TRACKING_ID}",
-            ),
-            _app("r" * 70, _lists("child"), **OFF),
-        ],
-        [],
+    # With annotation+label tracking the label is a copy, cut to 63 characters and to the last letter or digit.
+    **{
+        f"label-is-the-{case}-of-the-tracking-id": (
+            [
+                _child(labels={"argocd.argoproj.io/instance": label}, tracking_id=f"{instance}:{SELF_TRACKING_ID}"),
+                _app(instance.rpartition("_")[2], OTHER_RESOURCE, **OFF),
+            ],
+            [(PARENT, f"names the parent {label}, which was not found on this hub")] if refused else [],
+        )
+        for case, instance, label, refused in (
+            ("63-character-cut", "r" * 70, "r" * 63, False),
+            ("63-character-cut-without-its-trailing-dash", "r" * 62 + "-" + "r" * 7, "r" * 62, False),
+            ("63-character-cut-with-a-namespace", "gitops_" + "r" * 63, "gitops_" + "r" * 56, False),
+            ("shorter-prefix", "r" * 70, "r" * 62, True),
+            ("prefix-of-a-short-name", "root", "roo", True),
+            ("uncut-prefix-of-63-characters", "r" * 63, "r" * 62, True),
+        )
+    },
+    # Two marks that name different parents are two claims.
+    "own-tracking-id-beside-a-label-for-an-undiscovered-parent": (
+        [_child(labels={"argocd.argoproj.io/instance": "active"}, tracking_id=f"child:{SELF_TRACKING_ID}")],
+        [(PARENT, "names the parent active, which was not found on this hub")],
     ),
     # The default key of label tracking. Helm sets it too, so without that Application it says nothing.
     "generic-label-names-syncing-application": (
@@ -359,7 +371,11 @@ MARKS: dict[str, dict[str, str]] = {
         for carrier in CARRIERS
         for instance in ("root", "child", "gitops_root", "platform_root", "gitops_child")
     },
-    "tracking-id=gone,label=root": {"tracking-id": "gone", "label": "root"},
+    # Two claims: qualified and plain, on the hub or not, the same parent or another one.
+    **{
+        f"tracking-id={tracked_by},label={label}": {"tracking-id": tracked_by, "label": label}
+        for tracked_by, label in product(("root", "platform_root", "gone", "platform_gone"), repeat=2)
+    },
     "tracking-id=gone,generic-label=root": {"tracking-id": "gone", "generic-label": "root"},
     "label=gone,generic-label=root": {"label": "gone", "generic-label": "root"},
 }
@@ -401,24 +417,36 @@ def _expected_parent_message(
             "turn off auto-sync on each auto-syncing Application named here (an ignoreDifferences rule is not enough)"
         )
     # 2. Without a claim there is nothing more to check. The generic label is no claim.
-    claim = marks.get("tracking-id") or marks.get("label")
+    # The tracking ID and the Argo CD label are a claim each; the same name in both is one claim.
+    claims: dict[str, list[str]] = {}
+    for carrier in ("tracking-id", "label"):
+        if carrier in marks:
+            claims.setdefault(marks[carrier], []).append(CARRIERS[carrier].split()[0])
     # 3. A qualified claim needs its Application. 4. A plain claim needs the whole hub too.
-    exists = claim is not None and any(names(claim, identity) for identity in (("gitops", "child"), *found))
-    parent = (claim or "").replace("_", "/")
-    if claim is not None and not whole_hub and ("_" not in claim or not exists):
+    unresolved = [
+        claim
+        for claim in claims
+        if not any(names(claim, identity) for identity in (("gitops", "child"), *found))
+        or ("_" not in claim and not whole_hub)
+    ]
+    parents_named = " and ".join(claim.replace("_", "/") for claim in unresolved)
+    carriers = " and ".join(key for claim in unresolved for key in claims[claim])
+    one, two = len(unresolved) == 1, len(unresolved) == 2
+    if one or two:
         problems.append(
-            f"its Argo CD tracking metadata names the parent {parent}, which discovery limited to one namespace "
-            "cannot identify"
+            f"its Argo CD tracking metadata names the parent{'s' if two else ''} {parents_named}, which "
+            + (
+                f"{'was' if one else 'were'} not found on this hub"
+                if whole_hub
+                else "discovery limited to one namespace cannot identify"
+            )
         )
+        if_gone = "that parent no longer manages" if one else "those parents no longer manage"
         remedies.append(
-            "unset acm_switchover_argocd.namespace, so that the next check covers the whole hub, or turn off the "
+            f"turn off the child's auto-sync at its source, or, if {if_gone} the child, remove {carriers} from it"
+            if whole_hub
+            else "unset acm_switchover_argocd.namespace, so that the next check covers the whole hub, or turn off the "
             "child's auto-sync at its source"
-        )
-    elif claim is not None and not exists:
-        problems.append(f"its Argo CD tracking metadata names the parent {parent}, which was not found on this hub")
-        remedies.append(
-            "turn off the child's auto-sync at its source, or, if that parent no longer manages the child, remove both "
-            "argocd.argoproj.io/tracking-id and argocd.argoproj.io/instance from it"
         )
     if not problems:
         return None
@@ -481,8 +509,12 @@ def test_doing_what_the_message_says_lifts_the_block(case, first_check_whole_hub
                 for identity, (_sync, shown) in found.items():
                     if f"{'/'.join(identity)} (" in message:
                         on_hub[identity] = ("off", shown)
-                if "remove both" in message:
-                    marks = {carrier: instance for carrier, instance in marks.items() if carrier == "generic-label"}
+                removed = message.partition(" the child, remove ")[2]
+                marks = {
+                    carrier: instance
+                    for carrier, instance in marks.items()
+                    if CARRIERS[carrier].split()[0] not in removed
+                }
                 whole_hub = whole_hub or "unset acm_switchover_argocd.namespace" in message
         found = on_hub if whole_hub else _in_one_namespace(on_hub)
         assert blockers_of(_inventory(marks, found), whole_hub=whole_hub) == []
