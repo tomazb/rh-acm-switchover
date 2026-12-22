@@ -1218,9 +1218,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New refusal in the collection: when `acm_switchover_argocd.namespace` limits discovery to one
     namespace, a child that names its parent without a namespace is refused, also when that parent
     has auto-sync off. Unset the variable, so that the whole hub is checked.
-  - A retried pause now reads the Applications of the whole hub, as the first pause does. Before, it
-    read only the namespaces saved by the first pause and could miss a parent added since. The saved
-    namespaces are still written, and the collection's resume still uses them.
+  - A retried pause and the collection's resume now read the Applications of the whole hub, as the
+    first pause does; only an explicit `acm_switchover_argocd.namespace` limits them. Before, they read
+    only the namespaces saved by the first pause and could miss an Application added since. The saved
+    namespaces are now written only for older versions. An older version that resumes a checkpoint of
+    this version can miss an Application in a namespace that is not on the saved list, and leave it
+    paused.
   - New refusal: a malformed entry in `status.resources` makes the ACM impact unknown, which stops
     the run for an auto-sync Application.
   - `syncPolicy.automated.enabled: false` now counts as auto-sync off. Such an Application is not

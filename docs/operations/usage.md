@@ -1996,14 +1996,16 @@ For retries and standalone resume in both runtimes, explicit and
 persisted namespace scopes are validated raw as Kubernetes DNS-1123 labels
 before any API request: malformed mappings, explicit `null`, non-list values,
 or invalid/whitespace-padded namespace entries fail closed before discovery.
-Every pause, first or retried, reads the Applications of the whole hub; only an
-explicit `acm_switchover_argocd.namespace` limits it. The persisted namespaces
-limit the resume of the collection.
-When the collection reads by namespace, every validated namespace must
-return exactly one positively successful discovery result before any
-Application is aggregated, filtered, or patched. A failed, skipped,
-unreachable, malformed, incomplete, or mixed present/absent namespace result
-invalidates the entire discovery; partial Applications are never mutated.
+Every pause, first or retried, reads the Applications of the whole hub, and so
+does the resume of the collection; only an explicit
+`acm_switchover_argocd.namespace` limits them. The persisted namespaces are
+written only for older versions, which limit a retry or a resume to them. The
+collection still uses the hub names in that record: a hub that is not in it had
+no Argo CD at the pause, so a resume does not fail when that hub does not serve
+the Application API.
+With an explicit namespace, that namespace must return exactly one positively
+successful discovery result before any Application is filtered or patched. A
+failed, skipped, unreachable, or malformed result stops the discovery.
 
 **Managed pause safety checks.** The Applications of both hubs are checked for these blockers before the first pause patch. A run refused by that first check pauses nothing:
 - ApplicationSet-managed child Applications that touch ACM resources are not patched and stop the run, also when their auto-sync is off. The ApplicationSet controller can revert child edits, so pause or update the parent ApplicationSet, generator, or template, then retry.

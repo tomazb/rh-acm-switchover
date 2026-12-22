@@ -188,8 +188,7 @@ def test_discover_uses_parameterized_hub():
 def test_discover_namespace_defaults_to_omit():
     """discover.yml must NOT hardcode a single default namespace like 'argocd'.
 
-    When acm_switchover_argocd.namespace is not set and no trusted namespace
-    hints exist, discovery should search cluster-wide.
+    When acm_switchover_argocd.namespace is not set, discovery should search cluster-wide.
     """
     text = (ROLE_DIR / "discover.yml").read_text()
     assert "default('argocd')" not in text
@@ -403,7 +402,7 @@ def test_primary_prep_validates_rehydrated_discovery_namespace_lists():
 
 
 def test_standalone_argocd_resume_restores_discovery_namespaces_from_checkpoint():
-    """Standalone resume must rehydrate trusted namespace hints before discovery."""
+    """Standalone resume must rehydrate the saved map before discovery: its keys say which hubs had Argo CD."""
     text = (PLAYBOOKS_DIR / "argocd_resume.yml").read_text()
     assert "argocd_discovery_namespaces" in text
     assert "Seed Argo CD discovery namespaces from checkpoint" in text

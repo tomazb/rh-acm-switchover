@@ -418,7 +418,7 @@ def application_namespaces_from_discovery(apps: List[Dict[str, Any]]) -> List[st
 def trusted_application_namespaces(namespaces: Optional[List[str]]) -> Optional[List[str]]:
     """Validate a saved namespace list; return it deduplicated and sorted, or None when there is none.
 
-    A pause no longer limits its discovery to these namespaces. They are still validated, as in the
+    Only older versions limit their discovery to these namespaces. They are still validated, as in the
     Ansible collection, because a malformed value means damaged state.
     """
     if namespaces is None:

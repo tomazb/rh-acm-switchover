@@ -128,26 +128,16 @@ class TestUnsafeApplicationBlocking:
 
 
 class TestTrustedNamespaceDiscovery:
-    """Resume may aggregate namespaced reads from the saved namespaces; a pause reads the whole hub."""
+    """Only an explicit namespace limits discovery; the saved namespaces are validated and recorded."""
 
-    def test_discover_resolves_trusted_namespace_list_for_current_hub(self):
-        tasks = _load_discover_tasks()
-        block = _get_discovery_block(tasks)
-        resolve_tasks = [
-            task
-            for task in block.get("block", [])
-            if task.get("name") == "Normalize trusted Argo CD discovery namespaces for current hub"
-        ]
-        assert resolve_tasks, "discover.yml must resolve trusted namespaces before listing Applications"
-        fact = resolve_tasks[0]["ansible.builtin.set_fact"]
-        assert "_argocd_trusted_discovery_namespaces" in fact
-        assert "_argocd_raw_trusted_discovery_namespaces" in str(fact)
-        raw_task = next(
-            task
-            for task in block.get("block", [])
-            if task.get("name") == "Resolve raw trusted Argo CD discovery namespaces for current hub"
+    def test_only_an_explicit_namespace_limits_discovery(self):
+        block = _get_discovery_block(_load_discover_tasks())
+        task = next(
+            task for task in block["block"] if task.get("name") == "Resolve the explicit Argo CD discovery namespace"
         )
-        assert "acm_switchover_argocd_discovery_namespaces" in str(raw_task["ansible.builtin.set_fact"])
+        fact = task["ansible.builtin.set_fact"]
+        assert set(fact) == {"_argocd_trusted_discovery_namespaces", "_argocd_use_scoped_discovery"}
+        assert "acm_switchover_argocd_discovery_namespaces" not in str(task)
 
     def test_discover_aggregates_namespaced_k8s_info_reads(self):
         tasks = _load_discover_tasks()
@@ -181,7 +171,7 @@ class TestTrustedNamespaceDiscovery:
         fact = record_tasks[0]["ansible.builtin.set_fact"]
         assert "acm_switchover_argocd_discovery_namespaces" in fact
         when_text = str(record_tasks[0].get("when", ""))
-        assert "_argocd_use_scoped_discovery" in when_text
+        assert "get('namespace', '')" in when_text
         assert "== 'pause'" in when_text
 
     def test_discover_does_not_seed_namespaces_in_read_only_discover_mode(self):
@@ -202,7 +192,7 @@ class TestTrustedNamespaceDiscovery:
         resolve_tasks = [
             task
             for task in block.get("block", [])
-            if task.get("name") == "Normalize trusted Argo CD discovery namespaces for current hub"
+            if task.get("name") == "Resolve the explicit Argo CD discovery namespace"
         ]
         assert resolve_tasks
         scoped_expr = str(resolve_tasks[0]["ansible.builtin.set_fact"]["_argocd_use_scoped_discovery"])
@@ -295,10 +285,10 @@ class TestTrustedNamespaceDiscovery:
         mapping_fail_idx = names.index("Fail when persisted Argo CD discovery namespaces are not a mapping")
         entry_fail_idx = names.index("Fail when any persisted Argo CD discovery namespace entry is malformed")
         explicit_fail_idx = names.index("Fail when explicit Argo CD discovery namespace is malformed")
-        validate_idx = names.index("Validate trusted Argo CD discovery namespace entries")
+        resolve_idx = names.index("Resolve the explicit Argo CD discovery namespace")
         scoped_list_idx = names.index("List Applications in trusted namespaces")
         cluster_list_idx = names.index("List Applications with verified API discovery")
 
-        assert mapping_fail_idx < entry_fail_idx < validate_idx < scoped_list_idx
-        assert explicit_fail_idx < scoped_list_idx
-        assert validate_idx < cluster_list_idx
+        assert mapping_fail_idx < entry_fail_idx < resolve_idx < scoped_list_idx
+        assert explicit_fail_idx < resolve_idx
+        assert resolve_idx < cluster_list_idx
