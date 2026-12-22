@@ -22,6 +22,7 @@ import ssl
 import sys
 import threading
 import traceback
+from http import client as http_client
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, FrozenSet, NamedTuple, Tuple
@@ -152,11 +153,46 @@ class _FakeSocket:
 _WIRES = {
     # A status line that is not HTTP: the server's bytes end up in http.client's BadStatusLine.
     "bad-status": CANARY.encode() + b"\r\n\r\n",
-    # A chunk-size line that is not hexadecimal: the bytes end up in the chunk parser's ValueError.
+    # A chunk-size line that is not hexadecimal: on Python runtimes before the strict chunk-size
+    # check (CPython 3.14.11+), the bytes end up in the chunk parser's ValueError.
     "bad-chunk": b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
     + CANARY.encode()
     + b"\r\n",
 }
+
+
+def _http_client_echoes_bad_chunk_line() -> bool:
+    """Return whether this Python's http.client echoes raw non-hex chunk-size bytes in its error."""
+    resp = http_client.HTTPResponse(_FakeSocket(_WIRES["bad-chunk"]))
+    resp.begin()
+    try:
+        resp.read()
+    except Exception as exc:  # noqa: BLE001 - runtime capability probe
+        return any(CANARY in text for text in _rendered(exc))
+    return False
+
+
+_ONLY_RAW_CHUNK_CANARY = pytest.mark.skipif(
+    not _http_client_echoes_bad_chunk_line(),
+    reason=(
+        f"Python {sys.version.split()[0]} http.client rejects malformed chunk-size lines "
+        "without echoing server bytes"
+    ),
+)
+
+
+def _chained_context_protocol_error():
+    """A ProtocolError whose message is benign while CANARY lives only in __cause__.__context__."""
+    try:
+        raise ValueError(f"invalid literal for int() with base 16: {CANARY!r}")
+    except ValueError:
+        try:
+            raise http_client.IncompleteRead(b"")
+        except http_client.IncompleteRead as incomplete:
+            try:
+                raise urllib3.exceptions.ProtocolError(f"Connection broken: {incomplete!r}", incomplete) from incomplete
+            except urllib3.exceptions.ProtocolError as err:
+                return err
 
 
 class _WirePool:
@@ -242,6 +278,15 @@ _SERVER_TEXT_FAILURES = [
         urllib3.exceptions.HTTPError,
         5,
         id="malformed-chunk-size",
+        marks=_ONLY_RAW_CHUNK_CANARY,
+    ),
+    pytest.param(
+        lambda: _RaisingPool(_chained_context_protocol_error),
+        lambda c: c.core_v1.read_namespace("ns1"),
+        lambda c: c.get_namespace("ns1"),
+        urllib3.exceptions.HTTPError,
+        5,
+        id="chained-context-protocol-error",
     ),
     pytest.param(
         lambda: _RaisingPool(lambda: urllib3.exceptions.SSLError("certificate verify failed: " + CANARY)),
@@ -291,6 +336,28 @@ class TestServerTextNeverLeavesKubeClient:
         assert len(pool.calls) == attempts
         if family is not MalformedResponseError:
             assert is_retryable_error(raised) == is_retryable_error(raw)
+        _assert_no_canary(caplog.text, *_rendered(raised))
+
+    def test_malformed_chunk_wire_keeps_family_and_attempts(self, caplog):
+        """Even when http.client rejects bad chunk sizes without echoing server bytes
+        (CPython 3.14.11+), the real wire failure still hits the chunk parser and keeps its
+        catch family and retry count."""
+        raw = _raise(
+            lambda c: c.core_v1.read_namespace("ns1"),
+            _real_typed_kube_client(_WirePool(_WIRES["bad-chunk"])),
+        )
+        assert isinstance(raw, urllib3.exceptions.ProtocolError)
+        assert any(isinstance(link, http_client.IncompleteRead) for link in _chain(raw))
+        assert any(isinstance(link, ValueError) for link in _chain(raw))
+
+        pool = _WirePool(_WIRES["bad-chunk"])
+        client = _real_typed_kube_client(pool)
+        with caplog.at_level(logging.DEBUG):
+            raised = _raise(lambda c: c.get_namespace("ns1"), client)
+
+        assert isinstance(raised, urllib3.exceptions.HTTPError)
+        assert len(pool.calls) == 5
+        assert is_retryable_error(raised) == is_retryable_error(raw)
         _assert_no_canary(caplog.text, *_rendered(raised))
 
     def test_a_tls_failure_keeps_status_0_and_a_tls_diagnosis(self, caplog):
