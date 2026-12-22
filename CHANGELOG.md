@@ -1212,15 +1212,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its parent can turn back on (#638). A run can now be refused where it was not before.** The rules
   are the same in the Python CLI and the Ansible Collection.
   - New refusal: an auto-sync Application that touches ACM and is a child of another Application
-    (app-of-apps) stops the run instead of being paused when that parent has auto-sync on, or when
-    the child names a parent that could not be identified on that hub. Before, the child was paused
-    and the parent could turn its auto-sync back on during the switchover. Turn off auto-sync on the
-    parent first. The parent is recognised by its own `status.resources`, or by the child's
-    `argocd.argoproj.io/tracking-id` annotation or `argocd.argoproj.io/instance` label. A name
-    without a namespace does not say which Argo CD instance it belongs to. It identifies a parent
-    with auto-sync off, or a child that manages itself, only when the `status.resources` of that
-    Application lists the child from its source. If that list is missing, empty, or outdated,
-    refresh the Application, or remove outdated tracking metadata.
+    (app-of-apps) stops the run instead of being paused when an Application on the same hub that may
+    be its parent has auto-sync on, or when the child names a parent that could not be identified on
+    that hub. Before, the child was paused and the parent could turn its auto-sync back on during the
+    switchover. Turn off auto-sync on the Applications named in the message first. An Application may
+    be the parent when its `status.resources` lists the child, or when the child's
+    `argocd.argoproj.io/tracking-id` annotation or `argocd.argoproj.io/instance` label names it. A
+    name without a namespace means every Application with that name on the hub.
+  - New refusal: the generic `app.kubernetes.io/instance` label on such a child also stops the run
+    when an Application with that name on the same hub has auto-sync on. Argo CD 2 uses this label
+    for tracking by default, but Helm sets it too, so a child with a Helm label can be refused because
+    of an unrelated Application with the same name. The message names the label.
+  - New refusal in the collection: when `acm_switchover_argocd.namespace` limits discovery to one
+    namespace, a child that names its parent without a namespace is refused, also when that parent
+    has auto-sync off. Unset the variable, so that the whole hub is checked.
+  - A retried pause now reads the Applications of the whole hub, as the first pause does. Before, it
+    read only the namespaces saved by the first pause and could miss a parent added since. The saved
+    namespaces are still written, and the collection's resume still uses them.
   - New refusal: a malformed entry in `status.resources` makes the ACM impact unknown, which stops
     the run for an auto-sync Application.
   - `syncPolicy.automated.enabled: false` now counts as auto-sync off. Such an Application is not

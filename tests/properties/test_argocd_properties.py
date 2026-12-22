@@ -167,8 +167,8 @@ def test_pause_blockers_are_complete_fail_closed_and_in_cross_form_agreement(
     apps = [case.app for case in cases]
     expected = [(_identity(case.app), reason) for case in cases if (reason := _expected_blocker(case))]
 
-    python_blockers = python_argocd.find_argocd_pause_blockers(apps)
-    collection_blockers = collection_argocd.find_argocd_pause_blockers(apps)
+    python_blockers = python_argocd.find_argocd_pause_blockers(apps, whole_hub=True)
+    collection_blockers = collection_argocd.find_argocd_pause_blockers(apps, whole_hub=True)
 
     assert [((blocker.namespace, blocker.name), blocker.reason) for blocker in python_blockers] == expected
     assert [((blocker["namespace"], blocker["name"]), blocker["reason"]) for blocker in collection_blockers] == expected
@@ -195,8 +195,8 @@ def test_pause_blockers_are_complete_fail_closed_and_in_cross_form_agreement(
     )
 )
 def test_missing_empty_or_malformed_resources_fail_closed(case: ArgocdApplicationCase) -> None:
-    python_blocker = python_argocd.find_argocd_pause_blockers([case.app])
-    collection_blocker = collection_argocd.find_argocd_pause_blockers([case.app])
+    python_blocker = python_argocd.find_argocd_pause_blockers([case.app], whole_hub=True)
+    collection_blocker = collection_argocd.find_argocd_pause_blockers([case.app], whole_hub=True)
 
     assert len(python_blocker) == 1
     assert len(collection_blocker) == 1
@@ -211,8 +211,8 @@ def test_missing_empty_or_malformed_resources_fail_closed(case: ArgocdApplicatio
     )
 )
 def test_applicationset_owned_acm_applications_are_blockers(case: ArgocdApplicationCase) -> None:
-    python_blocker = python_argocd.find_argocd_pause_blockers([case.app])
-    collection_blocker = collection_argocd.find_argocd_pause_blockers([case.app])
+    python_blocker = python_argocd.find_argocd_pause_blockers([case.app], whole_hub=True)
+    collection_blocker = collection_argocd.find_argocd_pause_blockers([case.app], whole_hub=True)
 
     assert len(python_blocker) == 1
     assert len(collection_blocker) == 1
@@ -220,22 +220,25 @@ def test_applicationset_owned_acm_applications_are_blockers(case: ArgocdApplicat
     assert collection_blocker[0]["reason"] == collection_argocd.PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED
 
 
-def _parent_blocks(case: ArgocdParentChildCase) -> bool:
-    claimed = case.evidence in {"tracking-id", "label"}
+def _parent_blocks(case: ArgocdParentChildCase, whole_hub: bool) -> bool:
     if case.parent_discovered and case.parent_autosync_enabled:
-        return claimed or case.listed != "no"
-    # Without a namespace the claim needs a parent that has the child in its source.
-    resolved = case.parent_discovered and (case.qualified or case.listed == "source")
-    return claimed and not resolved
+        if case.listed or case.evidence in {"tracking-id", "label", "generic-label"}:
+            return True
+    if case.evidence not in {"tracking-id", "label"}:
+        return False
+    # A plain name can also mean the child itself.
+    same_name = case.parent["metadata"]["name"] == case.child["metadata"]["name"]
+    found = case.parent_discovered or (same_name and not case.qualified)
+    return not found or not (whole_hub or case.qualified)
 
 
-@given(argocd_parent_child_cases())
-def test_a_parent_that_can_restore_autosync_blocks_its_child(case: ArgocdParentChildCase) -> None:
+@given(argocd_parent_child_cases(), st.booleans())
+def test_a_parent_that_can_restore_autosync_blocks_its_child(case: ArgocdParentChildCase, whole_hub: bool) -> None:
     apps = [case.child, case.parent] if case.parent_discovered else [case.child]
-    expected = [(_identity(case.child), "parent-application-managed")] if _parent_blocks(case) else []
+    expected = [(_identity(case.child), "parent-application-managed")] if _parent_blocks(case, whole_hub) else []
 
-    python_blockers = python_argocd.find_argocd_pause_blockers(apps)
-    collection_blockers = collection_argocd.find_argocd_pause_blockers(apps)
+    python_blockers = python_argocd.find_argocd_pause_blockers(apps, whole_hub=whole_hub)
+    collection_blockers = collection_argocd.find_argocd_pause_blockers(apps, whole_hub=whole_hub)
 
     assert [((blocker.namespace, blocker.name), blocker.reason) for blocker in python_blockers] == expected
     assert [((blocker["namespace"], blocker["name"]), blocker["reason"]) for blocker in collection_blockers] == expected

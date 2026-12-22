@@ -181,8 +181,8 @@ class ArgocdParentChildCase:
     evidence: str
     # The child's metadata names the parent with its namespace.
     qualified: bool
-    # The parent's resource list has the child: "no", "source", or "pruning" when only live.
-    listed: str
+    # The parent's resource list has the child.
+    listed: bool
     parent_discovered: bool
     parent_autosync_enabled: bool
 
@@ -1601,10 +1601,10 @@ def argocd_parent_child_cases(draw: st.DrawFn) -> ArgocdParentChildCase:
     evidence = draw(st.sampled_from(("none", "tracking-id", "tracking-id-copied", "label", "generic-label")))
     qualified = draw(st.booleans())
     instance = f"{parent_namespace}_{parent_name}" if qualified else parent_name
-    listed = draw(st.sampled_from(("no", "source", "pruning")))
-    if listed != "no":
+    listed = draw(st.booleans())
+    if listed:
         entry = {"group": "argoproj.io", "kind": "Application", "namespace": child_namespace, "name": child_name}
-        parent["status"]["resources"].append({**entry, "requiresPruning": True} if listed == "pruning" else entry)
+        parent["status"]["resources"].append(entry)
     if evidence == "tracking-id":
         tracked = f"argoproj.io/Application:{child_namespace}/{child_name}"
         child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = f"{instance}:{tracked}"

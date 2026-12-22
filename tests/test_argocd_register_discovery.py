@@ -13,7 +13,6 @@ from lib import argocd as argocd_lib
 from lib.argocd_register import ArgocdPauseRegister
 from tests.argocd_register_helpers import (
     _discovery_with_crd,
-    _discovery_without_crd,
     _make_app,
     _make_impact,
     _make_real_state,
@@ -98,10 +97,7 @@ class TestNoCrdRegisterPreservation:
         state._set_config("argocd_discovery_namespaces", {"secondary": ["argocd"]})
         client = Mock()
 
-        with patch(
-            "lib.argocd_register.argocd_lib.detect_argocd_installation",
-            return_value=_discovery_without_crd(),
-        ):
+        with patch("lib.argocd_register.argocd_lib.list_argocd_applications", return_value=None):
             summary = ArgocdPauseRegister(state, dry_run=False).pause_hubs([(client, "secondary")])
 
         assert summary.applications_crd_visible is False
@@ -156,10 +152,7 @@ class TestNoCrdRegisterPreservation:
         state._set_config("argocd_discovery_namespaces", {"secondary": ["argocd"]})
         client = Mock()
 
-        with patch(
-            "lib.argocd_register.argocd_lib.detect_argocd_installation",
-            return_value=_discovery_without_crd(),
-        ):
+        with patch("lib.argocd_register.argocd_lib.list_argocd_applications", return_value=None):
             register = ArgocdPauseRegister(state, dry_run=False)
             summary = register.pause_hubs([(client, "secondary")])
 

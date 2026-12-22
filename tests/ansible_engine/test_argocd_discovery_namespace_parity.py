@@ -144,6 +144,7 @@ def _run_collection_pre_list(
 def test_valid_persisted_discovery_namespaces_match_between_engines(
     tmp_path, persisted_scope, expected_namespaces, expected_scoped
 ):
+    """Both engines accept the same values. Only the Collection's resume lists by them (#638)."""
     state = StateManager(str(tmp_path / "state.json"))
     state._set_config(STATE_KEY_ARGOCD_RUN_ID, "run-1")
     if persisted_scope is not _UNSET:
@@ -153,7 +154,10 @@ def test_valid_persisted_discovery_namespaces_match_between_engines(
     py_map = register._store._get_discovery_namespaces_by_hub()
     py_trusted = argocd_lib.trusted_application_namespaces(py_map.get("primary"))
 
-    ok, col_result = _run_collection_pre_list(persisted_namespaces=persisted_scope)
+    ok, col_result = _run_collection_pre_list(persisted_namespaces=persisted_scope, mode_override="pause")
+    assert (ok, col_result) == (True, {"trusted_namespaces": [], "use_scoped_discovery": False})
+
+    ok, col_result = _run_collection_pre_list(persisted_namespaces=persisted_scope, mode_override="resume")
     assert ok is True, col_result
     assert col_result["use_scoped_discovery"] is expected_scoped
     assert col_result["trusted_namespaces"] == expected_namespaces

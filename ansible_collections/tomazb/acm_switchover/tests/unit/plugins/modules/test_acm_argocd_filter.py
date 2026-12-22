@@ -1,6 +1,7 @@
 """Tests for the acm_argocd_filter module."""
 
 import pytest
+import yaml
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.argocd import (
     PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED,
@@ -13,12 +14,12 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.argocd impor
 from ansible_collections.tomazb.acm_switchover.plugins.modules import acm_argocd_filter
 
 
-def _module_result(monkeypatch, applications: list[dict]) -> dict:
+def _module_result(monkeypatch, applications: list[dict], *, whole_hub: bool = True) -> dict:
     captured = {}
 
     class FakeModule:
         def __init__(self, *args, **kwargs):
-            self.params = {"applications": applications}
+            self.params = {"applications": applications, "whole_hub": whole_hub}
             self.check_mode = False
 
         def exit_json(self, **kwargs):
@@ -86,7 +87,7 @@ def test_autosync_app_with_no_status_resources_is_blocked():
     app = _app("unknown-impact", [])
     app["spec"] = {"syncPolicy": {"automated": {"prune": True}}}
 
-    blockers = find_argocd_pause_blockers([app])
+    blockers = find_argocd_pause_blockers([app], whole_hub=True)
 
     assert len(blockers) == 1
     assert blockers[0]["reason"] == PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT
@@ -128,6 +129,23 @@ def test_module_reports_the_parent_of_a_child_it_would_pause(monkeypatch):
     assert "argocd/root" in blocker["message"]
 
 
+@pytest.mark.parametrize("whole_hub", [True, False])
+def test_module_refuses_a_plain_parent_name_without_the_whole_hub(monkeypatch, whole_hub):
+    child = _app("child", [{"kind": "BackupSchedule", "namespace": "open-cluster-management-backup"}])
+    child["metadata"]["labels"] = {"argocd.argoproj.io/instance": "root"}
+    child["spec"] = {"syncPolicy": {"automated": {"selfHeal": True}}}
+    parent = _app("root", [{"kind": "Deployment", "namespace": "web"}])
+
+    blocked = _module_result(monkeypatch, [child, parent], whole_hub=whole_hub)["blocked"]
+
+    assert [blocker["name"] for blocker in blocked] == ([] if whole_hub else ["child"])
+
+
+def test_whole_hub_is_false_when_the_caller_does_not_set_it():
+    options = yaml.safe_load(acm_argocd_filter.DOCUMENTATION)["options"]
+    assert options["whole_hub"]["default"] is False
+
+
 def test_applicationset_owned_acm_app_is_blocked():
     app = _app(
         "child-app",
@@ -136,7 +154,7 @@ def test_applicationset_owned_acm_app_is_blocked():
     app["metadata"]["ownerReferences"] = [{"kind": "ApplicationSet", "name": "parent-set"}]
     app["spec"] = {"syncPolicy": {"automated": {"selfHeal": True}}}
 
-    blockers = find_argocd_pause_blockers([app])
+    blockers = find_argocd_pause_blockers([app], whole_hub=True)
 
     assert len(blockers) == 1
     assert blockers[0]["reason"] == PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED
@@ -153,7 +171,7 @@ def test_blocks_applicationset_owned_acm_app_even_when_autosync_is_already_disab
     app["metadata"]["ownerReferences"] = [{"kind": "ApplicationSet", "name": "parent-set"}]
     app["spec"] = {"syncPolicy": {"automated": None}}
 
-    blockers = find_argocd_pause_blockers([app])
+    blockers = find_argocd_pause_blockers([app], whole_hub=True)
 
     assert len(blockers) == 1
     assert blockers[0]["reason"] == PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED
@@ -165,7 +183,7 @@ def test_applicationset_owned_empty_status_resources_prefers_unknown_impact_bloc
     app["metadata"]["ownerReferences"] = [{"kind": "ApplicationSet", "name": "parent-set"}]
     app["spec"] = {"syncPolicy": {"automated": {"selfHeal": True}}}
 
-    blockers = find_argocd_pause_blockers([app])
+    blockers = find_argocd_pause_blockers([app], whole_hub=True)
 
     assert len(blockers) == 1
     assert blockers[0]["reason"] == PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT
@@ -177,7 +195,7 @@ def test_applicationset_owned_non_acm_app_is_excluded_from_blockers():
     app["metadata"]["ownerReferences"] = [{"kind": "ApplicationSet", "name": "parent-set"}]
     app["spec"] = {"syncPolicy": {"automated": {"selfHeal": True}}}
 
-    blockers = find_argocd_pause_blockers([app])
+    blockers = find_argocd_pause_blockers([app], whole_hub=True)
 
     assert has_applicationset_owner(app) is True
     assert filter_acm_applications([app]) == []
@@ -207,7 +225,7 @@ def test_all_non_acm_applicationset_children_return_no_blockers():
         },
     ]
 
-    assert find_argocd_pause_blockers(apps) == []
+    assert find_argocd_pause_blockers(apps, whole_hub=True) == []
 
 
 def test_module_returns_empty_lists_when_all_apps_are_non_acm_applicationset_children(
