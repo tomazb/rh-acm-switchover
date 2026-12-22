@@ -11,8 +11,9 @@ from typing import Any
 from lib import path_safety
 from lib.argocd_register_store import PauseRegisterStore
 from lib.constants import (
+    PREFLIGHT_RESULT_IDS,
+    PREFLIGHT_UNMAPPED_RESULT_ID_PREFIX,
     REPORT_DEFAULT_CHECK,
-    REPORT_ID_PREFIX_PREFLIGHT,
     REPORT_PHASE_PREFLIGHT,
     REPORT_SCHEMA_VERSION,
     REPORT_SEVERITY_CRITICAL,
@@ -31,6 +32,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _preflight_result_id(check_name: str) -> str:
+    """Return the check's mapped result ID, or a derived one so an unmapped check stays in the report."""
+    derived = check_name.lower().replace(" ", "-").replace("_", "-")
+    return PREFLIGHT_RESULT_IDS.get(check_name, PREFLIGHT_UNMAPPED_RESULT_ID_PREFIX + derived)
+
+
 def _normalise_validation_result(result: dict[str, Any]) -> dict[str, Any]:
     """Convert Python preflight reporter entries to the collection result shape."""
     if {"id", "severity", "status", "message"}.issubset(result):
@@ -40,7 +47,7 @@ def _normalise_validation_result(result: dict[str, Any]) -> dict[str, Any]:
     passed = bool(result.get("passed"))
     critical = bool(result.get("critical", True))
     return {
-        "id": REPORT_ID_PREFIX_PREFLIGHT + check_name.lower().replace(" ", "-").replace("_", "-"),
+        "id": _preflight_result_id(check_name),
         "severity": REPORT_SEVERITY_CRITICAL if critical else REPORT_SEVERITY_WARNING,
         "status": REPORT_STATUS_PASS if passed else REPORT_STATUS_FAIL,
         "message": result.get("message", ""),

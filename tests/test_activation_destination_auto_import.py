@@ -13,7 +13,7 @@ annotations and records every ManagedCluster patch separately from the Restore m
 import argparse
 import copy
 import logging
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from kubernetes.client.rest import ApiException
@@ -306,7 +306,107 @@ def test_a_nameless_managed_cluster_refuses_before_any_write(state):
     assert hub.mc_patches == []
 
 
+# -- resume with the step already recorded complete (#623) ---------------------------------------
+
+
+def _interrupted_after_the_clear(state, kind, **kwargs):
+    """A run that recorded the clear, then failed in the immediate-import step."""
+    hub = _hub(state, kind, **kwargs)
+    with patch.object(
+        ev.SecondaryActivation, "_apply_immediate_import_annotations", side_effect=FatalError("interrupted")
+    ):
+        assert _activate(hub, state, kind) is False
+    assert "interrupted" in _error(state)
+    assert state.is_step_completed(STEP)
+    assert hub.immediate_imports() == []
+    hub.mc_patches.clear()
+    return hub
+
+
+@pytest.mark.parametrize("kind", ev.KINDS)
+def test_a_resume_clears_an_annotation_that_came_back_before_immediate_import(state, kind):
+    hub = _interrupted_after_the_clear(state, kind, annotated=("cluster-a",), clusters=("cluster-a", "cluster-b"))
+    assert DISABLE_AUTO_IMPORT_ANNOTATION not in hub.annotations["cluster-a"]
+    hub.annotations["cluster-a"][DISABLE_AUTO_IMPORT_ANNOTATION] = ""
+
+    assert _activate(hub, state, kind) is True
+    assert hub.mc_patches[0] == ("cluster-a", DISABLE_AUTO_IMPORT_ANNOTATION, None, True)
+    assert len(hub.clears()) == 1
+    assert sorted(p[0] for p in hub.immediate_imports()) == ["cluster-a", "cluster-b"]
+    assert DISABLE_AUTO_IMPORT_ANNOTATION not in hub.annotations["cluster-a"]
+
+
+def test_a_resume_on_a_clean_hub_costs_one_list_and_no_write(state):
+    hub = _interrupted_after_the_clear(state, "full_restore", clusters=("cluster-a", "cluster-b"))
+    state.mark_step_completed("apply_immediate_import_annotations")  # so that any patch is the clear's
+    with patch.object(hub, "list_managed_clusters_strict", wraps=hub.list_managed_clusters_strict) as listed:
+        assert _activate(hub, state, "full_restore") is True
+    assert listed.call_count == 1
+    assert hub.mc_patches == []
+
+
+def _fail_the_patch(hub):
+    hub.patch_failures["cluster-a"] = ApiException(status=500, reason="InternalError")
+
+
+def _ignore_the_patch(hub):
+    hub.ignore_patches.add("cluster-a")
+
+
+def _fail_the_selection_read(hub):
+    hub.mc_reads = [StrictReadOutcome.error("read_failed")]
+
+
+@pytest.mark.parametrize(
+    "break_the_clear, message",
+    [
+        (_fail_the_patch, "Failed to remove disable-auto-import"),
+        (_ignore_the_patch, "still present"),
+        (_fail_the_selection_read, "ManagedCluster inventory read failed"),
+    ],
+    ids=["patch-failed", "still-present", "read-failed"],
+)
+def test_a_failed_clear_on_resume_fails_before_immediate_import_and_the_next_retry_clears(
+    state, break_the_clear, message
+):
+    hub = _interrupted_after_the_clear(state, "passive_patch", annotated=("cluster-a",))
+    hub.annotations["cluster-a"][DISABLE_AUTO_IMPORT_ANNOTATION] = ""
+    break_the_clear(hub)
+
+    assert _activate(hub, state, "passive_patch") is False
+    assert message in _error(state)
+    assert hub.mc_reads == []
+    assert hub.immediate_imports() == []
+    assert not state.is_step_completed("apply_immediate_import_annotations")
+
+    # The marker stays complete, so the next retry relies on the same repeated clear.
+    hub.patch_failures.clear()
+    hub.ignore_patches.clear()
+    hub.mc_patches.clear()
+    assert _activate(hub, state, "passive_patch") is True
+    assert [p[0] for p in hub.clears()] == ["cluster-a"]
+    assert hub.immediate_imports()
+
+
 # -- previews ------------------------------------------------------------------------------------
+
+
+def test_a_dry_run_resume_reports_the_returned_annotation_and_writes_nothing(state, caplog):
+    hub = _interrupted_after_the_clear(state, "passive_patch", annotated=("cluster-a",))
+    hub.annotations["cluster-a"][DISABLE_AUTO_IMPORT_ANNOTATION] = ""
+    state.flush_state()
+    before = open(state.state_file, "rb").read()
+
+    hub.dry_run = True
+    preview_state = StateManager(state.state_file, persist_state=False)  # as the CLI opens it for --dry-run
+    caplog.set_level(logging.INFO, logger="acm_switchover")
+    caplog.clear()
+    assert _activate(hub, preview_state, "passive_patch") is True
+
+    assert hub.clears() == []
+    assert hub.annotations["cluster-a"] == {DISABLE_AUTO_IMPORT_ANNOTATION: ""}
+    assert f"[DRY-RUN] Would remove {DISABLE_AUTO_IMPORT_ANNOTATION}" in caplog.text
+    assert open(state.state_file, "rb").read() == before
 
 
 def test_a_dry_run_reports_the_clusters_it_would_clear_and_writes_nothing(state, caplog):
