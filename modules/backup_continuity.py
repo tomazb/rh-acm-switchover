@@ -14,8 +14,10 @@ from lib.constants import (
 )
 from lib.strict_read import StrictReadStatus
 
-# Velero's success path: in-flight phases can still reach Completed. Every other phase,
-# including *PartiallyFailed intermediates, FailedValidation and an empty phase, never does.
+# Velero's success path: in-flight phases can still reach Completed. Every other named phase,
+# including *PartiallyFailed intermediates and FailedValidation, never does. A Backup with
+# an empty phase waits for Velero to start it and can still complete, but it is no proof
+# yet: selection skips it, and validate_backup refuses it.
 _ACCEPTED_PHASES = (*VELERO_BACKUP_IN_FLIGHT_PHASES, "Completed")
 
 
