@@ -178,6 +178,24 @@ def test_a_failed_repause_keeps_the_marker_and_runs_no_phase_work(run_distinct_h
     assert "Resume Argo CD under the migration journal after failure" not in output
 
 
+def test_a_repause_blocked_on_the_secondary_hub_patches_neither_hub(run_distinct_hub_playbook):
+    """#638: the re-pause checks both hubs before its first patch, as primary preparation does."""
+    root = application("argocd", "root", automated=True, acm_touching=False, children=("secondary-owned",))
+    run = run_distinct_hub_playbook(
+        primary_applications=[_running("primary-owned")],
+        secondary_applications=[_running("secondary-owned"), root],
+        checkpoint_record=_checkpoint(migration_backups=_journal(), argocd_repause_required=_marker()),
+        variables=_variables(),
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "Argo CD re-pause before activation failed" in output
+    assert "parent-application-managed" in output
+    assert run.primary_patches == [] and run.secondary_patches == []
+    assert run.checkpoint["operational_data"]["argocd_repause_required"] == _marker()
+
+
 @pytest.mark.parametrize("native_check", [False, True])
 def test_a_preview_reports_the_repause_and_writes_nothing(run_distinct_hub_playbook, native_check):
     checkpoint = _checkpoint(migration_backups=_journal(), argocd_repause_required=_marker())

@@ -1967,7 +1967,7 @@ Application is aggregated, filtered, or patched. A failed, skipped,
 unreachable, malformed, incomplete, or mixed present/absent namespace result
 invalidates the entire discovery; partial Applications are never mutated.
 
-**Managed pause safety checks:**
+**Managed pause safety checks** (both hubs are checked before the first pause patch, so a refused run pauses nothing):
 - ApplicationSet-managed child Applications are not patched. The ApplicationSet controller can revert child edits, so pause or update the parent ApplicationSet, generator, or template, then retry.
 - A child Application whose parent is another Application (app-of-apps) is not patched while the parent can restore its auto-sync. This applies to an auto-sync Application that touches ACM resources. The run is refused, naming the parent, when:
   - a parent found on the same hub has auto-sync on. Turn off auto-sync on the parent Application, then retry. The run is refused even if it would pause that parent too: the parent can sync between the two patches.

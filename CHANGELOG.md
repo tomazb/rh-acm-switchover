@@ -1131,6 +1131,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The check for a stale `status.resources` is removed. It compared `status.observedGeneration`,
     which Argo CD Applications do not have, so it never took effect. Applications are judged by the
     resource list Argo CD last reported.
+  - The collection now checks the Applications of both hubs before it pauses any, in primary prep and
+    in the re-pause on a retry, as the Python CLI already did. Before, an Application that could not
+    be paused safely on the secondary hub stopped the run after the primary hub's Applications were
+    paused. This reads the secondary hub's Applications one more time; it needs no new permission.
 
 - The Python CLI and Ansible Collection distinguish an unserved Argo CD Application API
   from a failed cluster-wide discovery or LIST. Both require fresh API discovery to establish
