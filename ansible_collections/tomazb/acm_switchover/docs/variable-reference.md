@@ -520,6 +520,12 @@ verification, and old-hub Observability termination in `finalization` must
 succeed. Set `skip_observability_checks: true` only as an explicit bypass when
 Observability will be handled separately.
 
+In `execute` mode, `post_activation` first waits until the `observability-observatorium-api`
+Deployment and the `observability-thanos-compact` StatefulSet both exist: 60 retries, 10
+seconds apart, shared by the two reads and not configurable. Check mode reads once and does
+not wait. If one is still missing, the role fails and names it, without scaling, restarting
+or waiting for Pods.
+
 ### Observability on a resume
 
 Preflight checkpoints both the raw Observability detection for each hub

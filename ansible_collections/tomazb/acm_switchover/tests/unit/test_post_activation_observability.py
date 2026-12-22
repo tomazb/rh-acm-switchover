@@ -68,8 +68,13 @@ def test_verify_observability_performs_real_health_checks():
     assert (
         "status:" in text and "'failed'" in text
     ), "verify_observability.yml must publish failed status for unhealthy observability"
-    wait_tasks = [task for task in deployment_checks + pod_checks if "retries" in task and "delay" in task]
-    assert wait_tasks, "verify_observability.yml must retain bounded waits before explicit failure"
+    # The existence wait (#599) is the opposite: a failed read must fail, so it is excluded here.
+    wait_tasks = [
+        task
+        for task in deployment_checks + pod_checks
+        if "retries" in task and "delay" in task and task["register"] != "_acm_secondary_observatorium_api_info"
+    ]
+    assert len(wait_tasks) == 2, "the rollout wait and the Pod wait must stay bounded before the explicit failure"
     assert all(
         task.get("failed_when") is False for task in wait_tasks
     ), "observability wait timeouts must continue to publish deterministic failure facts"

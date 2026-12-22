@@ -2573,36 +2573,6 @@ class TestScaleUpObservability:
         mock_secondary_client.scale_statefulset.assert_not_called()
         mock_secondary_client.wait_for_pods_ready.assert_not_called()
 
-    def test_deployment_not_found_blocks(self, mock_secondary_client, mock_state_manager):
-        """Missing observatorium-api should block Observability scale-up."""
-        pav = _make_pav(mock_secondary_client, mock_state_manager, obs=True)
-
-        mock_secondary_client.get_deployment.return_value = None
-        mock_secondary_client.get_statefulset.return_value = {"spec": {"replicas": 0}}
-        mock_secondary_client.wait_for_pods_ready.return_value = True
-
-        with pytest.raises(SwitchoverError) as exc_info:
-            pav._scale_up_observability_components()
-
-        assert "observatorium-api deployment not found" in str(exc_info.value)
-        mock_secondary_client.scale_deployment.assert_not_called()
-        mock_secondary_client.scale_statefulset.assert_not_called()
-
-    def test_statefulset_not_found_blocks(self, mock_secondary_client, mock_state_manager):
-        """Missing thanos-compact should block Observability scale-up."""
-        pav = _make_pav(mock_secondary_client, mock_state_manager, obs=True)
-
-        mock_secondary_client.get_deployment.return_value = {"spec": {"replicas": 0}}
-        mock_secondary_client.get_statefulset.return_value = None
-        mock_secondary_client.wait_for_pods_ready.return_value = True
-
-        with pytest.raises(SwitchoverError) as exc_info:
-            pav._scale_up_observability_components()
-
-        mock_secondary_client.scale_deployment.assert_called_once()
-        assert "thanos-compact StatefulSet not found" in str(exc_info.value)
-        mock_secondary_client.scale_statefulset.assert_not_called()
-
     def test_deployment_exception_blocks(self, mock_secondary_client, mock_state_manager):
         """ApiException on deployment should block Observability scale-up."""
         pav = _make_pav(mock_secondary_client, mock_state_manager, obs=True)
@@ -2618,7 +2588,7 @@ class TestScaleUpObservability:
         mock_secondary_client.scale_statefulset.assert_not_called()
 
     def test_statefulset_exception_blocks(self, mock_secondary_client, mock_state_manager):
-        """ApiException on statefulset should block Observability scale-up."""
+        """ApiException on statefulset should block scale-up before anything is scaled."""
         pav = _make_pav(mock_secondary_client, mock_state_manager, obs=True)
 
         mock_secondary_client.get_deployment.return_value = {"spec": {"replicas": 0}}
@@ -2628,7 +2598,7 @@ class TestScaleUpObservability:
         with pytest.raises(SwitchoverError) as exc_info:
             pav._scale_up_observability_components()
 
-        mock_secondary_client.scale_deployment.assert_called_once()
+        mock_secondary_client.scale_deployment.assert_not_called()
         assert "Failed to check/scale thanos-compact" in str(exc_info.value)
         mock_secondary_client.wait_for_pods_ready.assert_not_called()
 
@@ -2644,6 +2614,176 @@ class TestScaleUpObservability:
             pav._scale_up_observability_components()
 
         assert "observatorium-api pods did not become ready in time" in str(exc_info.value)
+
+
+class _Clock:
+    """The time module of modules.post_activation: `sleep` moves the clock and nothing waits."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps: list = []
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.mark.unit
+class TestObservabilityWorkloadWait:
+    """#599: scale-up waits, within one limit, until both Observability workloads exist."""
+
+    LIMIT = 600
+    INTERVAL = 10
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        clock = _Clock()
+        monkeypatch.setattr(post_activation_module, "time", clock)
+        return clock
+
+    @staticmethod
+    def _serve(client, clock, *, deployment_after=0, statefulset_after=0, replicas=0):
+        """Serve each workload once that many seconds have passed; None means never."""
+        started = clock.now
+
+        def _reader(after):
+            def _read(name, namespace):
+                assert namespace == OBSERVABILITY_NAMESPACE
+                exists = after is not None and clock.now - started >= after
+                return {"spec": {"replicas": replicas}} if exists else None
+
+            return _read
+
+        client.get_deployment.side_effect = _reader(deployment_after)
+        client.get_statefulset.side_effect = _reader(statefulset_after)
+        client.wait_for_pods_ready.return_value = True
+
+    @staticmethod
+    def _wait_lines(caplog):
+        return [r.getMessage() for r in caplog.records if "aiting" in r.getMessage() and "workloads" in r.getMessage()]
+
+    @staticmethod
+    def _assert_nothing_scaled(client):
+        client.scale_deployment.assert_not_called()
+        client.scale_statefulset.assert_not_called()
+        client.wait_for_pods_ready.assert_not_called()
+
+    def test_both_present_reads_once_and_never_waits(self, mock_secondary_client, mock_state_manager, clock, caplog):
+        caplog.set_level(logging.INFO, logger="acm_switchover")
+        self._serve(mock_secondary_client, clock, replicas=1)
+
+        _make_pav(mock_secondary_client, mock_state_manager, obs=True)._scale_up_observability_components()
+
+        assert clock.sleeps == []
+        assert mock_secondary_client.get_deployment.call_count == 1
+        assert mock_secondary_client.get_statefulset.call_count == 1
+        assert self._wait_lines(caplog) == []
+
+    def test_both_appear_during_the_wait_and_are_scaled(self, mock_secondary_client, mock_state_manager, clock, caplog):
+        """Both are scaled from the read that found them: the first read saw no workload at all."""
+        caplog.set_level(logging.INFO, logger="acm_switchover")
+        self._serve(mock_secondary_client, clock, deployment_after=65, statefulset_after=125)
+        scaled_at = []
+        mock_secondary_client.scale_deployment.side_effect = lambda **_: scaled_at.append(clock.now - 1000)
+        mock_secondary_client.scale_statefulset.side_effect = lambda **_: scaled_at.append(clock.now - 1000)
+
+        _make_pav(mock_secondary_client, mock_state_manager, obs=True)._scale_up_observability_components()
+
+        assert scaled_at == [130, 130], "nothing is scaled before both workloads exist"
+        assert clock.sleeps == [self.INTERVAL] * 13
+        assert self._wait_lines(caplog) == [
+            "Waiting up to 600s for the Observability workloads to exist; "
+            "missing: observatorium-api Deployment, thanos-compact StatefulSet",
+            "Still waiting for the Observability workloads (60s of 600s); "
+            "missing: observatorium-api Deployment, thanos-compact StatefulSet",
+            "Still waiting for the Observability workloads (120s of 600s); missing: thanos-compact StatefulSet",
+        ]
+
+    def test_a_deployment_reconciled_during_the_wait_is_not_scaled_from_an_old_read(
+        self, mock_secondary_client, mock_state_manager, clock
+    ):
+        mock_secondary_client.get_deployment.side_effect = [{"spec": {"replicas": 0}}, {"spec": {"replicas": 3}}]
+        mock_secondary_client.get_statefulset.side_effect = [None, {"spec": {"replicas": 1}}]
+
+        _make_pav(mock_secondary_client, mock_state_manager, obs=True)._scale_up_observability_components()
+
+        self._assert_nothing_scaled(mock_secondary_client)
+
+    @pytest.mark.parametrize(
+        ("deployment_after", "statefulset_after", "missing"),
+        [
+            (None, None, "observatorium-api Deployment, thanos-compact StatefulSet"),
+            (None, 0, "observatorium-api Deployment"),
+            (200, None, "thanos-compact StatefulSet"),
+        ],
+        ids=["none-appears", "observatorium-api-never-appears", "thanos-compact-never-appears"],
+    )
+    def test_the_shared_limit_passes_and_every_missing_workload_is_named(
+        self, mock_secondary_client, mock_state_manager, clock, deployment_after, statefulset_after, missing
+    ):
+        self._serve(
+            mock_secondary_client, clock, deployment_after=deployment_after, statefulset_after=statefulset_after
+        )
+
+        with pytest.raises(SwitchoverError) as exc_info:
+            _make_pav(mock_secondary_client, mock_state_manager, obs=True)._scale_up_observability_components()
+
+        assert str(exc_info.value) == f"Observability workloads still missing after 600s: {missing}"
+        assert clock.sleeps == [self.INTERVAL] * (self.LIMIT // self.INTERVAL)
+        self._assert_nothing_scaled(mock_secondary_client)
+
+    @pytest.mark.parametrize(
+        ("reader", "label"), [("get_deployment", "observatorium-api"), ("get_statefulset", "thanos-compact")]
+    )
+    def test_a_read_error_during_the_wait_fails_at_once(
+        self, mock_secondary_client, mock_state_manager, clock, reader, label
+    ):
+        self._serve(mock_secondary_client, clock, deployment_after=None, statefulset_after=None)
+        getattr(mock_secondary_client, reader).side_effect = [None, None, ApiException(status=403)]
+
+        with pytest.raises(SwitchoverError) as exc_info:
+            _make_pav(mock_secondary_client, mock_state_manager, obs=True)._scale_up_observability_components()
+
+        assert f"Failed to check/scale {label}" in str(exc_info.value)
+        assert "missing" not in str(exc_info.value)
+        assert clock.sleeps == [self.INTERVAL] * 2
+        self._assert_nothing_scaled(mock_secondary_client)
+
+    def test_a_resume_after_the_limit_waits_again(self, mock_secondary_client, tmp_path, clock):
+        """The timed-out step records no marker, so the resumed run waits with a full limit."""
+        state = StateManager(str(tmp_path / "state.json"))
+        pav = _make_pav(mock_secondary_client, state, obs=True)
+        self._serve(mock_secondary_client, clock, deployment_after=None, statefulset_after=None)
+        with pytest.raises(SwitchoverError, match="still missing after 600s"):
+            pav._verify_observability_full()
+        assert not state.is_step_completed("scale_up_observability_components")
+        mock_secondary_client.rollout_restart_deployment.assert_not_called()
+
+        clock.sleeps.clear()
+        self._serve(mock_secondary_client, clock, deployment_after=300, statefulset_after=590)
+        with (
+            patch.object(pav, "_restart_observatorium_api") as restart,
+            patch.object(pav, "_verify_observability_pods"),
+            patch.object(pav, "_verify_metrics_collection"),
+        ):
+            pav._verify_observability_full()
+
+        assert clock.sleeps == [self.INTERVAL] * 59
+        assert state.is_step_completed("scale_up_observability_components")
+        restart.assert_called_once_with()
+
+    def test_dry_run_neither_reads_nor_waits(self, mock_secondary_client, mock_state_manager, clock):
+        self._serve(mock_secondary_client, clock, deployment_after=None, statefulset_after=None)
+
+        pav = _make_pav(mock_secondary_client, mock_state_manager, obs=True, dry_run=True)
+        pav._scale_up_observability_components()
+
+        mock_secondary_client.get_deployment.assert_not_called()
+        mock_secondary_client.get_statefulset.assert_not_called()
+        assert clock.sleeps == []
 
 
 # ========================================================================
@@ -3185,8 +3325,9 @@ class TestPostActivationMigrationEvidence:
         def observability():
             seen["post_activation"] = copy.deepcopy(_stored_journal(tmp_path)["post_activation"])
 
-        with patch.object(verifier, "_verify_klusterlet_connections"), patch.object(
-            verifier, "_verify_observability_full", side_effect=observability
+        with (
+            patch.object(verifier, "_verify_klusterlet_connections"),
+            patch.object(verifier, "_verify_observability_full", side_effect=observability),
         ):
             assert verifier.verify() is True
 
@@ -3201,9 +3342,11 @@ class TestPostActivationMigrationEvidence:
         state = _evidence_state(tmp_path)
         verifier = _evidence_verifier(state, _strict_secondary(*EVIDENCE_NAMES), has_observability=True)
 
-        with patch.object(verifier, "_verify_klusterlet_connections"), patch.object(
-            verifier, "_verify_observability_full"
-        ), patch.object(verifier, failing, side_effect=SwitchoverError("later work failed")):
+        with (
+            patch.object(verifier, "_verify_klusterlet_connections"),
+            patch.object(verifier, "_verify_observability_full"),
+            patch.object(verifier, failing, side_effect=SwitchoverError("later work failed")),
+        ):
             assert verifier.verify() is False
 
         post = _stored_journal(tmp_path)["post_activation"]
@@ -3244,8 +3387,9 @@ class TestPostActivationMigrationEvidence:
         state = _evidence_state(tmp_path)
         verifier = _evidence_verifier(state, _strict_secondary("cluster-a", "cluster-c"))
 
-        with patch("modules.post_activation.wait_for_condition", side_effect=_poll_once), patch.object(
-            verifier, "_verify_klusterlet_connections"
+        with (
+            patch("modules.post_activation.wait_for_condition", side_effect=_poll_once),
+            patch.object(verifier, "_verify_klusterlet_connections"),
         ):
             assert verifier.verify() is False
 
@@ -3276,8 +3420,9 @@ class TestPostActivationMigrationEvidence:
             state, _strict_secondary("cluster-a"), managed_cluster_expectation_waiver=POST_WAIVER_REQUEST
         )
 
-        with patch("modules.post_activation.wait_for_condition", side_effect=_poll_once), patch.object(
-            verifier, "_verify_klusterlet_connections"
+        with (
+            patch("modules.post_activation.wait_for_condition", side_effect=_poll_once),
+            patch.object(verifier, "_verify_klusterlet_connections"),
         ):
             assert verifier.verify() is False
 
@@ -3323,8 +3468,9 @@ class TestPostActivationMigrationEvidence:
         state = _evidence_state(tmp_path)
         verifier = _evidence_verifier(state, _strict_secondary(*EVIDENCE_NAMES))
 
-        with patch.object(verifier, "_verify_klusterlet_connections"), patch(
-            "lib.run_record.RunRecord.record_migration_backups", side_effect=OSError("disk full")
+        with (
+            patch.object(verifier, "_verify_klusterlet_connections"),
+            patch("lib.run_record.RunRecord.record_migration_backups", side_effect=OSError("disk full")),
         ):
             assert verifier.verify() is False
 
@@ -3370,9 +3516,10 @@ class TestPostActivationEvidenceReviewFindings:
         assert not [step for step in state.state["completed_steps"] if step["name"] in _POST_ACTIVATION_STEPS]
 
         live = _evidence_verifier(state, _strict_secondary(*EVIDENCE_NAMES))
-        with patch.object(live, "_verify_klusterlet_connections") as klusterlet, patch.object(
-            live, "_verify_disable_auto_import_cleared"
-        ) as cleanup:
+        with (
+            patch.object(live, "_verify_klusterlet_connections") as klusterlet,
+            patch.object(live, "_verify_disable_auto_import_cleared") as cleanup,
+        ):
             assert live.verify() is True
         klusterlet.assert_called_once_with()
         cleanup.assert_called_once_with()

@@ -1343,6 +1343,17 @@ python acm_switchover.py \
 **Use case:** Use only when the operator has decided Observability issues should
 not block cluster migration and will be handled separately.
 
+**Waiting for the workloads.** The Observability operator creates
+`observability-observatorium-api` and `observability-thanos-compact` some time after
+activation restores MultiClusterObservability. Post-activation therefore waits until
+both exist, reading every 10 seconds for up to 10 minutes in all, before it scales
+or restarts anything. Workloads that already exist cause no wait. The CLI logs one
+line when the wait starts and one per minute; the collection shows Ansible's retry
+lines. When the limit passes, the phase fails and names each workload still missing;
+a read that fails (for example, forbidden) ends the wait at once. Check the
+MultiClusterObservability resource and its operator on the new hub, then run the
+same command again: the resumed run waits again, with a full limit.
+
 **On a resume.** Preflight records the Observability decision once, and a resume
 past preflight keeps it, with two rules for a flag that changes between runs:
 
