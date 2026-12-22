@@ -50,6 +50,9 @@ from lib.constants import (
     OBSERVABILITY_NAMESPACE,
     OBSERVABILITY_POD_LABEL_SELECTOR,
     OBSERVABILITY_POD_TIMEOUT,
+    OBSERVABILITY_WORKLOAD_WAIT_INTERVAL,
+    OBSERVABILITY_WORKLOAD_WAIT_LOG_INTERVAL,
+    OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT,
     OBSERVATORIUM_API_DEPLOYMENT,
     POD_READINESS_TOLERANCE,
     SECRET_VISIBILITY_INTERVAL,
@@ -453,13 +456,74 @@ class PostActivationVerification:
         except MigrationEvidenceError as exc:
             raise FatalError(f"Migration evidence refused ({exc})") from exc
 
+    def _read_observability_workload(
+        self, label: str, read: Callable[..., Optional[Dict]], name: str
+    ) -> Optional[Dict]:
+        """Read one Observability workload; None only when it does not exist (404)."""
+        try:
+            return read(name=name, namespace=OBSERVABILITY_NAMESPACE)
+        except SwitchoverError:
+            raise
+        except Exception as e:
+            raise SwitchoverError(f"Failed to check/scale {label}: {e}") from e
+
+    def _wait_for_observability_workloads(self) -> Tuple[Dict, Dict]:
+        """Return (observatorium-api, thanos-compact) from the first read pass that finds both.
+
+        The Observability operator creates them some time after activation restores
+        MultiClusterObservability (#599). Only a 404 is waited on; a failed read raises at once.
+        """
+        start = time.time()
+        last_log: Optional[float] = None
+
+        while True:
+            deployment = self._read_observability_workload(
+                "observatorium-api", self.secondary.get_deployment, OBSERVATORIUM_API_DEPLOYMENT
+            )
+            statefulset = self._read_observability_workload(
+                "thanos-compact", self.secondary.get_statefulset, THANOS_COMPACTOR_STATEFULSET
+            )
+            if deployment is not None and statefulset is not None:
+                return deployment, statefulset
+
+            missing = ", ".join(
+                label
+                for label, workload in (
+                    ("observatorium-api Deployment", deployment),
+                    ("thanos-compact StatefulSet", statefulset),
+                )
+                if workload is None
+            )
+            now = time.time()
+            remaining = start + OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT - now
+            if remaining <= 0:
+                raise SwitchoverError(
+                    f"Observability workloads still missing after {OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT}s: {missing}"
+                )
+            if last_log is None:
+                logger.info(
+                    "Waiting up to %ds for the Observability workloads to exist; missing: %s",
+                    OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT,
+                    missing,
+                )
+                last_log = now
+            elif now - last_log >= OBSERVABILITY_WORKLOAD_WAIT_LOG_INTERVAL:
+                logger.info(
+                    "Still waiting for the Observability workloads (%ds of %ds); missing: %s",
+                    int(now - start),
+                    OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT,
+                    missing,
+                )
+                last_log = now
+            time.sleep(min(OBSERVABILITY_WORKLOAD_WAIT_INTERVAL, remaining))
+
     @dry_run_skip(message="Skipping scale-up of observability components")
     def _scale_up_observability_components(self):
         """Scale up observability components if they are scaled down to 0 replicas.
 
         When promoting a passive hub to active, observatorium-api and thanos-compact
-        may be scaled down to 0 replicas. This method checks and scales them up to
-        their default replica counts:
+        may be scaled down to 0 replicas. This method waits until both exist, then
+        scales them up to their default replica counts:
         - observatorium-api: 2 replicas (default for HA)
         - thanos-compact: 1 replica (default single replica)
 
@@ -473,33 +537,28 @@ class PostActivationVerification:
 
         scaled_components = []
 
+        # Nothing is scaled before both workloads exist.
+        deployment, statefulset = self._wait_for_observability_workloads()
+
         # Check and scale observatorium-api deployment
         try:
-            deployment = self.secondary.get_deployment(
-                name=OBSERVATORIUM_API_DEPLOYMENT,
-                namespace=OBSERVABILITY_NAMESPACE,
-            )
-
-            if deployment is None:
-                raise SwitchoverError("observatorium-api deployment not found")
+            current_replicas = deployment.get("spec", {}).get("replicas", 0)
+            if current_replicas == 0:
+                logger.info(
+                    "observatorium-api has 0 replicas, scaling up to %d (default for HA)",
+                    OBSERVATORIUM_API_REPLICAS,
+                )
+                self.secondary.scale_deployment(
+                    name=OBSERVATORIUM_API_DEPLOYMENT,
+                    namespace=OBSERVABILITY_NAMESPACE,
+                    replicas=OBSERVATORIUM_API_REPLICAS,
+                )
+                scaled_components.append(("observatorium-api", OBSERVATORIUM_API_REPLICAS))
             else:
-                current_replicas = deployment.get("spec", {}).get("replicas", 0)
-                if current_replicas == 0:
-                    logger.info(
-                        "observatorium-api has 0 replicas, scaling up to %d (default for HA)",
-                        OBSERVATORIUM_API_REPLICAS,
-                    )
-                    self.secondary.scale_deployment(
-                        name=OBSERVATORIUM_API_DEPLOYMENT,
-                        namespace=OBSERVABILITY_NAMESPACE,
-                        replicas=OBSERVATORIUM_API_REPLICAS,
-                    )
-                    scaled_components.append(("observatorium-api", OBSERVATORIUM_API_REPLICAS))
-                else:
-                    logger.info(
-                        "observatorium-api already has %d replica(s), no scale-up needed",
-                        current_replicas,
-                    )
+                logger.info(
+                    "observatorium-api already has %d replica(s), no scale-up needed",
+                    current_replicas,
+                )
         except Exception as e:
             if isinstance(e, SwitchoverError):
                 raise
@@ -507,31 +566,23 @@ class PostActivationVerification:
 
         # Check and scale thanos-compact StatefulSet
         try:
-            statefulset = self.secondary.get_statefulset(
-                name=THANOS_COMPACTOR_STATEFULSET,
-                namespace=OBSERVABILITY_NAMESPACE,
-            )
-
-            if statefulset is None:
-                raise SwitchoverError("thanos-compact StatefulSet not found")
+            current_replicas = statefulset.get("spec", {}).get("replicas", 0)
+            if current_replicas == 0:
+                logger.info(
+                    "thanos-compact has 0 replicas, scaling up to %d (default single replica)",
+                    THANOS_COMPACT_REPLICAS,
+                )
+                self.secondary.scale_statefulset(
+                    name=THANOS_COMPACTOR_STATEFULSET,
+                    namespace=OBSERVABILITY_NAMESPACE,
+                    replicas=THANOS_COMPACT_REPLICAS,
+                )
+                scaled_components.append(("thanos-compact", THANOS_COMPACT_REPLICAS))
             else:
-                current_replicas = statefulset.get("spec", {}).get("replicas", 0)
-                if current_replicas == 0:
-                    logger.info(
-                        "thanos-compact has 0 replicas, scaling up to %d (default single replica)",
-                        THANOS_COMPACT_REPLICAS,
-                    )
-                    self.secondary.scale_statefulset(
-                        name=THANOS_COMPACTOR_STATEFULSET,
-                        namespace=OBSERVABILITY_NAMESPACE,
-                        replicas=THANOS_COMPACT_REPLICAS,
-                    )
-                    scaled_components.append(("thanos-compact", THANOS_COMPACT_REPLICAS))
-                else:
-                    logger.info(
-                        "thanos-compact already has %d replica(s), no scale-up needed",
-                        current_replicas,
-                    )
+                logger.info(
+                    "thanos-compact already has %d replica(s), no scale-up needed",
+                    current_replicas,
+                )
         except Exception as e:
             if isinstance(e, SwitchoverError):
                 raise

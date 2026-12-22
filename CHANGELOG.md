@@ -1091,6 +1091,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Standalone Ansible decommission rejects unrecognized execution modes before
   checkpoint entry or Kubernetes access, including when checkpointing is disabled (#391).
+- Post-activation now waits up to 10 minutes for `observability-observatorium-api` and
+  `observability-thanos-compact` to exist, in both the Python CLI and the Ansible Collection
+  (#599). The Observability operator creates them some time after activation restores
+  MultiClusterObservability. Python used to fail on the first read that missed one, and the
+  Collection polled the Pods for 10 minutes and then failed on its first read even when both
+  workloads had appeared. Nothing is scaled or restarted before both exist, a failed read still
+  fails at once, and the failure names every workload still missing. The Collection no longer
+  runs the rollout or Pod wait while a workload is missing (#641 item 4).
+
 - Post-activation verifies the observatorium-api rollout in both the Python CLI and Ansible
   Collection. Python reads the SDK's Deployment status fields and Ansible evaluates both rollout
   conditions successfully (#388, #392).

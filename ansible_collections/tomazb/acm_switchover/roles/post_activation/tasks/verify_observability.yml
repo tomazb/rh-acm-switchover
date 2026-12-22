@@ -12,6 +12,11 @@
     acm_observability_check_result: "{{ acm_switchover_observability_check_result }}"
   when: acm_switchover_execution.mode | default('dry_run') != 'execute'
 
+# #599: the Observability operator creates both workloads some time after activation restores
+# MultiClusterObservability. The two reads below share one limit of 60 retries, 10 seconds apart
+# (OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT / _INTERVAL in the Python CLI). A failed read stops at once,
+# only an absent workload is retried, and check mode reads once. Each `until` accepts the last
+# attempt, so the task ends without a retry failure and the missing workloads are named below.
 - name: Read observatorium-api Deployment on the secondary hub
   kubernetes.core.k8s_info:
     api_version: apps/v1
@@ -21,6 +26,13 @@
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
   register: _acm_secondary_observatorium_api_info
+  retries: 60
+  delay: 10
+  until: >-
+    _acm_secondary_observatorium_api_info is failed
+    or (_acm_secondary_observatorium_api_info.resources | default([]) | length) > 0
+    or ansible_check_mode
+    or (_acm_secondary_observatorium_api_info.attempts | default(1) | int) > 60
   when: acm_switchover_execution.mode | default('dry_run') == 'execute'
 
 - name: Read thanos-compact StatefulSet on the secondary hub
@@ -32,7 +44,38 @@
     kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.secondary.context }}"
   register: _acm_secondary_thanos_compact_info
+  retries: 60
+  delay: 10
+  # The retries the first read used come off this one.
+  until: >-
+    _acm_secondary_thanos_compact_info is failed
+    or (_acm_secondary_thanos_compact_info.resources | default([]) | length) > 0
+    or ansible_check_mode
+    or (
+      (_acm_secondary_thanos_compact_info.attempts | default(1) | int)
+      + (_acm_secondary_observatorium_api_info.attempts | default(1) | int) - 1
+    ) > 60
   when: acm_switchover_execution.mode | default('dry_run') == 'execute'
+
+# The Deployment read is as old as the wait for the StatefulSet; what follows scales on it.
+- name: Read observatorium-api Deployment again after waiting for thanos-compact
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: Deployment
+    name: observability-observatorium-api
+    namespace: open-cluster-management-observability
+    kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
+    context: "{{ acm_switchover_hubs.secondary.context }}"
+  register: _acm_secondary_observatorium_api_current_info
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - (_acm_secondary_thanos_compact_info.resources | default([]) | length) > 0
+    - (_acm_secondary_thanos_compact_info.attempts | default(1) | int) > 1
+
+- name: Use the observatorium-api Deployment read made after the wait
+  ansible.builtin.set_fact:
+    _acm_secondary_observatorium_api_info: "{{ _acm_secondary_observatorium_api_current_info }}"
+  when: _acm_secondary_observatorium_api_current_info is not skipped
 
 - name: Record missing observability workloads
   ansible.builtin.set_fact:
@@ -59,7 +102,7 @@
   register: _acm_secondary_observatorium_scale_result
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
-    - (_acm_secondary_observatorium_api_info.resources | default([]) | length) > 0
+    - (_acm_observability_missing_workloads | length) == 0
     - >-
       (((_acm_secondary_observatorium_api_info.resources | first | default({})).get('spec', {}).get('replicas', 0)) | int)
       == 0
@@ -79,7 +122,7 @@
   register: _acm_secondary_thanos_scale_result
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
-    - (_acm_secondary_thanos_compact_info.resources | default([]) | length) > 0
+    - (_acm_observability_missing_workloads | length) == 0
     - >-
       (((_acm_secondary_thanos_compact_info.resources | first | default({})).get('spec', {}).get('replicas', 0)) | int)
       == 0
@@ -102,7 +145,7 @@
   register: _acm_secondary_observatorium_restart_result
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
-    - (_acm_secondary_observatorium_api_info.resources | default([]) | length) > 0
+    - (_acm_observability_missing_workloads | length) == 0
 
 - name: Wait for observatorium-api Deployment rollout to stabilize
   kubernetes.core.k8s_info:
@@ -146,7 +189,7 @@
   failed_when: false
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
-    - (_acm_secondary_observatorium_api_info.resources | default([]) | length) > 0
+    - (_acm_observability_missing_workloads | length) == 0
 
 - name: Record observatorium-api rollout readiness
   ansible.builtin.set_fact:
@@ -180,7 +223,7 @@
       }}
   when:
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
-    - (_acm_secondary_observatorium_api_info.resources | default([]) | length) > 0
+    - (_acm_observability_missing_workloads | length) == 0
 
 - name: Wait for critical observability Pods to become healthy
   kubernetes.core.k8s_info:
@@ -220,7 +263,9 @@
     {%- endfor -%}
     {{ (_acm_secondary_observability_pods_info.resources | default([]) | length) > 0 and (ns.unhealthy | length) == 0 }}
   failed_when: false
-  when: acm_switchover_execution.mode | default('dry_run') == 'execute'
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - (_acm_observability_missing_workloads | length) == 0
 
 - name: Summarize unhealthy observability Pods
   ansible.builtin.set_fact:

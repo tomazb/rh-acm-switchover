@@ -337,6 +337,7 @@ python acm_switchover.py --restore-only \
 
 4. **Post-Activation Verification**
    - Monitor ManagedCluster connection status (5-10 minutes) and journal the name check (or audited waiver) and, last, post-activation completion
+   - Wait up to 10 minutes for the Observability workloads to exist (if Observability detected), then scale them up if needed
    - Restart observatorium-api deployment (if Observability detected; failures block unless `--skip-observability-checks` is set)
    - Verify Observability pod health (blocking by default)
    - Check metrics collection
