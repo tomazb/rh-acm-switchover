@@ -551,6 +551,18 @@ def test_check_mode_previews_the_scale_up_without_waiting_or_failing(run_post_ac
     assert run.delays == []
 
 
+def test_check_mode_names_a_workload_that_is_not_ready_without_waiting(run_post_activation, make_hub):
+    """Only a workload at 0 replicas is excused: check mode cannot scale it."""
+    hub = make_hub()
+    hub.never_ready = {COMPACT}
+    run = run_post_activation(hub, check=True)
+
+    assert run.completed.returncode != 0, run.output
+    assert "workloads not ready=thanos-compact;" in run.flat_output
+    assert hub.workload_patches == []
+    assert run.delays == []
+
+
 def test_a_resume_after_the_limit_waits_again_and_passes(run_post_activation, make_hub):
     first = make_hub(api_at=NEVER, compact_at=NEVER)
     _assert_missing(run_post_activation(first), first, "observatorium-api, thanos-compact")
