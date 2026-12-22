@@ -8,7 +8,7 @@ GitHub Actions can always publish the container image to GitHub Container Regist
 
 ### 1. Quay.io Credentials (Required for a Release)
 
-When `QUAY_USERNAME` and `QUAY_PASSWORD` are configured, tag and `main` builds publish to both GHCR and Quay.io. If either secret is missing, a release tag run fails before it publishes anything, because the operator documents name the Quay.io image. A `main` or manual run prints a warning and publishes to GHCR only.
+When `QUAY_USERNAME` and `QUAY_PASSWORD` are configured, tag, `main` and manual builds publish to both GHCR and Quay.io. If either secret is missing, a release tag run fails before it publishes anything, because the operator documents name the Quay.io image. A `main` or manual run prints a warning and publishes to GHCR only.
 
 #### Create Quay.io Account and Repository
 
@@ -127,8 +127,11 @@ This will trigger the workflow without publishing (PR builds don't push images).
 2. Click on the latest workflow run
 3. Verify all jobs completed successfully:
    - ✅ build-and-push
-   - ✅ test-container (for `main` and tags; runs the published image by digest on amd64 and arm64)
+   - ✅ test-container (for `main`, tags and manual runs; runs the published image by digest on amd64 and arm64)
    - ✅ publish-release (for tags only, after both other jobs passed)
+
+A manual run on a branch other than `main` pushes the image under its `sha-<commit>` tag only, tests that
+image and creates no GitHub Release.
 
 ### Verify GHCR
 

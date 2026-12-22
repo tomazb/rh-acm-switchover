@@ -739,7 +739,12 @@ def _job_graph_problems(workflow: dict) -> list[str]:
     expect("the test job's name", test["name"], "Test Container Image")
     expect("the test job's strategy", test.get("strategy"), None)
     expect("the test job's needs", test["needs"], "build-and-push")
-    expect("the test job's if", test["if"], "github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')")
+    expect(
+        "the test job's if",
+        test["if"],
+        "github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')"
+        " || github.event_name == 'workflow_dispatch'",
+    )
     expect("the test job's permissions", test.get("permissions"), {})
     expect("the test job's IMAGE_DIGEST", test_env.get("IMAGE_DIGEST"), digest)
     expect(
@@ -820,10 +825,16 @@ def test_release_tests_the_published_image(tmp_path):
             id="release-after-a-failed-test",
         ),
         pytest.param(
-            "    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')\n",
-            "    if: github.ref == 'refs/heads/main'\n",
+            " || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'\n",
+            "\n",
             "test job's if",
             id="tests-main-only",
+        ),
+        pytest.param(
+            " || github.event_name == 'workflow_dispatch'\n",
+            "\n",
+            "test job's if",
+            id="manual-run-skips-the-test",
         ),
         pytest.param(
             "    name: Test Container Image\n",
