@@ -692,6 +692,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unaffected. See `docs/operations/usage.md` (Migration Evidence). Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 
+- **A resumed Python activation clears a `disable-auto-import` that came back on the destination
+  hub (#623).** Once the step `clear_destination_disable_auto_import` was recorded complete, a
+  resume skipped it. If the annotation returned before the resume, for example because GitOps
+  re-applied old state, activation went on to `immediate-import`, which the import controller
+  ignores on such a cluster, and the run stalled at the wait for connected clusters. Every
+  activation attempt now runs the clear again, as the collection already did, and fails before
+  `immediate-import` when a removal does not hold. A hub without the annotation costs one read and
+  no write. A CLI dry run over such a state now also reads the destination's ManagedClusters and
+  reports the clusters it would clear; it still writes nothing. Refs
+  [#623](https://github.com/tomazb/rh-acm-switchover/issues/623).
+
 - **Container image documentation matches what the release publishes (#545):**
   `docs/getting-started/container.md`, `docs/getting-started/install.md` and `docs/operations/quickref.md` now
   carry one identical "Published image" statement: both registries (`quay.io/tomazborstnar/acm-switchover` and
