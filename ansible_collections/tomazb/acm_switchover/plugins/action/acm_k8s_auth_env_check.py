@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MIT
 """Controller side of ``acm_k8s_auth_env_check`` (#669).
 
-The check runs here, before any module is dispatched: a dispatched module's command carries the
-task's ``environment`` keyword, and the local connection prints that command, values included,
-under ``-vvv``. On the local connection the module would see exactly what is checked here (the
-controller's environment plus the keyword), so nothing is dispatched. On any other connection the
-keyword is refused here first, then the module checks the remote environment itself.
+The controller's environment and the task's ``environment`` keyword are checked here first,
+before any module is dispatched: a dispatched module's command carries the keyword, and the
+local connection prints that command, values included, under ``-vvv``. Once they are clean the
+module is dispatched on every connection, the local one included, and checks the environment it
+actually runs in: an interpreter (``ansible_python_interpreter``) or a remote host can add
+``K8S_AUTH_*`` variables the controller does not have.
 """
 
 from __future__ import annotations
@@ -29,9 +30,6 @@ class ActionModule(ActionBase):
         refusal = k8s_auth_env_task_refusal(self)
         if refusal is not None:
             result.update(refusal)
-            return result
-        if getattr(self._connection, "transport", None) == "local":
-            result.update(changed=False)
             return result
         result.update(self._execute_module(module_name=self.MODULE_NAME, module_args={}, task_vars=task_vars))
         return result

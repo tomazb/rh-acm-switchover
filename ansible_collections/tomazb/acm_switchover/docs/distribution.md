@@ -84,7 +84,8 @@ installed copy.
 - hub connections come only from the kubeconfig files named in `acm_switchover_hubs`: do not
   attach an **OpenShift or Kubernetes API Bearer Token** credential, whose `K8S_AUTH_*`
   variables the collection refuses before any Kubernetes request, and put no credentials in
-  `environment` keywords, whose values Ansible prints at `-vvv` (see
+  `environment` keywords, whose values Ansible prints at `-vvv` and, for an invalid keyword,
+  can print at normal verbosity (see
   [Kubernetes connection environment](variable-reference.md#kubernetes-connection-environment-k8s_auth_))
 
 No AAP combination is repository-tested, and no formal certification claim is

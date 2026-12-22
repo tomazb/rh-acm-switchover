@@ -7,12 +7,15 @@ A module a task dispatches runs with the controller's environment plus the task'
 templates. ``kubernetes.core`` reads ``K8S_AUTH_*`` from that combined environment, so an action
 plugin that dispatches a Kubernetes read, writes collection state or stands in for a module must
 check both, on the controller, before it dispatches anything: the local connection logs the
-keyword environment, values included, in the command it prints under ``-vvv``.
+keyword environment, values included, in the command it prints under ``-vvv``. The module
+interpreter (or a remote host) can add variables the controller does not have, so a clean
+result here is followed by the check module, which checks the environment it runs in.
 
 The keyword environment is resolved the way ``ActionBase._compute_environment_string`` resolves
 it (each entry templated in order, merged, the result templated again), without building the
-shell prefix. Only names are kept. A resolution error refuses with a fixed message: its text
-could quote a value.
+shell prefix. Only names are kept. A resolution error that reaches this helper refuses with a
+fixed message, because its text could quote a value; Ansible's own validation of an invalid
+keyword runs earlier and can print it.
 """
 
 from __future__ import annotations

@@ -27,10 +27,15 @@ def k8s_auth_env_names(environ=None):
     return sorted(name for name in source if name.startswith(K8S_AUTH_ENV_PREFIX))
 
 
+# Every K8S_AUTH_* refusal starts with this text; an action plugin that dispatches the check
+# module recognizes the module's refusal by it.
+K8S_AUTH_REFUSAL_PREFIX = "Refusing before any Kubernetes request: the environment sets "
+
+
 def k8s_auth_env_message(names):
     """The refusal message for the given non-empty ``K8S_AUTH_*`` names, in sorted order."""
     return (
-        "Refusing before any Kubernetes request: the environment sets "
+        K8S_AUTH_REFUSAL_PREFIX
         + ", ".join(sorted(names))
         + ". kubernetes.core would take the API server and credentials from K8S_AUTH_* variables "
         "in place of the hub kubeconfig and context named in acm_switchover_hubs, while the "

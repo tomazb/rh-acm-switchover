@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""#669 round 2: K8S_AUTH_* supplied through the ``environment`` keyword, inherited error
-handling, verbose module commands, and reports after a late refusal.
+"""#669 rounds 2 and 3: K8S_AUTH_* supplied through the ``environment`` keyword or the module
+interpreter, inherited error handling, verbose module commands, and reports after a late refusal.
 
 Every case runs the shipped tasks with real ``ansible-playbook`` against local recording
 servers, with synthetic credentials only. A refusal sends no request to any server, writes no
@@ -9,6 +9,8 @@ checkpoint and never prints the synthetic secret, not even under ``-vvv``.
 
 from __future__ import annotations
 
+import shlex
+import sys
 from pathlib import Path
 
 import pytest
@@ -298,3 +300,124 @@ def test_an_ordinary_late_failure_inside_a_role_still_writes_its_report(tmp_path
     assert output.rc != 0, output
     assert REFUSAL not in output, output
     assert report.read_bytes() != content, output
+
+
+# --- Round 3, High A: the environment a module actually runs in, under a local interpreter. ---
+
+
+def _launcher(tmp_path: Path, environ: dict) -> str:
+    """A private interpreter launcher that sets ``environ`` for modules only, then runs this Python."""
+    path = tmp_path / "launcher" / "python"
+    path.parent.mkdir()
+    exports = "".join(f"export {name}={shlex.quote(value)}\n" for name, value in environ.items())
+    path.write_text(f'#!/bin/sh\n{exports}exec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+    path.chmod(0o700)
+    return str(path)
+
+
+def _interpreter_variables(tmp_path: Path, hubs, launcher: str) -> dict:
+    return {**_variables(tmp_path, hubs), "ansible_python_interpreter": launcher}
+
+
+def _interpreter_k8s_auth(hubs) -> dict:
+    return {"K8S_AUTH_HOST": _url(hubs["override"]), "K8S_AUTH_API_KEY": SECRET}
+
+
+def _assert_interpreter_refused(output: _Output, task: str, tmp_path: Path, hubs) -> None:
+    _assert_refused_at(output, task, tmp_path, hubs["routed"], hubs["override"])
+    assert not (tmp_path / "work/artifacts").exists(), "a report was written"
+
+
+def _checkpoint_task_play(tmp_path: Path, kind: str) -> Path:
+    if kind == "standalone":
+        task = _shipped_task("playbooks/decommission.yml", STANDALONE_TASK)
+    else:
+        task = _shipped_task("roles/preflight/tasks/identity_barrier.yml", BARRIER_TASK)
+    return _playbook(tmp_path, {"tasks": [task]})
+
+
+def test_the_shipped_decommission_playbook_refuses_k8s_auth_set_by_its_module_interpreter(tmp_path, hubs):
+    """Astra round 2: a clean controller and keyword, but the local interpreter adds K8S_AUTH_*."""
+    launcher = _launcher(tmp_path, _interpreter_k8s_auth(hubs))
+
+    output = _run(
+        tmp_path,
+        hubs,
+        COLLECTION / "playbooks/decommission.yml",
+        {},
+        variables=_interpreter_variables(tmp_path, hubs, launcher),
+    )
+
+    _assert_interpreter_refused(output, CHECK_TASK, tmp_path, hubs)
+
+
+@pytest.mark.parametrize("kind", ["standalone", "barrier"])
+def test_a_direct_checkpoint_call_refuses_k8s_auth_set_by_its_module_interpreter(tmp_path, hubs, kind):
+    """No entry check runs: the checkpoint action checks the read's own module environment."""
+    launcher = _launcher(tmp_path, _interpreter_k8s_auth(hubs))
+    task = STANDALONE_TASK if kind == "standalone" else BARRIER_TASK
+
+    output = _run(
+        tmp_path,
+        hubs,
+        _checkpoint_task_play(tmp_path, kind),
+        {},
+        variables=_interpreter_variables(tmp_path, hubs, launcher),
+    )
+
+    _assert_interpreter_refused(output, task, tmp_path, hubs)
+
+
+def test_the_shipped_decommission_playbook_runs_as_before_under_a_clean_interpreter(tmp_path, hubs):
+    """Control: the same launcher without the variables passes the checks and reads the routed hub."""
+    launcher = _launcher(tmp_path, {"ACM_LAUNCHER_PROBE": "1"})
+
+    output = _run(
+        tmp_path,
+        hubs,
+        COLLECTION / "playbooks/decommission.yml",
+        {},
+        variables=_interpreter_variables(tmp_path, hubs, launcher),
+    )
+
+    assert REFUSAL not in output, output
+    assert _statuses(output, CHECK_TASK)[:1] == ["ok"], output
+    assert hubs["routed"].requests, output
+    assert hubs["override"].requests == []
+
+
+@pytest.mark.parametrize("kind", ["standalone", "barrier"])
+def test_a_direct_checkpoint_call_reads_the_routed_hub_under_a_clean_interpreter(tmp_path, hubs, kind):
+    launcher = _launcher(tmp_path, {"ACM_LAUNCHER_PROBE": "1"})
+
+    output = _run(
+        tmp_path,
+        hubs,
+        _checkpoint_task_play(tmp_path, kind),
+        {},
+        variables=_interpreter_variables(tmp_path, hubs, launcher),
+    )
+
+    assert REFUSAL not in output, output
+    assert hubs["routed"].requests, output
+    assert hubs["override"].requests == []
+
+
+def test_a_keyword_value_is_refused_before_dispatch_under_a_clean_interpreter_and_vvv(tmp_path, hubs):
+    """The module is now dispatched on the local connection too, but only after the keyword is clean."""
+    launcher = _launcher(tmp_path, {"ACM_LAUNCHER_PROBE": "1"})
+    task = {"name": CHECK_TASK, "tomazb.acm_switchover.acm_k8s_auth_env_check": {}}
+    play = {"environment": _keyword_environment(_url(hubs["override"])), "tasks": [task]}
+
+    output = _run(
+        tmp_path,
+        hubs,
+        _playbook(tmp_path, play),
+        {},
+        extra_args=("-vvv",),
+        variables=_interpreter_variables(tmp_path, hubs, launcher),
+    )
+
+    assert SECRET not in output
+    assert "EXEC" not in output.split(f"TASK [{CHECK_TASK}]")[1], output
+    _assert_refused(output, tmp_path, hubs, ["K8S_AUTH_API_KEY", "K8S_AUTH_HOST"])

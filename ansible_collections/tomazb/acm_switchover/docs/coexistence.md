@@ -12,10 +12,12 @@ Ansible replaces rather than merges, so it refuses a partly supplied one at ever
 This refusal has no Python counterpart. See
 [Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary).
 
-The collection also refuses any `K8S_AUTH_*` variable in the process environment or an
-Ansible `environment` keyword before its first Kubernetes request and before any module is
-dispatched (#669), because `kubernetes.core` would take its connection from them in place of
-the hub kubeconfig and context; a refused run writes no checkpoint and no report. The Python CLI builds its clients from the
+The collection also refuses any `K8S_AUTH_*` variable in the process environment, an Ansible
+`environment` keyword (on the controller, before any module is dispatched) or the module
+interpreter environment before its first Kubernetes request (#669), because `kubernetes.core` would take its connection from them in place of
+the hub kubeconfig and context; a refused run writes no checkpoint and no report. The
+`environment` keyword must resolve to the same variable names for every task; keywords whose
+names change between tasks are unsupported in 2.0. The Python CLI builds its clients from the
 kubeconfig without `kubernetes.core` and has no such override, so this guard is
 collection-only and changes no shared behavior. See
 [Kubernetes connection environment](variable-reference.md#kubernetes-connection-environment-k8s_auth_).

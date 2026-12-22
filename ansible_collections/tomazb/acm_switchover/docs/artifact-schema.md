@@ -82,7 +82,10 @@ the Ansible output only. For the settings check that is because `report_dir` and
 switchover and restore-only reports, the decommission summary, the preflight report and the
 checkpoint stay as they were also when the run started past the entry check with
 `--start-at-task`: every `always` or `rescue` section that writes one of those reports starts
-with the same check, and the `checkpoint_phase` action refuses every call. Any artifact already in `report_dir` predates the
+with the same check, and the `checkpoint_phase` action refuses every call. These guarantees
+assume an `environment` keyword that resolves to the same variable names for every task of the
+run, as the [variable reference](variable-reference.md#kubernetes-connection-environment-k8s_auth_)
+requires. Any artifact already in `report_dir` predates the
 refused run; for reports that carry `generated_at` (such as `preflight-report.json`), check
 `generated_at`, and for other reports (such as `switchover-report.json`, which has no
 `generated_at` field) check the file timestamp or run context before relying on it. The report

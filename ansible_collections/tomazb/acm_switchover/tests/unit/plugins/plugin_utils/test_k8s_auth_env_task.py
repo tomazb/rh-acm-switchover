@@ -151,20 +151,26 @@ def test_the_check_action_refuses_a_controller_name_before_any_dispatch(clean_en
     action._execute_module.assert_not_called()
 
 
-def test_the_check_action_dispatches_nothing_on_a_clean_local_connection(clean_env):
-    action = _check_action([{"PATH": "/usr/bin"}], "local")
+@pytest.mark.parametrize("transport", ["local", "ssh"])
+def test_a_clean_check_action_lets_the_module_check_the_environment_it_runs_in(clean_env, transport):
+    """The module runs under the task's interpreter, which can add K8S_AUTH_* on any connection."""
+    action = _check_action([{"PATH": "/usr/bin"}], transport)
+
+    result = action.run(task_vars={"ansible_python_interpreter": "/opt/launcher"})
+
+    assert result.get("failed") is not True and result["changed"] is False
+    action._execute_module.assert_called_once_with(
+        module_name="tomazb.acm_switchover.acm_k8s_auth_env_check",
+        module_args={},
+        task_vars={"ansible_python_interpreter": "/opt/launcher"},
+    )
+
+
+def test_the_check_action_returns_the_module_refusal(clean_env):
+    action = _check_action(None, "local")
+    refusal = {"failed": True, "changed": False, "msg": "Refusing before any Kubernetes request: ..."}
+    action._execute_module.return_value = refusal
 
     result = action.run(task_vars={})
 
-    assert result.get("failed") is not True and result["changed"] is False
-    action._execute_module.assert_not_called()
-
-
-def test_the_check_action_lets_the_module_check_a_remote_environment(clean_env):
-    action = _check_action(None, "ssh")
-
-    action.run(task_vars={})
-
-    action._execute_module.assert_called_once_with(
-        module_name="tomazb.acm_switchover.acm_k8s_auth_env_check", module_args={}, task_vars={}
-    )
+    assert result["failed"] is True and result["msg"] == refusal["msg"]

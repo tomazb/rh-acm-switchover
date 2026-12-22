@@ -348,20 +348,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   variable, an empty one included, before its first Kubernetes request (#669).
   `kubernetes.core` took the API server and credentials from these variables in place of the
   hub kubeconfig and context, while the collection's own clients, such as its UID-guarded
-  deletes, did not, so one run could read one cluster and change another. The check covers the
-  process environment and the Ansible `environment` keyword, and decides on the controller
-  before any module is dispatched, so `-vvv` prints no keyword-supplied value from a
-  collection entry. It runs first in the `switchover`, `restore_only`, `decommission` and
-  `argocd_resume` playbooks, in every role entry but `discovery`'s (which sends no Kubernetes
-  request) and in the documented `tasks_from` entries, untagged and with
-  `ignore_errors: false`; the eight collection modules that build a Kubernetes client and every
-  `checkpoint_phase` call refuse on their own, and every `always` or `rescue` section that
-  writes a report (the switchover and restore-only reports, the decommission summary, the
-  preflight report on failure) starts with it, so a refused run writes no checkpoint and no
-  report. It
-  refuses in check mode too and under any tag selection, naming the variables but never their
-  values; there is no opt-out. Unset them, put no credentials in `environment` keywords, and in
-  Ansible Automation Platform do not attach an "OpenShift or Kubernetes API Bearer Token"
+  deletes, did not, so one run could read one cluster and change another. The check looks at
+  the process environment and the Ansible `environment` keyword on the controller, before any
+  module is dispatched, then runs a check module in the environment the task's modules run in,
+  module interpreter included. It runs first in the `switchover`, `restore_only`,
+  `decommission` and `argocd_resume` playbooks, in every role entry but `discovery`'s (which
+  sends no Kubernetes request) and in the documented `tasks_from` entries, untagged and with
+  `ignore_errors: false`; the eight collection modules that build a Kubernetes client refuse on
+  their own, every `checkpoint_phase` call refuses and checks the module environment of each
+  live identity read, and every `always` or `rescue` section that writes a report (the
+  switchover and restore-only reports, the decommission summary, the preflight report on
+  failure) starts with it, so a refused run writes no checkpoint and no report. It refuses in
+  check mode too and under every tag selection that runs protected Kubernetes work, naming the
+  variables but never their values; there is no opt-out. The `environment` keyword must resolve
+  to the same variable names for every task of the run: the entry check sees it once, at entry,
+  and keywords whose names change between tasks are unsupported in 2.0 (#515). Unset the
+  variables and put no credentials in `environment` keywords: Ansible prints keyword values in
+  `-vvv` module commands and, for an invalid keyword, can print them even at normal verbosity.
+  In Ansible Automation Platform do not attach an "OpenShift or Kubernetes API Bearer Token"
   credential; supply the hub kubeconfig files through `acm_switchover_hubs`.
   `--start-at-task` can still start past the entry checks. The Python CLI is unaffected.
 

@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import json
 import os
+from unittest.mock import MagicMock
 
 import pytest
 
 from ansible_collections.tomazb.acm_switchover.tests.unit.plugins.action.test_checkpoint_phase_runtime import (
     _identity_barrier_args,
     _make_checkpoint_action,
+    _namespace_result,
     _run_barrier_with_live_uids,
     _standalone_task_vars,
     _task_vars_for_mode,
@@ -25,6 +27,7 @@ from ansible_collections.tomazb.acm_switchover.tests.unit.plugins.action.test_ch
 
 SECRET = "sha256~action-refusal-token-must-not-print"
 REFUSAL = "Refusing before any Kubernetes request"
+CHECK_MODULE = "tomazb.acm_switchover.acm_k8s_auth_env_check"
 
 
 @pytest.fixture
@@ -71,11 +74,18 @@ def test_the_rescue_identity_proof_refuses_before_its_live_read(tmp_path, clean_
 def test_the_identity_barrier_reads_without_k8s_auth_names(tmp_path, clean_env):
     """Control: the same barrier reads both hubs when no K8S_AUTH_* name is set."""
     action = _make_checkpoint_action(_identity_barrier_args(tmp_path))
+    action._execute_module = _module_fake({"changed": False})
 
-    result = _run_barrier_with_live_uids(action, _task_vars_for_mode("execute"))
+    result = action.run(task_vars=_task_vars_for_mode("execute"))
 
     assert result.get("failed") is not True, result
-    assert action._execute_module.call_count == 2
+    # Each live read is preceded by the module-environment check (#669 round 3).
+    assert [c.kwargs["module_name"] for c in action._execute_module.call_args_list] == [
+        CHECK_MODULE,
+        "kubernetes.core.k8s_info",
+        CHECK_MODULE,
+        "kubernetes.core.k8s_info",
+    ]
 
 
 def test_the_standalone_decommission_identity_refuses_before_its_live_read(tmp_path, clean_env):
@@ -131,3 +141,89 @@ def test_a_keyword_environment_is_refused_before_any_read_or_write(tmp_path, cle
 
     _assert_refused(result, action, ["K8S_AUTH_API_KEY", "K8S_AUTH_HOST"])
     assert not path.exists() and not (tmp_path / "checkpoint.json").exists()
+
+
+# --- Round 3: the environment the nested read's module actually runs in. ---
+
+
+def _module_fake(check_result, uids=("LIVE-PRIMARY", "LIVE-SECONDARY")):
+    """``_execute_module`` by module name: the check module's result, then a namespace per read."""
+    reads = iter(uids)
+
+    def execute(module_name, module_args, task_vars, tmp=None):
+        if module_name == CHECK_MODULE:
+            return dict(check_result)
+        return _namespace_result(next(reads))
+
+    return MagicMock(side_effect=execute)
+
+
+MODULE_REFUSAL = {
+    "failed": True,
+    "changed": False,
+    "msg": REFUSAL + ": the environment sets K8S_AUTH_API_KEY, K8S_AUTH_HOST. Unset every K8S_AUTH_* variable.",
+}
+INTERPRETER_VARS = {"ansible_python_interpreter": "/opt/private/launcher"}
+
+
+def _barrier_or_standalone(tmp_path, case):
+    path = tmp_path / "checkpoint.json"
+    if case == "standalone":
+        args = {
+            "phase": "decommission",
+            "status": "enter",
+            "standalone_decommission_identity": True,
+            "checkpoint": {"enabled": True, "backend": "file", "path": str(path)},
+        }
+        return _make_checkpoint_action(args), {**_standalone_task_vars(), **INTERPRETER_VARS}, path
+    args = _identity_barrier_args(tmp_path)
+    if case == "rescue-proof":
+        args = {**args, "proof_hubs": ["primary", "secondary"]}
+    action = _make_checkpoint_action(args)
+    # The shipped rescue proof runs with check_mode: true; the action requires it.
+    action._play_context.check_mode = case == "rescue-proof"
+    return action, {**_task_vars_for_mode("execute"), **INTERPRETER_VARS}, path
+
+
+@pytest.mark.parametrize("case", ["barrier", "rescue-proof", "standalone"])
+def test_a_module_environment_refusal_stops_the_live_read(tmp_path, clean_env, case):
+    """An interpreter can add K8S_AUTH_* the controller lacks: the module's refusal stops the read."""
+    action, task_vars, path = _barrier_or_standalone(tmp_path, case)
+    action._execute_module = _module_fake(MODULE_REFUSAL)
+
+    result = action.run(task_vars=task_vars)
+
+    assert result == {"failed": True, "changed": False, "msg": MODULE_REFUSAL["msg"]}, result
+    assert [c.kwargs["module_name"] for c in action._execute_module.call_args_list] == [CHECK_MODULE]
+    assert not path.exists() and not (tmp_path / "checkpoint.json").exists()
+
+
+@pytest.mark.parametrize("case", ["barrier", "standalone"])
+def test_the_check_runs_with_exactly_the_task_vars_of_the_read(tmp_path, clean_env, case):
+    action, task_vars, _ = _barrier_or_standalone(tmp_path, case)
+    action._execute_module = _module_fake({"changed": False})
+
+    action.run(task_vars=task_vars)
+
+    calls = action._execute_module.call_args_list
+    assert [c.kwargs["module_name"] for c in calls[:2]] == [CHECK_MODULE, "kubernetes.core.k8s_info"]
+    assert calls[0].kwargs["task_vars"] == calls[1].kwargs["task_vars"]
+    assert calls[0].kwargs["task_vars"]["ansible_python_interpreter"] == "/opt/private/launcher"
+
+
+@pytest.mark.parametrize(
+    "check_result",
+    [{"failed": True, "msg": "module interpreter failure"}, "not a mapping"],
+    ids=["other-failure", "malformed"],
+)
+@pytest.mark.parametrize("case", ["barrier", "standalone"])
+def test_a_check_that_cannot_run_fails_closed_as_an_identity_failure(tmp_path, clean_env, case, check_result):
+    action, task_vars, path = _barrier_or_standalone(tmp_path, case)
+    action._execute_module = MagicMock(return_value=check_result)
+
+    result = action.run(task_vars=task_vars)
+
+    assert result.get("failed") is True and not result["msg"].startswith(REFUSAL), result
+    assert "identity" in result["msg"], result
+    assert [c.kwargs["module_name"] for c in action._execute_module.call_args_list] == [CHECK_MODULE]
+    assert not path.exists()

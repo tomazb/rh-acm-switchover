@@ -62,11 +62,13 @@ with `K8S_AUTH_HOST` and `K8S_AUTH_API_KEY` both set it does not load the kubeco
 The collection's own clients, such as its UID-guarded deletes, do not read these variables, so
 they could make one run read one cluster and change another.
 
-The environment checked is the one a module of the task would run with: the controller's
-process environment plus the Ansible `environment` keyword, inherited from the play, block,
-role and task and templated. Every entry point that reaches Kubernetes therefore refuses a run
-that sets any variable whose name starts with `K8S_AUTH_`, whatever its value, an empty value
-included, before its first Kubernetes request (#669):
+Each check looks at the controller's process environment and the Ansible `environment`
+keyword, inherited from the play, block, role and task and templated, on the controller; when
+those are clean it runs the check module, which looks at the environment the task's modules
+actually run in (a module interpreter set through `ansible_python_interpreter`, or a remote
+host, can add variables the controller does not have). Every entry point that reaches
+Kubernetes therefore refuses a run that sets any variable whose name starts with `K8S_AUTH_`,
+whatever its value, an empty value included, before its first Kubernetes request (#669):
 
 - the `switchover`, `restore_only`, `decommission` and `argocd_resume` playbooks, as their first
   pre_task; every other playbook except `discovery` enters a role first and refuses there;
@@ -80,12 +82,21 @@ included, before its first Kubernetes request (#669):
   one;
 - the `checkpoint_phase` action, on every call, before any identity read or checkpoint write,
   including the barrier, the failure-rescue identity proof and the standalone decommission
-  identity.
+  identity; before each live identity read it also runs the check module with exactly the task
+  variables, interpreter included, that the read uses.
 
-Check mode refuses too. The refusal names the variables, sorted, and never their values; an
-`environment` keyword that cannot be resolved is refused with a fixed message that quotes
-nothing. No setting turns it off. Like the settings check it is untagged, so no `--tags` or
-`--skip-tags` selection, `--skip-tags always` included, runs Kubernetes work without it. Each
+The `environment` keyword must resolve to the same variable names for every task of the run.
+The entry check sees it once, at entry: a template whose result differs between tasks, for
+example one that depends on `item`, can be clean at the entry and still set `K8S_AUTH_*` for a
+later task. Such keywords are not supported in 2.0 (#515 records this class of changing values).
+
+Check mode refuses too. The refusal names the variables, sorted, and never their values. An
+`environment` keyword error that reaches the collection's check is refused with a fixed message
+that quotes nothing; Ansible's own handling of the keyword runs before any collection code and
+can print literal values, even at normal verbosity, when the keyword is invalid. No setting
+turns the check off. Like the settings check it is untagged, so no `--tags` or `--skip-tags`
+selection that runs protected Kubernetes work, `--skip-tags always` included, runs that work
+without it. Each
 entry check sets `ignore_errors: false`, so a caller's inherited `ignore_errors: true` does not
 carry a role past it. A refused run writes no checkpoint and no report; every `always` or
 `rescue` section that writes a report (the switchover and restore-only reports, the
@@ -101,20 +112,26 @@ credential to these job templates: it sets `K8S_AUTH_HOST`, `K8S_AUTH_API_KEY` a
 `acm_switchover_hubs` instead.
 
 **Verbose output.** At `-vvv` the local connection prints each dispatched module's command, and
-that command carries the task's `environment` keyword values. The collection's checks decide on
-the controller and dispatch nothing first: each entry check runs before any module of that
-entry is dispatched, so a `K8S_AUTH_*` value supplied through the keyword is not printed by a
-collection entry. That is the collection's guarantee. Values a caller places in the
+that command carries the task's `environment` keyword values. Each entry check refuses a
+keyword that sets `K8S_AUTH_*` on the controller, before any module of that entry is dispatched,
+so with a keyword that resolves to the same names for every task (see above) a `K8S_AUTH_*`
+value supplied through it is not printed by a collection entry. Once the keyword is clean the
+check module is dispatched, and its command, like every later module command, carries the
+keyword's other values. That is the collection's guarantee. Values a caller places in the
 `environment` keyword of its own tasks, of a play that runs `discovery`, or of tasks reached
-past the entry checks, and anything a callback plugin or log capture records, are outside it:
-do not put credentials in `environment` keywords, and do not run with high verbosity where its
-output is kept.
+past the entry checks, keyword values Ansible prints while it rejects an invalid keyword, and
+anything a callback plugin or log capture records, are outside it: do not put credentials in
+`environment` keywords, and do not run with high verbosity where its output is kept.
 
-One known limit remains: `--start-at-task` starts past the entry checks, and so does a
-user-written `tasks_from` entry into a task file other than those above. A collection module
-that builds a client and the `checkpoint_phase` action still refuse, but a task that calls
-`kubernetes.core` directly can then run with the override. Do not combine either with
-`K8S_AUTH_*` variables.
+Known limits:
+
+- `--start-at-task` starts past the entry checks, and so does a user-written `tasks_from` entry
+  into a task file other than those above. A collection module that builds a client, the
+  `checkpoint_phase` action and the report-writing `always` and `rescue` sections still refuse,
+  but a task that calls `kubernetes.core` directly can then run with the override. Do not
+  combine either with `K8S_AUTH_*` variables.
+- An `environment` keyword whose variable names change between tasks is checked only as it
+  resolves at the entry (see above); it is unsupported in 2.0.
 
 ## Core Input Variables
 
