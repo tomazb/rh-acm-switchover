@@ -196,6 +196,32 @@ def test_a_repause_blocked_on_the_secondary_hub_patches_neither_hub(run_distinct
     assert run.checkpoint["operational_data"]["argocd_repause_required"] == _marker()
 
 
+def test_a_repause_finds_a_parent_in_a_namespace_that_was_not_saved(run_distinct_hub_playbook):
+    """#638: the parent came after the first pause, in a namespace that is not in the checkpoint."""
+    child = _running("fleet")
+    child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = "fleet:argoproj.io/Application:argocd/fleet"
+    # An Application of the saved namespace has the parent's name and lists the child, but it does not manage it.
+    child["status"]["resources"].append(
+        {"group": "argoproj.io", "kind": "Application", "namespace": "argocd", "name": "fleet"}
+    )
+    parent = application("new-team", "fleet", automated=True, acm_touching=False)
+    variables = _variables()
+    del variables["acm_switchover_argocd"]["namespace"]
+    run = run_distinct_hub_playbook(
+        primary_applications=[_running("primary-owned")],
+        secondary_applications=[child, parent],
+        checkpoint_record=_checkpoint(migration_backups=_journal(), argocd_repause_required=_marker()),
+        variables=variables,
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "Argo CD re-pause before activation failed" in output
+    assert "auto-syncing Application new-team/fleet (named by the child's" in output
+    assert run.primary_patches == [] and run.secondary_patches == []
+    assert run.checkpoint["operational_data"]["argocd_repause_required"] == _marker()
+
+
 @pytest.mark.parametrize("native_check", [False, True])
 def test_a_preview_reports_the_repause_and_writes_nothing(run_distinct_hub_playbook, native_check):
     checkpoint = _checkpoint(migration_backups=_journal(), argocd_repause_required=_marker())

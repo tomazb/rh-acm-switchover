@@ -452,33 +452,18 @@ def test_scoped_result_contract_fails_closed(
     assert "protected failure" not in output
 
 
-@pytest.mark.parametrize(
-    ("mode", "advisory", "expected_returncode"),
-    [
-        ("pause", False, 2),
-        # Resume with a known run_id must fail closed when discovery cannot see
-        # Applications (ADR-0001): a paused app with a matching marker exists,
-        # so exiting 0 would silently drop an unresolved resume obligation.
-        ("resume", True, 2),
-    ],
-)
-def test_mixed_live_namespace_result_never_reaches_pause_or_resume_and_stays_sanitized(
-    tmp_path,
-    mode,
-    advisory,
-    expected_returncode,
-):
+def test_mixed_live_namespace_result_never_reaches_resume_and_stays_sanitized(tmp_path):
+    """Resume with a known run_id must fail closed when discovery cannot see Applications (ADR-0001).
+
+    A paused app with a matching marker exists, so exiting 0 would silently drop an unresolved
+    resume obligation. Resume is the only mode that reads the saved namespaces.
+    """
     protected_detail = "seeded-secret-token /sensitive/kubeconfig"
     run_id = "expected-run"
     primary = FakeArgoCDHub(
         cluster_uid="primary-uid",
         applications=[
-            application(
-                "argocd",
-                "partial-result-app",
-                automated=mode == "pause",
-                run_id=run_id if mode == "resume" else None,
-            )
+            application("argocd", "partial-result-app", automated=False, run_id=run_id),
         ],
         namespace_list_failures={"team-gitops": protected_detail},
     )
@@ -492,10 +477,10 @@ def test_mixed_live_namespace_result_never_reaches_pause_or_resume_and_stays_san
                 "acm_switchover_hubs": hubs,
                 "acm_switchover_execution": {"mode": "execute"},
                 "acm_switchover_argocd": {
-                    "mode": mode,
+                    "mode": "resume",
                     "run_id": run_id,
                 },
-                "acm_switchover_argocd_advisory": advisory,
+                "acm_switchover_argocd_advisory": True,
                 "acm_switchover_argocd_discovery_namespaces": {
                     "primary": ["argocd", "team-gitops"],
                 },
@@ -503,18 +488,15 @@ def test_mixed_live_namespace_result_never_reaches_pause_or_resume_and_stays_san
         )
         output = completed.stdout + completed.stderr
 
-        assert completed.returncode == expected_returncode, output
+        assert completed.returncode == 2, output
         assert protected_detail not in output
         assert "seeded-secret-token" not in output
         assert "/sensitive/kubeconfig" not in output
         assert primary.patches == []
-        if mode == "resume":
-            # The obligation gate aborts the play before the post-role debug
-            # task, so the sanitized discovery status surfaces in its message.
-            assert "Cannot verify Argo CD resume obligations" in output, output
-            assert "reported status" in output and "'error'" in output, output
-        else:
-            assert "Argo CD discovery failed; verify controller access and input, then retry." in output
+        # The obligation gate aborts the play before the post-role debug
+        # task, so the sanitized discovery status surfaces in its message.
+        assert "Cannot verify Argo CD resume obligations" in output, output
+        assert "reported status" in output and "'error'" in output, output
     finally:
         primary.close()
         secondary.close()
@@ -828,7 +810,7 @@ def _primary_prep_variables(
     return variables
 
 
-def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_apps(tmp_path):
+def test_primary_prep_retry_reads_the_whole_hub_and_repauses_reconciled_apps(tmp_path):
     primary = FakeArgoCDHub(
         cluster_uid="primary-uid",
         applications=[
@@ -868,6 +850,7 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
         primary.set_automated("argocd", "acm-one", True)
         primary.set_automated("team-gitops", "acm-two", True)
         patches_before_retry = len(primary.patches)
+        requests_before_retry = len(primary.requests)
 
         retry = _run_playbook(
             tmp_path,
@@ -878,6 +861,7 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
         assert retry.returncode == 0, output
         assert "PRIMARY_PREP_PAUSED=2" in output
         assert "PRIMARY_NAMESPACES=2" in output
+        assert _application_reads(primary.requests[requests_before_retry:]) == {_APPLICATION_LIST["path"]}
 
         retry_patches = primary.patches[patches_before_retry:]
         assert [(entry["namespace"], entry["name"]) for entry in retry_patches if entry["changed"]] == [
@@ -889,6 +873,15 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
     finally:
         primary.close()
         secondary.close()
+
+
+def _application_reads(requests: list[dict]) -> set[str]:
+    """Return the paths from which Applications were listed."""
+    return {
+        request["path"]
+        for request in requests
+        if request["method"] == "GET" and request["path"].endswith("/applications")
+    }
 
 
 def _run_two_hub_primary_prep(tmp_path, primary, secondary, *, namespace=None):
@@ -949,8 +942,9 @@ def test_a_parent_outside_the_discovery_scope_with_the_childs_name_refuses_the_r
 
         assert completed.returncode != 0, output
         assert "parent-application-managed" in output
-        assert "Application team/fleet names fleet as its parent" in output
-        assert "The parent is unknown." in output
+        assert "Application team/fleet is not safe to pause" in output
+        assert "names the parent fleet, which discovery limited to one namespace cannot identify" in output
+        assert "unset acm_switchover_argocd.namespace" in output
         assert primary.writes == []
         assert secondary.writes == []
     finally:
@@ -958,41 +952,64 @@ def test_a_parent_outside_the_discovery_scope_with_the_childs_name_refuses_the_r
         secondary.close()
 
 
-@pytest.mark.parametrize(
-    ("namespace", "blue_root_entry", "red_root_lists_child", "known"),
-    [
-        ("blue", None, True, "The parent is unknown."),
-        ("blue", {"requiresPruning": True}, True, "The parent is unknown."),
-        (None, {"requiresPruning": True}, False, "Auto-syncing Application red/root may be that parent."),
-    ],
-    ids=["scoped", "scoped-and-tracked-by-the-namesake", "full-with-an-outdated-parent-list"],
-)
-def test_a_manual_namesake_does_not_hide_the_parent_of_another_argocd_instance(
-    tmp_path, namespace, blue_root_entry, red_root_lists_child, known
-):
-    """#638: red/root manages blue/child, and blue/root only shares its plain name.
+@pytest.mark.parametrize("namespace", ["blue", None], ids=["one-namespace", "whole-hub"])
+@pytest.mark.parametrize("entry_from", ["copied-annotation", "other-destination"])
+def test_a_manual_namesake_that_lists_the_child_does_not_hide_its_parent(tmp_path, entry_from, namespace):
+    """#638: red/root manages blue/child. blue/root is off and lists the child without managing it.
 
-    Argo CD in blue finds the child by that name and lists it under blue/root as waiting for pruning.
+    The entry looks like that of a real parent. Argo CD writes it when the child has the annotation of
+    another object, or when blue/root manages an Application with the same name on another cluster.
     """
-    entry = {"group": "argoproj.io", "kind": "Application", "namespace": "blue", "name": "child"}
+    entry = {"group": "argoproj.io", "kind": "Application", "namespace": "blue", "name": "child", "status": "Synced"}
     child = application("blue", "child", automated=True)
     child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = "root:argoproj.io/Application:blue/child"
     blue_root = application("blue", "root", automated=False, acm_touching=False)
-    if blue_root_entry is not None:
-        blue_root["status"]["resources"].append({**entry, **blue_root_entry})
+    blue_root["status"]["resources"].append(entry)
+    if entry_from == "copied-annotation":
+        child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = "root:argoproj.io/Application:blue/other"
+        child["metadata"]["labels"] = {"argocd.argoproj.io/instance": "root"}
+    else:
+        blue_root["spec"]["destination"] = {"server": "https://other.example.com", "namespace": "blue"}
     red_root = application("red", "root", automated=True, acm_touching=False)
-    if red_root_lists_child:
-        red_root["status"]["resources"].append(entry)
+    red_root["status"]["resources"].append(entry)
     primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("blue", "owned", automated=True)])
     secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[child, blue_root, red_root])
     try:
         completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary, namespace=namespace)
 
         assert completed.returncode != 0, output
-        assert "Application blue/child names root as its parent" in output
-        assert known in output
+        assert "Application blue/child is not safe to pause" in output
+        assert "unset acm_switchover_argocd.namespace" in output if namespace else "Application red/root (" in output
+        assert "blue/root (" not in output
         assert primary.writes == []
         assert secondary.writes == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
+@pytest.mark.parametrize("carrier", ["label", "annotation", "generic-label"])
+@pytest.mark.parametrize("parent_syncs", [True, False], ids=["syncing", "off"])
+def test_a_child_in_one_argocd_instance_pauses_once_its_parent_is_off(tmp_path, carrier, parent_syncs):
+    """#638: the usual layout, parent and child in openshift-gitops, with each kind of tracking."""
+    child = application("openshift-gitops", "child", automated=True)
+    if carrier == "annotation":
+        tracking_id = "root:argoproj.io/Application:openshift-gitops/child"
+        child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = tracking_id
+    else:
+        key = "argocd.argoproj.io/instance" if carrier == "label" else "app.kubernetes.io/instance"
+        child["metadata"]["labels"] = {key: "root"}
+    # The parent has not synced since the child was added, so its list does not have the child.
+    root = application("openshift-gitops", "root", automated=parent_syncs, acm_touching=False)
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("argocd", "owned", automated=True)])
+    secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[child, root])
+    try:
+        completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary)
+
+        assert (completed.returncode != 0) is parent_syncs, output
+        assert ("auto-syncing Application openshift-gitops/root (named by the child's" in output) is parent_syncs
+        assert [entry["name"] for entry in primary.patches] == ([] if parent_syncs else ["owned"])
+        assert [entry["name"] for entry in secondary.patches] == ([] if parent_syncs else ["child"])
     finally:
         primary.close()
         secondary.close()
@@ -1018,7 +1035,7 @@ def test_a_blocker_that_appears_after_the_first_check_leaves_the_primary_paused(
         completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary)
 
         assert completed.returncode != 0, output
-        assert "Application argocd/child is a child of auto-syncing Application argocd/root" in output
+        assert "auto-syncing Application argocd/root (lists the child in status.resources) may manage it" in output
         assert [entry["name"] for entry in primary.patches] == ["owned"]
         assert secondary.writes == []
     finally:
@@ -1592,9 +1609,7 @@ def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
         assert "PRIMARY_PREP_PAUSED=0" in retry_output
         assert "PRIMARY_NAMESPACES=1" in retry_output
         assert primary.patches[patches_before_retry:] == []
-        assert {"method": "GET", "path": "/apis/argoproj.io/v1alpha1/namespaces/9-team/applications"} in (
-            primary.requests[req_before_retry:]
-        )
+        assert _application_reads(primary.requests[req_before_retry:]) == {_APPLICATION_LIST["path"]}
 
         resume_variables = {
             "acm_switchover_hubs": hubs,
@@ -1614,6 +1629,7 @@ def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
             },
         }
         patches_before_resume = len(primary.patches)
+        requests_before_resume = len(primary.requests)
         resume = _run_playbook(
             tmp_path,
             "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
@@ -1625,6 +1641,9 @@ def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
         assert [(entry["namespace"], entry["name"]) for entry in primary.patches[patches_before_resume:]] == [
             ("9-team", "acm-digit")
         ]
+        assert "/apis/argoproj.io/v1alpha1/namespaces/9-team/applications" in _application_reads(
+            primary.requests[requests_before_resume:]
+        )
         assert "automated" in primary.get_application("9-team", "acm-digit")["spec"]["syncPolicy"]
     finally:
         primary.close()

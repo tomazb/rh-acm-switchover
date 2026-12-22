@@ -836,7 +836,7 @@ def _report_argocd_acm_impact(
     hub_pairs.append((HUB_ROLE_SECONDARY, secondary))
     for label, client in hub_pairs:
         try:
-            apps = argocd_lib.list_argocd_applications(client, public_advisory=True)
+            apps = argocd_lib.list_argocd_applications(client)
             if apps is None:
                 logger.info(
                     "[%s] Argo CD advisory: Application API not served; check skipped",

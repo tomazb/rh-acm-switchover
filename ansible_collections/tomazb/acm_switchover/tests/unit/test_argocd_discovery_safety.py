@@ -128,7 +128,7 @@ class TestUnsafeApplicationBlocking:
 
 
 class TestTrustedNamespaceDiscovery:
-    """Later discovery passes may aggregate namespaced reads from trusted namespace hints."""
+    """Resume may aggregate namespaced reads from the saved namespaces; a pause reads the whole hub."""
 
     def test_discover_resolves_trusted_namespace_list_for_current_hub(self):
         tasks = _load_discover_tasks()

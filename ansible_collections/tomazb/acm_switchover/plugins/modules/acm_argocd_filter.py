@@ -21,12 +21,20 @@ options:
     required: true
     type: list
     elements: dict
+  whole_hub:
+    description:
+      - Whether O(applications) has every Application of the hub.
+      - Without that, a child that names its parent without a namespace is always in C(blocked),
+        because an Application that may manage it can be missing.
+    type: bool
+    default: false
 """
 
 EXAMPLES = r"""
 - name: Identify Argo CD applications that manage ACM resources
   tomazb.acm_switchover.acm_argocd_filter:
     applications: "{{ application_info.resources }}"
+    whole_hub: true
   register: acm_applications
 """
 
@@ -42,11 +50,12 @@ def main() -> None:
     module = AnsibleModule(
         argument_spec={
             "applications": {"type": "list", "elements": "dict", "required": True},
+            "whole_hub": {"type": "bool", "default": False},
         },
         supports_check_mode=True,
     )
     filtered = filter_acm_applications(module.params["applications"])
-    blocked = find_argocd_pause_blockers(module.params["applications"])
+    blocked = find_argocd_pause_blockers(module.params["applications"], whole_hub=module.params["whole_hub"])
     module.exit_json(
         changed=False,
         applications=filtered,
