@@ -47,6 +47,7 @@ from lib.report_artifacts import (
     build_operation_report,
     write_json_report_artifact,
 )
+from tests.preflight_result_ids import python_result_ids
 from tests.properties.strategies import (
     CheckModeCase,
     ValidFileModeCase,
@@ -179,7 +180,7 @@ def _expected_normalized_result(result: dict) -> dict:
     check_name = str(result.get("check", REPORT_DEFAULT_CHECK)).strip() or REPORT_DEFAULT_CHECK
     check_id = check_name.lower().translate(str.maketrans({" ": "-", "_": "-"}))
     return {
-        "id": f"preflight-unmapped-{check_id}",  # generated names have no row in PREFLIGHT_RESULT_IDS
+        "id": python_result_ids().get(check_name, f"preflight-unmapped-{check_id}"),
         "severity": {True: "critical", False: "warning"}[bool(result.get("critical", True))],
         "status": {True: "pass", False: "fail"}[bool(result.get("passed"))],
         "message": result.get("message", ""),
@@ -376,6 +377,8 @@ assert parent.acm_preflight_report is preexisting_attribute
 @given(legacy_validation_results())
 @example({"check": "", "passed": False, "critical": True, "message": "boundary"})
 @example({"check": "Mixed CASE_value", "passed": True, "critical": False, "message": "preserved"})
+@example({"check": "Cluster CLI", "passed": True, "critical": True, "message": "mapped"})
+@example({"check": "API Connectivity (primary)", "passed": False, "critical": True, "message": "mapped per hub"})
 def test_legacy_normalization_has_exact_schema_mapping_and_no_mutation(result: dict) -> None:
     before = copy.deepcopy(result)
     expected = _expected_normalized_result(result)

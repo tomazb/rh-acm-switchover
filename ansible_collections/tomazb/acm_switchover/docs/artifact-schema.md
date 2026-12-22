@@ -103,7 +103,7 @@ context before relying on it. The report guarantees below start once this check 
 ### Preflight result IDs
 
 A check that both form factors run has the same `id` in the Python CLI report and in the
-collection report. Use `source` to tell the two reports apart. The full list is
+collection report. Use `source` to tell the two reports apart. The full list of report IDs is
 `tests/fixtures/preflight_result_ids.json` in the project repository; a test compares it with the
 IDs in both sources.
 
@@ -120,9 +120,17 @@ These checks are split differently, so their IDs stay different. `<hub>` is `pri
 | `preflight-namespace-<namespace>-<hub>` | `preflight-namespaces-<hub>` | Python checks the ACM and the backup namespace separately, the collection checks the backup namespace |
 
 Only the Python CLI writes `preflight-kubeconfig-user-names` and `preflight-kubeconfig-load`. Only
-the collection writes the `preflight-input-*` results, `preflight-gitops-warning`,
-`preflight-auto-import-orphan`, `preflight-auto-import-orphan-check`,
-`preflight-clusterdeployments`, `preflight-managed-cluster-backups` and `preflight-runtime-error`.
+the collection writes the results of its input checks (`preflight-input-operation`,
+`preflight-input-primary-context`, `preflight-input-secondary-context`,
+`preflight-input-distinct-hub-contexts`, `preflight-input-primary-kubeconfig`,
+`preflight-input-secondary-kubeconfig`, `preflight-input-report-dir` and
+`preflight-input-checkpoint-path`), `preflight-gitops-warning`, `preflight-auto-import-orphan`,
+`preflight-auto-import-orphan-check`, `preflight-clusterdeployments`,
+`preflight-managed-cluster-backups` and `preflight-runtime-error`.
+
+The settings check that runs before the report exists also names its results
+(`preflight-input-settings-<setting>`), but they never appear in a report: see
+[Refusals before a report](#refusals-before-a-report).
 
 An equal ID means the same check, not the same entry:
 

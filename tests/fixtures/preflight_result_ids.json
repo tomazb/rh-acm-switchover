@@ -1,5 +1,6 @@
 {
-  "description": "Result IDs of the preflight report in both form factors (#606). {hub} stands for primary and secondary, {namespace} for each namespace Python checks, {setting} for each settings dictionary the collection checks. shared: one check, one ID in both. different: the two sides split the check differently, so the IDs stay different. python_only and collection_only: the other side has no such check. Product code never reads this file; tests/test_preflight_result_id_parity.py compares it with the IDs extracted from both sources, so a new or renamed check fails until it is listed here.",
+  "description": "Result IDs of the preflight report in both form factors (#606). {hub} stands for primary and secondary, {namespace} for each entry of namespaces. shared: one check, one ID in both. different: the two sides split the check differently, so the IDs stay different. python_only and collection_only: the other side has no such check. not_in_report: IDs the collection's settings check uses in its own module output; that check runs before the report exists and its results are never added to it. {setting} stands for each settings dictionary. Product code never reads this file; tests/test_preflight_result_id_parity.py compares it with the IDs extracted from both sources, so a new or renamed check fails until it is listed here.",
+  "namespaces": ["open-cluster-management", "open-cluster-management-backup"],
   "shared": [
     {"check": "ACM controller contract ({hub})", "id": "preflight-acm-controller-contract-{hub}"},
     {"check": "ACM version matching", "id": "preflight-version-compatibility"},
@@ -83,8 +84,8 @@
     "preflight-input-report-dir",
     "preflight-input-secondary-context",
     "preflight-input-secondary-kubeconfig",
-    "preflight-input-settings-{setting}",
     "preflight-managed-cluster-backups",
     "preflight-runtime-error"
-  ]
+  ],
+  "not_in_report": ["preflight-input-settings-{setting}"]
 }
