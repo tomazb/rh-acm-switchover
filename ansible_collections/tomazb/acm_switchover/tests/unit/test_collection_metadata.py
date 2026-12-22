@@ -70,6 +70,23 @@ def test_collection_license_metadata_matches_repo_license():
         assert role_meta["galaxy_info"]["license"] == "MIT", f"{meta_file} should declare MIT"
 
 
+def test_collection_ships_the_repo_license_text():
+    """The MIT license requires its text in every copy, and the archive holds only files of the collection."""
+    collection_license = COLLECTION_ROOT / "LICENSE"
+
+    assert collection_license.is_file(), "the collection has no LICENSE file"
+    assert not collection_license.is_symlink(), "a link does not count as a file in the collection archive"
+    assert collection_license.read_bytes() == (REPO_ROOT / "LICENSE").read_bytes()
+
+
+def test_galaxy_metadata_describes_the_collection_and_names_the_issue_tracker():
+    galaxy_data = yaml.safe_load((COLLECTION_ROOT / "galaxy.yml").read_text())
+
+    assert "hub switchover automation" in galaxy_data["description"]
+    assert "foundation" not in galaxy_data["description"].lower()
+    assert galaxy_data["issues"] == f"{galaxy_data['repository']}/issues"
+
+
 def test_runtime_yml_parses():
     data = yaml.safe_load((COLLECTION_ROOT / "meta" / "runtime.yml").read_text())
     requires_ansible = data["requires_ansible"]
