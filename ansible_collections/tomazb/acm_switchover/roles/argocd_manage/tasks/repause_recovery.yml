@@ -65,6 +65,19 @@
             else acm_switchover_argocd_discovery_namespaces | default({})
           }}
 
+    # #638: the loop below discovers and pauses one hub at a time, so the hubs after the first
+    # are checked here: a blocked re-pause then patches no hub.
+    - name: Check the later hubs' Argo CD Applications before the first re-pause
+      ansible.builtin.include_role:
+        name: tomazb.acm_switchover.argocd_manage
+        tasks_from: discover
+      vars:
+        acm_switchover_argocd_mode_override: pause
+        _argocd_discover_hub: "{{ _argocd_repause_hub }}"
+      loop: "{{ _argocd_repause_hubs[1:] }}"
+      loop_control:
+        loop_var: _argocd_repause_hub
+
     - name: Re-pause Argo CD auto-sync on each recorded hub
       ansible.builtin.include_role:
         name: tomazb.acm_switchover.argocd_manage
@@ -91,5 +104,5 @@
           Argo CD re-pause before {{ _argocd_repause_phase }} failed:
           {{ ansible_failed_result.msg | default('unknown failure') }}. Unless that failure reports the
           marker indeterminate, the re-pause marker is kept; the retry stays at {{ _argocd_repause_phase }}
-          and re-pauses again. Pause the owning ApplicationSets or the Applications first if a pause was
-          blocked.
+          and re-pauses again. If a pause was blocked, follow the remediation in the reported message
+          first.

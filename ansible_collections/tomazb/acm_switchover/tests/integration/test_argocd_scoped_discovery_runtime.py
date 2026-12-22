@@ -891,6 +891,71 @@ def test_primary_prep_retry_rehydrates_scoped_discovery_and_repauses_reconciled_
         secondary.close()
 
 
+def _run_two_hub_primary_prep(tmp_path, primary, secondary):
+    """Run the shipped primary_prep role with Argo CD management on both hubs."""
+    primary.preflight_inventory = {"mch": [PINNED_MCH], "backup_schedules": []}
+    secondary.multiclusterhubs = [PINNED_MCH]
+    completed = _run_playbook(
+        tmp_path,
+        "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/argocd_primary_prep_retry.yml",
+        _primary_prep_variables(_write_hub_inputs(tmp_path, primary, secondary), tmp_path / "checkpoint.json"),
+    )
+    return completed, completed.stdout + completed.stderr
+
+
+@pytest.mark.parametrize("blocked_hub", ["primary", "secondary"])
+def test_a_child_of_a_syncing_parent_refuses_the_run_before_any_patch(tmp_path, blocked_hub):
+    """#638: the refusal precedes every pause patch on either hub, whichever hub holds the child."""
+    blocked_applications = [
+        application("argocd", "child", automated=True),
+        application("argocd", "root", automated=True, acm_touching=False, children=("child",)),
+    ]
+    applications = {
+        "primary": [application("argocd", "primary-owned", automated=True)],
+        "secondary": [application("argocd", "secondary-owned", automated=True)],
+    }
+    applications[blocked_hub] += blocked_applications
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=applications["primary"])
+    secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=applications["secondary"])
+    try:
+        completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary)
+
+        assert completed.returncode != 0, output
+        assert "Argo CD Applications are unsafe for automated pause" in output
+        assert "parent-application-managed" in output
+        assert "argocd/root" in output
+        assert primary.writes == []
+        assert secondary.writes == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
+def test_a_parent_without_autosync_lets_both_hubs_pause(tmp_path):
+    """The control for the refusal above; automated.enabled: false counts as off for parent and target."""
+    parent = application("argocd", "root", automated=False, acm_touching=False, children=("child",))
+    parent["spec"]["syncPolicy"]["automated"] = {"enabled": False, "selfHeal": True}
+    disabled = application("argocd", "disabled", automated=False)
+    disabled["spec"]["syncPolicy"]["automated"] = {"enabled": False, "prune": True}
+    primary = FakeArgoCDHub(
+        cluster_uid="primary-uid",
+        applications=[application("argocd", "primary-owned", automated=True), disabled],
+    )
+    secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid", applications=[application("argocd", "child", automated=True), parent]
+    )
+    try:
+        completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary)
+
+        assert completed.returncode == 0, output
+        assert [entry["name"] for entry in primary.patches] == ["primary-owned"]
+        assert [entry["name"] for entry in secondary.patches] == ["child"]
+        assert primary.get_application("argocd", "disabled")["spec"]["syncPolicy"] == disabled["spec"]["syncPolicy"]
+    finally:
+        primary.close()
+        secondary.close()
+
+
 def _checkpoint(run_id: str, hubs: dict) -> dict:
     return {
         "schema_version": "2.0",

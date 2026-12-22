@@ -173,6 +173,17 @@ class ArgocdApplicationCase:
 
 
 @dataclass(frozen=True)
+class ArgocdParentChildCase:
+    """An ACM-touching child, its parent, and how the relation can be known."""
+
+    child: dict[str, Any]
+    parent: dict[str, Any]
+    evidence: str
+    parent_discovered: bool
+    parent_autosync_enabled: bool
+
+
+@dataclass(frozen=True)
 class ArgocdResumeCase:
     """One resume target with explicit marker and auto-sync state."""
 
@@ -1452,8 +1463,8 @@ def argocd_application_cases(
     """Generate a small semantic Application with an independent safety oracle."""
     namespace = namespace or draw(_dns_label(max_size=24))
     name = name or draw(_dns_label(max_size=24))
-    autosync_mode = autosync_mode or draw(st.sampled_from(("missing", "null", "enabled")))
-    resource_state = resource_state or draw(st.sampled_from(("missing", "empty", "stale", "current")))
+    autosync_mode = autosync_mode or draw(st.sampled_from(("missing", "null", "disabled", "enabled")))
+    resource_state = resource_state or draw(st.sampled_from(("missing", "empty", "malformed", "current")))
     if applicationset_owned is None:
         applicationset_owned = draw(st.booleans())
 
@@ -1462,11 +1473,22 @@ def argocd_application_cases(
         sync_policy.pop("automated", None)
     elif autosync_mode == "null":
         sync_policy["automated"] = None
+    elif autosync_mode == "disabled":
+        sync_policy["automated"] = draw(
+            st.fixed_dictionaries(
+                {"enabled": st.just(False)},
+                optional={"prune": st.booleans(), "selfHeal": st.booleans()},
+            )
+        )
     else:
         sync_policy["automated"] = draw(
             st.fixed_dictionaries(
                 {},
-                optional={"prune": st.booleans(), "selfHeal": st.booleans()},
+                optional={
+                    "prune": st.booleans(),
+                    "selfHeal": st.booleans(),
+                    "enabled": st.sampled_from((True, None, "false", 0)),
+                },
             )
         )
 
@@ -1498,7 +1520,7 @@ def argocd_application_cases(
         if draw(st.booleans()):
             app["status"] = {}
     elif resource_state == "empty":
-        app["status"] = {"observedGeneration": generation, "resources": []}
+        app["status"] = {"resources": []}
     else:
         if impact_mode in {"acm_namespace", "acm_kind"}:
             impact_modes = [impact_mode] + draw(
@@ -1516,11 +1538,10 @@ def argocd_application_cases(
             )
         resources = [draw(_argocd_resource(mode)) for mode in impact_modes]
         acm_resource_count = sum(mode != "unrelated" for mode in impact_modes)
-        observed_generation = generation - 1 if resource_state == "stale" else generation
-        app["status"] = {
-            "observedGeneration": observed_generation,
-            "resources": resources,
-        }
+        if resource_state == "malformed":
+            malformed = draw(st.sampled_from((None, "BackupSchedule", 7, {}, {"kind": ""}, {"kind": ["Policy"]})))
+            resources.insert(draw(st.integers(min_value=0, max_value=len(resources))), malformed)
+        app["status"] = {"resources": resources}
 
     return ArgocdApplicationCase(
         app=app,
@@ -1543,6 +1564,56 @@ def argocd_application_lists(draw: st.DrawFn) -> list[ArgocdApplicationCase]:
         )
     )
     return [draw(argocd_application_cases(namespace=namespace, name=name)) for namespace, name in identities]
+
+
+@st.composite
+def argocd_parent_child_cases(draw: st.DrawFn) -> ArgocdParentChildCase:
+    """Generate an ACM-touching, auto-syncing child and one parent with known evidence."""
+    child_namespace, parent_namespace = draw(st.tuples(_dns_label(max_size=16), _dns_label(max_size=16)))
+    child_name, parent_name = draw(st.lists(_dns_label(max_size=16), min_size=2, max_size=2, unique=True))
+    child = draw(
+        argocd_application_cases(
+            namespace=child_namespace,
+            name=child_name,
+            autosync_mode="enabled",
+            resource_state="current",
+            applicationset_owned=False,
+            impact_mode="acm_kind",
+        )
+    ).app
+    parent_case = draw(
+        argocd_application_cases(
+            namespace=parent_namespace,
+            name=parent_name,
+            resource_state="current",
+            applicationset_owned=False,
+            impact_mode="unrelated",
+        )
+    )
+    parent = parent_case.app
+    evidence = draw(st.sampled_from(("none", "listed", "tracking-id", "tracking-id-copied", "label", "generic-label")))
+    instance = draw(st.sampled_from((parent_name, f"{parent_namespace}_{parent_name}")))
+    if evidence == "listed":
+        parent["status"]["resources"].append(
+            {"group": "argoproj.io", "kind": "Application", "namespace": child_namespace, "name": child_name}
+        )
+    elif evidence == "tracking-id":
+        tracked = f"argoproj.io/Application:{child_namespace}/{child_name}"
+        child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = f"{instance}:{tracked}"
+    elif evidence == "tracking-id-copied":
+        tracked = f"argoproj.io/Application:{child_namespace}/{child_name}-source"
+        child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = f"{instance}:{tracked}"
+    elif evidence == "label":
+        child["metadata"]["labels"] = {"argocd.argoproj.io/instance": instance}
+    elif evidence == "generic-label":
+        child["metadata"]["labels"] = {"app.kubernetes.io/instance": instance}
+    return ArgocdParentChildCase(
+        child=child,
+        parent=parent,
+        evidence=evidence,
+        parent_discovered=draw(st.booleans()),
+        parent_autosync_enabled=parent_case.autosync_enabled,
+    )
 
 
 @st.composite

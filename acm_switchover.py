@@ -591,7 +591,7 @@ def _run_restore_only_argocd_pause(
         return _fail_phase(
             state,
             f"Argo CD auto-sync pause blocked for {summary.blocked} Application(s); "
-            "pause the owning ApplicationSet first",
+            "follow the remediation logged above for each one first",
             logger,
         )
 
@@ -864,9 +864,7 @@ def _report_argocd_acm_impact(
             )
 
     if not argocd_manage and all_acm_apps:
-        autosync_count = sum(
-            1 for a in all_acm_apps if (a.app.get("spec", {}) or {}).get("syncPolicy", {}).get("automated")
-        )
+        autosync_count = sum(1 for impact in all_acm_apps if argocd_lib.is_autosync_enabled(impact.app))
         if autosync_count:
             if primary is None:
                 logger.warning(

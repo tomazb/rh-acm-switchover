@@ -1191,6 +1191,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or unresolvable actions, then requires an execute gate on everything outside a read-only
   allowlist. The `argocd_manage` fallback to the ambient kubeconfig on a direct entry is not
   changed here. Fake-backed and static evidence only; not live certification.
+- **Argo CD managed pause judges Applications by fields that exist, and refuses a child Application
+  its parent can turn back on (#638). A run can now be refused where it was not before.** The rules
+  are the same in the Python CLI and the Ansible Collection.
+  - New refusal: an auto-sync Application that touches ACM and is a child of another Application
+    (app-of-apps) stops the run instead of being paused when that parent has auto-sync on, or when
+    the child names a parent that was not found on that hub. Before, the child was paused and the
+    parent could turn its auto-sync back on during the switchover. Turn off auto-sync on the parent
+    first. The parent is recognised by its own `status.resources`, or by the child's
+    `argocd.argoproj.io/tracking-id` annotation or `argocd.argoproj.io/instance` label.
+  - New refusal: a malformed entry in `status.resources` makes the ACM impact unknown, which stops
+    the run for an auto-sync Application.
+  - `syncPolicy.automated.enabled: false` now counts as auto-sync off. Such an Application is not
+    paused and does not block.
+  - The check for a stale `status.resources` is removed. It compared `status.observedGeneration`,
+    which Argo CD Applications do not have, so it never took effect. Applications are judged by the
+    resource list Argo CD last reported.
+  - The collection now checks the Applications of both hubs before it pauses any, in primary prep and
+    in the re-pause on a retry, as the Python CLI already did. Before, an Application that could not
+    be paused safely on the secondary hub stopped the run after the primary hub's Applications were
+    paused. This reads the secondary hub's Applications one more time; it needs no new permission.
+
 - The Python CLI and Ansible Collection distinguish an unserved Argo CD Application API
   from a failed cluster-wide discovery or LIST. Both require fresh API discovery to establish
   absence. A valid empty inventory succeeds. Failed or malformed responses, including a LIST 404

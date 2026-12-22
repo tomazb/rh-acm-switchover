@@ -489,7 +489,7 @@ def repause_argocd_after_rescue(
             logger,
             failed_phase,
             f"Argo CD re-pause failed (blocked={summary.blocked}, failed={summary.failed}); "
-            "pause the owning ApplicationSets or the Applications first",
+            "follow the remediation logged above for each Application first",
         )
     try:
         run_record.clear_argocd_repause_required()
