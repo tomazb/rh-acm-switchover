@@ -1031,6 +1031,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of unused `STATE_DIR` so persisted checkpoints survive `--rm` container runs when
   mounting `/var/lib/acm-switchover` ([#450](https://github.com/tomazb/rh-acm-switchover/issues/450)).
 
+- Fixed the container release workflow so that a release needs a passed test of the published image. The
+  image test now runs for `main`, version tags and manual runs, pulls the pushed image by digest on
+  `linux/amd64` and `linux/arm64` instead of rebuilding it, and the GitHub Release is created only after it
+  passes. A step that called the nonexistent `--version` option and could not fail is gone. A version tag run
+  without Quay.io credentials now fails before it publishes anything. The release notes name the image digest
+  and print the documented `cosign verify` command with the signer identity and issuer. The image's vendor label
+  is `tomazb` and its `url` label names this repository, not Red Hat. The container examples quote the state directory
+  mount and say how to prepare the directory, and `docs/development/ci.md` describes the settings that the
+  workflow has ([#573](https://github.com/tomazb/rh-acm-switchover/issues/573),
+  [#664](https://github.com/tomazb/rh-acm-switchover/issues/664)).
+
 - Fixed `.github/workflows/container-build.yml` tag release failures by replacing `prefix={{branch}}-`
   with `prefix=sha-`, resolving scan/SBOM/release-note tags from published metadata outputs, and
   granting `security-events: write` for Trivy SARIF uploads

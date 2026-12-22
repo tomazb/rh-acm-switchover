@@ -21,7 +21,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
 FROM registry.access.redhat.com/ubi9/ubi-minimal@sha256:ae09ecc3d754bc1726cbda3e2599cc7839e09fe1cc547ce173cf669b645be3cc
 
 LABEL name="acm-switchover" \
-    vendor="Red Hat" \
+    vendor="tomazb" \
+    url="https://github.com/tomazb/rh-acm-switchover" \
     version="1.7.10" \
       release="1" \
       summary="ACM Hub Switchover Automation Tool" \

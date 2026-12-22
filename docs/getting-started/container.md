@@ -107,6 +107,17 @@ Mount a directory for state persistence:
 
 This ensures state files survive container restarts and enable resume capability.
 
+Podman does not create the directory, and the container's user (UID 1001, group 0) must be able to
+write to it. Prepare it once, in the directory you run the examples from:
+
+```bash
+mkdir -p state
+chmod g+rwx state
+```
+
+This is enough for rootless podman, where the container's group 0 is your own group. When containers
+run as root on the host, run `sudo chown 1001:0 state` instead of the `chmod`.
+
 ## Complete Examples
 
 ### 1. Validation Only
@@ -127,7 +138,7 @@ podman run -it --rm \
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2 \
   --dry-run \
   --primary-context primary-hub \
@@ -141,7 +152,7 @@ podman run -it --rm \
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -154,7 +165,7 @@ podman run -it --rm \
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -169,7 +180,7 @@ To switch back to your original primary hub after a successful switchover, perfo
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context secondary-hub \
   --secondary-context primary-hub \
@@ -196,7 +207,7 @@ podman run -it --rm \
 # In containers, set ACM_SWITCHOVER_STATE_DIR to control where state is written.
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   -e ACM_SWITCHOVER_STATE_DIR=/var/lib/acm-switchover \
   quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context primary-hub \
@@ -221,7 +232,7 @@ podman run -it --rm \
 ```bash
 podman run -it --rm \
   -v /custom/kubeconfig:/config:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover/custom \
+  -v "$(pwd)/state:/var/lib/acm-switchover/custom" \
   -e KUBECONFIG=/config/config \
   -e ACM_SWITCHOVER_STATE_DIR=/var/lib/acm-switchover/custom \
   quay.io/tomazborstnar/acm-switchover:2 \
@@ -239,7 +250,7 @@ podman run -it --rm \
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2 \
   --verbose \
   --primary-context primary-hub \
@@ -407,12 +418,12 @@ To verify the image signature and find the SBOM, see [Published image](#publishe
 ### Permission Denied on State Directory
 
 ```bash
-# Ensure state directory is writable
-mkdir -p ./state
-chmod 777 ./state  # Or set proper ownership
+# Ensure the state directory exists and is writable (see "State Directory" above)
+mkdir -p state
+chmod g+rwx state
 
 podman run -it --rm \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2 --help
 ```
 
@@ -451,7 +462,7 @@ podman run -it --rm \
 # Add :Z flag for SELinux relabeling
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro,Z \
-  -v $(pwd)/state:/var/lib/acm-switchover:Z \
+  -v "$(pwd)/state:/var/lib/acm-switchover:Z" \
   quay.io/tomazborstnar/acm-switchover:2 --help
 ```
 
@@ -531,4 +542,4 @@ The image also verifies `jq` during the build. Override `JQ_VERSION` only togeth
 For issues or questions:
 
 - GitHub Issues: <https://github.com/tomazb/rh-acm-switchover/issues>
-- Documentation: <https://github.com/tomazb/rh-acm-switchover/docs>
+- Documentation: [docs/README.md](../README.md)

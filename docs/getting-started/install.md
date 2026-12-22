@@ -415,9 +415,11 @@ the image's SBOM as `sbom.spdx.json`.
 # Using the published image
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v ./state:/var/lib/acm-switchover \
   quay.io/tomazborstnar/acm-switchover:2 --help
 ```
+
+A run that keeps state between containers also mounts a state directory, which you prepare first. See
+[State Directory](container.md#2-state-directory-read-write).
 
 ## Kubernetes Job Deployment
 

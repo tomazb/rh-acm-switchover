@@ -4,17 +4,17 @@ This guide explains how to configure GitHub repository secrets for automated con
 
 ## Registry Secrets
 
-GitHub Actions can always publish the container image to GitHub Container Registry (GHCR) using the built-in `GITHUB_TOKEN`. Quay.io publishing is optional and requires repository secrets.
+GitHub Actions can always publish the container image to GitHub Container Registry (GHCR) using the built-in `GITHUB_TOKEN`. Quay.io publishing requires repository secrets. A release tag needs them; a `main` or manual run does not.
 
-### 1. Quay.io Credentials (Optional)
+### 1. Quay.io Credentials (Required for a Release)
 
-When `QUAY_USERNAME` and `QUAY_PASSWORD` are configured, tag and `main` builds publish to both GHCR and Quay.io. If those secrets are absent, the workflow skips Quay.io and continues with GHCR only.
+When `QUAY_USERNAME` and `QUAY_PASSWORD` are configured, tag, `main` and manual builds publish to both GHCR and Quay.io. If either secret is missing, a release tag run fails before it publishes anything, because the operator documents name the Quay.io image. A `main` or manual run prints a warning and publishes to GHCR only.
 
 #### Create Quay.io Account and Repository
 
 1. Go to [quay.io](https://quay.io) and sign up/login
 2. Create a new repository: `acm-switchover`
-3. Set repository visibility (public or private)
+3. Set repository visibility to public: operators and the workflow's image test pull without credentials
 4. Create a robot account or use your personal credentials
 
 #### Generate Quay.io Token
@@ -111,11 +111,13 @@ This will trigger the workflow without publishing (PR builds don't push images).
    - `ghcr.io/tomazb/acm-switchover:sha-<short commit>`
    - `ghcr.io/tomazb/acm-switchover:latest`
 
-   If Quay secrets are configured, it will also push the matching `quay.io/tomazborstnar/acm-switchover:*` tags.
+   It also pushes the matching `quay.io/tomazborstnar/acm-switchover:*` tags. Without the Quay
+   secrets the run fails before it pushes anything.
 
    The `latest` tag is updated by `main` branch builds and by version-tag builds, except pre-release tags.
 
-   It also creates a GitHub Release with the SBOM attached.
+   When the image test passes, it also creates a GitHub Release that names the image digest, with the SBOM
+   attached.
 
 ## Verify Successful Build
 
@@ -125,8 +127,11 @@ This will trigger the workflow without publishing (PR builds don't push images).
 2. Click on the latest workflow run
 3. Verify all jobs completed successfully:
    - ✅ build-and-push
-   - ✅ test-container
-   - ✅ publish-release (for tags only)
+   - ✅ test-container (for `main`, tags and manual runs; runs the published image by digest on amd64 and arm64)
+   - ✅ publish-release (for tags only, after both other jobs passed)
+
+A manual run on a branch other than `main` pushes the image under its `sha-<commit>` tag only, tests that
+image and creates no GitHub Release.
 
 ### Verify GHCR
 
@@ -179,17 +184,17 @@ podman run --rm --entrypoint sh ghcr.io/tomazb/acm-switchover:latest -c "oc vers
 2. Check robot account has "Write" permissions
 3. Ensure repository name matches: `tomazborstnar/acm-switchover`
 
-### Quay Push Is Skipped
+### Quay Secrets Are Missing
 
-**Issue**: Workflow warns that Quay secrets are not configured
+**Issue**: Workflow reports that `QUAY_USERNAME`/`QUAY_PASSWORD` are not set
 
 **Behavior**:
-1. GHCR publishing continues successfully
-2. Quay login, publish, and Quay-specific release references are skipped
+1. A release tag run fails before it publishes an image, and creates no GitHub Release
+2. A `main` or manual run warns, skips Quay.io and publishes to GHCR only
 
 **Solution**:
-1. Add `QUAY_USERNAME` and `QUAY_PASSWORD` if dual publishing is required
-2. Otherwise no action is needed
+1. Add both secrets before a release tag is pushed
+2. After a failed tag run, add the secrets and re-run the failed run; do not push the tag again
 
 ### Build Fails: "manifest unknown"
 
@@ -221,18 +226,14 @@ podman run --rm --entrypoint sh ghcr.io/tomazb/acm-switchover:latest -c "oc vers
 
 ### Custom Image Registry
 
-To use a different registry (e.g., Docker Hub, GitHub Container Registry):
+The registries and image names are set in the `env` block of `.github/workflows/container-build.yml`:
 
-1. Update workflow file `.github/workflows/container-build.yml`:
-   ```yaml
-   env:
-     REGISTRY: ghcr.io  # or docker.io
-     IMAGE_NAME: ${{ github.repository }}
-   ```
+| Setting | Value | Login |
+| --- | --- | --- |
+| `QUAY_REGISTRY`, `QUAY_IMAGE_NAME` | `quay.io`, `tomazborstnar/acm-switchover` | Secrets `QUAY_USERNAME` and `QUAY_PASSWORD` |
+| `GHCR_REGISTRY`, `GHCR_IMAGE_NAME` | `ghcr.io`, the repository owner's `acm-switchover` | Built-in `GITHUB_TOKEN` |
 
-2. Add corresponding secrets:
-   - `DOCKER_USERNAME` and `DOCKER_PASSWORD` (Docker Hub)
-   - `GHCR_TOKEN` (GitHub Container Registry)
+The operator documents and the generated release notes name these images, so change them together.
 
 ### Build on Schedule
 
