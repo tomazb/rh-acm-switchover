@@ -1,0 +1,90 @@
+{
+  "description": "Result IDs of the preflight report in both form factors (#606). {hub} stands for primary and secondary, {namespace} for each namespace Python checks, {setting} for each settings dictionary the collection checks. shared: one check, one ID in both. different: the two sides split the check differently, so the IDs stay different. python_only and collection_only: the other side has no such check. Product code never reads this file; tests/test_preflight_result_id_parity.py compares it with the IDs extracted from both sources, so a new or renamed check fails until it is listed here.",
+  "shared": [
+    {"check": "ACM controller contract ({hub})", "id": "preflight-acm-controller-contract-{hub}"},
+    {"check": "ACM version matching", "id": "preflight-version-compatibility"},
+    {"check": "API Connectivity ({hub})", "id": "preflight-kubeconfig-{hub}-connectivity"},
+    {"check": "Activation backup eligibility", "id": "preflight-activation-backup-eligibility"},
+    {"check": "Auto-Import Strategy ({hub})", "id": "preflight-auto-import-{hub}"},
+    {"check": "BackupStorageLocation ({hub})", "id": "preflight-backup-storage-location-{hub}"},
+    {"check": "Cluster CLI", "id": "preflight-tooling-cluster-cli"},
+    {"check": "ClusterDeployment preserveOnDelete", "id": "preflight-clusterdeployments-preserve-on-delete"},
+    {"check": "Clusters imported after backup", "id": "preflight-managed-clusters-after-latest-backup"},
+    {"check": "DataProtectionApplication ({hub})", "id": "preflight-dpa-{hub}"},
+    {"check": "ManagedCluster inventory", "id": "preflight-managed-cluster-inventory"},
+    {"check": "ManagedClusters in backup", "id": "preflight-managed-clusters-backup-completed"},
+    {"check": "OADP operator ({hub})", "id": "preflight-oadp-{hub}"},
+    {"check": "Observability object storage secret", "id": "preflight-observability-object-storage-secret"},
+    {"check": "Passive sync restore", "id": "preflight-passive-restore-secondary"},
+    {"check": "RBAC Permissions (import Secret read)", "id": "preflight-rbac-import-secret-read"},
+    {"check": "RBAC Permissions (managed clusters)", "id": "preflight-rbac-managed-clusters"},
+    {"check": "Token Expiration ({hub})", "id": "preflight-kubeconfig-{hub}-token-expiry"},
+    {"check": "jq availability", "id": "preflight-tooling-jq"}
+  ],
+  "different": [
+    {
+      "check": "ACM version ({hub})",
+      "python": "preflight-acm-version-{hub}",
+      "collection": ["preflight-version-secondary"],
+      "reason": "Python records detection for each hub on every run; the collection records it for restore-only and otherwise inside preflight-version-compatibility."
+    },
+    {
+      "check": "ACM Observability",
+      "python": "preflight-acm-observability",
+      "collection": ["preflight-observability-primary"],
+      "reason": "Python has one result for both hubs; the collection has one for the primary."
+    },
+    {
+      "check": "RBAC Permissions",
+      "python": "preflight-rbac-permissions",
+      "collection": ["preflight-rbac-{hub}"],
+      "reason": "Python has one result for both hubs; the collection has one per hub."
+    },
+    {
+      "check": "BackupSchedule configuration",
+      "python": "preflight-backup-schedule-configuration",
+      "collection": ["preflight-backup-schedule", "preflight-backup-schedule-use-managed-service-account"],
+      "reason": "Python checks presence and useManagedServiceAccount in one result; the collection has one for each."
+    },
+    {
+      "check": "Backup status",
+      "python": "preflight-backup-status",
+      "collection": [
+        "preflight-backup-latest",
+        "preflight-backup-latest-restore-only",
+        "preflight-backup-latest-completed",
+        "preflight-backup-latest-completed-restore-only",
+        "preflight-backup-in-progress-after-wait",
+        "preflight-backup-in-progress-after-wait-restore-only"
+      ],
+      "reason": "Python has one result for presence, wait and completion; the collection has one for each, with restore-only variants."
+    },
+    {
+      "check": "Namespace {namespace} ({hub})",
+      "python": "preflight-namespace-{namespace}-{hub}",
+      "collection": ["preflight-namespaces-{hub}"],
+      "reason": "Python checks the ACM and the backup namespace separately; the collection checks the backup namespace."
+    }
+  ],
+  "python_only": [
+    {"check": "Kubeconfig User Names", "id": "preflight-kubeconfig-user-names"},
+    {"check": "Kubeconfig load", "id": "preflight-kubeconfig-load"}
+  ],
+  "collection_only": [
+    "preflight-auto-import-orphan",
+    "preflight-auto-import-orphan-check",
+    "preflight-clusterdeployments",
+    "preflight-gitops-warning",
+    "preflight-input-checkpoint-path",
+    "preflight-input-distinct-hub-contexts",
+    "preflight-input-operation",
+    "preflight-input-primary-context",
+    "preflight-input-primary-kubeconfig",
+    "preflight-input-report-dir",
+    "preflight-input-secondary-context",
+    "preflight-input-secondary-kubeconfig",
+    "preflight-input-settings-{setting}",
+    "preflight-managed-cluster-backups",
+    "preflight-runtime-error"
+  ]
+}

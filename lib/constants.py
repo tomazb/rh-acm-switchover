@@ -373,6 +373,51 @@ PREFLIGHT_PUBLIC_CHECK_CATEGORIES = (
     ("jq availability", "Optional tooling"),
 )
 
+# Preflight display name (``details.check`` in the report) -> result ID (#606). A check both
+# form factors run has the collection's ID. The other IDs stay different on purpose:
+# tests/fixtures/preflight_result_ids.json declares each one, and
+# tests/test_preflight_result_id_parity.py fails for a check that has no row here.
+# {hub} and {namespace} rows are expanded below, so the lookup is always an exact match.
+_PREFLIGHT_RESULT_ID_ROWS = {
+    "ACM controller contract ({hub})": "preflight-acm-controller-contract-{hub}",
+    "ACM version matching": "preflight-version-compatibility",
+    "API Connectivity ({hub})": "preflight-kubeconfig-{hub}-connectivity",
+    "Activation backup eligibility": "preflight-activation-backup-eligibility",
+    "Auto-Import Strategy ({hub})": "preflight-auto-import-{hub}",
+    "BackupStorageLocation ({hub})": "preflight-backup-storage-location-{hub}",
+    "Cluster CLI": "preflight-tooling-cluster-cli",
+    "ClusterDeployment preserveOnDelete": "preflight-clusterdeployments-preserve-on-delete",
+    "Clusters imported after backup": "preflight-managed-clusters-after-latest-backup",
+    "DataProtectionApplication ({hub})": "preflight-dpa-{hub}",
+    "ManagedCluster inventory": "preflight-managed-cluster-inventory",
+    "ManagedClusters in backup": "preflight-managed-clusters-backup-completed",
+    "OADP operator ({hub})": "preflight-oadp-{hub}",
+    "Observability object storage secret": "preflight-observability-object-storage-secret",
+    "Passive sync restore": "preflight-passive-restore-secondary",
+    "RBAC Permissions (import Secret read)": "preflight-rbac-import-secret-read",
+    "RBAC Permissions (managed clusters)": "preflight-rbac-managed-clusters",
+    "Token Expiration ({hub})": "preflight-kubeconfig-{hub}-token-expiry",
+    "jq availability": "preflight-tooling-jq",
+    # The collection splits these checks differently.
+    "ACM Observability": "preflight-acm-observability",
+    "ACM version ({hub})": "preflight-acm-version-{hub}",
+    "Backup status": "preflight-backup-status",
+    "BackupSchedule configuration": "preflight-backup-schedule-configuration",
+    "Namespace {namespace} ({hub})": "preflight-namespace-{namespace}-{hub}",
+    "RBAC Permissions": "preflight-rbac-permissions",
+    # Only Python has these checks.
+    "Kubeconfig User Names": "preflight-kubeconfig-user-names",
+    "Kubeconfig load": "preflight-kubeconfig-load",
+}
+PREFLIGHT_RESULT_IDS = {
+    check.format(hub=hub, namespace=namespace): result_id.format(hub=hub, namespace=namespace)
+    for check, result_id in _PREFLIGHT_RESULT_ID_ROWS.items()
+    for hub in ("primary", "secondary")
+    for namespace in (ACM_NAMESPACE, BACKUP_NAMESPACE)
+}
+# Prefix for a check with no row: the report is still written, and the ID cannot equal a mapped one.
+PREFLIGHT_UNMAPPED_RESULT_ID_PREFIX = "preflight-unmapped-"
+
 # Argo CD validation messages
 ARGOCD_RESUME_ON_FAILURE_REQUIRES_MANAGE_MESSAGE = "--argocd-resume-on-failure requires --argocd-manage"
 ARGOCD_RESUME_ON_FAILURE_CONFLICTS_RESUME_ONLY_MESSAGE = (
@@ -461,7 +506,6 @@ REPORT_STATUS_FAIL = "fail"
 REPORT_SEVERITY_CRITICAL = "critical"
 REPORT_SEVERITY_WARNING = "warning"
 REPORT_DEFAULT_CHECK = "validation"
-REPORT_ID_PREFIX_PREFLIGHT = "preflight-"
 
 # Release-tooling capture sanitization
 CAPTURE_REDACTION_REJECTED_MESSAGE = "Captured output was rejected by the sanitizer"

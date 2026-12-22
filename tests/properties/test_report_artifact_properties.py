@@ -179,7 +179,7 @@ def _expected_normalized_result(result: dict) -> dict:
     check_name = str(result.get("check", REPORT_DEFAULT_CHECK)).strip() or REPORT_DEFAULT_CHECK
     check_id = check_name.lower().translate(str.maketrans({" ": "-", "_": "-"}))
     return {
-        "id": f"preflight-{check_id}",
+        "id": f"preflight-unmapped-{check_id}",  # generated names have no row in PREFLIGHT_RESULT_IDS
         "severity": {True: "critical", False: "warning"}[bool(result.get("critical", True))],
         "status": {True: "pass", False: "fail"}[bool(result.get("passed"))],
         "message": result.get("message", ""),
