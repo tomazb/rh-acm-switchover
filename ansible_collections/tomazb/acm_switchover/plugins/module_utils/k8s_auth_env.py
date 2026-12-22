@@ -5,9 +5,11 @@
 kubernetes.core fills every connection option a task does not pass from ``K8S_AUTH_<OPTION>``:
 with ``K8S_AUTH_HOST`` and ``K8S_AUTH_API_KEY`` it never loads the kubeconfig, and other names
 change the TLS verification, proxy, client certificate or impersonation of the kubeconfig's
-connection. The collection's own clients (UID-guarded deletes, Restore mutations, spoke clients)
-read only the kubeconfig, so one run could decide from one cluster and act on another. The
-collection therefore refuses any ``K8S_AUTH_*`` name, whatever its value; there is no opt-out.
+connection. The collection's own clients do not read them: its hub clients (UID-guarded deletes,
+Restore mutations) use the hub kubeconfig, and its spoke clients their own kubeconfig snapshots,
+so one run could decide from one cluster and act on another. The collection therefore refuses any
+``K8S_AUTH_*`` name, whatever its value; there is no opt-out. The action plugins add the names
+the task's ``environment`` keyword sets (``plugins/plugin_utils/k8s_auth_env.py``).
 
 Only names are reported. Values hold bearer tokens, passwords and private keys and are never read.
 """
@@ -25,21 +27,27 @@ def k8s_auth_env_names(environ=None):
     return sorted(name for name in source if name.startswith(K8S_AUTH_ENV_PREFIX))
 
 
+def k8s_auth_env_message(names):
+    """The refusal message for the given non-empty ``K8S_AUTH_*`` names, in sorted order."""
+    return (
+        "Refusing before any Kubernetes request: the environment sets "
+        + ", ".join(sorted(names))
+        + ". kubernetes.core would take the API server and credentials from K8S_AUTH_* variables "
+        "in place of the hub kubeconfig and context named in acm_switchover_hubs, while the "
+        "collection's own clients, such as its UID-guarded deletes, do not read them, so one run "
+        "could read one cluster and change another. Unset every K8S_AUTH_* variable and set none "
+        "through an Ansible environment keyword. In Ansible Automation Platform, do not attach an "
+        "'OpenShift or Kubernetes API Bearer Token' credential to these jobs; supply the hub "
+        "kubeconfig files through acm_switchover_hubs as documented."
+    )
+
+
 def k8s_auth_env_refusal(environ=None):
     """The refusal message naming the variables, or ``None`` when none is set."""
     names = k8s_auth_env_names(environ)
     if not names:
         return None
-    return (
-        "Refusing before any Kubernetes request: the environment sets "
-        + ", ".join(names)
-        + ". kubernetes.core would take the API server and credentials from K8S_AUTH_* variables "
-        "instead of the hub kubeconfig and context in acm_switchover_hubs, while the collection's "
-        "UID-guarded deletes and spoke clients use the kubeconfig, so one run could read one cluster "
-        "and change another. Unset every K8S_AUTH_* variable. In Ansible Automation Platform, do not "
-        "attach an 'OpenShift or Kubernetes API Bearer Token' credential to these jobs; supply the hub "
-        "kubeconfig files through acm_switchover_hubs as documented."
-    )
+    return k8s_auth_env_message(names)
 
 
 def refuse_k8s_auth_env(module, environ=None):

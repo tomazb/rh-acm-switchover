@@ -72,20 +72,31 @@ raw write result. The Python CLI refuses the same alias case for `--report-dir` 
 
 ### Refusals before a report
 
-Every entry first checks that the supplied settings dictionaries are mappings and carry every
-documented key ([Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary)).
-A run refused there writes no report and no summary: the refusal is in the Ansible output only,
-because `report_dir` and `checkpoint.path` come from the dictionaries that were refused. Any
-artifact already in `report_dir` predates the refused run; for reports that carry `generated_at`
-(such as `preflight-report.json`), check `generated_at`, and for other reports (such as
-`switchover-report.json`, which has no `generated_at` field) check the file timestamp or run
-context before relying on it. The report guarantees below start once this check has passed.
+Every entry that reaches Kubernetes first refuses any `K8S_AUTH_*` environment variable
+([Kubernetes connection environment](variable-reference.md#kubernetes-connection-environment-k8s_auth_)),
+then checks that the supplied settings dictionaries are mappings and carry every documented key
+([Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary)).
+A run refused by either check writes no report, no summary and no checkpoint: the refusal is in
+the Ansible output only. For the settings check that is because `report_dir` and
+`checkpoint.path` come from the dictionaries that were refused. For `K8S_AUTH_*`, the
+switchover and restore-only reports and the checkpoint stay as they were also when the run
+started past the entry check with `--start-at-task`: those report `always` blocks start with the
+same check, and the `checkpoint_phase` action refuses every call. Any artifact already in `report_dir` predates the
+refused run; for reports that carry `generated_at` (such as `preflight-report.json`), check
+`generated_at`, and for other reports (such as `switchover-report.json`, which has no
+`generated_at` field) check the file timestamp or run context before relying on it. The report
+guarantees below start once both checks have passed. The `discovery` summary is outside this
+rule: discovery sends no Kubernetes request and carries no `K8S_AUTH_*` check, so a configured
+`summary_path` is written either way. Other reports reached after a `--start-at-task` past the
+entry check (such as the preflight report its rescue writes), a start at a report task itself
+and a user-written `tasks_from` entry into a report task file belong to the documented
+`--start-at-task` limit.
 
 ## Preflight Report Contract
 
 - Path: `{{ acm_switchover_execution.report_dir }}/preflight-report.json`
-- Written before the role fails on critical findings, once the settings check has passed (see
-  [Refusals before a report](#refusals-before-a-report))
+- Written before the role fails on critical findings, once the `K8S_AUTH_*` and settings checks
+  have passed (see [Refusals before a report](#refusals-before-a-report))
 - Path is validated with the collection safe-path policy before any controller-side file write
 - Never written over the checkpoint: see [Report and summary paths never alias the checkpoint](#report-and-summary-paths-never-alias-the-checkpoint)
 - `status=pass` means no critical findings failed
@@ -104,7 +115,7 @@ context before relying on it. The report guarantees below start once this check 
 
 - Path: `{{ acm_switchover_execution.report_dir }}/switchover-report.json`
 - Written in an `always` block — present even when the play fails on post-activation, but not
-  when the settings check refuses the run (see [Refusals before a report](#refusals-before-a-report))
+  when the `K8S_AUTH_*` or settings check refuses the run (see [Refusals before a report](#refusals-before-a-report))
 - Path is validated with the collection safe-path policy before any controller-side file write
 - Never written over the checkpoint: see [Report and summary paths never alias the checkpoint](#report-and-summary-paths-never-alias-the-checkpoint)
 - `schema_version: "1.0"`, `source: tomazb.acm_switchover`

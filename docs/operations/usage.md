@@ -1239,14 +1239,19 @@ again.
 
 - **No `K8S_AUTH_*` connection overrides.** `kubernetes.core` takes its API server and
   credentials from `K8S_AUTH_*` environment variables in place of the hub kubeconfig and
-  context, so every collection entry point that reaches Kubernetes (all but `discovery`),
-  every client-building collection module and the `checkpoint_phase` action refuse a run that
-  sets any of them, empty values included, before the first Kubernetes request, in check mode
-  too and under any tag selection (#669). The
-  refusal names the variables, never their values. Unset them; in Ansible Automation Platform
-  do not attach an **OpenShift or Kubernetes API Bearer Token** credential to these jobs, and
-  supply the hub kubeconfig files through `acm_switchover_hubs`. `--start-at-task` can start
-  past the entry checks. The Python CLI does not use `kubernetes.core` and is unaffected. See
+  context. Every collection entry point that reaches Kubernetes (all but the local-only
+  `discovery`), every client-building collection module and the `checkpoint_phase` action
+  refuse a run whose process environment or Ansible `environment` keyword sets any of them,
+  empty values included, before the first Kubernetes request and before any module is
+  dispatched, in check mode too, under any tag selection and whatever `ignore_errors` a caller
+  sets (#669). A refused run writes no checkpoint and no report. The refusal names the
+  variables, never their values. Unset them and put no credentials in `environment` keywords;
+  in Ansible Automation Platform do not attach an **OpenShift or Kubernetes API Bearer Token**
+  credential to these jobs, and supply the hub kubeconfig files through `acm_switchover_hubs`.
+  At `-vvv` Ansible prints the `environment` keyword values of every module command it
+  dispatches; the collection's entries dispatch none before refusing, but what a caller's own
+  tasks or log capture record is outside the collection. `--start-at-task` can start past the
+  entry checks. The Python CLI does not use `kubernetes.core` and is unaffected. See
   [Kubernetes connection environment](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#kubernetes-connection-environment-k8s_auth_).
 - **Execute mode needs the checkpoint.** The journal lives only in the checkpoint, so an
   executing `activation` refuses before any Restore mutation unless

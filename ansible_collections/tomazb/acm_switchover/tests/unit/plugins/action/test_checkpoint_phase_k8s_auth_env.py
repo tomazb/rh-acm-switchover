@@ -94,3 +94,40 @@ def test_the_standalone_decommission_identity_refuses_before_its_live_read(tmp_p
 
     _assert_refused(result, action, ["K8S_AUTH_VERIFY_SSL"])
     assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["barrier", "rescue-proof", "standalone", "phase-transition"],
+)
+def test_a_keyword_environment_is_refused_before_any_read_or_write(tmp_path, clean_env, case):
+    """The nested read runs with the task's environment keyword too, so the action checks it (#669)."""
+    path = tmp_path / "checkpoint.json"
+    args = {
+        "barrier": _identity_barrier_args(tmp_path),
+        "rescue-proof": {**_identity_barrier_args(tmp_path), "proof_hubs": ["primary", "secondary"]},
+        "standalone": {
+            "phase": "decommission",
+            "status": "enter",
+            "standalone_decommission_identity": True,
+            "checkpoint": {"enabled": True, "backend": "file", "path": str(path)},
+        },
+        "phase-transition": {
+            "phase": "activation",
+            "status": "fail",
+            "error": "phase failed",
+            "checkpoint": {"enabled": True, "backend": "file", "path": str(path)},
+        },
+    }[case]
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = case == "rescue-proof"
+    action._task.environment = [
+        {"PATH": "/usr/bin"},
+        {"K8S_AUTH_HOST": "https://other.example", "K8S_AUTH_API_KEY": SECRET},
+    ]
+    task_vars = _standalone_task_vars() if case == "standalone" else _task_vars_for_mode("execute")
+
+    result = _run_barrier_with_live_uids(action, task_vars)
+
+    _assert_refused(result, action, ["K8S_AUTH_API_KEY", "K8S_AUTH_HOST"])
+    assert not path.exists() and not (tmp_path / "checkpoint.json").exists()

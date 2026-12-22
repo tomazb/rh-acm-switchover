@@ -347,15 +347,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking (Collection):** the Ansible Collection refuses any `K8S_AUTH_*` environment
   variable, an empty one included, before its first Kubernetes request (#669).
   `kubernetes.core` took the API server and credentials from these variables in place of the
-  hub kubeconfig and context, while the UID-guarded deletes and spoke clients used the
-  kubeconfig, so one run could read one cluster and change another. The `switchover`,
-  `restore_only`, `decommission` and `argocd_resume` playbooks, every role entry but
-  `discovery`'s (which sends no Kubernetes request), the documented `tasks_from` entries, the
-  eight collection modules that build a Kubernetes client and the `checkpoint_phase` action
-  now refuse first, in check mode too and under any
-  tag selection, naming the variables but never their values; there is no opt-out. Unset
-  them, and in Ansible Automation Platform do not attach an "OpenShift or Kubernetes API
-  Bearer Token" credential; supply the hub kubeconfig files through `acm_switchover_hubs`.
+  hub kubeconfig and context, while the collection's own clients, such as its UID-guarded
+  deletes, did not, so one run could read one cluster and change another. The check covers the
+  process environment and the Ansible `environment` keyword, and decides on the controller
+  before any module is dispatched, so `-vvv` prints no keyword-supplied value from a
+  collection entry. It runs first in the `switchover`, `restore_only`, `decommission` and
+  `argocd_resume` playbooks, in every role entry but `discovery`'s (which sends no Kubernetes
+  request) and in the documented `tasks_from` entries, untagged and with
+  `ignore_errors: false`; the eight collection modules that build a Kubernetes client and every
+  `checkpoint_phase` call refuse on their own, and the switchover and restore-only report
+  `always` blocks start with it, so a refused run writes no checkpoint and no report. It
+  refuses in check mode too and under any tag selection, naming the variables but never their
+  values; there is no opt-out. Unset them, put no credentials in `environment` keywords, and in
+  Ansible Automation Platform do not attach an "OpenShift or Kubernetes API Bearer Token"
+  credential; supply the hub kubeconfig files through `acm_switchover_hubs`.
   `--start-at-task` can still start past the entry checks. The Python CLI is unaffected.
 
 - **Collection execute mode requires the checkpoint (R4-04).** An executing `activation` refuses

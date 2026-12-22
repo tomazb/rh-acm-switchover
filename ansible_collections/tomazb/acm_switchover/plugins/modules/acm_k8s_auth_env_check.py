@@ -7,17 +7,23 @@ module: acm_k8s_auth_env_check
 short_description: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
 description:
   - Fails when any environment variable whose name starts with C(K8S_AUTH_) is set in the
-    environment this module runs with. That is the environment the C(kubernetes.core) tasks of
-    the same play run with, including a play, block or role C(environment) keyword.
+    environment a module of this task would run with, that is the controller's environment plus
+    the task's C(environment) keyword, inherited from the play, block or role and templated.
   - C(kubernetes.core) fills every connection option a task does not pass from these
-    variables, so the API server and credentials would come from them instead of the hub
-    kubeconfig and context in C(acm_switchover_hubs), while the collection's UID-guarded
-    deletes and spoke clients use the kubeconfig.
+    variables, so the API server and credentials would come from them in place of the hub
+    kubeconfig and context in C(acm_switchover_hubs). The collection's own clients do not read
+    them (hub clients use the hub kubeconfig, spoke clients their own kubeconfig snapshots), so
+    one run could read one cluster and change another.
   - Presence alone counts, whatever the value, an empty one included. The failure names the
     variables, sorted, and never their values. There is no opt-out.
-  - The collection's playbooks and documented role entries that reach Kubernetes run this
-    check, untagged, before their first Kubernetes call. The collection modules that build
-    their own clients refuse the same way on their own.
+  - The check runs in the paired action plugin on the controller, before any module is
+    dispatched, because the local connection prints a dispatched module's command, keyword
+    environment values included, under C(-vvv). On the local connection nothing is dispatched;
+    on any other connection the keyword is checked first and this module then checks the remote
+    environment.
+  - The collection's playbooks and role entries that reach Kubernetes run this check first,
+    untagged and with C(ignore_errors) false. The collection modules that build their own
+    clients and the C(checkpoint_phase) action refuse the same names on their own.
   - Reads only environment variable names; always reports C(changed=false) and runs unchanged
     in check mode.
 author:

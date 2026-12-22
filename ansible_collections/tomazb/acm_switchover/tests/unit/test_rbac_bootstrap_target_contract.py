@@ -96,7 +96,9 @@ def test_entry_check_is_untagged_unconditional_and_precedes_every_include_in_mai
     assert "when" not in guard
     assert "ignore_errors" not in guard and "failed_when" not in guard
     # The read-only settings check (#630) is the one include ahead of it.
-    assert main[0]["ansible.builtin.include_tasks"].endswith("common/tasks/require_complete_settings.yml")
-    first_include = min(index for index, task in enumerate(main) if index and any(key in task for key in INCLUDES))
+    # #669: the K8S_AUTH_* check runs first, then the read-only settings check (#630).
+    assert set(main[0]) == {"name", K8S_AUTH_ENV_CHECK, "ignore_errors"}
+    assert main[1]["ansible.builtin.include_tasks"].endswith("common/tasks/require_complete_settings.yml")
+    first_include = min(index for index, task in enumerate(main) if index > 1 and any(key in task for key in INCLUDES))
     assert guards[0] < first_include
     assert not any(key.startswith(CLUSTER_MODULES) and key != K8S_AUTH_ENV_CHECK for task in main for key in task)

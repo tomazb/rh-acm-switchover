@@ -270,6 +270,7 @@ def test_no_role_task_carries_tags_of_its_own():
 
 
 PLAYBOOKS = tuple(path.stem for path in sorted((COLLECTION_ROOT / "playbooks").glob("*.yml")))
+K8S_AUTH_ENV_CHECK = "tomazb.acm_switchover.acm_k8s_auth_env_check"
 ROLE_ENTRIES = tuple(path.parts[-3] for path in sorted(COLLECTION_ROOT.glob("roles/*/tasks/main.yml")))
 
 
@@ -307,10 +308,16 @@ def test_the_playbooks_that_read_before_any_role_run_the_check_themselves():
 
 
 @pytest.mark.parametrize("role", ROLE_ENTRIES)
-def test_each_role_runs_the_settings_check_as_its_first_task(role):
+def test_each_role_runs_the_settings_check_before_any_other_work(role):
     # preflight's check sits in its identity barrier, so entering at that barrier runs it as well.
     entry = "identity_barrier" if role == "preflight" else "main"
-    first = _load(f"roles/{role}/tasks/{entry}.yml")[0]
+    tasks = _load(f"roles/{role}/tasks/{entry}.yml")
+    first = tasks[0]
+    # #669: only the K8S_AUTH_* check may come first. It takes no arguments, reads no settings
+    # dictionary and decides on the controller, so it reads nothing this check protects.
+    if K8S_AUTH_ENV_CHECK in first:
+        assert set(first) == {"name", K8S_AUTH_ENV_CHECK, "ignore_errors"} and first[K8S_AUTH_ENV_CHECK] == {}
+        first = tasks[1]
 
     assert _is_settings_check(first), f"roles/{role}/tasks/{entry}.yml must check the settings first"
     assert _is_untagged(first)

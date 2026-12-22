@@ -9,18 +9,21 @@
   vars:
     acm_switchover_standalone_decommission: true
   pre_tasks:
+    # #669: kubernetes.core takes its connection from K8S_AUTH_* in place of the hub kubeconfig and
+    # context, so this entry refuses them first, on the controller, before any module is dispatched:
+    # a dispatched module's command carries the environment keyword, which -vvv prints. Untagged like
+    # the work it protects and never ignored, so no tag selection and no inherited ignore_errors runs
+    # that work without it.
+    - name: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
+      tomazb.acm_switchover.acm_k8s_auth_env_check: {}
+      ignore_errors: false
+
     # #630: before the first read of a settings dictionary, refuse a partly supplied one.
     # Untagged like the work it protects, so no tag selection runs that work without it.
     - name: Refuse a partly supplied settings dictionary before any read
       ansible.builtin.include_role:
         name: tomazb.acm_switchover.common
         tasks_from: require_complete_settings
-
-    # #669: kubernetes.core takes its connection from K8S_AUTH_* in place of the hub kubeconfig
-    # and context, so the run refuses them before its first Kubernetes call or write. Untagged
-    # like the settings check above, so no tag selection runs that work without it.
-    - name: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
-      tomazb.acm_switchover.acm_k8s_auth_env_check: {}
 
     - name: Refuse an enabled checkpoint without a path before any read
       ansible.builtin.include_role:

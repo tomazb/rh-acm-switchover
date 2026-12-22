@@ -59,10 +59,10 @@ def test_a_direct_entry_proves_identity_first_in_every_mode(role):
     # Every mode: the include carries no mode condition of its own.
     assert "when" not in tasks[barrier]
     assert barrier < names.index("Enter checkpointed phase")
-    # Nothing before it reads a hub or the checkpoint: the settings check (#630), the K8S_AUTH_*
-    # refusal (#669, environment names only), then assertions.
-    assert tasks[0][INCLUDE].endswith("common/tasks/require_complete_settings.yml")
-    assert set(tasks[1]) == {"name", "tomazb.acm_switchover.acm_k8s_auth_env_check"}
+    # Nothing before it reads a hub or the checkpoint: the K8S_AUTH_* refusal (#669, environment
+    # names only), the settings check (#630), then assertions.
+    assert set(tasks[0]) == {"name", "tomazb.acm_switchover.acm_k8s_auth_env_check", "ignore_errors"}
+    assert tasks[1][INCLUDE].endswith("common/tasks/require_complete_settings.yml")
     for earlier in tasks[2:barrier]:
         assert set(earlier) <= {"name", "ansible.builtin.assert"}, earlier
     if role == "primary_prep":

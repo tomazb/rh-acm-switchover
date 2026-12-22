@@ -3,8 +3,12 @@
 
 The check has the settings check's tag profile (#630): untagged, unconditioned, with no
 registered result, so no ``--tags`` or ``--skip-tags`` selection runs a Kubernetes call of an
-entry without it. Each role entry runs it directly after the settings check; the playbooks
-that reach a Kubernetes call before any role entry run it themselves, directly after theirs.
+entry without it. It carries a literal ``ignore_errors: false``, so a caller's inherited
+``ignore_errors: true`` cannot carry the role past it. It is the first task of each role entry,
+ahead of the settings check, and the first pre_task of the playbooks that reach a Kubernetes
+call before any role entry: its action plugin decides on the controller, so no module command,
+which ``-vvv`` prints with the task's environment keyword, is dispatched before it. The report
+``always`` blocks start with it too, so a refused run writes no report.
 """
 
 from __future__ import annotations
@@ -51,9 +55,12 @@ def _is_settings_check(task: dict) -> bool:
 
 
 def _assert_unconditional(task: dict, where: str) -> None:
-    """No tag, condition or result that a selection or a supplied variable could part from the work."""
-    forbidden = {"tags", "when", "register", "failed_when", "ignore_errors", "check_mode", "delegate_to"}
+    """No tag, condition or result that a selection or a supplied variable could part from the work,
+    and an explicit ``ignore_errors: false`` that an inherited ``ignore_errors: true`` cannot replace."""
+    forbidden = {"tags", "when", "register", "failed_when", "check_mode", "delegate_to", "environment", "vars"}
     assert not forbidden & set(task), f"{where}: the K8S_AUTH_* check carries {sorted(forbidden & set(task))}"
+    assert task.get("ignore_errors", None) is False, f"{where}: the K8S_AUTH_* check must set ignore_errors: false"
+    assert set(task) == {"name", CHECK_MODULE, "ignore_errors"}, f"{where}: {sorted(task)}"
     assert task[CHECK_MODULE] in ({}, None), f"{where}: the K8S_AUTH_* check takes no arguments"
 
 
@@ -64,20 +71,35 @@ def _every_task(tasks: list[dict]):
             yield from _every_task(task.get(section) or [])
 
 
+ACTION_ONLY = {
+    "ansible.builtin.assert",
+    "ansible.builtin.set_fact",
+    "ansible.builtin.fail",
+    "ansible.builtin.debug",
+    "ansible.builtin.meta",
+}
+TASK_KEYWORDS = {"name", "tags", "when", "quiet", "vars", "no_log", "block", "rescue", "always"}
+
+
+def _dispatches_nothing(task: dict) -> bool:
+    """A task whose action runs on the controller only, so no module command is printed under -vvv."""
+    return set(task) - TASK_KEYWORDS <= ACTION_ONLY
+
+
 def _reaches_kubernetes(task: dict) -> bool:
     dumped = yaml.safe_dump(task)
     return "kubernetes.core." in dumped or any(f"tomazb.acm_switchover.{name}" in dumped for name in CLIENT_MODULES)
 
 
 @pytest.mark.parametrize("role", sorted(set(ROLE_ENTRIES) - ROLES_WITHOUT_KUBERNETES_CALLS))
-def test_each_role_entry_refuses_k8s_auth_directly_after_the_settings_check(role):
+def test_each_role_entry_refuses_k8s_auth_first_then_checks_the_settings(role):
     # preflight's entry work sits in its identity barrier, which main includes first.
     entry = "identity_barrier" if role == "preflight" else "main"
     tasks = _load(f"roles/{role}/tasks/{entry}.yml")
 
-    assert _is_settings_check(tasks[0]), f"roles/{role}/tasks/{entry}.yml no longer starts with the settings check"
-    assert _is_check(tasks[1]), f"roles/{role}/tasks/{entry}.yml must refuse K8S_AUTH_* right after the settings check"
-    _assert_unconditional(tasks[1], f"roles/{role}/tasks/{entry}.yml")
+    assert _is_check(tasks[0]), f"roles/{role}/tasks/{entry}.yml must refuse K8S_AUTH_* as its first task"
+    _assert_unconditional(tasks[0], f"roles/{role}/tasks/{entry}.yml")
+    assert _is_settings_check(tasks[1]), f"roles/{role}/tasks/{entry}.yml must check the settings right after it"
 
 
 @pytest.mark.parametrize("entry", ADAPTER_ENTRIES)
@@ -102,21 +124,20 @@ def test_each_playbook_refuses_k8s_auth_before_its_first_kubernetes_call(playboo
     pre_tasks = play.get("pre_tasks", [])
 
     if playbook not in SELF_CHECKING_PLAYBOOKS:
-        # It enters a role first, and that role's entry refuses: nothing before it reaches Kubernetes.
+        # It enters a role first, and that role's entry refuses: nothing before it reaches
+        # Kubernetes or dispatches a module whose command could carry the environment keyword.
         assert not any(_is_check(task) for task in pre_tasks)
         assert not any(_reaches_kubernetes(task) for task in _every_task(pre_tasks))
+        assert all(_dispatches_nothing(task) for task in _every_task(pre_tasks)), f"playbooks/{playbook}.yml"
         entered = [entry["role"] for entry in play.get("roles", [])] or [
             play["tasks"][0]["ansible.builtin.include_role"]["name"]
         ]
         assert entered[0].removeprefix("tomazb.acm_switchover.") in ROLE_ENTRIES
         return
 
-    settings = next(index for index, task in enumerate(pre_tasks) if _is_settings_check(task))
-    assert _is_check(
-        pre_tasks[settings + 1]
-    ), f"playbooks/{playbook}.yml must refuse K8S_AUTH_* after the settings check"
-    _assert_unconditional(pre_tasks[settings + 1], f"playbooks/{playbook}.yml")
-    assert not any(_reaches_kubernetes(task) for task in _every_task(pre_tasks[: settings + 1]))
+    assert _is_check(pre_tasks[0]), f"playbooks/{playbook}.yml must refuse K8S_AUTH_* as its first pre_task"
+    _assert_unconditional(pre_tasks[0], f"playbooks/{playbook}.yml")
+    assert any(_is_settings_check(task) for task in pre_tasks[1:])
 
 
 def test_the_playbooks_that_reach_kubernetes_before_a_role_entry_refuse_themselves():
@@ -159,3 +180,39 @@ def test_no_playbook_task_that_reaches_kubernetes_carries_or_inherits_a_tag(play
         for found in _tagged_kubernetes_work(play.get(section) or [], _tags(play))
     ]
     assert tagged == [], f"playbooks/{playbook}.yml tags Kubernetes work: {tagged}"
+
+
+def _guard_occurrences():
+    for path in sorted(COLLECTION_ROOT.glob("roles/*/tasks/**/*.y*ml")) + sorted(
+        (COLLECTION_ROOT / "playbooks").glob("*.yml")
+    ):
+        document = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        tasks = document
+        if path.parent.name == "playbooks":
+            tasks = [
+                task for play in document for section in ("pre_tasks", "tasks") for task in play.get(section) or []
+            ]
+        for task in _every_task(tasks):
+            if _is_check(task):
+                yield str(path.relative_to(COLLECTION_ROOT)), task
+
+
+def test_every_k8s_auth_guard_is_untagged_unconditional_and_never_ignored():
+    guards = list(_guard_occurrences())
+    # 8 role entries, 2 adapters, 4 playbook pre_tasks and 2 report always blocks.
+    assert len(guards) == 16, [where for where, _ in guards]
+    for where, task in guards:
+        _assert_unconditional(task, where)
+
+
+@pytest.mark.parametrize("playbook", sorted(SELF_CHECKING_PLAYBOOKS))
+def test_every_report_always_block_starts_with_the_guard(playbook):
+    """A refused run, also one started past the entry check, writes no report over earlier evidence."""
+    play = _load(f"playbooks/{playbook}.yml")[0]
+    writers = 0
+    for task in _every_task(play.get("tasks", [])):
+        always = task.get("always") or []
+        if any("acm_report_artifact" in yaml.safe_dump(item) for item in always):
+            writers += 1
+            assert _is_check(always[0]), f"playbooks/{playbook}.yml: a report always block must start with the guard"
+    assert writers == (1 if playbook in {"switchover", "restore_only"} else 0)

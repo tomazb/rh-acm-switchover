@@ -11,6 +11,7 @@ no checkpoint and no report, and print no variable value.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import subprocess
@@ -59,18 +60,26 @@ class _RecordingHub(BaseHTTPRequestHandler):
         pass
 
 
-@pytest.fixture
-def hubs():
+@contextlib.contextmanager
+def recording_hubs():
     """Two recording servers: ``routed`` is in every kubeconfig, ``override`` is K8S_AUTH_HOST."""
     servers = {}
     for name in ("routed", "override"):
         server = _RecordingServer(_RecordingHub)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers[name] = server
-    yield servers
-    for server in servers.values():
-        server.shutdown()
-        server.server_close()
+    try:
+        yield servers
+    finally:
+        for server in servers.values():
+            server.shutdown()
+            server.server_close()
+
+
+@pytest.fixture
+def hubs():
+    with recording_hubs() as servers:
+        yield servers
 
 
 def _url(server) -> str:
@@ -125,7 +134,18 @@ def _variables(tmp_path: Path, hubs) -> dict:
     }
 
 
-def _run(tmp_path, hubs, playbook: Path, environ: dict, *, extra_args=(), variables=None) -> str:
+class _Output(str):
+    """The combined stdout and stderr of one ``ansible-playbook`` run, with its return code."""
+
+    rc: int
+
+    def __new__(cls, text: str, rc: int):
+        output = super().__new__(cls, text)
+        output.rc = rc
+        return output
+
+
+def _run(tmp_path, hubs, playbook: Path, environ: dict, *, extra_args=(), variables=None) -> _Output:
     vars_file = tmp_path / "vars.yml"
     vars_file.write_text(yaml.safe_dump(variables or _variables(tmp_path, hubs), sort_keys=False), encoding="utf-8")
     work = tmp_path / "work"
@@ -144,7 +164,7 @@ def _run(tmp_path, hubs, playbook: Path, environ: dict, *, extra_args=(), variab
         check=False,
         timeout=300,
     )
-    return completed.stdout + completed.stderr
+    return _Output(completed.stdout + completed.stderr, completed.returncode)
 
 
 def _statuses(output: str, task: str) -> list[str]:
@@ -173,7 +193,8 @@ def _assert_nothing_written(tmp_path: Path) -> None:
     assert not (work / "generated-kubeconfigs").exists(), "a kubeconfig was written"
 
 
-def _assert_refused(output: str, tmp_path: Path, hubs, names: list[str]) -> None:
+def _assert_refused(output: _Output, tmp_path: Path, hubs, names: list[str]) -> None:
+    assert output.rc != 0, output
     assert _statuses(output, CHECK_TASK)[-1:] == ["fatal"], output
     assert _tasks(output)[-1] == CHECK_TASK, output
     assert REFUSAL in output, output
