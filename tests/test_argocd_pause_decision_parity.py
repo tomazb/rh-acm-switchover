@@ -2,11 +2,14 @@
 
 One table of Applications and expected decisions runs through the Python and the
 Collection helper. Reasons are literals, so the table does not follow a renamed constant.
+A second, generated table walks every combination of parent evidence. Both helpers can be
+wrong together, so its expected messages come from the rules in _expected_parent_message.
 """
 
 from __future__ import annotations
 
 from copy import deepcopy
+from itertools import product
 from typing import Any
 
 import pytest
@@ -37,7 +40,6 @@ def _app(
     automated: Any = True,
     tracking_id: Any = None,
     labels: dict[str, str] | None = None,
-    controller_namespace: Any = None,
     applicationset: str | None = None,
 ) -> dict[str, Any]:
     metadata: dict[str, Any] = {"namespace": namespace, "name": name}
@@ -47,13 +49,10 @@ def _app(
         metadata["labels"] = labels
     if applicationset is not None:
         metadata["ownerReferences"] = [{"kind": "ApplicationSet", "name": applicationset}]
-    status: dict[str, Any] = {"resources": list(resources)}
-    if controller_namespace is not None:
-        status["controllerNamespace"] = controller_namespace
     return {
         "metadata": metadata,
         "spec": {"syncPolicy": {"automated": {} if automated is True else automated}},
-        "status": status,
+        "status": {"resources": list(resources)},
     }
 
 
@@ -165,7 +164,7 @@ DECISIONS: dict[str, tuple[list[dict[str, Any]], list[tuple[str, str]]]] = {
     # Evidence (b): the child's own tracking ID.
     "tracking-id-names-syncing-parent": (
         [_child(tracking_id=f"root:{SELF_TRACKING_ID}"), _app("root", OTHER_RESOURCE)],
-        [(PARENT, "child of auto-syncing Application gitops/root;")],
+        [(PARENT, "Auto-syncing Application gitops/root may be that parent.")],
     ),
     "tracking-id-names-qualified-syncing-parent": (
         [
@@ -175,124 +174,29 @@ DECISIONS: dict[str, tuple[list[dict[str, Any]], list[tuple[str, str]]]] = {
         ],
         [(PARENT, "child of auto-syncing Application team-a/root;")],
     ),
-    "tracking-id-names-parent-without-autosync": (
-        [_child(tracking_id=f"root:{SELF_TRACKING_ID}"), _app("root", OTHER_RESOURCE, **OFF)],
+    "tracking-id-names-parent-without-autosync-that-lists-the-child": (
+        [_child(tracking_id=f"root:{SELF_TRACKING_ID}"), _app("root", _lists("child"), **OFF)],
         [],
+    ),
+    "tracking-id-names-parent-without-autosync-that-does-not-list-the-child": (
+        [_child(tracking_id=f"root:{SELF_TRACKING_ID}"), _app("root", OTHER_RESOURCE, **OFF)],
+        [(PARENT, "The parent is unknown.")],
+    ),
+    # Its list shows that this Application manages the child, not that the claim is outdated.
+    "tracking-id-does-not-name-the-parent-without-autosync-that-lists-the-child": (
+        [_child(tracking_id=f"root:{SELF_TRACKING_ID}"), _app("other", _lists("child"), **OFF)],
+        [(PARENT, "The parent is unknown.")],
     ),
     "tracking-id-names-undiscovered-parent": (
         [_child(tracking_id=f"root:{SELF_TRACKING_ID}")],
-        [(PARENT, "names Application root (namespace unknown) as its parent")],
+        [(PARENT, "The parent is unknown.")],
     ),
     "tracking-id-names-undiscovered-qualified-parent": (
         [_child(tracking_id=f"team-a_root:{SELF_TRACKING_ID}"), _app("root", OTHER_RESOURCE, **OFF)],
         [(PARENT, "names Application team-a/root as its parent")],
     ),
-    # A plain name does not say which namespace: one syncing namesake is enough to block.
-    "tracking-id-plain-name-in-two-namespaces": (
-        [
-            _child(tracking_id=f"root:{SELF_TRACKING_ID}"),
-            _app("root", OTHER_RESOURCE, **OFF),
-            _app("root", OTHER_RESOURCE, namespace="platform"),
-        ],
-        [(PARENT, "child of auto-syncing Application platform/root;")],
-    ),
     "tracking-id-of-unrelated-child": ([_child(OTHER_RESOURCE, tracking_id=f"root:{SELF_TRACKING_ID}")], []),
     "tracking-id-of-child-without-autosync": ([_child(tracking_id=f"root:{SELF_TRACKING_ID}", **OFF)], []),
-    # The plain name of the child is also the plain name of a control-plane parent called the same.
-    "own-plain-name-without-controller-namespace": (
-        [_child(tracking_id=f"child:{SELF_TRACKING_ID}")],
-        [(PARENT, "names Application child (namespace unknown) as its parent")],
-    ),
-    "own-plain-name-of-undiscovered-control-plane-parent": (
-        [_child(tracking_id=f"child:{SELF_TRACKING_ID}", controller_namespace="control")],
-        [(PARENT, "names Application control/child as its parent")],
-    ),
-    # The child's own controller can differ from the one that wrote the claim.
-    "own-plain-name-in-the-control-plane-namespace": (
-        [_child(tracking_id=f"child:{SELF_TRACKING_ID}", controller_namespace="gitops")],
-        [(PARENT, "names Application child (namespace unknown) as its parent")],
-    ),
-    "own-plain-name-beside-a-listed-self-of-another-controller": (
-        [
-            _child(
-                ACM_RESOURCE, _lists("child"), tracking_id=f"child:{SELF_TRACKING_ID}", controller_namespace="control"
-            )
-        ],
-        [(PARENT, "names Application control/child as its parent")],
-    ),
-    "own-plain-name-beside-a-namesake-without-autosync": (
-        [
-            _child(tracking_id=f"child:{SELF_TRACKING_ID}"),
-            _app("child", OTHER_RESOURCE, namespace="control", **OFF),
-        ],
-        [],
-    ),
-    "own-plain-name-beside-a-syncing-namesake": (
-        [_child(tracking_id=f"child:{SELF_TRACKING_ID}"), _app("child", OTHER_RESOURCE, namespace="control")],
-        [(PARENT, "child of auto-syncing Application control/child;")],
-    ),
-    # A self-managed Application is in its own resource list.
-    "self-managed-in-the-control-plane-namespace": (
-        [_child(ACM_RESOURCE, _lists("child"), tracking_id=f"child:{SELF_TRACKING_ID}", controller_namespace="gitops")],
-        [],
-    ),
-    "self-managed-without-controller-namespace": (
-        [_child(ACM_RESOURCE, _lists("child"), tracking_id=f"child:{SELF_TRACKING_ID}")],
-        [],
-    ),
-    "self-managed-in-another-namespace": (
-        [
-            _child(
-                ACM_RESOURCE,
-                _lists("child"),
-                tracking_id=f"gitops_child:{SELF_TRACKING_ID}",
-                controller_namespace="control",
-            )
-        ],
-        [],
-    ),
-    "tracking-id-names-itself-qualified": ([_child(tracking_id=f"gitops_child:{SELF_TRACKING_ID}")], []),
-    # With a known controller namespace a plain name means exactly one Application.
-    "control-plane-parent-undiscovered": (
-        [_child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace="control")],
-        [(PARENT, "names Application control/root as its parent")],
-    ),
-    "control-plane-parent-syncing": (
-        [
-            _child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace="control"),
-            _app("root", OTHER_RESOURCE, namespace="control"),
-        ],
-        [(PARENT, "child of auto-syncing Application control/root;")],
-    ),
-    "control-plane-parent-without-autosync-beside-a-syncing-namesake": (
-        [
-            _child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace="control"),
-            _app("root", OTHER_RESOURCE, namespace="control", **OFF),
-            _app("root", OTHER_RESOURCE, namespace="third"),
-        ],
-        [],
-    ),
-    "control-plane-parent-undiscovered-beside-a-namesake": (
-        [
-            _child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace="control"),
-            _app("root", OTHER_RESOURCE, namespace="third", **OFF),
-        ],
-        [(PARENT, "names Application control/root as its parent")],
-    ),
-    "control-plane-parent-named-by-label": (
-        [_child(labels={"argocd.argoproj.io/instance": "root"}, controller_namespace="control")],
-        [(PARENT, "names Application control/root as its parent")],
-    ),
-    **{
-        f"controller-namespace-{name}-is-ignored": (
-            [
-                _child(tracking_id=f"root:{SELF_TRACKING_ID}", controller_namespace=value),
-                _app("root", OTHER_RESOURCE, namespace="third"),
-            ],
-            [(PARENT, "child of auto-syncing Application third/root;")],
-        )
-        for name, value in {"empty": "", "number": 7, "list": ["control"]}.items()
-    },
     "tracking-id-copied-from-another-name": (
         [_child(tracking_id="root:argoproj.io/Application:gitops/other"), _app("root", OTHER_RESOURCE)],
         [],
@@ -310,15 +214,7 @@ DECISIONS: dict[str, tuple[list[dict[str, Any]], list[tuple[str, str]]]] = {
     # Evidence (b): the child's own instance label.
     "label-names-syncing-parent": (
         [_child(labels={"argocd.argoproj.io/instance": "root"}), _app("root", OTHER_RESOURCE)],
-        [(PARENT, "child of auto-syncing Application gitops/root;")],
-    ),
-    "label-names-parent-without-autosync": (
-        [_child(labels={"argocd.argoproj.io/instance": "root"}), _app("root", OTHER_RESOURCE, **OFF)],
-        [],
-    ),
-    "label-names-undiscovered-qualified-parent": (
-        [_child(labels={"argocd.argoproj.io/instance": "team-a_root"})],
-        [(PARENT, "names Application team-a/root as its parent")],
+        [(PARENT, "Auto-syncing Application gitops/root may be that parent.")],
     ),
     "label-counts-beside-a-copied-tracking-id": (
         [
@@ -328,7 +224,7 @@ DECISIONS: dict[str, tuple[list[dict[str, Any]], list[tuple[str, str]]]] = {
             ),
             _app("root", OTHER_RESOURCE),
         ],
-        [(PARENT, "child of auto-syncing Application gitops/root;")],
+        [(PARENT, "Auto-syncing Application gitops/root may be that parent.")],
     ),
     # With annotation+label tracking the label is a copy cut to 63 characters.
     "label-yields-to-a-valid-tracking-id": (
@@ -337,7 +233,7 @@ DECISIONS: dict[str, tuple[list[dict[str, Any]], list[tuple[str, str]]]] = {
                 labels={"argocd.argoproj.io/instance": "r" * 63},
                 tracking_id=f"{'r' * 70}:{SELF_TRACKING_ID}",
             ),
-            _app("r" * 70, OTHER_RESOURCE, **OFF),
+            _app("r" * 70, _lists("child"), **OFF),
         ],
         [],
     ),
@@ -420,15 +316,113 @@ def test_autosync_state(side, sync_policy, expected):
     assert side.is_autosync_enabled({"spec": {"syncPolicy": sync_policy}}) is expected
 
 
-@FORM_FACTORS
-def test_parent_messages_name_only_what_lets_the_run_continue(blockers_of):
-    syncing, _expected = DECISIONS["listed-by-syncing-parent"]
-    undiscovered, _expected = DECISIONS["tracking-id-names-undiscovered-parent"]
+# How an Application's resource list shows another one. Argo CD also lists every live object that
+# carries its plain name in the tracking metadata, whichever Argo CD instance wrote it. Such an
+# entry is not in the source and waits for pruning, so it repeats the claim and proves nothing.
+IN_SOURCE = "in source"
+PRUNING = "pending prune"
+NOT_LISTED = "not listed"
+NO_LIST = "no list"
+ABSENT = "absent"
+CHILD = ("gitops", "child")
 
-    ((_identity, _reason, syncing_message),) = blockers_of(syncing)
-    assert "turn off auto-sync on the parent Application" in syncing_message
-    assert "ignoreDifferences rule on the parent does not lift this block" in syncing_message
+# claim: (instance in the tracking metadata, parent it names, the two Applications with that name)
+ROOTS = (("gitops", "root"), ("platform", "root"))
+NAMESAKES_OF_CHILD = (("control", "child"), ("platform", "child"))
+CLAIMS: dict[str, tuple[str | None, tuple[str | None, str] | None, tuple[tuple[str, str], ...]]] = {
+    "none": (None, None, ROOTS),
+    "plain": ("root", (None, "root"), ROOTS),
+    "plain-own-name": ("child", (None, "child"), NAMESAKES_OF_CHILD),
+    "qualified": ("gitops_root", ("gitops", "root"), ROOTS),
+    "qualified-other-namespace": ("platform_root", ("platform", "root"), ROOTS),
+    "qualified-itself": ("gitops_child", CHILD, NAMESAKES_OF_CHILD),
+}
+NAMESAKE_STATES = (ABSENT, *product(("off", "syncing"), (IN_SOURCE, PRUNING, NOT_LISTED, NO_LIST)))
 
-    ((_identity, _reason, undiscovered_message),) = blockers_of(undiscovered)
-    assert "it is unknown whether the parent can turn the child's auto-sync back on" in undiscovered_message
-    assert "turn off the child's auto-sync at its source" in undiscovered_message
+
+def _list_showing_child(shown: str) -> list[dict[str, Any]]:
+    return {
+        IN_SOURCE: [OTHER_RESOURCE, _lists("child")],
+        PRUNING: [OTHER_RESOURCE, _lists("child", status="OutOfSync", requiresPruning=True)],
+        NOT_LISTED: [OTHER_RESOURCE],
+        NO_LIST: [],
+    }[shown]
+
+
+def _expected_parent_message(
+    claim: tuple[str | None, str] | None, own_list: str, found: dict[tuple[str, str], tuple[str, str]]
+) -> str | None:
+    """The four rules of #638, stated on the row and not on the Applications built from it."""
+    syncing = [identity for identity, (sync, _shown) in found.items() if sync == "syncing"]
+    # 1. An auto-syncing Application that lists the child blocks. 2. So does the one a qualified claim names.
+    parents = [identity for identity in syncing if found[identity][1] in (IN_SOURCE, PRUNING) or identity == claim]
+    if parents:
+        return (
+            f"Application gitops/child is a child of auto-syncing Application {_joined(parents)}; the parent can turn "
+            "the child's auto-sync back on after the pause. Remediate: turn off auto-sync on the parent Application, "
+            "then retry the switchover. An ignoreDifferences rule on the parent does not lift this block, because "
+            "the tool cannot see its effect."
+        )
+    if claim is None:
+        return None
+    # 2. A qualified claim names one Application: itself, one found with auto-sync off, or one not found.
+    if claim[0] is not None:
+        if claim == CHILD or claim in found:
+            return None
+        return (
+            f"Application gitops/child names Application {_joined([claim])} as its parent in its Argo CD tracking "
+            "metadata, but discovery on this hub did not return that parent, so it is unknown whether the parent can "
+            "turn the child's auto-sync back on after the pause. Remediate: turn off the child's auto-sync at its "
+            "source, or remove the tracking metadata if that parent no longer manages it, then retry the switchover."
+        )
+    # 3. A plain claim is resolved when an Application with that name has the child in its source.
+    lists_of_that_name = [shown for _sync, shown in found.values()] + ([own_list] if claim[1] == "child" else [])
+    if IN_SOURCE in lists_of_that_name:
+        return None
+    # 4. Otherwise it blocks, and an auto-syncing namesake is only a possible parent.
+    known = f"Auto-syncing Application {_joined(syncing)} may be that parent." if syncing else "The parent is unknown."
+    return (
+        f"Application gitops/child names {claim[1]} as its parent in its Argo CD tracking metadata, without a "
+        "namespace, and no resource list on this hub shows that an Application with that name has the child in its "
+        f"source. {known} A parent that syncs automatically can turn the child's auto-sync back on after the pause. "
+        "Remediate: turn off the parent's auto-sync and refresh it, so that discovery returns it with the child in "
+        "its resource list; or turn off the child's auto-sync at its source; or remove the tracking metadata if no "
+        "Application manages the child any more. Then retry the switchover."
+    )
+
+
+def _joined(identities: list[Any]) -> str:
+    return ", ".join(sorted("/".join(identity) for identity in identities))
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["full", "scoped"])
+@pytest.mark.parametrize("carrier", ["tracking-id", "label"])
+@pytest.mark.parametrize("claim_name", CLAIMS)
+def test_parent_decision_for_every_combination_of_evidence(claim_name, carrier, scoped):
+    """claim x the child's own list x two namesakes x discovery: decision and full message, in both helpers."""
+    instance, claim, namesakes = CLAIMS[claim_name]
+    options: dict[str, Any] = {}
+    if instance is not None:
+        options = {
+            "tracking-id": {"tracking_id": f"{instance}:{SELF_TRACKING_ID}"},
+            "label": {"labels": {"argocd.argoproj.io/instance": instance}},
+        }[carrier]
+    wrong = []
+    for own_list, *states in product((IN_SOURCE, PRUNING, NOT_LISTED), NAMESAKE_STATES, NAMESAKE_STATES):
+        found = {
+            identity: state
+            for identity, state in zip(namesakes, states)
+            if state != ABSENT and (not scoped or identity[0] == "gitops")
+        }
+        apps = [_child(ACM_RESOURCE, *_list_showing_child(own_list), **options)]
+        for (namespace, name), (sync, shown) in found.items():
+            namesake_options = OFF if sync == "off" else {}
+            apps.append(_app(name, *_list_showing_child(shown), namespace=namespace, **namesake_options))
+
+        message = _expected_parent_message(claim, own_list, found)
+        expected = [] if message is None else [("gitops/child", PARENT, message)]
+        for blockers_of in (_python_blockers, _collection_blockers):
+            decisions = [blocker for blocker in blockers_of(apps) if blocker[0] == "gitops/child"]
+            if decisions != expected:
+                wrong.append((blockers_of.__name__, own_list, found, decisions, expected))
+    assert not wrong, f"{len(wrong)} wrong decisions, first: {wrong[0]}"

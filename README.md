@@ -212,7 +212,7 @@ Applications are left paused by default. After updating Git/desired state for th
 
 Managed pause fails closed in these cases:
 - An Application is owned by an ApplicationSet and touches ACM resources, also when its auto-sync is off.
-- An auto-sync Application that touches ACM resources is a child of another Application (app-of-apps) that has auto-sync on, or names a parent Application that was not found on that hub.
+- An auto-sync Application that touches ACM resources is a child of another Application (app-of-apps) that has auto-sync on, or names a parent Application that could not be identified on that hub.
 - `status.resources` is missing, empty, or malformed for an auto-sync Application.
 - A live re-read shows auto-sync still enabled after patching.
 

@@ -221,12 +221,12 @@ def test_applicationset_owned_acm_applications_are_blockers(case: ArgocdApplicat
 
 
 def _parent_blocks(case: ArgocdParentChildCase) -> bool:
-    if case.evidence in {"none", "tracking-id-copied", "generic-label"}:
-        return False
-    if case.parent_discovered:
-        return case.parent_autosync_enabled
-    # An undiscovered parent is known only from what the child itself says.
-    return case.evidence in {"tracking-id", "label"}
+    claimed = case.evidence in {"tracking-id", "label"}
+    if case.parent_discovered and case.parent_autosync_enabled:
+        return claimed or case.listed != "no"
+    # Without a namespace the claim needs a parent that has the child in its source.
+    resolved = case.parent_discovered and (case.qualified or case.listed == "source")
+    return claimed and not resolved
 
 
 @given(argocd_parent_child_cases())
