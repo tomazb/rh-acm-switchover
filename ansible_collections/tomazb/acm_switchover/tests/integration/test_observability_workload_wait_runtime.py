@@ -49,6 +49,9 @@ class ObservabilityHub(FakeMigrationHub):
         self.read_failures: dict[tuple[str, int], int] = {}
         # Set on the Deployment one pass before thanos-compact appears, as an operator reconciling meanwhile.
         self.api_replicas_during_the_wait: int | None = None
+        # Workloads whose replicas never become ready, and n-th GETs answered with a changed object.
+        self.never_ready: set[str] = set()
+        self.replies: dict[tuple[str, int], Any] = {}
         self.workload_patches: list[tuple[str, dict]] = []
         self.workloads = {
             API: self._workload("Deployment", "observability-observatorium-api", api_replicas),
@@ -99,7 +102,11 @@ class ObservabilityHub(FakeMigrationHub):
             self._converge(self.workloads[API])
         if not self.exists(path):
             return None, 404
-        return copy.deepcopy(self.workloads[path]), 200
+        workload = copy.deepcopy(self.workloads[path])
+        if path in self.never_ready:
+            workload["status"]["readyReplicas"] = 0
+        self.replies.get((path, number), lambda _workload: None)(workload)
+        return workload, 200
 
     def _patch_workload(self, path: str, body: dict) -> dict:
         self.workload_patches.append((path, body))
@@ -146,6 +153,11 @@ class ObservabilityHub(FakeMigrationHub):
                     return
                 hub._record("PATCH", path)
                 body = self._body() or {}
+                if "dryRun=All" in self.path:  # what kubernetes.core sends in check mode
+                    preview = copy.deepcopy(hub.workloads[path])
+                    _merge(preview, body)
+                    self._json(preview)
+                    return
                 with hub._lock:
                     missing = [name for name in hub.workloads if not hub.exists(name)]
                     if missing:
@@ -341,13 +353,13 @@ def _assert_missing(run: Run, hub: ObservabilityHub, missing: str) -> None:
     assert "post_activation" not in run.checkpoint["completed_phases"]
 
 
-def test_present_workloads_are_read_once_and_nothing_waits(run_post_activation, make_hub):
+def test_present_workloads_are_read_and_nothing_waits(run_post_activation, make_hub):
     hub = make_hub()
     run = run_post_activation(hub)
 
     _assert_passed(run)
     assert run.delays == []
-    assert hub.workload_reads[COMPACT] == 1
+    assert hub.workload_reads[COMPACT] == 2, "once for the scaling and once for the readiness"
     assert _scaled(hub) == []
     assert _restarts(hub) == 1
 
@@ -388,7 +400,7 @@ def test_a_workload_that_disappears_and_comes_back_within_the_limit_passes(run_p
 
     _assert_passed(run)
     assert run.delays == [DELAY] * 4
-    assert hub.workload_reads[COMPACT] == 5
+    assert hub.workload_reads[COMPACT] == 5 + 1
     assert _restarts(hub) == 1
 
 
@@ -461,6 +473,93 @@ def test_failed_apps_v1_discovery_ends_the_wait_at_once_and_is_not_reported_miss
 
     _assert_unreadable(run, hub, "observatorium-api, thanos-compact")
     assert hub.workload_reads == {API: 0, COMPACT: 0}
+    assert run.delays == []
+
+
+def _set(field: str, value: Any):
+    def change(workload: dict) -> None:
+        section, _, key = field.rpartition(".")
+        (workload[section] if section else workload)[key] = value
+
+    return change
+
+
+def _drop_replicas(workload: dict) -> None:
+    del workload["spec"]["replicas"]
+
+
+INVALID_REPLIES = {
+    "another-name": _set("metadata.name", "other"),
+    "another-namespace": _set("metadata.namespace", "other"),
+    "another-kind": _set("kind", "DaemonSet"),
+    "replicas-missing": _drop_replicas,
+    "replicas-null": _set("spec.replicas", None),
+    "replicas-text": _set("spec.replicas", "bogus"),
+    "replicas-boolean": _set("spec.replicas", False),
+    "replicas-negative": _set("spec.replicas", -1),
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "reply"),
+    [(path, reply) for reply in INVALID_REPLIES for path in (API, COMPACT)],
+    ids=[f"{reply}-{name}" for reply in INVALID_REPLIES for name in ("api", "compact")],
+)
+def test_an_invalid_reply_is_a_failed_read_and_authorizes_nothing(run_post_activation, make_hub, path, reply):
+    """The next read is valid, so only a stop at the invalid one keeps the hub unchanged."""
+    hub = make_hub(api_replicas=0, compact_replicas=0)
+    hub.replies[(path, 1)] = INVALID_REPLIES[reply]
+    run = run_post_activation(hub)
+
+    _assert_unreadable(run, hub, "observatorium-api" if path == API else "thanos-compact")
+    assert hub.workload_reads == {API: 1, COMPACT: 1}
+    assert run.delays == []
+
+
+@pytest.mark.parametrize(("path", "label"), [(API, "observatorium-api"), (COMPACT, "thanos-compact")])
+def test_a_workload_without_ready_replicas_fails_although_every_listed_pod_is_healthy(
+    run_post_activation, make_hub, path, label
+):
+    """A StatefulSet that has not created its Pod shows nothing unhealthy in the Pod list."""
+    hub = make_hub()
+    hub.never_ready = {path}
+    run = run_post_activation(hub)
+
+    assert run.completed.returncode != 0, run.output
+    assert f"unhealthy pods=; workloads not ready={label};" in run.flat_output
+    assert run.delays == [DELAY] * RETRIES
+    assert "post_activation" not in run.checkpoint["completed_phases"]
+
+
+def test_a_readiness_read_that_never_becomes_usable_fails_before_the_pods_are_read(run_post_activation, make_hub):
+    hub = make_hub()
+    hub.replies = {(COMPACT, number): _set("spec.replicas", None) for number in range(2, RETRIES + 3)}
+    run = run_post_activation(hub)
+
+    assert run.completed.returncode != 0, run.output
+    assert "could not read whether thanos-compact in" in run.flat_output
+    assert run.delays == [DELAY] * RETRIES
+    assert hub.pod_reads == 0
+
+
+def test_check_mode_previews_the_scale_up_without_waiting_or_failing(run_post_activation, make_hub):
+    hub = make_hub(api_replicas=0, compact_replicas=0)
+    run = run_post_activation(hub, check=True)
+
+    _assert_passed(run)
+    assert hub.workload_patches == []
+    assert run.delays == []
+
+
+def test_check_mode_names_a_workload_that_is_not_ready_without_waiting(run_post_activation, make_hub):
+    """Only a workload at 0 replicas is excused: check mode cannot scale it."""
+    hub = make_hub()
+    hub.never_ready = {COMPACT}
+    run = run_post_activation(hub, check=True)
+
+    assert run.completed.returncode != 0, run.output
+    assert "workloads not ready=thanos-compact;" in run.flat_output
+    assert hub.workload_patches == []
     assert run.delays == []
 
 

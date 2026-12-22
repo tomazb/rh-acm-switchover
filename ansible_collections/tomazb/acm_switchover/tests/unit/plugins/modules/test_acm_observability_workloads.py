@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -21,8 +22,23 @@ def module():
     return _import("acm_observability_workloads")
 
 
-def _serve(monkeypatch, module, deployment, statefulset):
-    """Answer each strict read; an int stands for an existing workload with that many replicas."""
+KINDS = {"deployments": "Deployment", "statefulsets": "StatefulSet"}
+LABELS = {"deployments": "observatorium-api", "statefulsets": "thanos-compact"}
+
+
+def _workload(resource_name, desired, /, **status):
+    """A workload with every one of its replicas updated and ready, except where ``status`` says otherwise."""
+    counts = {key: desired for key in ("replicas", "updatedReplicas", "availableReplicas", "readyReplicas")}
+    return {
+        "kind": KINDS[resource_name],
+        "metadata": {"name": NAMES[resource_name], "namespace": OBSERVABILITY_NAMESPACE, "generation": 3},
+        "spec": {"replicas": desired},
+        "status": {"observedGeneration": 3, **counts, **status},
+    }
+
+
+def _read(monkeypatch, module, deployment, statefulset):
+    """Answer each strict read: a status text, a replica count of a ready workload, or an object."""
     outcomes = {"deployments": deployment, "statefulsets": statefulset}
     reads = []
 
@@ -31,17 +47,16 @@ def _serve(monkeypatch, module, deployment, statefulset):
         outcome = outcomes[resource_name]
         if isinstance(outcome, str):
             return outcome, [], None
-        return "ok", [{"spec": {} if outcome is None else {"replicas": outcome}}], "7"
+        return "ok", [outcome if isinstance(outcome, dict) else _workload(resource_name, outcome)], "7"
 
     monkeypatch.setattr(module, "strict_read", strict_read)
-    return reads
+    return module.read_workloads(object()), reads
 
 
 @pytest.mark.parametrize(
     ("deployment", "statefulset", "status", "missing", "unreadable", "replicas"),
     [
         (2, 0, "ok", [], [], {"observatorium-api": 2, "thanos-compact": 0}),
-        (None, 1, "ok", [], [], {"observatorium-api": 0, "thanos-compact": 1}),
         ("not_found", 1, "not_found", ["observatorium-api"], [], {"thanos-compact": 1}),
         ("not_found", "not_found", "not_found", ["observatorium-api", "thanos-compact"], [], {}),
         # An error outranks a missing workload: the caller must stop, not retry.
@@ -54,15 +69,106 @@ def _serve(monkeypatch, module, deployment, statefulset):
 def test_one_pass_reads_both_and_gives_one_verdict(
     monkeypatch, module, deployment, statefulset, status, missing, unreadable, replicas
 ):
-    reads = _serve(monkeypatch, module, deployment, statefulset)
+    result, reads = _read(monkeypatch, module, deployment, statefulset)
 
-    result = module.read_workloads(object())
-
-    assert result == {"read_status": status, "missing": missing, "unreadable": unreadable, "replicas": replicas}
+    assert (result["read_status"], result["missing"], result["unreadable"]) == (status, missing, unreadable)
+    assert result["replicas"] == result["ready_replicas"] == replicas
+    assert result["not_ready"] == [label for label, count in replicas.items() if count == 0]
     assert [resource for resource, _request in reads] == ["deployments", "statefulsets"]
     for resource, request in reads:
         assert request["read_mode"] == "get" and request["api_version"] == "apps/v1"
         assert (request["namespace"], request["name"]) == (OBSERVABILITY_NAMESPACE, NAMES[resource])
+
+
+INVALID: dict[str, dict[str, Any]] = {
+    "another-name": {"metadata": {"name": "other", "namespace": OBSERVABILITY_NAMESPACE}},
+    "another-namespace": {},
+    "no-name": {"metadata": {"namespace": OBSERVABILITY_NAMESPACE}},
+    "no-metadata": {"metadata": None},
+    "another-kind": {"kind": "DaemonSet"},
+    "no-spec": {"spec": None},
+    "spec-is-text": {"spec": "secret-value"},
+    "replicas-missing": {"spec": {}},
+    "replicas-null": {"spec": {"replicas": None}},
+    "replicas-text": {"spec": {"replicas": "secret-value"}},
+    "replicas-number-as-text": {"spec": {"replicas": "2"}},
+    "replicas-boolean": {"spec": {"replicas": True}},
+    "replicas-negative": {"spec": {"replicas": -1}},
+    "replicas-fraction": {"spec": {"replicas": 1.0}},
+    "replicas-structure": {"spec": {"replicas": {"secret-value": 1}}},
+}
+
+
+@pytest.mark.parametrize("resource_name", KINDS)
+@pytest.mark.parametrize("case", INVALID)
+def test_an_invalid_reply_is_unreadable_and_nothing_of_it_is_returned(monkeypatch, module, case, resource_name):
+    reply = {**_workload(resource_name, 1), **INVALID[case]}
+    if case == "another-namespace":
+        reply["metadata"] = {"name": NAMES[resource_name], "namespace": "other"}
+    answers = {"deployments": 1, "statefulsets": 1, resource_name: reply}
+
+    result, _reads = _read(monkeypatch, module, answers["deployments"], answers["statefulsets"])
+
+    label = LABELS[resource_name]
+    assert result["read_status"] == "error" and result["unreadable"] == [label]
+    assert label not in {**result["replicas"], **result["ready_replicas"]}
+    assert result["missing"] == result["not_ready"] == []
+    assert "secret" not in json.dumps(result)
+
+
+def test_a_reply_without_a_kind_is_accepted(monkeypatch, module):
+    reply = _workload("deployments", 1)
+    del reply["kind"]
+
+    assert _read(monkeypatch, module, reply, 1)[0]["read_status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("status", "api_ready", "compact_ready"),
+    [
+        ({}, True, True),
+        ({"readyReplicas": 3}, True, True),
+        ({"readyReplicas": 1}, False, False),
+        ({"readyReplicas": 0}, False, False),
+        ({"readyReplicas": None}, False, False),
+        ({"readyReplicas": "2"}, False, False),
+        ({"readyReplicas": True}, False, False),
+        ({"observedGeneration": 2}, False, False),
+        ({"observedGeneration": None}, False, False),
+        # Only the restarted Deployment must have finished its rollout.
+        ({"updatedReplicas": 1}, False, True),
+        ({"availableReplicas": 1}, False, True),
+        ({"replicas": 3}, False, True),
+        ({"unavailableReplicas": 1}, False, True),
+    ],
+)
+def test_ready_means_every_desired_replica_of_the_current_generation(
+    monkeypatch, module, status, api_ready, compact_ready
+):
+    result, _reads = _read(
+        monkeypatch, module, _workload("deployments", 2, **status), _workload("statefulsets", 2, **status)
+    )
+
+    ready = {"observatorium-api": api_ready, "thanos-compact": compact_ready}
+    assert result["not_ready"] == [label for label, expected in ready.items() if not expected]
+    assert all(type(count) is int for count in result["ready_replicas"].values())
+
+
+def test_a_reply_without_a_generation_is_not_ready(monkeypatch, module):
+    reply = _workload("statefulsets", 1)
+    del reply["metadata"]["generation"]
+
+    assert _read(monkeypatch, module, 1, reply)[0]["not_ready"] == ["thanos-compact"]
+
+
+@pytest.mark.parametrize("status", [None, "Ready", []])
+def test_a_reply_without_a_usable_status_is_not_ready(monkeypatch, module, status):
+    reply = {**_workload("statefulsets", 1), "status": status}
+
+    result, _reads = _read(monkeypatch, module, 1, reply)
+
+    assert result["read_status"] == "ok"
+    assert result["not_ready"] == ["thanos-compact"] and result["ready_replicas"]["thanos-compact"] == 0
 
 
 def test_a_client_that_cannot_be_built_is_a_failed_read_that_quotes_nothing(monkeypatch, module):

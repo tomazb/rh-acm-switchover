@@ -525,7 +525,13 @@ Deployment and the `observability-thanos-compact` StatefulSet both exist. Each p
 both, for up to 60 retries, 10 seconds apart; the limit is not configurable. Check mode reads
 once and does not wait. If one is still missing in the last pass, the role fails and names it.
 A failed read ends the wait at once, with a message that names the workload it could not read.
-In both cases the role fails without scaling, restarting or waiting for Pods.
+A reply that is not the requested workload, or has no valid `spec.replicas`, is a failed read.
+In all these cases the role fails without scaling, restarting or waiting for Pods.
+
+After the restart, the role waits again, for up to 60 retries, 10 seconds apart, until every
+desired replica of both workloads is ready and the observatorium-api rollout is complete. Then it
+waits for the Pods. A StatefulSet that has not created its Pod does not show in the Pod list, so
+the role fails and names it in `workloads not ready` even when every listed Pod is healthy.
 
 ### Observability on a resume
 
