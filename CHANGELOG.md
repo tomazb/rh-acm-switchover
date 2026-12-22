@@ -308,6 +308,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The local test runner retains temporary directories for failed root and release-helper tests from one recent
   session. The opt-in E2E lane keeps its results in a separate temporary root with pytest's default retention.
 
+- **Result IDs in the Python CLI's `preflight-report.json` changed (#606).** A check that the
+  collection also runs now has the collection's `id`, for example
+  `preflight-kubeconfig-primary-connectivity` instead of `preflight-api-connectivity-(primary)`. No
+  ID contains parentheses any more. `details.check`, `status`, `severity`, `source`, the number of
+  results and the exit codes are unchanged, and so are the collection's IDs. No tagged release
+  contained the old IDs. If you parse Python reports made from the `ansible` branch, match the new
+  IDs, or match `details.check`, which did not change. Six checks that the two form factors split
+  differently keep different IDs; they are listed under "Preflight result IDs" in the collection's
+  `docs/artifact-schema.md`.
+
 - **Root tests no longer need Ansible; engine-parity tests have their own CI lane (#371).** The two
   tests that hard-require the Ansible engine moved to `tests/ansible_engine/`, which errors (never
   skips) when Ansible is absent and runs in the new `ansible-engine-parity` CI job on ansible-core
