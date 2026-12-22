@@ -344,6 +344,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed state, context mismatches); `--reset-state` / `checkpoint.reset: true` remain the explicit
   fresh-run boundary. A resume at finalization whose journal lacks `restore.completed_at` or
   `post_activation.completed_at` refuses on both sides.
+- **Breaking (Collection):** the Ansible Collection refuses any `K8S_AUTH_*` environment
+  variable, an empty one included, before its first Kubernetes request (#669).
+  `kubernetes.core` took the API server and credentials from these variables in place of the
+  hub kubeconfig and context, while the UID-guarded deletes and spoke clients used the
+  kubeconfig, so one run could read one cluster and change another. The `switchover`,
+  `restore_only`, `decommission` and `argocd_resume` playbooks, every role entry, the
+  documented `tasks_from` entries, the eight collection modules that build a Kubernetes
+  client and the `checkpoint_phase` action now refuse first, in check mode too and under any
+  tag selection, naming the variables but never their values; there is no opt-out. Unset
+  them, and in Ansible Automation Platform do not attach an "OpenShift or Kubernetes API
+  Bearer Token" credential; supply the hub kubeconfig files through `acm_switchover_hubs`.
+  `--start-at-task` can still start past the entry checks. The Python CLI is unaffected.
+
 - **Collection execute mode requires the checkpoint (R4-04).** An executing `activation` refuses
   without `acm_switchover_execution.checkpoint.enabled: true`, because the journal lives there.
   Direct `activation`, `post_activation` and `finalization` role entries validate their operator

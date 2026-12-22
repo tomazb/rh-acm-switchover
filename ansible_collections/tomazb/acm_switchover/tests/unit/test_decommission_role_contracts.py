@@ -98,6 +98,8 @@ _READ_ONLY_ACTIONS = frozenset(
         # Expands/summarises the required permission set on the controller; the live
         # SelfSubjectAccessReviews live in preflight/tasks/run_ssar.yml.
         "tomazb.acm_switchover.acm_rbac_validate",
+        # #669: reads environment variable names only, and must refuse under --check too.
+        "tomazb.acm_switchover.acm_k8s_auth_env_check",
         # Read-only by module contract, and it must keep running in check mode.
         "tomazb.acm_switchover.acm_k8s_read_outcome",
         # #629: reads the ManagedCluster inventory only (strict LIST) and must run under

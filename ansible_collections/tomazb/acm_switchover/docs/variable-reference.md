@@ -51,6 +51,50 @@ dictionary that is not supplied at all keeps the defaults. Copy the whole dictio
 `examples/group_vars/all.yml` (for `acm_switchover_rbac_bootstrap`, from
 `roles/rbac_bootstrap/defaults/main.yml`) and change only the values you need.
 
+## Kubernetes connection environment (`K8S_AUTH_*`)
+
+The collection reaches each hub only through the kubeconfig and context named in
+`acm_switchover_hubs`. `kubernetes.core` also reads `K8S_AUTH_*` environment variables
+(`K8S_AUTH_HOST`, `K8S_AUTH_API_KEY`, `K8S_AUTH_KUBECONFIG`, `K8S_AUTH_CONTEXT`,
+`K8S_AUTH_VERIFY_SSL`, the proxy and impersonation variables, and others) for every connection
+option a task does not set, and with `K8S_AUTH_HOST` and `K8S_AUTH_API_KEY` both set it does
+not load the kubeconfig at all. The collection's UID-guarded deletes and its spoke clients
+build their clients from the kubeconfig, so such variables could make one run read one
+cluster and change another.
+
+Every entry point therefore refuses a run whose environment sets any variable whose name
+starts with `K8S_AUTH_`, whatever its value, an empty value included, before its first
+Kubernetes request (#669):
+
+- the `switchover`, `restore_only`, `decommission` and `argocd_resume` playbooks, directly
+  after their settings check; every other playbook enters a role first and refuses there;
+- every role at its own entry, directly after the settings check, and the documented
+  `tasks_from` entries (`preflight` `identity_barrier.yml`, `finalization`
+  `handle_old_hub.yml` and `disable_old_hub_observability.yml`);
+- each collection module that builds a Kubernetes client (`acm_backup_continuity`,
+  `acm_k8s_read_outcome`, `acm_klusterlet_probe`, `acm_klusterlet_remediate`,
+  `acm_managed_cluster_detachment`, `acm_pod_owner_classify`,
+  `acm_restore_guarded_mutation`, `acm_uid_guarded_delete`), on its own, before it builds
+  one, and the `checkpoint_phase` action before its live namespace read.
+
+Check mode refuses too. The refusal names the variables, sorted, and never their values. No
+setting turns it off. Like the settings check it is untagged, so no `--tags` or
+`--skip-tags` selection, `--skip-tags always` included, runs Kubernetes work without it. It
+reads the environment the modules see, so a play's `environment:` keyword is covered; the
+`checkpoint_phase` action reads only the controller's environment and leaves a value set
+through `environment:` to the entry checks. A refused run writes no checkpoint and no
+report. The discovery playbook sends no Kubernetes request and has no check.
+
+Unset every `K8S_AUTH_*` variable before a run. In Ansible Automation Platform, do not attach
+an **OpenShift or Kubernetes API Bearer Token** credential to these job templates: it sets
+`K8S_AUTH_HOST`, `K8S_AUTH_API_KEY` and `K8S_AUTH_VERIFY_SSL`. Make the hub kubeconfig files
+available to the job and name them in `acm_switchover_hubs` instead.
+
+One known limit remains: `--start-at-task` starts past the entry checks, and so does a
+user-written `tasks_from` entry into a task file other than those above. A collection module
+that builds a client still refuses, but a task that calls `kubernetes.core` directly can then
+run with the override. Do not combine either with `K8S_AUTH_*` variables.
+
 ## Core Input Variables
 
 ### `acm_switchover_hubs`

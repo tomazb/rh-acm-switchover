@@ -1237,6 +1237,16 @@ again.
 
 ### Ansible collection specifics
 
+- **No `K8S_AUTH_*` connection overrides.** `kubernetes.core` takes its API server and
+  credentials from `K8S_AUTH_*` environment variables in place of the hub kubeconfig and
+  context, so every collection entry point, every client-building collection module and the
+  `checkpoint_phase` action refuse a run that sets any of them, empty values included, before
+  the first Kubernetes request, in check mode too and under any tag selection (#669). The
+  refusal names the variables, never their values. Unset them; in Ansible Automation Platform
+  do not attach an **OpenShift or Kubernetes API Bearer Token** credential to these jobs, and
+  supply the hub kubeconfig files through `acm_switchover_hubs`. `--start-at-task` can start
+  past the entry checks. The Python CLI does not use `kubernetes.core` and is unaffected. See
+  [Kubernetes connection environment](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#kubernetes-connection-environment-k8s_auth_).
 - **Execute mode needs the checkpoint.** The journal lives only in the checkpoint, so an
   executing `activation` refuses before any Restore mutation unless
   `acm_switchover_execution.checkpoint.enabled: true`, and finalization has no journal-free

@@ -63,6 +63,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants im
     KLUSTERLET_REQUEST_TIMEOUT,
     KLUSTERLET_WORKER_TIMEOUT,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import refuse_k8s_auth_env
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.klusterlet import remediate_klusterlets
 
 __all__ = ["remediate_klusterlets"]
@@ -81,6 +82,8 @@ def main() -> None:
         },
         supports_check_mode=True,
     )
+    # #669: before any client exists, so a direct call or a skipped entry check cannot bypass it.
+    refuse_k8s_auth_env(module)
     try:
         result = remediate_klusterlets(
             secondary_hub=module.params["secondary_hub"],

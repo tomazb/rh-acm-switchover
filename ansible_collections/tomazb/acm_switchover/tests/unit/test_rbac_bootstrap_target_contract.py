@@ -17,6 +17,8 @@ TASKS_DIR = Path(__file__).resolve().parents[2] / "roles" / "rbac_bootstrap" / "
 KUBECONFIG = "{{ acm_switchover_hubs | tomazb.acm_switchover.acm_hub_connection('primary', 'kubeconfig') }}"
 CONTEXT = "{{ acm_switchover_hubs | tomazb.acm_switchover.acm_hub_connection('primary', 'context') }}"
 CLUSTER_MODULES = ("kubernetes.core.", "tomazb.acm_switchover.acm_k8s_")
+# #669: reads environment variable names only and builds no client, so it is no cluster call.
+K8S_AUTH_ENV_CHECK = "tomazb.acm_switchover.acm_k8s_auth_env_check"
 INCLUDES = ("ansible.builtin.include_tasks", "ansible.builtin.import_tasks", "ansible.builtin.include_role")
 
 
@@ -36,7 +38,7 @@ def _role_tasks():
 def _cluster_calls():
     for file_name, task in _role_tasks():
         for key, args in task.items():
-            if key.startswith(CLUSTER_MODULES):
+            if key.startswith(CLUSTER_MODULES) and key != K8S_AUTH_ENV_CHECK:
                 yield file_name, task["name"], args
 
 
@@ -97,4 +99,4 @@ def test_entry_check_is_untagged_unconditional_and_precedes_every_include_in_mai
     assert main[0]["ansible.builtin.include_tasks"].endswith("common/tasks/require_complete_settings.yml")
     first_include = min(index for index, task in enumerate(main) if index and any(key in task for key in INCLUDES))
     assert guards[0] < first_include
-    assert not any(key.startswith(CLUSTER_MODULES) for task in main for key in task)
+    assert not any(key.startswith(CLUSTER_MODULES) and key != K8S_AUTH_ENV_CHECK for task in main for key in task)

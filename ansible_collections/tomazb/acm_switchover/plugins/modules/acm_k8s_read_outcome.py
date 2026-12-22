@@ -170,6 +170,9 @@ from ansible_collections.kubernetes.core.plugins.module_utils.k8s.client import 
     get_api_client,
 )
 
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import (  # noqa: E402
+    refuse_k8s_auth_env,
+)
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import (  # noqa: E402,F401
     _discovery_serves,
     strict_optional_namespaced_list,
@@ -295,6 +298,8 @@ def main() -> None:
         supports_check_mode=True,
         required_if=[("read_mode", "get", ["name"])],
     )
+    # #669: before any client exists, so a direct call or a skipped entry check cannot bypass it.
+    refuse_k8s_auth_env(module)
     try:
         run_module(module)
     except SystemExit:

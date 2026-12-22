@@ -81,6 +81,10 @@ installed copy.
 - same playbooks as local CLI usage
 - same variable model as local CLI usage
 - survey and `extra_vars` values treated as untrusted input
+- hub connections come only from the kubeconfig files named in `acm_switchover_hubs`: do not
+  attach an **OpenShift or Kubernetes API Bearer Token** credential, whose `K8S_AUTH_*`
+  variables every entry point refuses before any Kubernetes request (see
+  [Kubernetes connection environment](variable-reference.md#kubernetes-connection-environment-k8s_auth_))
 
 No AAP combination is repository-tested, and no formal certification claim is
 made. See [Ansible Automation Platform](compatibility.md#ansible-automation-platform)

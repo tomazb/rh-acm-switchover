@@ -5,6 +5,12 @@
 - name: Refuse a partly supplied settings dictionary at the role entry
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/require_complete_settings.yml"
 
+# #669: kubernetes.core takes its connection from K8S_AUTH_* in place of the hub kubeconfig and
+# context, so this entry refuses them before its first Kubernetes call or write. Untagged like the
+# settings check, so no tag selection runs that work without it.
+- name: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
+  tomazb.acm_switchover.acm_k8s_auth_env_check: {}
+
 - name: Initialize preflight result accumulator
   ansible.builtin.set_fact:
     acm_switchover_validation_results: []

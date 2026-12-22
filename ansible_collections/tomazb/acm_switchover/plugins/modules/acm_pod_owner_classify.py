@@ -167,6 +167,9 @@ from ansible_collections.kubernetes.core.plugins.module_utils.k8s.client import 
 )
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import ACM_NAMESPACE  # noqa: E402
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import (  # noqa: E402
+    refuse_k8s_auth_env,
+)
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import strict_read  # noqa: E402
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.pod_owner_classify import (  # noqa: E402
     READ_STATUS_ERROR,
@@ -277,6 +280,8 @@ def main() -> None:
     # teardown record or capture result carries both with one null. `_argument_error` enforces
     # exactly one non-null identity instead.
     module = AnsibleModule(argument_spec=_argument_spec(), supports_check_mode=True)
+    # #669: before any client exists, so a direct call or a skipped entry check cannot bypass it.
+    refuse_k8s_auth_env(module)
     try:
         run_module(module)
     except SystemExit:

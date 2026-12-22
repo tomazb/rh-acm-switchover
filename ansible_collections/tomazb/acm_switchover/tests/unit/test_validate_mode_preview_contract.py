@@ -59,6 +59,7 @@ READ_ONLY_ACTIONS = frozenset(
         "tomazb.acm_switchover.acm_checkpoint_identity_validate",
         "tomazb.acm_switchover.acm_discovery",
         "tomazb.acm_switchover.acm_input_validate",
+        "tomazb.acm_switchover.acm_k8s_auth_env_check",
         "tomazb.acm_switchover.acm_kubeconfig_inspect",
         "tomazb.acm_switchover.acm_managedcluster_status",
         "tomazb.acm_switchover.acm_migration_evidence",

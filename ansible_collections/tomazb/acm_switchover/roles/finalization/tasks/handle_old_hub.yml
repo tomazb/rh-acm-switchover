@@ -6,6 +6,11 @@
 # that prevent ACM's backup controller from re-processing on the next
 # activation.  Mirrors Python _setup_old_hub_as_secondary() logic.
 
+# #669: a documented tasks_from entry, so it refuses K8S_AUTH_* itself before any Kubernetes call:
+# kubernetes.core takes its connection from them in place of the hub kubeconfig and context.
+- name: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
+  tomazb.acm_switchover.acm_k8s_auth_env_check: {}
+
 - name: Set up old hub as secondary
   when: ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
   block:

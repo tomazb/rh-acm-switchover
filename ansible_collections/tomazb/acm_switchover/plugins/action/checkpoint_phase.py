@@ -51,6 +51,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
     validate_operation_identity,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import VALIDATION_EXECUTION_MODE_CHOICES
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import k8s_auth_env_refusal
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
     ValidationError,
     validate_context_name,
@@ -606,6 +607,10 @@ class ActionModule(ActionBase):
 
         override_configured = execution_mode in {"validate", "dry_run"} and "non_live_hub_identities" in test_overrides
         override_identities = test_overrides.get("non_live_hub_identities") if override_configured else None
+        if not override_configured:
+            refusal = self._k8s_auth_env_refusal()
+            if refusal is not None:
+                return refusal
         trusted_uids = {}
         for role in required_roles:
             if override_configured:
@@ -868,6 +873,9 @@ class ActionModule(ActionBase):
                 "facts": {},
             }
 
+        refusal = self._k8s_auth_env_refusal()
+        if refusal is not None:
+            return refusal
         try:
             primary_uid = self._read_live_namespace_uid("primary", validated_primary, task_vars, tmp)
         except ValidationError:
@@ -947,6 +955,21 @@ class ActionModule(ActionBase):
             else:
                 effective["ansible_python_interpreter"] = sys.executable
         return effective
+
+    @staticmethod
+    def _k8s_auth_env_refusal() -> dict | None:
+        """#669: refuse K8S_AUTH_* before the nested kubernetes.core read, and before any write.
+
+        That read takes its connection from K8S_AUTH_* in place of the routed kubeconfig, so a
+        run that skipped the entry checks (--start-at-task, a direct call) must not bind the
+        identity of another cluster. The nested module inherits this controller process's
+        environment; a K8S_AUTH_* name set only through an ``environment`` keyword is refused by
+        the entry checks, which run as modules.
+        """
+        message = k8s_auth_env_refusal()
+        if message is None:
+            return None
+        return {"failed": True, "changed": False, "msg": message}
 
     def _read_live_namespace_uid(self, role: str, hub: Mapping, task_vars: dict, tmp) -> str:
         try:
