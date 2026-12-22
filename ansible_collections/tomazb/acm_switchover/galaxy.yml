@@ -5,8 +5,9 @@ readme: README.md
 authors:
   - Tomaz B
 description: >-
-  Ansible Collection foundation for Red Hat Advanced Cluster Management hub
-  switchover automation.
+  Red Hat Advanced Cluster Management (ACM) hub switchover automation:
+  preflight checks, switchover to a second hub, restore-only, Argo CD
+  auto-sync pause and resume, RBAC bootstrap, and old hub decommission.
 license:
   - MIT
 tags:
@@ -17,6 +18,7 @@ tags:
 dependencies:
   kubernetes.core: ">=6.0.0,<7.0.0"
 repository: https://github.com/tomazb/rh-acm-switchover
+issues: https://github.com/tomazb/rh-acm-switchover/issues
 build_ignore:
   # Tests run from a repository checkout only. They are not part of the
   # published collection.
