@@ -259,8 +259,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#629](https://github.com/tomazb/rh-acm-switchover/issues/629).
 
 - **Breaking: the ACM support set for 2.0 is 2.14, 2.15, 2.16, 2.17 and 5.0 (Python + Collection +
-  Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: preflight refuses them with
-  `unknown_acm_minor` before any change, as do the primary-preparation and activation entry gates.
+  Bash).** ACM 2.11, 2.12 and 2.13 are no longer accepted: in the Python CLI and the collection,
+  preflight refuses them with `unknown_acm_minor` before any change, as do the primary-preparation
+  and activation entry gates. The Bash `scripts/preflight-check.sh` only warns about them and still
+  exits 0 when no other check fails, so its exit status is not the refusal gate.
   ACM 5.0 is accepted on the `active_2_17` controller contract; 2.14–2.16 stay on
   `legacy_2_12_2_16` (contract names are historical identifiers and are not renamed). Each minor is
   re-pinned to the cluster-backup-operator commit of its newest z-stream on 2026-12-01: 2.14
