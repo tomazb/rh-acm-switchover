@@ -1660,8 +1660,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its restore-on-failure rescue. The CLI no longer deletes a BackupSchedule to pause it: primary
   preparation and finalization refuse a version below 2.12 with `SwitchoverError` before any
   BackupSchedule read or write, where they previously deleted it (pause) or skipped it ("handled via
-  restore"). Preflight already refuses ACM 2.11, so a supported run never reached that path. The
-  saved-schedule recreate path on a hub without a BackupSchedule is unchanged. Refs
+  restore"). Preflight already refuses ACM 2.11, so a supported run never reached that path. The same
+  check comes first on the path that recreates the saved schedule on a hub without a BackupSchedule:
+  there too, the CLI and the collection refuse a version below 2.12, or one that does not parse,
+  before any BackupSchedule write. Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 
 - **Breaking: Python 3.10 is no longer supported by the Python CLI.** Python 3.10 reached end of
