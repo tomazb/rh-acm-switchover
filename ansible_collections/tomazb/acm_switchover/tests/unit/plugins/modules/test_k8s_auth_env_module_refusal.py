@@ -246,6 +246,27 @@ def _client_modules() -> set[str]:
     return {path.stem for path in sorted(MODULES_DIR.glob("*.py")) if _builds_a_client(path)}
 
 
+# The klusterlet repair talks to a managed cluster; its clients are unchanged by decision (#611).
+_MANAGED_CLUSTER_CLIENTS = {"klusterlet.py", "kubeconfig_snapshot.py"}
+
+
+def test_every_client_for_a_hub_refuses_redirects():
+    """#611: one refusal for each client a plugin file builds; a DynamicClient only wraps one."""
+    building = re.compile(r"(?<!def )\b(get_api_client|new_client_from_config|ApiClient)\(")
+    refusing = re.compile(r"(?<!def )\brefuse_redirects\(")
+    built, unrefused = set(), {}
+    for path in sorted([*MODULES_DIR.glob("*.py"), *MODULE_UTILS_DIR.glob("*.py")]):
+        text = path.read_text(encoding="utf-8")
+        clients = len(building.findall(text))
+        if not clients or path.name in _MANAGED_CLUSTER_CLIENTS:
+            continue
+        built.add(path.name)
+        if len(refusing.findall(text)) != clients:
+            unrefused[path.name] = clients
+    assert "acm_k8s_read_outcome.py" in built and "uid_guarded_delete.py" in built
+    assert not unrefused
+
+
 def _main_statements(path: Path) -> list[ast.stmt]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     (main,) = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"]

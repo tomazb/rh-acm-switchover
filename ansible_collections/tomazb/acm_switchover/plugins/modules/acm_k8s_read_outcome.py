@@ -175,6 +175,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import (  # noqa: E402,F401
     _discovery_serves,
+    refuse_redirects,
     strict_optional_namespaced_list,
     strict_read,
 )
@@ -238,6 +239,7 @@ def _client_without_discovery(params: dict[str, Any]):
     # send unbounded bootstrap and lookup requests before the explicit live proof.
     configuration = _create_configuration(_create_auth_spec(**params))
     client = ApiClient(configuration)
+    refuse_redirects(client)
     for header, value in _create_headers(**params).items():
         _set_header(client, header, value)
     return K8SClient(configuration, DynamicClient(client, discoverer=lambda *_: None))
@@ -269,6 +271,7 @@ def run_module(module: AnsibleModule) -> None:
 
     try:
         api_client = get_api_client(**module.params)
+        refuse_redirects(api_client)
     except Exception:
         _exit_outcome(module, "error")
         return

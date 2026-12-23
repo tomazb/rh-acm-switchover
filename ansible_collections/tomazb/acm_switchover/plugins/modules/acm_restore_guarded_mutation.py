@@ -423,6 +423,7 @@ def _repeat_only_reads(api_client) -> None:
     """Leave GET and HEAD to urllib3's own retries; the guarded request is never repeated (#611).
 
     Mirrored from lib/kube_client.py, which explains the policy and why each request carries it.
+    ``build_dynamic_client`` already refuses redirects.
     """
     from urllib3.util import Retry
 
@@ -434,8 +435,7 @@ def _repeat_only_reads(api_client) -> None:
 
     def urlopen_by_method(method, url, **kwargs):
         if method.upper() not in ("GET", "HEAD"):
-            # urllib3 follows a redirect through here with the retries that are left; they win.
-            kwargs.setdefault("retries", write_policy)
+            kwargs["retries"] = write_policy
         return urlopen(method, url, **kwargs)
 
     pool_manager.urlopen = urlopen_by_method

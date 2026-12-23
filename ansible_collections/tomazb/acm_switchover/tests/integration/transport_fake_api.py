@@ -21,8 +21,8 @@ SENDS = {**dict.fromkeys(READS, 4), **dict.fromkeys(WRITES, 1)}
 
 
 class CountingApi:
-    """`mode` is what every request gets: "drop" (no reply), "redirect" (then drop) or a status
-    that is sent with Retry-After."""
+    """`mode` is what every request gets: "drop" (no reply), "redirect" (to a path that answers with
+    an empty 200) or a status that is sent with Retry-After."""
 
     def __init__(self, mode: str | int):
         self.requests: list[tuple[str, str]] = []
@@ -45,6 +45,8 @@ class CountingApi:
                 api.requests.append((self.command, self.path))
                 if mode == "redirect" and self.path != "/moved":
                     self._empty(307, Location="/moved")
+                elif mode == "redirect":
+                    self._empty(200)
                 elif isinstance(mode, int):
                     self._empty(mode, Retry_After="0")
                 else:
@@ -66,13 +68,14 @@ class CountingApi:
         self._server.server_close()
 
 
-def send(api_client, method: str, url: str) -> None:
-    """One request through the SDK's own REST client; its failure is expected."""
+def send(api_client, method: str, url: str) -> Exception | None:
+    """One request through the SDK's own REST client, and the failure it ended in."""
     kwargs = {} if method in READS else {"body": {}, "headers": {"Content-Type": "application/json"}}
     try:
         api_client.rest_client.request(method, url, **kwargs)
-    except Exception:  # noqa: BLE001 -- only what reached the server is judged
-        pass
+    except Exception as exc:  # noqa: BLE001 -- the caller judges it, and what reached the server
+        return exc
+    return None
 
 
 def tls_connects(api_client, method: str) -> int:
@@ -99,10 +102,9 @@ def assert_only_reads_are_repeated(api_client_for) -> None:
     # urllib3 counts a TLS failure apart from the other ones, and ignores the method there.
     for method, sends in SENDS.items():
         assert tls_connects(api_client_for("http://fake.invalid"), method) == sends, ("tls", method)
-    # A redirect is followed once, and the policy still holds at its target.
-    # For a read it takes one of the three retries.
+    # An API server redirects no resource request, so a redirect is an error and is not followed.
     for method in SENDS:
         with CountingApi("redirect") as api:
-            send(api_client_for(api.url), method, api.url + "/restores")
-            at_target = 3 if method in READS else 1
-            assert api.requests == [(method, "/restores")] + [(method, "/moved")] * at_target, method
+            failure = send(api_client_for(api.url), method, api.url + "/restores")
+            assert api.requests == [(method, "/restores")], method
+            assert getattr(failure, "status", None) == 307, (method, failure)

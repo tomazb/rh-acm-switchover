@@ -59,6 +59,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.backup_conti
     verify_backup_continuity,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import refuse_k8s_auth_env
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import refuse_redirects
 
 
 def run_module(module):
@@ -68,6 +69,7 @@ def run_module(module):
             raise BackupContinuityError("invalid_poll_bound")
         try:
             client = get_api_client(**module.params)
+            refuse_redirects(client)
         except Exception:
             raise BackupContinuityError("backup_inventory_unavailable") from None
         proof = verify_backup_continuity(

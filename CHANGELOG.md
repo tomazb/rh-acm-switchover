@@ -763,11 +763,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier in the pass (#608). It is created with one request: a Restore already at the name is a
   failure and stays unchanged. The step succeeds only when one read-back shows the created UID and
   every requested spec field. A DELETE or create without a definite answer, and a failed read, are
-  failures. A reply that names another Restore or namespace, has no usable UID or resourceVersion,
-  or lists one name twice counts as a failed read, not as absence. A caller's `ignore_errors: true`
-  no longer lets the collection's two steps go on to a write after a refusal. A failed read while waiting for the deletion is no longer retried within the wait. In
-  the collection's `--check` mode these steps send no write request. See "Deletes bound to the
-  Restore that was read" in `docs/operations/usage.md`. Refs
+  failures. A reply that names another Restore or namespace, carries another kind or apiVersion, has
+  no usable UID or resourceVersion, lists one name twice, or lists the deleted UID under another name
+  counts as a failed read, not as absence. A refusal that a caller ignores no longer lets the
+  collection's two steps go on to a write. A failed read while waiting for the deletion is no longer
+  retried within the wait. In the collection's `--check` mode these steps send no write request. See
+  "Deletes bound to the Restore that was read" in `docs/operations/usage.md`. Refs
   [#611](https://github.com/tomazb/rh-acm-switchover/issues/611),
   [#608](https://github.com/tomazb/rh-acm-switchover/issues/608).
 - **The HTTP client no longer repeats a write (#611).** The Kubernetes client's transport sent a
@@ -781,6 +782,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attempts, for the calls that have them, are unchanged. A write that fails in TLS is not repeated by
   the transport either; reads keep all the retries they had. Refs
   [#611](https://github.com/tomazb/rh-acm-switchover/issues/611).
+- **A hub address that answers with a redirect is refused (#611).** A Kubernetes API server does not
+  redirect resource requests. Until now a redirect was followed, so a write could be sent twice, and
+  the answer for another object, or its `not found`, could stand for the requested one. A 3xx reply
+  is now an error for reads and writes: for the Python CLI's requests to the two hubs, and for the
+  collection's own modules that read, create or delete there. If the `server` of a kubeconfig points
+  to something that redirects, set it to the API server's own address. Not covered: the client for
+  the klusterlet repair on a managed cluster, and collection tasks that call `kubernetes.core`
+  modules directly. Refs [#611](https://github.com/tomazb/rh-acm-switchover/issues/611).
 
 - **A resumed Python activation clears a `disable-auto-import` that came back on the destination
   hub (#623).** Once the step `clear_destination_disable_auto_import` was recorded complete, a

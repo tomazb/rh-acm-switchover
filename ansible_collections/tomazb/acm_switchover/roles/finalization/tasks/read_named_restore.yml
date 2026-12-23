@@ -35,7 +35,7 @@
       problem: >-
         Restore {{ _acm_named_restore }} could not be read
         ({{
-          'the reply does not identify it by name, namespace, UID and resourceVersion'
+          'the reply does not identify it by kind, name, namespace, UID and resourceVersion'
           if _acm_named_read_status == 'ok' else _acm_named_read_status
         }}); unreadable is never absent. Rerun finalization after resolving the read failure.
   vars:

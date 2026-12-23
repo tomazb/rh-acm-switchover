@@ -674,7 +674,7 @@ def api_call(
 
 
 def _repeat_only_reads(api_client: Any) -> None:
-    """Leave GET and HEAD to urllib3's own retries, and never let it repeat another request (#611).
+    """Leave GET and HEAD to urllib3's own retries; let it repeat no other request, and follow no redirect (#611).
 
     urllib3 on its own also repeats a DELETE or PUT whose reply was lost, or that was answered 429
     or 503 with Retry-After: the second one then acts on, or reports, a hub the first already
@@ -682,8 +682,11 @@ def _repeat_only_reads(api_client: Any) -> None:
     not, because it can also come after the request was sent. Reads keep all of these retries:
     strict reads have no other retry layer.
 
-    The policy is given with each request because the SDK copies ``configuration.retries`` into its
-    pool before a caller can set it, and urllib3 1.26 forgets a pool's own policy after a redirect.
+    An API server redirects no resource request. Following one would send a write again, or answer
+    for another object, so a 3xx reaches the caller as an ApiException with that status.
+
+    Both are given with each request: the policy depends on the method, and the SDK copies
+    ``configuration.retries`` into its pool before a caller can set it.
     """
     pool_manager = api_client.rest_client.pool_manager
     urlopen = pool_manager.urlopen
@@ -693,9 +696,8 @@ def _repeat_only_reads(api_client: Any) -> None:
 
     def urlopen_by_method(method, url, **kwargs):
         if method.upper() not in ("GET", "HEAD"):
-            # urllib3 follows a redirect through here with the retries that are left; they win.
-            kwargs.setdefault("retries", write_policy)
-        return urlopen(method, url, **kwargs)
+            kwargs["retries"] = write_policy
+        return urlopen(method, url, redirect=False, **kwargs)
 
     pool_manager.urlopen = urlopen_by_method
 

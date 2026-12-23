@@ -34,6 +34,19 @@ except ImportError:  # pragma: no cover - dependency declared by kubernetes.core
     NotFoundError = type("NotFoundError", (Exception,), {})  # type: ignore[misc,assignment]
 
 
+def refuse_redirects(client: Any) -> None:
+    """Let this ``kubernetes.client.ApiClient``, or the one a client wraps, follow no redirect (#611).
+
+    An API server redirects no resource request. Following one would let another object's reply, or
+    another name's 404, answer for the requested one, and would send a write again. A 3xx is then an
+    API error like any other.
+    """
+    while not hasattr(client, "rest_client"):
+        client = client.client
+    pool_manager = client.rest_client.pool_manager
+    pool_manager.urlopen = partial(pool_manager.urlopen, redirect=False)
+
+
 def _to_mapping(value: Any) -> dict | None:
     if isinstance(value, dict):
         return dict(value)

@@ -446,13 +446,46 @@ class Connection(Local):
 """
 
 
+@pytest.fixture(scope="module")
+def unchecked_collection(tmp_path_factory):
+    """The collection without the entry check of handle_old_hub.yml, to reach what lies behind it."""
+    root = tmp_path_factory.mktemp("unchecked")
+    package = Path("ansible_collections", "tomazb", "acm_switchover")
+    shutil.copytree(REPO / package, root / package, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    path = root / package / "roles" / "finalization" / "tasks" / f"{OLD_HUB}.yml"
+    tasks = yaml.safe_load(path.read_text(encoding="utf-8"))
+    kept = [task for task in tasks if "tomazb.acm_switchover.acm_k8s_auth_env_check" not in task]
+    assert len(kept) == len(tasks) - 1
+    path.write_text(yaml.safe_dump(kept, sort_keys=False), encoding="utf-8")
+    return root
+
+
+def test_the_old_hub_entry_refuses_an_ignored_unreachable_host_before_any_request(hub_for, run_step):
+    """#742: the step does not start, so no host can be lost after its DELETE."""
+    hub = hub_for(cases.Case("unreachable", 0, (cases.restore(cases.PASSIVE),)))
+
+    run = run_step(OLD_HUB, hub, play={"ignore_unreachable": True})
+
+    assert run.failed, run.output
+    assert "ignore_unreachable" in run.output, run.output
+    assert hub.requests == [], hub.explain()
+    _claims_nothing(run)
+
+
 @pytest.mark.parametrize("step", [GENERIC, OLD_HUB])
-def test_an_ignored_unreachable_host_after_the_delete_leads_to_no_further_write(step, hub_for, run_step, tmp_path):
+def test_an_ignored_unreachable_host_after_the_delete_leads_to_no_further_write(
+    step, hub_for, run_step, tmp_path, unchecked_collection
+):
     """`ignore_unreachable` continues without a rescue and without the module's result."""
     hub = hub_for(cases.Case("unreachable", 0, (cases.restore(cases.PASSIVE),)))
     (tmp_path / "loses_its_host.py").write_text(_LOSES_ITS_HOST, encoding="utf-8")
 
-    run = run_step(step, hub, play={"connection": "loses_its_host", "ignore_unreachable": True})
+    run = run_step(
+        step,
+        hub,
+        play={"connection": "loses_its_host", "ignore_unreachable": True},
+        root=unchecked_collection,
+    )
 
     assert "UNREACHABLE" in run.output, run.output
     assert run.failed, run.output

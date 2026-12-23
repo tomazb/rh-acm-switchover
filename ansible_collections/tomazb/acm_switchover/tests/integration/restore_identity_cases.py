@@ -75,6 +75,8 @@ class RestoreIdentityHub(FakeMigrationHub):
         self.unanswered_create: str | None = None
         # Called with every Restore read's name (None for a LIST) and its reply, which it may distort.
         self.reply: Callable[["RestoreIdentityHub", str | None, dict], object] | None = None
+        # Called like `before`; a (status, location) answers the request with that redirect instead.
+        self.redirect: Callable[["RestoreIdentityHub", str, str | None], tuple[int, str] | None] | None = None
         self.trace: list[dict] = []
         super().__init__(cluster_uid=cluster_uid, restores=restores or [])
 
@@ -196,6 +198,14 @@ class RestoreIdentityHub(FakeMigrationHub):
                         "status": None,
                     }
                     hub.trace.append(entry)
+                    redirect = hub.redirect(hub, method, target) if hub.redirect is not None else None
+                    if redirect is not None:
+                        entry["status"], location = redirect
+                        self.send_response(entry["status"])
+                        self.send_header("Location", location)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return True
                     failure = hub._failure(method, path)
                     if failure is not None:
                         entry["status"] = failure
@@ -336,8 +346,27 @@ def _turn_sync_off(hub: RestoreIdentityHub) -> None:
     snapshot(hub, CUSTOM)
 
 
-def _misreport(when: Callable[[RestoreIdentityHub], object], *arrangements, **metadata):
-    """While `when` holds, every read reports its Restores with these metadata values instead."""
+def _redirected(method: str, status: int, *arrangements, frm: str, to: str | None = None, when=lambda hub: True):
+    """The first such request for `frm` (or for the list) is answered with a redirect to `to`, or to itself."""
+
+    def arrange(hub: RestoreIdentityHub) -> None:
+        for other in arrangements:
+            other(hub)
+
+        def redirect(_hub, seen_method, seen_name):
+            if seen_method != method or seen_name not in (frm, None) or not when(_hub):
+                return None
+            _hub.redirect = None
+            own = "" if method == "POST" or seen_name is None else f"/{seen_name}"
+            return status, _RESTORES_PATH + (f"/{to}" if to else own)
+
+        hub.redirect = redirect
+
+    return arrange
+
+
+def _misreport(when: Callable[[RestoreIdentityHub], object], *arrangements, **changes):
+    """While `when` holds, every read reports its Restores with these metadata values, kind or apiVersion."""
 
     def arrange(hub: RestoreIdentityHub) -> None:
         for other in arrangements:
@@ -346,7 +375,8 @@ def _misreport(when: Callable[[RestoreIdentityHub], object], *arrangements, **me
         def reply(_hub, name, payload):
             if when(_hub):
                 for item in [payload] if name else payload["items"]:
-                    item["metadata"].update(metadata)
+                    for key, value in changes.items():
+                        (item if key in ("kind", "apiVersion") else item["metadata"])[key] = value
 
         hub.reply = reply
 
@@ -361,6 +391,8 @@ def _conflicted(hub: RestoreIdentityHub) -> bool:
 _WRONG_IDENTITY: tuple[tuple[str, dict], ...] = (
     ("another-name", {"name": "another-restore"}),
     ("another-namespace", {"namespace": "default"}),
+    ("another-kind", {"kind": "BackupSchedule"}),
+    ("another-apiVersion", {"apiVersion": "velero.io/v1"}),
 )
 _UNREADABLE = "unreadable is never absent"
 _REPLACED = "was replaced after it was read"
@@ -431,6 +463,65 @@ def delete_cases(name: str) -> tuple[Case, ...]:
                 left={name: same},
             )
             for what, metadata in _WRONG_IDENTITY
+        ),
+        # A redirect is no answer from the Restore: nothing may be sent or concluded after it.
+        *(
+            Case(
+                f"delete-redirected-{what}",
+                7,
+                (read,),
+                _redirected("DELETE", status, frm=name, to=to),
+                fails=True,
+                says=(name, "was not confirmed", _RERUN),
+                writes=(("DELETE", name, status),),
+                left={name: same},
+            )
+            for what, status, to in (("to-itself", 307, None), ("to-a-missing-name", 303, "another-restore"))
+        ),
+        Case(
+            "read-after-conflict-redirected",
+            4,
+            (read,),
+            _redirected(
+                "GET",
+                307,
+                on("DELETE", name, lambda hub: hub.touch_status(name)),
+                frm=name,
+                to="another-restore",
+                when=_conflicted,
+            ),
+            fails=True,
+            says=(name, "could not be read", _UNREADABLE),
+            writes=(("DELETE", name, 409),),
+            left={name: same},
+        ),
+        Case(
+            "wait-read-redirected",
+            6,
+            (read,),
+            _redirected(
+                "GET",
+                307,
+                _linger(name, reads=2),
+                frm=name,
+                to="another-restore",
+                when=RestoreIdentityHub.deleted,
+            ),
+            fails=True,
+            says=(name, _UNREADABLE),
+            writes=(("DELETE", name, 200),),
+            left={name: same},
+        ),
+        # The deleted UID is still there, under a name it cannot have moved to.
+        Case(
+            "wait-read-shows-the-uid-under-another-name",
+            6,
+            (read,),
+            _misreport(RestoreIdentityHub.deleted, _linger(name, reads=2), name="another-restore"),
+            fails=True,
+            says=(name, _UNREADABLE),
+            writes=(("DELETE", name, 200),),
+            left={name: same},
         ),
         *(
             # The Restore is still terminating when a wait read reports it without its identity.
@@ -530,6 +621,16 @@ def _list_twice(hub: RestoreIdentityHub) -> None:
     hub.reply = reply
 
 
+def _drop_types(hub: RestoreIdentityHub) -> None:
+    """A list reports its rows without kind and apiVersion, as an API server may."""
+
+    def reply(_hub, name, payload):
+        for item in payload["items"] if name is None else []:
+            del item["kind"], item["apiVersion"]
+
+    hub.reply = reply
+
+
 INVENTORY_CASES: tuple[Case, ...] = (
     *IDENTITY_CASES,
     Case(
@@ -548,6 +649,28 @@ INVENTORY_CASES: tuple[Case, ...] = (
         _misreport(lambda hub: True, namespace="default"),
         fails=True,
         says=(PASSIVE, "metadata.namespace"),
+        left={PASSIVE: f"uid-read-{PASSIVE}"},
+    ),
+    *(
+        Case(
+            f"listed-with-{what}",
+            0,
+            (restore(PASSIVE),),
+            _misreport(lambda hub: True, **changes),
+            fails=True,
+            says=(PASSIVE, "kind or apiVersion"),
+            left={PASSIVE: f"uid-read-{PASSIVE}"},
+        )
+        for what, changes in _WRONG_IDENTITY
+        if set(changes) & {"kind", "apiVersion"}
+    ),
+    Case("listed-without-kind-and-apiVersion", 0, (restore(PASSIVE),), _drop_types, writes=(("DELETE", PASSIVE, 200),)),
+    Case(
+        "inventory-redirected",
+        0,
+        (restore(PASSIVE),),
+        _redirected("GET", 307, frm=PASSIVE),
+        fails=True,
         left={PASSIVE: f"uid-read-{PASSIVE}"},
     ),
 )
@@ -723,6 +846,37 @@ OLD_HUB_CASES: tuple[Case, ...] = (
             left={PASSIVE: FRESH},
         )
         for what, metadata in _WRONG_IDENTITY
+    ),
+    Case(
+        "read-redirected-to-a-missing-name",
+        8,
+        (restore(PASSIVE),),
+        _redirected("GET", 307, frm=PASSIVE, to="another-restore"),
+        fails=True,
+        says=(PASSIVE, "could not be read", _UNREADABLE),
+        left={PASSIVE: f"uid-read-{PASSIVE}"},
+    ),
+    Case(
+        "create-redirected-to-itself",
+        9,
+        (),
+        _redirected("POST", 307, frm=PASSIVE),
+        fails=True,
+        says=(PASSIVE, "was not confirmed", "Rerun finalization"),
+        writes=(("POST", PASSIVE, 307),),
+    ),
+    Case(
+        "create-redirected-to-an-equal-restore-of-another-client",
+        9,
+        (),
+        _redirected(
+            "POST", 303, on("POST", PASSIVE, _replace_and_remember(PASSIVE, **OLD_HUB_SPEC)), frm=PASSIVE, to=PASSIVE
+        ),
+        fails=True,
+        says=(PASSIVE, "was not confirmed", "Rerun finalization"),
+        writes=(("POST", PASSIVE, 303),),
+        left={PASSIVE: f"uid-other-{PASSIVE}"},
+        untouched=(PASSIVE,),
     ),
     Case("absent-then-created", 11, (), writes=(_CREATED,), left={PASSIVE: FRESH}),
     Case(

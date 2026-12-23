@@ -1030,17 +1030,16 @@ def test_a_backup_schedule_accepts_no_patch_or_delete(monkeypatch, action):
 
 def test_the_module_client_repeats_reads_and_never_a_write(monkeypatch):
     """Counted on a real socket: a transport repeat of the guarded DELETE is a second DELETE (#611)."""
-
-    class _Resources:
-        def get(self, **_kwargs):
-            return "resource"
+    resources = SimpleNamespace(get=lambda **_kwargs: "resource", invalidate_cache=lambda: None)
 
     def api_client_for(url):
         configuration = Configuration()
         configuration.host = url
         api_client = ApiClient(configuration)
-        client = SimpleNamespace(client=api_client, resources=_Resources())
-        monkeypatch.setattr(module, "build_dynamic_client", lambda *_args: client)
+        monkeypatch.setattr("kubernetes.config.new_client_from_config", lambda **_kwargs: api_client)
+        monkeypatch.setattr(
+            "kubernetes.dynamic.DynamicClient", lambda client: SimpleNamespace(client=client, resources=resources)
+        )
         assert module._resolve_restore_resource("/tmp/kc", "hub", 5) == "resource"
         return api_client
 

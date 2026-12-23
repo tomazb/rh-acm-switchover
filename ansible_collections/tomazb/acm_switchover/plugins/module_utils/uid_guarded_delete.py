@@ -25,6 +25,8 @@ import math
 import time
 from typing import Any, Callable
 
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import refuse_redirects
+
 #: Stages in the order the machine passes through them, reported verbatim as
 #: ``stage`` so an operator can say exactly how far a delete got.
 STAGE_READ = "read"
@@ -118,6 +120,7 @@ def build_dynamic_client(kubeconfig: str, context: str, request_timeout: int | f
         config_file=kubeconfig,
         context=context,
     )
+    refuse_redirects(api_client)
     api_client.configuration.timeout = request_timeout
     original_call_api = api_client.call_api
 

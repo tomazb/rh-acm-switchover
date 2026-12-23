@@ -98,9 +98,17 @@ def _now_iso() -> str:
 
 
 def _identifies_restore(restore: Any, name: str) -> bool:
-    """Whether this reply is the backup namespace's Restore ``name``, with a UID and resourceVersion to bind to."""
+    """Whether this reply is the backup namespace's Restore ``name``, with a UID and resourceVersion to bind to.
+
+    A list row may leave out its kind and apiVersion, but may not carry others.
+    """
     metadata = restore.get("metadata") if isinstance(restore, dict) else None
     if not isinstance(metadata, dict):
+        return False
+    if (restore.get("kind", "Restore"), restore.get("apiVersion", CLUSTER_BACKUP_API_VERSION_FULL)) != (
+        "Restore",
+        CLUSTER_BACKUP_API_VERSION_FULL,
+    ):
         return False
     return (metadata.get("name"), metadata.get("namespace")) == (name, BACKUP_NAMESPACE) and all(
         isinstance(value, str) and value and value == value.strip()
@@ -114,8 +122,9 @@ def _require_bindable_restores(restores: Sequence[Dict]) -> None:
     for name, restore in zip(names, restores):
         if not _identifies_restore(restore, name):
             raise SwitchoverError(
-                f"Restore {name} was listed without metadata.namespace {BACKUP_NAMESPACE} or without a usable "
-                "metadata.uid or metadata.resourceVersion, so a DELETE could not be bound to it. Nothing was deleted."
+                f"Restore {name} was listed with another kind or apiVersion, without metadata.namespace "
+                f"{BACKUP_NAMESPACE}, or without a usable metadata.uid or metadata.resourceVersion, so a DELETE "
+                "could not be bound to it. Nothing was deleted."
             )
         if names.count(name) > 1:
             raise SwitchoverError(
@@ -837,7 +846,7 @@ class Finalization:
         if outcome.is_success:
             if _identifies_restore(outcome.resource, name):
                 return outcome.resource
-            failure = "the reply does not identify it by name, namespace, UID and resourceVersion"
+            failure = "the reply does not identify it by kind, name, namespace, UID and resourceVersion"
         raise SwitchoverError(
             f"Restore {name} could not be read ({failure}); unreadable is never absent. "
             "Rerun finalization after resolving the read failure."

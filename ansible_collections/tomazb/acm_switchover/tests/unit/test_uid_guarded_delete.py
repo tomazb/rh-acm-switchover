@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from unittest.mock import MagicMock
 from urllib.parse import urlsplit
 
 import pytest
@@ -418,6 +419,7 @@ def test_client_construction_discards_any_inherited_discovery_cache(monkeypatch)
 
     class _ApiClient:
         configuration = _Cfg()
+        rest_client = MagicMock()
         resources = discoverer
 
         def call_api(self, *_args, **_kwargs):
@@ -440,6 +442,7 @@ def test_explicit_kubeconfig_and_context_reach_client_construction(monkeypatch):
 
     class _ApiClient:
         configuration = _Cfg()
+        rest_client = MagicMock()
         resources = _RecordingDiscoverer()
 
         def call_api(self, *_args, **_kwargs):
@@ -555,6 +558,7 @@ def test_request_timeout_wrapper_preserves_explicit_sdk_override(monkeypatch):
 
     class _ApiClient:
         configuration = _Cfg()
+        rest_client = MagicMock()
         resources = _RecordingDiscoverer()
 
         def call_api(self, *args, **kwargs):

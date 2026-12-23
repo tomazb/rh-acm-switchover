@@ -17,8 +17,18 @@
       {{
         _acm_deleted_restores_read.read_status | default('error')
         if (_acm_deleted_restores_read.read_status | default('error')) != 'ok'
-        else (_acm_restore_row_problems | join('; '))
+        else ((_acm_restore_row_problems + _acm_wait_misnamed) | join('; '))
       }}
+    # A deleted UID listed under another name: it is still there, and an object cannot be renamed.
+    _acm_wait_misnamed: >-
+      {%- set misnamed = [] -%}
+      {%- for name, uid in _acm_deleted_restores.items() -%}
+      {%- for row in _acm_restore_rows if row.metadata.uid | default(none) == uid
+            and row.metadata.name | default(none) != name -%}
+      {%- set _ = misnamed.append('UID ' ~ uid ~ ' of Restore ' ~ name ~ ' was listed under another name') -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ misnamed }}
     # {name: uid} of what the last read found at the deleted names.
     _acm_wait_found: >-
       {%- set found = {} -%}

@@ -170,7 +170,10 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants im
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import (  # noqa: E402
     refuse_k8s_auth_env,
 )
-from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import strict_read  # noqa: E402
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import (  # noqa: E402
+    refuse_redirects,
+    strict_read,
+)
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.pod_owner_classify import (  # noqa: E402
     READ_STATUS_ERROR,
     IdentityCaptureError,
@@ -245,6 +248,7 @@ def run_module(module: AnsibleModule) -> None:
     capture = params["operation"] == "capture_identity"
     try:
         api_client = get_api_client(kubeconfig=params["kubeconfig"], context=params["context"])
+        refuse_redirects(api_client)
     except Exception:  # noqa: BLE001 -- client construction failures echo kubeconfig content
         module.exit_json(changed=False, **(_capture_error() if capture else classify_error_result()))
         return
