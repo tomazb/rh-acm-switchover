@@ -761,8 +761,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The HTTP client no longer repeats a write (#611).** The Kubernetes client's transport sent a
   DELETE or PUT up to four times when its reply was lost, or when the API server answered 429 or 503
   with `Retry-After`. A repeated DELETE could then report `not found` for an object that the first
-  one had deleted, or delete although the first answer was unknown. In the Python CLI, and in the
-  collection's `acm_restore_guarded_mutation` module, only GET and HEAD are now repeated there.
+  one had deleted, or delete although the first answer was unknown. For the Python CLI's requests to
+  the two hubs, and in the collection's `acm_restore_guarded_mutation` module, only GET and HEAD are
+  now repeated there. The client for the klusterlet repair on a managed cluster is unchanged.
   What you may notice: a Restore DELETE that is answered 429 or 503 stops finalization as
   `was not confirmed` instead of being repeated; rerun finalization. The Python CLI's own five
   attempts, for the calls that have them, are unchanged. A TLS failure is no longer retried three

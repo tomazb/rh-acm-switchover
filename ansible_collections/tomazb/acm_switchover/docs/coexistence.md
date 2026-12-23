@@ -301,7 +301,7 @@ Shared behavior:
   read are failures, never a deletion, and so is a reply that names another Restore or namespace,
   has no usable UID or resourceVersion, or lists one name twice. The HTTP client repeats only GET
   and HEAD: a DELETE or create whose reply is lost, or that is answered 429 or 503 with
-  `Retry-After`, was sent once. That holds for every request of the Python CLI and, in the
+  `Retry-After`, was sent once. That holds for the Python CLI's requests to the two hubs and, in the
   collection, for `acm_restore_guarded_mutation`. The existing time limits of that wait still
   differ: Python waits up to 300 seconds on the promoted hub and 1800 seconds on the old hub, the
   collection makes an initial read plus up to 40 more, 3 seconds apart, on either. In the
