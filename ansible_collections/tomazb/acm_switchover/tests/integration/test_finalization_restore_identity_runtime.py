@@ -319,7 +319,7 @@ def test_a_preview_sends_no_write_and_keeps_its_results(step, preview, present, 
 
 
 _REFUSED = [
-    pytest.param(step, case, id=f"{step}-{case.id}")
+    (step, case)
     for step, table in ((GENERIC, cases.GENERIC_CASES + cases.INVENTORY_CASES), (OLD_HUB, cases.OLD_HUB_CASES))
     for case in table
     if case.fails
@@ -335,6 +335,10 @@ _REPRESENTATIVE = {
 }
 
 
+def _case_id(value):
+    return getattr(value, "id", value)
+
+
 def _claims_nothing(run):
     """No published result says that the step did its work."""
     assert run.results is None or (
@@ -343,7 +347,9 @@ def _claims_nothing(run):
 
 
 @pytest.mark.parametrize("level", ["play", "block", "apply"])
-@pytest.mark.parametrize(("step", "case"), [param for param in _REFUSED if param.values[1].id in _REPRESENTATIVE])
+@pytest.mark.parametrize(
+    ("step", "case"), [refused for refused in _REFUSED if refused[1].id in _REPRESENTATIVE], ids=_case_id
+)
 def test_a_caller_that_ignores_errors_cannot_ignore_a_refusal(step, case, level, hub_for, run_step):
     """Holds whether the step refuses where it would without `ignore_errors`, or already at its entry."""
     hub = hub_for(case)
@@ -380,7 +386,7 @@ def ignorable_collection(tmp_path_factory):
     return root
 
 
-@pytest.mark.parametrize(("step", "case"), _REFUSED)
+@pytest.mark.parametrize(("step", "case"), _REFUSED, ids=_case_id)
 def test_an_ignored_refusal_leads_to_no_write_and_no_success(step, case, hub_for, run_step, ignorable_collection):
     hub = hub_for(case)
 
