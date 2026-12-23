@@ -74,8 +74,8 @@ raw write result. The Python CLI refuses the same alias case for `--report-dir` 
 
 Every entry that reaches Kubernetes first refuses any `K8S_AUTH_*` environment variable
 ([Kubernetes connection environment](variable-reference.md#kubernetes-connection-environment-k8s_auth_))
-and an `ignore_errors: true` inherited from the caller
-([Inherited `ignore_errors`](variable-reference.md#inherited-ignore_errors)),
+and an `ignore_errors: true` or `ignore_unreachable: true` inherited from the caller
+([Inherited `ignore_errors` and `ignore_unreachable`](variable-reference.md#inherited-ignore_errors-and-ignore_unreachable)),
 then checks that the supplied settings dictionaries are mappings and carry every documented key
 ([Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary)).
 A run refused by any of these checks writes no report, no summary and no checkpoint: the refusal
@@ -91,7 +91,7 @@ change both reports and the checkpoint:
 
 - The `always` and `rescue` sections that write the switchover and restore-only reports, the
   decommission summary and the preflight failure report start with the same entry check
-  (`K8S_AUTH_*` and an inherited `ignore_errors`).
+  (`K8S_AUTH_*` and an inherited `ignore_errors` or `ignore_unreachable`).
   Where that check runs and refuses, the report stays as it was. A late start can pass over these
   checks, or reach a report written elsewhere, such as the preflight report on invalid input, and
   replace an earlier report. A user-written `tasks_from` entry into a report task file has the

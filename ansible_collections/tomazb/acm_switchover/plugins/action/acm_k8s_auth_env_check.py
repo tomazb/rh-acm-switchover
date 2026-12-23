@@ -9,17 +9,15 @@ actually runs in: an interpreter (``ansible_python_interpreter``) or a remote ho
 ``K8S_AUTH_*`` variables the controller does not have. Only the module's positive clean result
 counts; an empty, skipped or malformed result fails closed with a fixed message.
 
-A caller's inherited ``ignore_errors: true`` is refused here too, before the dispatch: under it
-the refusals that protect the collection's writes would be ignored.
+A caller's inherited ``ignore_errors: true`` or ``ignore_unreachable: true`` is refused here too.
+It comes before the dispatch, because an unreachable dispatch would itself be ignored.
 """
 
 from __future__ import annotations
 
 from ansible.plugins.action import ActionBase
 
-from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.inherited_ignore_errors import (
-    inherited_ignore_errors_refusal,
-)
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.inherited_ignore import inherited_ignore_refusal
 from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env import (
     CHECK_MODULE,
     k8s_auth_env_check_refusal,
@@ -36,7 +34,7 @@ class ActionModule(ActionBase):
         result = super().run(tmp, task_vars)
         del tmp
 
-        refusal = k8s_auth_env_task_refusal(self) or inherited_ignore_errors_refusal(self)
+        refusal = k8s_auth_env_task_refusal(self) or inherited_ignore_refusal(self)
         if refusal is not None:
             result.update(refusal)
             return result

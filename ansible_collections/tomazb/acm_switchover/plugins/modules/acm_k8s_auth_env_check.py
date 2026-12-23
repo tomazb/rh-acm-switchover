@@ -4,7 +4,7 @@ from __future__ import annotations
 DOCUMENTATION = r"""
 ---
 module: acm_k8s_auth_env_check
-short_description: Refuse K8S_AUTH_* connection overrides and an inherited ignore_errors before any Kubernetes call
+short_description: Refuse K8S_AUTH_* connection overrides and inherited ignore keywords before any Kubernetes call
 description:
   - Fails when any environment variable whose name starts with C(K8S_AUTH_) is set in the
     controller's environment, in the task's C(environment) keyword (inherited from the play,
@@ -22,11 +22,12 @@ description:
     keyword environment values included, under C(-vvv). When they are clean it dispatches this
     module on every connection, the local one included, which checks the environment it
     actually runs in.
-  - The action plugin also refuses when the task would inherit C(ignore_errors) true from the
-    play, a block, a C(roles) entry, C(import_role) or the C(apply) of C(include_role), because
-    Ansible would then ignore the refusals that protect the collection's writes. A value that
-    cannot be resolved to true or false is refused too. C(ignore_errors) on C(include_role)
-    itself is not inherited by the role and is not refused.
+  - The action plugin also refuses when the task would inherit C(ignore_errors) or
+    C(ignore_unreachable) true from the play, a block, a C(roles) entry, C(import_role) or the
+    C(apply) of C(include_role). Ansible would then ignore the refusals that protect the
+    collection's writes, or take a read that did not reach its host as one that found nothing.
+    A value that cannot be resolved to true or false is refused too. C(ignore_errors) on
+    C(include_role) itself is not inherited by the role and is not refused.
   - The C(environment) keyword must resolve to the same variable names for every task of the
     run; the check sees it as it resolves for this task.
   - The collection's playbooks and role entries that reach Kubernetes run this check first,
