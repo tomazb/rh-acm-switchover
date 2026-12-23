@@ -47,7 +47,13 @@ def test_no_finalization_task_writes_a_restore_by_name():
     for path in _finalization_task_files():
         for task in _walk_tasks(yaml.safe_load(path.read_text()) or []):
             args = task.get("kubernetes.core.k8s") or {}
-            if "Restore" in (args.get("kind"), (args.get("definition") or {}).get("kind")):
+            definition = args.get("definition")
+            if isinstance(definition, str):
+                # A templated body names its kind through the variable that holds it.
+                kind = "Restore" if "restore" in definition.lower() else None
+            else:
+                kind = (definition or {}).get("kind")
+            if "Restore" in (args.get("kind"), kind):
                 offenders.append(f"{path.name}: {task.get('name')}")
             write = task.get("tomazb.acm_switchover.acm_restore_guarded_mutation") or {}
             if write.get("kind") == "Restore":

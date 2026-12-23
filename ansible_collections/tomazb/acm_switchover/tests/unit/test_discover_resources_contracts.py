@@ -56,8 +56,10 @@ class TestActivationDiscoverResources:
 
     def test_every_strict_read_targets_the_destination_hub_except_the_preflight_primary_read(self):
         """The shared seam reads the hub its caller names (default: the secondary, the destination).
-        Parsed over every role: only preflight's expected-ManagedCluster read names the primary, and
-        the #418 controller-contract gate reads the hub its caller lists (primary_prep: both)."""
+        Parsed over every role: only preflight's expected-ManagedCluster read and the old hub's own
+        passive Restore reads (#611) name the primary, the #418 controller-contract gate reads the hub
+        its caller lists (primary_prep: both), and the judged Restore delete re-reads the hub it
+        deletes from (#611)."""
         includes = _strict_read_includes()
         assert len(includes) >= 10, "the strict-read seam should be found across the roles"
         for path, task in includes:
@@ -67,8 +69,29 @@ class TestActivationDiscoverResources:
             elif path == ROLES_DIR / "common" / "tasks" / "require_controller_contract_hub.yml":
                 assert hub == "{{ _acm_contract_hub }}", path
                 assert task["vars"]["_acm_read"]["kind"] == "MultiClusterHub", path
+            elif path == ROLES_DIR / "finalization" / "tasks" / "handle_old_hub.yml":
+                read = task["vars"]["_acm_read"]
+                assert (hub, read["kind"], read["name"]) == ("primary", "Restore", "restore-acm-passive-sync"), path
+            elif path == ROLES_DIR / "finalization" / "tasks" / "delete_judged_restore_attempt.yml":
+                assert (hub, task["vars"]["_acm_read"]["kind"]) == ("{{ _acm_judged_hub }}", "Restore"), path
             else:
                 assert hub in (None, "secondary"), f"{path}: {task.get('name')} names hub {hub!r}"
+
+    def test_each_step_deletes_and_waits_on_its_own_hub(self):
+        """#611: the generic cleanup works on the destination, the replacement on the old hub."""
+        hubs = {
+            (path.name, task["ansible.builtin.include_tasks"], task["vars"]["_acm_judged_hub"])
+            for path in FINALIZATION_DISCOVER.parent.glob("*.yml")
+            for task in _walk(yaml.safe_load(path.read_text()) or [])
+            if task.get("ansible.builtin.include_tasks")
+            in ("delete_judged_restore.yml", "wait_deleted_restores_absent.yml")
+        }
+        assert hubs == {
+            ("cleanup_restores.yml", "delete_judged_restore.yml", "secondary"),
+            ("cleanup_restores.yml", "wait_deleted_restores_absent.yml", "secondary"),
+            ("handle_old_hub.yml", "delete_judged_restore.yml", "primary"),
+            ("handle_old_hub.yml", "wait_deleted_restores_absent.yml", "primary"),
+        }
 
     def test_the_override_seam_is_non_live_only(self):
         """An executing run always reads the live hub; pre-seeded reads serve dry_run/validate fixtures."""
