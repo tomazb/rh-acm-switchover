@@ -457,18 +457,22 @@ IDENTITY_CASES: tuple[Case, ...] = tuple(
 )
 
 
-def _takes_the_name_after_absence(hub: RestoreIdentityHub) -> None:
+def _takes_the_name_after_absence(**spec):
     """Another client creates the Restore right after the read that proved the name free."""
-    state = {"absent": False}
 
-    def before(_hub, _method, name, _seen):
-        if state["absent"] and PASSIVE not in _hub.acm:
-            _replace_and_remember(PASSIVE)(_hub)
-            state["absent"] = False
-        elif name == PASSIVE and PASSIVE not in _hub.acm and _method == "GET":
-            state["absent"] = True
+    def arrange(hub: RestoreIdentityHub) -> None:
+        state = {"absent": False}
 
-    hub.before = before
+        def before(_hub, _method, name, _seen):
+            if state["absent"] and PASSIVE not in _hub.acm:
+                _replace_and_remember(PASSIVE, **spec)(_hub)
+                state["absent"] = False
+            elif name == PASSIVE and PASSIVE not in _hub.acm and _method == "GET":
+                state["absent"] = True
+
+        hub.before = before
+
+    return arrange
 
 
 def _after_create(change: Callable[[RestoreIdentityHub], object]):
@@ -530,7 +534,18 @@ OLD_HUB_CASES: tuple[Case, ...] = (
         "taken-before-create",
         9,
         (),
-        _takes_the_name_after_absence,
+        _takes_the_name_after_absence(),
+        fails=True,
+        says=(PASSIVE, "already taken", "neither adopted nor changed"),
+        writes=(("POST", PASSIVE, 409),),
+        left={PASSIVE: f"uid-other-{PASSIVE}"},
+        untouched=(PASSIVE,),
+    ),
+    Case(
+        "taken-before-create-by-an-equal-restore",
+        9,
+        (),
+        _takes_the_name_after_absence(**OLD_HUB_SPEC),
         fails=True,
         says=(PASSIVE, "already taken", "neither adopted nor changed"),
         writes=(("POST", PASSIVE, 409),),
