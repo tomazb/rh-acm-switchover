@@ -134,6 +134,8 @@ def _run_module(
         return client
 
     monkeypatch.setattr(acm_k8s_read_outcome, "get_api_client", fake_get_api_client)
+    # The fakes stand above the HTTP client, which has the redirects.
+    monkeypatch.setattr(acm_k8s_read_outcome, "refuse_redirects", lambda _client: None)
 
     try:
         acm_k8s_read_outcome.main()

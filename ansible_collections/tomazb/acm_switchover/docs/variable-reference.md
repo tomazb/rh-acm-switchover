@@ -101,9 +101,11 @@ turns the check off. Like the settings check it is untagged, so no `--tags` or `
 selection that runs protected Kubernetes work, `--skip-tags always` included, runs that work
 without it. Each
 entry check sets `ignore_errors: false`, so a caller's inherited `ignore_errors: true` does not
-carry a role past it. A run refused at its entry check writes no checkpoint and no report; every `always` or
-`rescue` section that writes a report (the switchover and restore-only reports, the
-decommission summary, the preflight report on failure) starts with the same check (see
+carry a role past it; that keyword is refused on its own (see
+[Inherited `ignore_errors` and `ignore_unreachable`](#inherited-ignore_errors-and-ignore_unreachable)).
+A run refused at its entry check writes no checkpoint and no report; every `always` or `rescue`
+section that writes a report (the switchover and restore-only reports, the decommission summary,
+the preflight report on failure) starts with the same check (see
 [Refusals before a report](artifact-schema.md#refusals-before-a-report)). The `discovery`
 playbook and role are a local-only operation: they send no Kubernetes request and have no
 check, and a configured `summary_path` is still written.
@@ -138,6 +140,55 @@ Known limits:
   with `K8S_AUTH_*` variables.
 - An `environment` keyword whose variable names change between tasks is checked only as it
   resolves at the entry (see above); it is unsupported in 2.0.
+
+## Inherited `ignore_errors` and `ignore_unreachable`
+
+The roles stop unsafe work with `ansible.builtin.fail` and `ansible.builtin.assert` and record it
+in a `rescue`. A task that inherits `ignore_errors: true` is ignored when it fails and its
+`rescue` does not run, so a role could go on to delete or change what it had just refused to
+touch. Under an inherited `ignore_unreachable: true`, a read that did not reach its host does not
+count as failed and looks like one that found nothing, so a role could make a write that depends
+on it. The entry check described above therefore also refuses a run whose caller hands the role
+either keyword set to true (#742). It runs at the same entries and behaves the same way: before the
+first Kubernetes request, in check mode too, under every tag selection that runs protected
+Kubernetes work, with no checkpoint and no report written, and with no setting to turn it off.
+
+| Where the keyword is set to true | Result |
+| --- | --- |
+| the play, or a block around the role | refused |
+| a `roles:` entry, a role that depends on this collection's role, or its `dependencies` entry | refused |
+| `import_role` | refused |
+| `apply` of `include_role` | refused |
+| `include_role` itself | `ignore_errors`: not refused, the role does not inherit it; `ignore_unreachable`: Ansible rejects the keyword there |
+
+The nearest value counts: a block that sets the keyword to false around the role, inside a play
+that sets it to true, is not refused. A template is resolved with the variables of the entry check. It
+passes only when it gives false; one that is undefined, uses `omit` or gives something other than
+true or false is refused with a fixed message that does not quote it.
+`ignore_errors: "{{ ansible_check_mode }}"` is therefore refused in check mode only. For
+`ignore_unreachable` Ansible can reject an invalid template itself, with its own message, before
+the check runs. The template must give the same result for every task of the run: one that
+becomes true after the entry check is not seen and is not supported.
+
+Remove the keyword, or set it to false. To handle a failed run, call the role in a block that has
+a `rescue`:
+
+```yaml
+- block:
+    - ansible.builtin.include_role:
+        name: tomazb.acm_switchover.decommission
+  rescue:
+    - ansible.builtin.debug:
+        msg: "Decommission failed: {{ ansible_failed_result.msg | default('unknown error') }}"
+```
+
+`ignore_errors: true` on `include_role` itself does not do this: a failure inside the role still
+stops the play for that host. A `rescue` does not run for a host that Ansible cannot reach; the
+play stops for that host.
+
+The check does not cover the `discovery` role, which changes nothing on a cluster, or a run that
+starts past the entry checks (`--start-at-task`, or a user-written `tasks_from` entry into a task
+file other than the documented ones), which is unsupported in 2.0.
 
 ## Core Input Variables
 

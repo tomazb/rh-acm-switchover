@@ -219,8 +219,8 @@ def _configured_client(connect_failure=None):
     """A KubeClient built by `__init__` over the SDK's own pool; only `connect()` is replaced, and
     only when `connect_failure` is given.
 
-    The SDK builds its pool before KubeClient sets `configuration.retries = 0`, so this pool keeps
-    urllib3's own retries: what it does on a connect failure is the production transport.
+    What this pool does on a connect failure is the production transport: KubeClient's policy
+    over urllib3's own (tests/test_kube_client_transport.py holds the policy itself).
     """
     configuration = Configuration()
     configuration.host = "http://fake.invalid"
@@ -497,7 +497,8 @@ _OUTCOME_ROUTES = [
 class TestSdkLogsAreDroppedDuringOwnedCalls:
     @pytest.mark.parametrize("route", _OUTCOME_ROUTES)
     def test_outcome_routes_log_no_transport_text(self, caplog, route):
-        failure = lambda: ssl.SSLError("synthetic certificate failure " + CANARY)  # noqa: E731
+        # A refused connect: the one transport failure urllib3 repeats, and so logs, for every method.
+        failure = lambda: urllib3.exceptions.NewConnectionError(None, "synthetic " + CANARY)  # noqa: E731
         client, _ = _configured_client(failure)
         caplog.clear()
         with caplog.at_level(logging.DEBUG):
@@ -1973,7 +1974,7 @@ class TestBoundaryGuardrail:
             "    def __init__(self, request_timeout):\n"
             "        api_client = config.new_client_from_config(context=None, persist_config=False)\n"
             "        configuration = api_client.configuration\n"
-            "        configuration.retries = 0\n"
+            "        _repeat_only_reads(api_client)\n"
             "        if hasattr(configuration, 'assert_hostname'):\n"
             "            configuration.assert_hostname = False\n"
             "        self.core_v1 = client.CoreV1Api(api_client)\n"
@@ -2235,6 +2236,10 @@ class _BoundaryProbe:
             headers={"Content-Type": "application/json"},
             preload_content=False,
         )
+
+    def urlopen(self, method, url, **_kwargs):
+        """The method KubeClient binds its retry policy to; the SDK itself calls `request`."""
+        raise AssertionError(f"{method} {url} went past the probed `request`")
 
     def outside(self):
         """Every request and body read that happened with the boundary flag unset."""

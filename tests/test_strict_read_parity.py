@@ -782,9 +782,10 @@ def _run_collection(params, client=None, client_error=None):
             raise client_error
         return client
 
+    # The fakes stand above the HTTP client, which has the redirects.
     with patch.object(module, "AnsibleModule", _FakeAnsibleModule), patch.object(
         module, "get_api_client", _fake_get_api_client
-    ):
+    ), patch.object(module, "refuse_redirects"):
         try:
             module.main()
         except SystemExit:

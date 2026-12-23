@@ -5,6 +5,11 @@
 # "skip" — because a previous buggy patch may have left stale status fields
 # that prevent ACM's backup controller from re-processing on the next
 # activation.  Mirrors Python _setup_old_hub_as_secondary() logic.
+# #611: only the Restore that was read is deleted, a Restore found by the create is neither
+# adopted nor changed, and the created one is proven by a strict read-back. A caller's
+# ignore_errors must not turn a refusal into a write or a success: the block sets
+# ignore_errors: false, and the DELETE, the POST and the published result each need the facts
+# that only a proven earlier step sets.
 
 # #669: a documented tasks_from entry, so it refuses K8S_AUTH_* itself first, before any module
 # is dispatched or Kubernetes called; untagged and never ignored, like the role entry check.
@@ -13,7 +18,25 @@
   ignore_errors: false
 
 - name: Set up old hub as secondary
+  ignore_errors: false
   when: ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
+  vars:
+    _acm_old_hub_restore_body:
+      apiVersion: cluster.open-cluster-management.io/v1beta1
+      kind: Restore
+      metadata:
+        name: restore-acm-passive-sync
+        namespace: open-cluster-management-backup
+      spec:
+        cleanupBeforeRestore: CleanupRestored
+        restoreSyncInterval: 10m
+        syncRestoreWithNewBackups: true
+        veleroManagedClustersBackupName: skip
+        veleroCredentialsBackupName: latest
+        veleroResourcesBackupName: latest
+    # The Restore controller's finalizer update writes the whole object back, and its Go type
+    # (metav1.Duration) spells the requested 10m as 10m0s, so a read-back may see either.
+    _acm_old_hub_sync_interval_read_back: [10m, 10m0s]
   block:
     # R4-04 (July design section 4): re-proven freshly before the passive Restore.
     - name: Require the migration evidence before the old hub passive Restore
@@ -22,64 +45,164 @@
         - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
         - not ansible_check_mode
 
-    - name: Detect whether existing restore is present on old hub
+    - name: Start the replacement of the old hub Restore without any proof
       ansible.builtin.set_fact:
-        _old_hub_restore_exists: >-
-          {{ (_old_hub_existing_restore_info.resources | default([])) | length > 0 }}
+        _acm_named_restore_read: {}
+        _acm_old_hub_evidence_ok: "{{ ansible_check_mode or (_acm_old_hub_evidence_proven | default(false) | bool) }}"
+        _acm_judged_outcome: none
+        _acm_judged_failures: []
+        _acm_deleted_restores: {}
+        _acm_restores_absent: false
+        _acm_old_hub_name_free: false
+        _acm_old_hub_restore_proven: false
+
+    # #608: decided from this read alone, never from an earlier one or a supplied variable.
+    - name: Read the passive sync Restore of the old hub strictly
+      ansible.builtin.include_tasks: read_named_restore.yml
+      vars:
+        _acm_named_restore: restore-acm-passive-sync
+        _acm_named_hub: primary
+      when: acm_switchover_execution.mode | default('dry_run') == 'execute'
+
+    - name: Refuse to replace a passive sync Restore that could not be read
+      ansible.builtin.fail:
+        msg: "{{ _acm_named_restore_read.problem }}"
+      when:
+        - acm_switchover_execution.mode | default('dry_run') == 'execute'
+        - _acm_named_restore_read.status not in ['ok', 'not_found']
+
+    # The name is free when this read found nothing at it; a deleted Restore frees it below.
+    - name: Record whether the name was free from the start
+      ansible.builtin.set_fact:
+        _acm_old_hub_name_free: "{{ _acm_named_restore_read.status | default('error') == 'not_found' }}"
 
     - name: Delete existing restore so a fresh resource is created
-      kubernetes.core.k8s:
-        api_version: cluster.open-cluster-management.io/v1beta1
-        kind: Restore
-        name: restore-acm-passive-sync
-        namespace: open-cluster-management-backup
-        kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
-        context: "{{ acm_switchover_hubs.primary.context }}"
-        state: absent
+      ansible.builtin.include_tasks: delete_judged_restore.yml
+      vars:
+        _acm_judged_name: restore-acm-passive-sync
+        _acm_judged_input: "{{ _acm_named_restore_read.restore }}"
+        _acm_judged_hub: primary
+        _acm_judged_permitted: "{{ _acm_old_hub_evidence_ok }}"
+        # An existing Restore is always replaced, whatever its spec says.
+        _acm_judged_still_deletable: true
       when:
-        - _old_hub_restore_exists | bool
         - acm_switchover_execution.mode | default('dry_run') == 'execute'
+        - _acm_named_restore_read.status == 'ok'
+
+    - name: Refuse to continue when the existing Restore was not deleted
+      ansible.builtin.fail:
+        msg: >-
+          Failed to delete stale passive sync restore on old primary hub:
+          {{ _acm_judged_failures | join('; ') }}
+      when: (_acm_judged_failures | length) > 0
 
     - name: Wait for deleted restore to disappear
-      kubernetes.core.k8s_info:
-        api_version: cluster.open-cluster-management.io/v1beta1
-        kind: Restore
-        name: restore-acm-passive-sync
-        namespace: open-cluster-management-backup
-        kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
-        context: "{{ acm_switchover_hubs.primary.context }}"
-      register: _old_hub_restore_delete_wait
-      retries: 40
-      delay: 3
-      until: (_old_hub_restore_delete_wait.resources | default([]) | length) == 0
-      when:
-        - _old_hub_restore_exists | bool
-        - acm_switchover_execution.mode | default('dry_run') == 'execute'
+      ansible.builtin.include_tasks: wait_deleted_restores_absent.yml
+      vars:
+        _acm_judged_hub: primary
+      when: (_acm_deleted_restores | length) > 0
 
-    - name: Create fresh passive sync restore on old hub
-      kubernetes.core.k8s:
-        api_version: cluster.open-cluster-management.io/v1beta1
-        kind: Restore
-        name: restore-acm-passive-sync
-        namespace: open-cluster-management-backup
-        kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
-        context: "{{ acm_switchover_hubs.primary.context }}"
-        state: present
-        definition:
-          apiVersion: cluster.open-cluster-management.io/v1beta1
-          kind: Restore
-          metadata:
-            name: restore-acm-passive-sync
-            namespace: open-cluster-management-backup
-          spec:
-            cleanupBeforeRestore: CleanupRestored
-            restoreSyncInterval: 10m
-            syncRestoreWithNewBackups: true
-            veleroManagedClustersBackupName: skip
-            veleroCredentialsBackupName: latest
-            veleroResourcesBackupName: latest
-      register: _old_hub_restore_applied
-      when: acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - name: Record that the deleted Restore freed the name
+      ansible.builtin.set_fact:
+        _acm_old_hub_name_free: true
+      when: >-
+        _acm_judged_outcome in ['gone', 'predicted']
+        or (_acm_judged_outcome == 'deleted' and (_acm_restores_absent | bool))
+
+    # One POST, never kubernetes.core.k8s state: present, which would change a Restore that
+    # appeared after the read. The task is no_log (its arguments carry the kubeconfig path), so
+    # its own failure is censored; a refusal is reported from the registered classification only.
+    - name: Create the passive sync Restore and report a refusal by its classification
+      when:
+        - acm_switchover_execution.mode | default('dry_run') == 'execute'
+        - _acm_old_hub_evidence_ok | bool
+        - _acm_old_hub_name_free | bool
+      block:
+        - name: Send the create of the passive sync Restore
+          block:
+            - name: Create fresh passive sync restore on old hub
+              tomazb.acm_switchover.acm_restore_guarded_mutation:
+                kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
+                context: "{{ acm_switchover_hubs.primary.context }}"
+                action: create
+                api_version: cluster.open-cluster-management.io/v1beta1
+                kind: Restore
+                namespace: open-cluster-management-backup
+                name: restore-acm-passive-sync
+                body: "{{ _acm_old_hub_restore_body }}"
+              register: _acm_old_hub_restore_created
+              changed_when: >-
+                (_acm_old_hub_restore_created.changed | default(false))
+                or (_acm_old_hub_restore_created.would_change | default(false))
+              no_log: true
+          rescue:
+            - name: Leave a create that was not accepted to the refusal below
+              ansible.builtin.debug:
+                msg: The create of Restore restore-acm-passive-sync was not accepted.
+
+        - name: Refuse a passive sync Restore create that was not accepted
+          ansible.builtin.fail:
+            msg: >-
+              Failed to create passive sync restore on old primary hub: Restore restore-acm-passive-sync
+              {% if _acm_old_hub_restore_created.conflict | default(false) | bool %}was not created because the
+              name is already taken. The Restore found there was neither adopted nor changed. Inspect it,
+              then rerun finalization.{% else %}was not confirmed
+              ({{ _acm_old_hub_restore_created.reason | default('unverifiable') }}), so it may or may not exist.
+              Rerun finalization: it starts from a fresh read.{% endif %}
+          when: >-
+            not (_acm_old_hub_restore_created.accepted | default(false) | bool)
+            and (_acm_old_hub_restore_created.reason | default('unverifiable')) != 'predicted'
+
+    - name: Prove the created passive sync Restore
+      when:
+        - acm_switchover_execution.mode | default('dry_run') == 'execute'
+        - not ansible_check_mode
+        - _acm_old_hub_restore_created.accepted | default(false) | bool
+      vars:
+        # 'proven', or why the Restore read back is not the one just created. The type of a field
+        # counts too: 1 equals true in Jinja, and the API's booleans are not numbers.
+        _acm_old_hub_restore_verdict: >-
+          {%- set live = _acm_named_restore_read.restore -%}
+          {%- set different = [] -%}
+          {%- if live.get('spec') is mapping -%}
+          {%- for field, value in _acm_old_hub_restore_body.spec | dictsort -%}
+          {%- set accepted = _acm_old_hub_sync_interval_read_back if field == 'restoreSyncInterval' else [value] -%}
+          {%- if live.spec.get(field) not in accepted or (live.spec[field] is boolean) != (value is boolean) -%}
+          {%- set _ = different.append(field) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {%- if _acm_named_restore_read.status == 'not_found' -%}it is absent
+          {%- elif live.metadata.uid != _acm_old_hub_restore_created.uid -%}
+          found UID {{ live.metadata.uid }}, created UID {{ _acm_old_hub_restore_created.uid }}
+          {%- elif live.metadata.get('deletionTimestamp') -%}it is being deleted
+          {%- elif live.get('spec') is not mapping -%}it has no spec
+          {%- elif different -%}these spec fields differ from the request: {{ different | join(', ') }}
+          {%- else -%}proven
+          {%- endif -%}
+      block:
+        - name: Read the created passive sync Restore back strictly
+          ansible.builtin.include_tasks: read_named_restore.yml
+          vars:
+            _acm_named_restore: restore-acm-passive-sync
+            _acm_named_hub: primary
+
+        - name: Refuse a passive sync Restore that could not be read back
+          ansible.builtin.fail:
+            msg: "{{ _acm_named_restore_read.problem }}"
+          when: _acm_named_restore_read.status not in ['ok', 'not_found']
+
+        - name: Record whether the created passive sync Restore is proven
+          ansible.builtin.set_fact:
+            _acm_old_hub_restore_proven: "{{ _acm_old_hub_restore_verdict == 'proven' }}"
+
+        - name: Refuse an unproven passive sync Restore
+          ansible.builtin.fail:
+            msg: >-
+              Failed to create passive sync restore on old primary hub: Restore restore-acm-passive-sync
+              is not proven after its create: {{ _acm_old_hub_restore_verdict }}.
+              Inspect it, then rerun finalization.
+          when: _acm_old_hub_restore_verdict != 'proven'
 
 # #629: the old hub marks its ManagedClusters Unknown only after five missed lease periods,
 # which can still be running here. Wait for that first, read-only, so the migration evidence
@@ -164,13 +287,16 @@
       action: "{{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary') }}"
       changed: >-
         {{
-          ((_old_hub_restore_applied | default({})).changed | default(false))
+          ((_acm_old_hub_restore_created | default({})).changed | default(false))
           or ((acm_switchover_decommission_result | default({})).changed | default(false))
           or ((_old_hub_decommission_role_result | default({})).changed | default(false))
         }}
       message: >-
         {%- set action = (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary') -%}
-        {%- if action == 'secondary' -%}
+        {%- if action == 'secondary' and acm_switchover_execution.mode | default('dry_run') == 'execute'
+            and not ansible_check_mode and not (_acm_old_hub_restore_proven | default(false) | bool) -%}
+        Old hub not configured: its passive sync restore is not proven
+        {%- elif action == 'secondary' -%}
         Old hub configured as secondary ACM hub with passive sync restore
         {%- elif action == 'decommission' and (_old_hub_decommission_completed | default(false) | bool) -%}
         Old hub decommission completed

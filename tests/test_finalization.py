@@ -48,6 +48,28 @@ def _healthy_mch_pod_reader(namespace=None, **_kwargs):
     return []
 
 
+def _live_restore(name="restore-acm-passive-sync", *, uid=None, rv="7", **fields):
+    """A Restore as the API returns it: a DELETE is bound to its UID and resourceVersion (#611)."""
+    metadata = {
+        "name": name,
+        "namespace": "open-cluster-management-backup",
+        "uid": uid or f"uid-{name}",
+        "resourceVersion": rv,
+    }
+    return {"metadata": metadata, "spec": {}, **fields}
+
+
+def _guarded(reason="ok", **fields):
+    """The result shape of KubeClient's guarded Restore delete and create."""
+    return {
+        "accepted": reason == "ok",
+        "conflict": reason in ("precondition_failed", "already_exists"),
+        "reason": reason,
+        "uid": None,
+        **fields,
+    }
+
+
 def create_mock_step_context(is_step_completed_func, mark_step_completed_func):
     """Create a mock step context manager that mimics StepContext behavior."""
 
@@ -112,6 +134,7 @@ def mock_secondary_client():
         resource_version="dest-ns-1",
     )
     secondary._backup_inventory = []
+    secondary.delete_restore_guarded.return_value = _guarded()
 
     def strict_backup(**kwargs):
         cached = secondary.__dict__.get("_served_backup")
@@ -144,6 +167,29 @@ def mock_secondary_client():
 
     secondary.get_custom_resource_strict.side_effect = strict_backup
     return secondary
+
+
+def _serve_old_hub_create(primary, existing=None):
+    """The old hub's Restore: ``existing`` until it is deleted, then what the guarded create stored."""
+    served = {"restore": existing}
+
+    def _get(**_kwargs):
+        if served["restore"] is None:
+            return StrictReadOutcome.object_absent("object_not_found")
+        return StrictReadOutcome.from_resource(copy.deepcopy(served["restore"]))
+
+    def _delete(*_args, **_kwargs):
+        served["restore"] = None
+        return _guarded()
+
+    def _create(body, **_kwargs):
+        served["restore"] = copy.deepcopy(body)
+        served["restore"]["metadata"].update(uid="uid-created", resourceVersion="9")
+        return _guarded(uid="uid-created")
+
+    primary.get_custom_resource_strict.side_effect = _get
+    primary.delete_restore_guarded.side_effect = _delete
+    primary.create_restore_guarded.side_effect = _create
 
 
 def _serve_schedules(secondary, reads=None):
@@ -713,9 +759,10 @@ class TestFinalization:
     ):
         """Restore cleanup must fail closed when a delete request does not succeed."""
         mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
-            [{"metadata": {"name": "restore-acm-full"}, "status": {"phase": "Running"}}]
+            [_live_restore("restore-acm-full", status={"phase": "Running"})]
         )
-        mock_secondary_client.delete_custom_resource.side_effect = ApiException(status=403, reason="Forbidden")
+        # An HTTP 403 is `unverifiable` in the guarded result, like every other failed request.
+        mock_secondary_client.delete_restore_guarded.return_value = _guarded("unverifiable")
 
         with pytest.raises(SwitchoverError, match="Failed to delete restore resource"):
             finalization._cleanup_restore_resources(CLEANUP_DONE)
@@ -2067,11 +2114,10 @@ class TestFinalization:
         primary = Mock()
         primary.list_custom_resources.return_value = []
         primary.get_pods.return_value = []
-        # _setup_old_hub_as_secondary checks for an existing restore on the
-        # old hub via primary.get_custom_resource.  Return None so it skips
-        # the delete-wait cycle (which would hang because time.time is mocked
-        # to always return 0, preventing the timeout from ever firing).
-        primary.get_custom_resource.return_value = None
+        # _setup_old_hub_as_secondary reads the old hub's Restore strictly.  It is
+        # absent, so the delete-wait cycle is skipped (it would hang because time.time
+        # is mocked to always return 0), and then read back after its create.
+        _serve_old_hub_create(primary)
 
         fin = Finalization(
             secondary_client=mock_secondary_client,
@@ -2212,8 +2258,8 @@ class TestFinalization:
         """Failed passive restore creation on old hub must raise SwitchoverError with context."""
 
         primary = Mock()
-        primary.get_custom_resource.return_value = None
-        primary.create_custom_resource.side_effect = ApiException(status=500, reason="Internal Server Error")
+        _serve_old_hub_create(primary)
+        primary.create_restore_guarded.side_effect = [_guarded("unverifiable")]
 
         fin = Finalization(
             secondary_client=mock_secondary_client,
@@ -2235,12 +2281,7 @@ class TestFinalization:
         """Existing restore with veleroManagedClustersBackupName=latest must be deleted, waited on, and recreated."""
         primary = Mock()
         primary.dry_run = False
-        # First call: return stale restore for initial check.
-        # Subsequent calls (during wait polling): return None to indicate deletion completed.
-        primary.get_custom_resource.side_effect = [
-            {"spec": {"veleroManagedClustersBackupName": "latest"}},
-            None,
-        ]
+        _serve_old_hub_create(primary, _live_restore(spec={"veleroManagedClustersBackupName": "latest"}))
 
         fin = Finalization(
             secondary_client=mock_secondary_client,
@@ -2251,12 +2292,11 @@ class TestFinalization:
         )
         fin._setup_old_hub_as_secondary()
 
-        primary.delete_custom_resource.assert_called_once()
-        # Verify wait polling happened (at least 2 get_custom_resource calls:
-        # initial check + at least one deletion poll)
-        assert primary.get_custom_resource.call_count >= 2
-        primary.create_custom_resource.assert_called_once()
-        created_spec = primary.create_custom_resource.call_args.kwargs["body"]["spec"]
+        primary.delete_restore_guarded.assert_called_once()
+        # The decision, one deletion poll and the read-back of the created Restore.
+        assert primary.get_custom_resource_strict.call_count == 3
+        primary.create_restore_guarded.assert_called_once()
+        created_spec = primary.create_restore_guarded.call_args.args[0]["spec"]
         assert created_spec["veleroManagedClustersBackupName"] == "skip"
 
     def test_setup_old_hub_as_secondary_recreates_existing_passive_restore_even_when_spec_is_skip(
@@ -2265,10 +2305,10 @@ class TestFinalization:
         """Existing passive-sync restore must be recreated so stale controller state cannot be reused."""
         primary = Mock()
         primary.dry_run = False
-        primary.get_custom_resource.side_effect = [
-            {"spec": {"veleroManagedClustersBackupName": "skip", "syncRestoreWithNewBackups": True}},
-            None,
-        ]
+        _serve_old_hub_create(
+            primary,
+            _live_restore(spec={"veleroManagedClustersBackupName": "skip", "syncRestoreWithNewBackups": True}),
+        )
 
         fin = Finalization(
             secondary_client=mock_secondary_client,
@@ -2279,10 +2319,10 @@ class TestFinalization:
         )
         fin._setup_old_hub_as_secondary()
 
-        primary.delete_custom_resource.assert_called_once()
-        assert primary.get_custom_resource.call_count >= 2
-        primary.create_custom_resource.assert_called_once()
-        created_spec = primary.create_custom_resource.call_args.kwargs["body"]["spec"]
+        primary.delete_restore_guarded.assert_called_once()
+        assert primary.get_custom_resource_strict.call_count == 3
+        primary.create_restore_guarded.assert_called_once()
+        created_spec = primary.create_restore_guarded.call_args.args[0]["spec"]
         assert created_spec["veleroManagedClustersBackupName"] == "skip"
 
     def test_setup_old_hub_as_secondary_raises_on_delete_failure(
@@ -2290,8 +2330,8 @@ class TestFinalization:
     ):
         """Delete failure for stale active restore must raise SwitchoverError."""
         primary = Mock()
-        primary.get_custom_resource.return_value = {"spec": {"veleroManagedClustersBackupName": "latest"}}
-        primary.delete_custom_resource.side_effect = ApiException(status=500, reason="Internal Server Error")
+        _serve_old_hub_create(primary, _live_restore(spec={"veleroManagedClustersBackupName": "latest"}))
+        primary.delete_restore_guarded.side_effect = [_guarded("unverifiable")]
 
         fin = Finalization(
             secondary_client=mock_secondary_client,
@@ -2315,8 +2355,9 @@ class TestFinalization:
 
         primary = Mock()
         primary.dry_run = False
-        # First call returns stale restore; all subsequent calls also return it (never deleted)
-        primary.get_custom_resource.return_value = {"spec": {"veleroManagedClustersBackupName": "latest"}}
+        # The accepted DELETE never removes it: every read still returns the same object.
+        _serve_old_hub_create(primary, _live_restore(spec={"veleroManagedClustersBackupName": "latest"}))
+        primary.delete_restore_guarded.side_effect = [_guarded()]
 
         fin = Finalization(
             secondary_client=mock_secondary_client,
@@ -2326,12 +2367,12 @@ class TestFinalization:
             old_hub_action="secondary",
         )
 
-        with patch("lib.waiter.wait_for_condition", return_value=False):
+        with patch("modules.finalization.wait_for_condition", return_value=False):
             with pytest.raises(FatalError, match="Timeout waiting for restore"):
                 fin._setup_old_hub_as_secondary()
 
-        primary.delete_custom_resource.assert_called_once()
-        primary.create_custom_resource.assert_not_called()
+        primary.delete_restore_guarded.assert_called_once()
+        primary.create_restore_guarded.assert_not_called()
 
     def test_cleanup_restore_resources_archives_before_deletion(
         self, finalization, mock_secondary_client, mock_state_manager
@@ -2343,6 +2384,8 @@ class TestFinalization:
                 "name": "restore-acm-passive-sync",
                 "namespace": "open-cluster-management-backup",
                 "creationTimestamp": "2025-11-28T10:00:00Z",
+                "uid": "uid-passive",
+                "resourceVersion": "42",
             },
             "spec": {
                 "veleroManagedClustersBackupName": "latest",
@@ -2384,22 +2427,21 @@ class TestFinalization:
         assert archived[0]["velero_backups"]["veleroManagedClustersBackupName"] == "latest"
         assert archived[0]["archived_at"] is not None
 
-        # Verify delete was called
-        mock_secondary_client.delete_custom_resource.assert_called_once_with(
-            group="cluster.open-cluster-management.io",
-            version="v1beta1",
-            plural="restores",
-            name="restore-acm-passive-sync",
+        # Verify delete was called, bound to the listed object
+        mock_secondary_client.delete_restore_guarded.assert_called_once_with(
+            "restore-acm-passive-sync",
             namespace=finalization_module.BACKUP_NAMESPACE,
+            uid="uid-passive",
+            resource_version="42",
             timeout_seconds=finalization_module.DELETE_REQUEST_TIMEOUT,
-            return_false_on_not_found=True,
         )
 
     @pytest.mark.parametrize(
-        ("delete_error", "expect_warning"),
+        ("delete_outcome", "expect_warning"),
         [
-            (ApiException(status=404, reason="Not Found"), False),
-            (ApiException(status=500, reason="Internal Server Error"), True),
+            ([_guarded("not_found")], False),
+            ([_guarded("unverifiable")], True),
+            ([_guarded("malformed_response")], True),
             (RuntimeError("boom"), True),
         ],
     )
@@ -2408,18 +2450,14 @@ class TestFinalization:
         finalization,
         mock_secondary_client,
         mock_state_manager,
-        delete_error,
+        delete_outcome,
         expect_warning,
         caplog,
     ):
         """Cleanup should ignore 404s but fail closed for other delete errors."""
-        mock_restore = {
-            "metadata": {"name": "restore-acm-passive-sync"},
-            "spec": {},
-            "status": {"phase": "Finished"},
-        }
+        mock_restore = _live_restore(status={"phase": "Finished"})
         mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items([mock_restore])
-        mock_secondary_client.delete_custom_resource.side_effect = delete_error
+        mock_secondary_client.delete_restore_guarded.side_effect = delete_outcome
 
         with caplog.at_level(logging.WARNING):
             if expect_warning:
@@ -2440,23 +2478,15 @@ class TestFinalization:
         """Cleanup must fail before deleting unrelated Restore resources."""
         mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
             [
-                {
-                    "metadata": {"name": "restore-acm-full"},
-                    "spec": {},
-                    "status": {"phase": "Finished"},
-                },
-                {
-                    "metadata": {"name": "manual-restore"},
-                    "spec": {},
-                    "status": {"phase": "Finished"},
-                },
+                _live_restore("restore-acm-full", status={"phase": "Finished"}),
+                _live_restore("manual-restore", status={"phase": "Finished"}),
             ]
         )
 
         with pytest.raises(SwitchoverError, match="manual-restore"):
             finalization._cleanup_restore_resources(CLEANUP_DONE)
 
-        mock_secondary_client.delete_custom_resource.assert_not_called()
+        mock_secondary_client.delete_restore_guarded.assert_not_called()
         mock_state_manager._set_config.assert_not_called()
 
     def test_archive_restore_details_extracts_all_fields(self, finalization):
@@ -3162,20 +3192,21 @@ class TestRestoreCleanupTransaction:
         with pytest.raises(FatalError, match="locator_occupied"):
             fin._enable_backup_schedule(CLEANUP_DONE)
 
-        cleanup_secondary.delete_custom_resource.assert_not_called()
+        cleanup_secondary.delete_restore_guarded.assert_not_called()
         fin.backup_manager.ensure_enabled.assert_not_called()
 
     def test_generic_cleanup_deletes_other_switchover_restores_after_the_terminal_locator(
         self, tmp_path, cleanup_secondary
     ):
-        other = {"metadata": {"name": "restore-acm-passive-sync"}, "spec": {"syncRestoreWithNewBackups": True}}
+        other = _live_restore(spec={"syncRestoreWithNewBackups": True})
+        cleanup_secondary.delete_restore_guarded.return_value = _guarded()
         cleanup_secondary.list_custom_resources_strict.return_value = StrictReadOutcome.from_items([other])
         cleanup_secondary.get_custom_resource_strict.return_value = ABSENT
         fin = _cleanup_fin(_cleanup_state(tmp_path, CLEANUP_DONE), cleanup_secondary)
 
         fin._enable_backup_schedule(CLEANUP_DONE)
 
-        assert cleanup_secondary.delete_custom_resource.call_args.kwargs["name"] == "restore-acm-passive-sync"
+        assert cleanup_secondary.delete_restore_guarded.call_args.args == ("restore-acm-passive-sync",)
         fin.backup_manager.ensure_enabled.assert_called_once()
 
     def test_an_incomplete_restore_inventory_blocks_generic_cleanup(self, tmp_path, cleanup_secondary):
@@ -3185,7 +3216,7 @@ class TestRestoreCleanupTransaction:
         with pytest.raises(SwitchoverError, match="Restore inventory read failed"):
             fin._enable_backup_schedule(CLEANUP_DONE)
 
-        cleanup_secondary.delete_custom_resource.assert_not_called()
+        cleanup_secondary.delete_restore_guarded.assert_not_called()
         fin.backup_manager.ensure_enabled.assert_not_called()
 
     def test_the_transaction_runs_before_the_old_hub_mco_teardown(self, tmp_path, cleanup_secondary):
@@ -4088,12 +4119,12 @@ class TestFinalizationMchHealthAndRestoreWait:
         mock_time.sleep.side_effect = lambda secs: (sleeps.append(secs), now.__setitem__("t", now["t"] + secs))
 
         restores = [
-            {"metadata": {"name": "restore-acm-passive-sync"}, "spec": {}, "status": {"phase": "Finished"}},
-            {"metadata": {"name": "restore-acm-full"}, "spec": {}, "status": {"phase": "Finished"}},
+            _live_restore(status={"phase": "Finished"}),
+            _live_restore("restore-acm-full", status={"phase": "Finished"}),
         ]
         mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(restores)
         mock_secondary_client.get_custom_resource_strict.side_effect = [
-            StrictReadOutcome.from_resource({"metadata": {"name": "restore-acm-passive-sync"}}),
+            StrictReadOutcome.from_resource(_live_restore("restore-acm-passive-sync")),
             StrictReadOutcome.object_absent("object_not_found"),
             StrictReadOutcome.object_absent("object_not_found"),
             StrictReadOutcome.object_absent("object_not_found"),
@@ -4108,14 +4139,17 @@ class TestFinalizationMchHealthAndRestoreWait:
     def test_cleanup_restore_resources_rechecks_all_candidates_when_absent_restore_reappears(
         self, mock_time, finalization, mock_secondary_client
     ):
-        """#461: If Restore A disappears then reappears while Restore B terminates, enablement must wait."""
+        """#461: If Restore A reads absent, then present again while B terminates, enablement must wait.
+
+        That is a stale read of the same object; #611 judges another UID at the name separately.
+        """
         now = {"t": 0.0}
         mock_time.monotonic.side_effect = lambda: now["t"]
         mock_time.sleep.side_effect = lambda secs: now.__setitem__("t", now["t"] + secs)
 
         restores = [
-            {"metadata": {"name": "restore-acm-passive-sync"}, "spec": {}, "status": {"phase": "Finished"}},
-            {"metadata": {"name": "restore-acm-full"}, "spec": {}, "status": {"phase": "Finished"}},
+            _live_restore(status={"phase": "Finished"}),
+            _live_restore("restore-acm-full", status={"phase": "Finished"}),
         ]
         mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(restores)
         # Pass 1: A absent, B still present -> wait.
@@ -4123,8 +4157,8 @@ class TestFinalizationMchHealthAndRestoreWait:
         # Pass 3: A absent, B absent -> now safe to proceed.
         mock_secondary_client.get_custom_resource_strict.side_effect = [
             StrictReadOutcome.object_absent("object_not_found"),
-            StrictReadOutcome.from_resource({"metadata": {"name": "restore-acm-full"}}),
-            StrictReadOutcome.from_resource({"metadata": {"name": "restore-acm-passive-sync"}}),
+            StrictReadOutcome.from_resource(_live_restore("restore-acm-full")),
+            StrictReadOutcome.from_resource(_live_restore("restore-acm-passive-sync")),
             StrictReadOutcome.object_absent("object_not_found"),
             StrictReadOutcome.object_absent("object_not_found"),
             StrictReadOutcome.object_absent("object_not_found"),
@@ -4145,11 +4179,32 @@ class TestFinalizationMchHealthAndRestoreWait:
         ]
 
     @patch("modules.finalization.time")
+    def test_cleanup_restore_resources_stops_when_an_absent_restore_reappears_with_another_uid(
+        self, mock_time, finalization, mock_secondary_client
+    ):
+        """#611: another UID at a deleted name is somebody else's Restore, kept and never waited for."""
+        mock_time.monotonic.side_effect = lambda: 0.0
+        mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
+            [_live_restore(), _live_restore("restore-acm-full")]
+        )
+        mock_secondary_client.get_custom_resource_strict.side_effect = [
+            StrictReadOutcome.object_absent("object_not_found"),
+            StrictReadOutcome.from_resource(_live_restore("restore-acm-full")),
+            StrictReadOutcome.from_resource(_live_restore(uid="uid-another")),
+        ]
+
+        with pytest.raises(SwitchoverError, match="restore-acm-passive-sync was replaced after it was read"):
+            finalization._cleanup_restore_resources(CLEANUP_DONE)
+
+        assert mock_time.sleep.call_count == 1
+        assert mock_secondary_client.delete_restore_guarded.call_count == 2
+
+    @patch("modules.finalization.time")
     def test_cleanup_restore_resources_fails_closed_on_unreadable_poll_or_timeout(
         self, mock_time, finalization, mock_secondary_client
     ):
         """#461: Unreadable strict GET, expired deadline, or post-deadline completion raises SwitchoverError."""
-        restores = [{"metadata": {"name": "restore-acm-full"}, "spec": {}, "status": {"phase": "Finished"}}]
+        restores = [_live_restore("restore-acm-full", status={"phase": "Finished"})]
         mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(restores)
 
         # 1. Unreadable strict GET fails closed immediately while budget remains.
@@ -4163,7 +4218,7 @@ class TestFinalizationMchHealthAndRestoreWait:
         # 2. Timeout when GET returns present and clock has passed deadline.
         mock_secondary_client.get_custom_resource_strict.reset_mock()
         mock_secondary_client.get_custom_resource_strict.side_effect = [
-            StrictReadOutcome.from_resource({"metadata": {"name": "restore-acm-full"}}),
+            StrictReadOutcome.from_resource(_live_restore("restore-acm-full")),
         ]
         t_iter = iter([0.0, 10.0, 10.0, 301.0])
         mock_time.monotonic.side_effect = lambda: next(t_iter, 301.0)
@@ -4205,10 +4260,12 @@ class TestFinalizationMchHealthAndRestoreWait:
         with patch("modules.finalization.time.monotonic", return_value=deadline - remaining):
             if expected_timeout is None:
                 with pytest.raises(SwitchoverError, match="Timeout waiting for restore resource\\(s\\)"):
-                    finalization._poll_restore_names_once(["restore-a"], deadline, 300, ["restore-a"])
+                    finalization._poll_restore_names_once({"restore-a": "uid-restore-a"}, deadline, 300, ["restore-a"])
                 mock_secondary_client.get_custom_resource_strict.assert_not_called()
             else:
-                still_present = finalization._poll_restore_names_once(["restore-a"], deadline, 300, ["restore-a"])
+                still_present = finalization._poll_restore_names_once(
+                    {"restore-a": "uid-restore-a"}, deadline, 300, ["restore-a"]
+                )
                 assert still_present == []
                 assert (
                     mock_secondary_client.get_custom_resource_strict.call_args.kwargs["request_timeout"]
@@ -4224,13 +4281,16 @@ class TestFinalizationMchHealthAndRestoreWait:
 
         def present_and_advance(**kwargs):
             now["t"] = 99.5
-            return StrictReadOutcome.from_resource({"metadata": {"name": "restore-a"}})
+            return StrictReadOutcome.from_resource(_live_restore("restore-a"))
 
         mock_secondary_client.get_custom_resource_strict.side_effect = present_and_advance
         with patch("modules.finalization.time.monotonic", side_effect=lambda: now["t"]):
             with pytest.raises(SwitchoverError, match="restore-a"):
                 finalization._poll_restore_names_once(
-                    ["restore-a", "restore-b"], deadline, 100, ["restore-a", "restore-b"]
+                    {"restore-a": "uid-restore-a", "restore-b": "uid-restore-b"},
+                    deadline,
+                    100,
+                    ["restore-a", "restore-b"],
                 )
 
         assert [
@@ -4241,7 +4301,7 @@ class TestFinalizationMchHealthAndRestoreWait:
         """#461: Dry-run and real-KubeClient SDK DELETE 404 do not poll for disappearance."""
         from lib.kube_client import KubeClient
 
-        restores = [{"metadata": {"name": "restore-acm-full"}, "spec": {}, "status": {"phase": "Finished"}}]
+        restores = [_live_restore("restore-acm-full", status={"phase": "Finished"})]
         mock_secondary_client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(restores)
         mock_secondary_client.get_custom_resource_strict.reset_mock()
 
@@ -4254,27 +4314,33 @@ class TestFinalizationMchHealthAndRestoreWait:
         dry_fin._cleanup_restore_resources(CLEANUP_DONE)
         mock_secondary_client.get_custom_resource_strict.assert_not_called()
 
-        # Real KubeClient with stubbed APIs whose delete_namespaced_custom_object raises SDK 404.
+        # Real KubeClient whose transport answers discovery and gives the guarded DELETE an SDK 404.
+        deletes = []
+
+        def call_api(path, method, *_args, **kwargs):
+            if method == "DELETE":
+                deletes.append(kwargs["body"]["preconditions"])
+                raise ApiException(status=404, reason="Not Found")
+            return SimpleNamespace(
+                data=json.dumps(
+                    {
+                        "kind": "APIResourceList",
+                        "groupVersion": "cluster.open-cluster-management.io/v1beta1",
+                        "resources": [{"name": "restores", "kind": "Restore", "namespaced": True}],
+                    }
+                ).encode("utf-8")
+            )
+
         api_client = SimpleNamespace(
             configuration=SimpleNamespace(retries=0, timeout=30),
-            call_api=Mock(
-                return_value=SimpleNamespace(
-                    data=json.dumps(
-                        {
-                            "kind": "APIResourceList",
-                            "groupVersion": "cluster.open-cluster-management.io/v1beta1",
-                            "resources": [{"name": "restores", "kind": "Restore", "namespaced": True}],
-                        }
-                    ).encode("utf-8")
-                )
-            ),
+            call_api=call_api,
+            rest_client=Mock(),
         )
         custom_api = Mock()
         custom_api.list_namespaced_custom_object.return_value = {
             "metadata": {"resourceVersion": "1"},
             "items": restores,
         }
-        custom_api.delete_namespaced_custom_object.side_effect = ApiException(status=404, reason="Not Found")
         custom_api.get_namespaced_custom_object.side_effect = ApiException(status=403, reason="Forbidden")
 
         with (
@@ -4291,5 +4357,5 @@ class TestFinalizationMchHealthAndRestoreWait:
             )
             live_fin._cleanup_restore_resources(CLEANUP_DONE)
 
-        custom_api.delete_namespaced_custom_object.assert_called_once()
+        assert deletes == [{"uid": "uid-restore-acm-full", "resourceVersion": "7"}]
         custom_api.get_namespaced_custom_object.assert_not_called()

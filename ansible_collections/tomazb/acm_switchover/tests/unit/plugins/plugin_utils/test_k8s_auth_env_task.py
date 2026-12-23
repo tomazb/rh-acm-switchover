@@ -105,6 +105,7 @@ def _check_action(environment, transport):
     task.async_val = 0
     task.args = {}
     task.environment = environment
+    task._parent._get_parent_attribute.return_value = None  # the caller sets no ignore keyword (#742)
     connection = MagicMock()
     connection.transport = transport
     play_context = MagicMock()

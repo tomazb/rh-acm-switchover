@@ -249,3 +249,43 @@ def test_every_report_writing_rescue_or_always_section_starts_with_the_guard():
     ], where
     for name, items in sections:
         assert _is_check(items[0]), f"{name} must start with the K8S_AUTH_* guard"
+
+
+# --- #742: the collection's own ignore_errors and ignore_unreachable never reach a role entry. ---
+
+
+def _ignoring_nodes(node, path=()):
+    """Every mapping in a document that sets an ignore keyword to anything but false, with its path."""
+    if isinstance(node, dict):
+        if any(node.get(keyword, False) is not False for keyword in ("ignore_errors", "ignore_unreachable")):
+            yield path, node
+        for key, value in node.items():
+            yield from _ignoring_nodes(value, (*path, key))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            yield from _ignoring_nodes(value, (*path, index))
+
+
+def test_no_shipped_ignore_keyword_is_inherited_by_a_role():
+    """The entry check refuses an inherited ``ignore_errors`` or ``ignore_unreachable`` (#742), so the
+    collection sets one only where nothing inherits it: on ``include_role`` itself or on a task that includes nothing.
+    """
+    inheriting = {"block", "roles", "hosts", "role", "ansible.builtin.import_role", "ansible.builtin.import_tasks"}
+    role_files = [
+        path
+        for section in ("tasks", "handlers", "meta")
+        for path in COLLECTION_ROOT.glob(f"roles/*/{section}/**/*.y*ml")
+    ]
+    found = {}
+    for path in sorted(role_files) + sorted((COLLECTION_ROOT / "playbooks").glob("*.yml")):
+        for where, node in _ignoring_nodes(yaml.safe_load(path.read_text(encoding="utf-8"))):
+            name = f"{path.relative_to(COLLECTION_ROOT)}: {node.get('name', where)}"
+            assert "apply" not in where and not inheriting & set(
+                node
+            ), f"{name}: a role would inherit the ignore keyword"
+            found[name] = "ansible.builtin.include_role" in node
+    assert [name for name, includes_a_role in found.items() if includes_a_role] == [
+        "playbooks/restore_only.yml: Attempt Argo CD resume on secondary hub after failure",
+        "playbooks/switchover.yml: Attempt Argo CD resume on secondary hub after failure",
+        "playbooks/switchover.yml: Attempt Argo CD resume on primary hub after failure",
+    ]

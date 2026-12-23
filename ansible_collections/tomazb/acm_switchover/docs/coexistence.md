@@ -22,6 +22,14 @@ kubeconfig without `kubernetes.core` and has no such override, so this guard is
 collection-only and changes no shared behavior. See
 [Kubernetes connection environment](variable-reference.md#kubernetes-connection-environment-k8s_auth_).
 
+The same entry check refuses a run whose caller hands the role `ignore_errors: true` or
+`ignore_unreachable: true` from the play, a block, a `roles:` entry, `import_role` or the `apply` of
+`include_role` (#742): Ansible would ignore the role's refusals, or continue after a read that did
+not reach its host, and run the writes that depend on them. A run refused there sends no Kubernetes
+request and writes no checkpoint and no report. The Python CLI is not run by a playbook and has no
+such keywords, so this guard is collection-only too and changes no shared behavior. See
+[Inherited `ignore_errors` and `ignore_unreachable`](variable-reference.md#inherited-ignore_errors-and-ignore_unreachable).
+
 ## Dual-Bug-Fix Policy
 
 Safety and correctness defects in dual-supported features must be evaluated for both implementations.
@@ -276,9 +284,8 @@ Shared behavior:
   classifies anything, even one that matches the rule; otherwise it classifies the Restores it
   listed, whoever created them: if any listed Restore is not named `restore-acm-passive-sync`,
   `restore-acm-full` or `restore-acm-activate` and lacks `spec.syncRestoreWithNewBackups: true`,
-  the pass stops before the generic cleanup sends any DELETE; otherwise it sends a DELETE for
-  each listed name, and a Restore created at a listed name after the list is deleted without
-  being classified (#611). Activation's one-shot paths refuse a Restore their
+  the pass stops before the generic cleanup sends any DELETE; otherwise it deletes each listed
+  Restore by identity, as described below. Activation's one-shot paths refuse a Restore their
   target read finds at their own target name, then select the newest sync-enabled Restore from a
   separate list under any name, reserved names included, read it again, and send a DELETE under
   its UID and the fresh resourceVersion only when that read shows the listed UID, still
@@ -286,22 +293,39 @@ Shared behavior:
   the create; another UID, a sync flag that is no longer `true`, a phase outside the
   activation-ready set, or a failed read refuses (a move between ready phases, such as `Enabled`
   to `Running`, does not). They do not
-  recreate the deleted Restore when the create fails. `old_hub_action: secondary` sends a DELETE,
-  waits for absence and writes the standard passive spec, all by name on the old hub's
-  `restore-acm-passive-sync` (#611). On a create conflict Python accepts only an object whose
-  read-back matches the requested body and otherwise fails the step with that object left in
-  place; the collection's `state: present` merges into an object it finds, and on a 409 for an
-  object that appeared after its read `kubernetes.core` 6.5.0 warns and continues.
-  The generic cleanup and the old-hub delete have no UID or resourceVersion
-  precondition; among Restore DELETE requests the guards in the "Guards" entry cover the journaled
-  Restore and the one-shot passive sync delete. Differences: Python records the Restores the
-  generic cleanup selects for deletion in its state file (`archived_restores`), the collection
+  recreate the deleted Restore when the create fails. `old_hub_action: secondary` reads the old
+  hub's `restore-acm-passive-sync` immediately before it decides, deletes what that read found by
+  identity, waits until it is gone, and creates the standard passive spec with one guarded POST. A
+  409 is a failure in both form factors: the object found is neither adopted nor changed. Success
+  needs one strict read-back with the created UID, no `deletionTimestamp` and every requested spec
+  field; `restoreSyncInterval` may read back as `10m` or `10m0s`, because the controller's finalizer
+  update rewrites the duration.
+  By identity (#611) means that the DELETE carries the UID and resourceVersion of the object that
+  was read. On a conflict both form factors read again: the same UID is judged again by the same
+  rule and retried, within the `cleanup_schedule` bound of the journaled cleanup (4 attempts);
+  another UID is kept and fails the step. The wait looks for the deleted UID only, so another UID
+  at the name ends it at once. The name, namespace and UID of the target never change after the
+  first read; a later read refreshes the resourceVersion only. An unconfirmed DELETE and a failed
+  read are failures, never a deletion, and so is a reply that names another Restore or namespace,
+  carries another kind or apiVersion, has no usable UID or resourceVersion, or lists one name twice.
+  The collection waits on a list, so there the deleted UID under another name is a failed read too;
+  Python waits on named reads. The HTTP client repeats only GET and HEAD: a DELETE or create whose
+  reply is lost, or that is answered 429 or 503 with `Retry-After`, was sent once. That holds for the
+  Python CLI's requests to the two hubs and, in the collection, for `acm_restore_guarded_mutation`.
+  No redirect is followed: a 3xx reply is a failed read or an unconfirmed write. That holds for the
+  Python CLI's requests to the two hubs and for the collection's own modules, but not for its tasks
+  that call `kubernetes.core` modules directly, for the first API discovery of its modules that get
+  their client from there, or for the klusterlet repair on a managed cluster in either form factor.
+  The existing time limits of that wait still
+  differ: Python waits up to 300 seconds on the promoted hub and 1800 seconds on the old hub, the
+  collection makes an initial read plus up to 40 more, 3 seconds apart, on either. In the
+  collection, a caller's `ignore_errors: true` does not reach the refusals of these two steps, and
+  their DELETE and create need the facts that only a proven earlier step sets. Differences: Python
+  records the Restores the generic cleanup selects for deletion in its state file (`archived_restores`), the collection
   reports only their names and count in its finalization result (`cleanup_restores`); Python step
   markers keep a resume from repeating the generic cleanup or the old-hub step once recorded
   complete, while the collection repeats both on every finalization pass until the phase
-  completes; Python reads the old hub's `restore-acm-passive-sync` at the disposition, while the
-  collection decides whether to delete it from a read taken earlier in the pass and, when that
-  read found nothing, applies the standard spec in place to a Restore that appeared since (#608).
+  completes.
   Operator statement: the repository's `docs/operations/usage.md` ("Restores the tool deletes or
   replaces").
 - **Backup continuity (#342).** Both independent proof owners require a complete

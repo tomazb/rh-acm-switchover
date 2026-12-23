@@ -331,6 +331,8 @@ def _run(monkeypatch, *, params: dict[str, Any], client=None, client_error=None,
         return client
 
     monkeypatch.setattr(acm_pod_owner_classify, "get_api_client", fake_get_api_client)
+    # The fakes stand above the HTTP client, which has the redirects.
+    monkeypatch.setattr(acm_pod_owner_classify, "refuse_redirects", lambda _client: None)
     try:
         acm_pod_owner_classify.main()
     except SystemExit:

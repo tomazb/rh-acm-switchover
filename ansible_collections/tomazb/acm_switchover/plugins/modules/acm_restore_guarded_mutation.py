@@ -419,9 +419,32 @@ def _record_create_response(result: dict, body, name: str) -> None:
         result.update(generation=metadata["generation"], generation_reported=True)
 
 
+def _repeat_only_reads(api_client) -> None:
+    """Leave GET and HEAD to urllib3's own retries; the guarded request is never repeated (#611).
+
+    Mirrored from lib/kube_client.py, which explains the policy and why each request carries it.
+    ``build_dynamic_client`` already refuses redirects.
+    """
+    from urllib3.util import Retry
+
+    pool_manager = api_client.rest_client.pool_manager
+    urlopen = pool_manager.urlopen
+    # Only connects are left: this list excludes the methods it is used for (an empty one would
+    # allow them all), and TLS failures count as `other`, where urllib3 ignores the method.
+    write_policy = Retry(total=3, other=0, allowed_methods=frozenset({"GET", "HEAD"}))
+
+    def urlopen_by_method(method, url, **kwargs):
+        if method.upper() not in ("GET", "HEAD"):
+            kwargs["retries"] = write_policy
+        return urlopen(method, url, **kwargs)
+
+    pool_manager.urlopen = urlopen_by_method
+
+
 def _resolve_restore_resource(kubeconfig: str, context: str, request_timeout, kind: str = RESTORE_KIND):
     """The explicitly routed client, resolved to the target kind's resource by live discovery."""
     client = build_dynamic_client(kubeconfig, context, request_timeout)
+    _repeat_only_reads(client.client)
     return client.resources.get(api_version=RESTORE_API_VERSION, kind=kind, name=_RESOURCE_NAMES[kind])
 
 

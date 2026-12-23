@@ -1,0 +1,92 @@
+---
+# One guarded DELETE attempt of delete_judged_restore.yml. Ansible decides an include loop's
+# `when` for every item before any included task runs, so each attempt guards itself: only a
+# `pending` outcome sends a DELETE. The first DELETE starts from it, and afterwards only a
+# conflict whose fresh read shows the same UID, still deletable, returns to it.
+
+- name: Attempt one guarded DELETE of the judged Restore
+  when:
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - _acm_judged_permitted | bool
+    - _acm_judged_outcome == 'pending'
+  block:
+    # The DELETE task is no_log (its arguments carry the kubeconfig path), so its own failure is
+    # censored; the classification below reports it from the module's reason only.
+    - name: Send the guarded DELETE of the judged Restore
+      block:
+        - name: Delete the judged Restore under its UID and resourceVersion
+          tomazb.acm_switchover.acm_restore_guarded_mutation:
+            kubeconfig: "{{ acm_switchover_hubs[_acm_judged_hub].kubeconfig }}"
+            context: "{{ acm_switchover_hubs[_acm_judged_hub].context }}"
+            action: delete
+            api_version: cluster.open-cluster-management.io/v1beta1
+            kind: Restore
+            namespace: open-cluster-management-backup
+            name: "{{ _acm_judged_target.name }}"
+            expected_uid: "{{ _acm_judged_target.uid }}"
+            expected_resource_version: "{{ _acm_judged_target.resource_version }}"
+            request_timeout: "{{ _acm_judged_schedule.request_timeout }}"
+          register: _acm_judged_delete
+          changed_when: >-
+            (_acm_judged_delete.changed | default(false)) or (_acm_judged_delete.would_change | default(false))
+          # Only a DELETE that removed nothing (a conflict or a 404) is no failure of its own.
+          failed_when: >-
+            (_acm_judged_delete.reason | default('unverifiable'))
+            not in ['ok', 'predicted', 'precondition_failed', 'not_found']
+          no_log: true
+      rescue:
+        - name: Leave a DELETE that was not accepted to the classification
+          ansible.builtin.debug:
+            msg: "The guarded DELETE of Restore {{ _acm_judged_target.name }} was not accepted."
+
+    - name: Classify the guarded DELETE of the judged Restore
+      ansible.builtin.set_fact:
+        _acm_judged_outcome: >-
+          {{
+            {'ok': 'deleted', 'predicted': 'predicted', 'not_found': 'gone', 'precondition_failed': 'conflict'}
+            .get(_acm_judged_reason, 'refused')
+          }}
+        _acm_judged_refusal: >-
+          {% if _acm_judged_reason == 'invalid_input' %}Restore {{ _acm_judged_target.name }} was read without
+          a usable metadata.uid or metadata.resourceVersion, so a DELETE could not be bound to it. It was not
+          deleted.{% else %}The DELETE of Restore {{ _acm_judged_target.name }} was not confirmed
+          ({{ _acm_judged_reason }}), so it is not known to be deleted.
+          Check the hub, then rerun finalization: it starts from a fresh read.{% endif %}
+      vars:
+        _acm_judged_reason: "{{ _acm_judged_delete.reason | default('unverifiable', true) }}"
+
+# Outside the block: its `when` is decided again for every task, and the outcome is known by now.
+- name: Read the Restore strictly after the conflict
+  ansible.builtin.include_tasks: read_named_restore.yml
+  vars:
+    _acm_named_restore: "{{ _acm_judged_target.name }}"
+    _acm_named_hub: "{{ _acm_judged_hub }}"
+  when: _acm_judged_outcome == 'conflict'
+
+# The target keeps its name and UID; only its resourceVersion is refreshed.
+- name: Judge the Restore again after the conflict
+  ansible.builtin.set_fact:
+    _acm_judged_outcome: "{{ _acm_judged_again if _acm_judged_again in ['gone', 'pending'] else 'refused' }}"
+    _acm_judged_target: >-
+      {{
+        _acm_judged_target
+        | combine({'resource_version': _acm_rule_restore.metadata.resourceVersion}
+                  if _acm_judged_again == 'pending' else {})
+      }}
+    _acm_judged_refusal: >-
+      {% if _acm_judged_again == 'replaced' %}Restore {{ _acm_judged_target.name }} was replaced after it was
+      read (UID {{ _acm_judged_target.uid }} was read, UID {{ _acm_rule_restore.metadata.uid }} is there now).
+      The replacement was not deleted. Inspect it, then rerun finalization.{% elif
+      _acm_judged_again == 'unexpected' %}Found unexpected Restore resource(s) blocking BackupSchedule
+      enablement: {{ _acm_judged_target.name }}. Refusing to delete non-switchover Restore resources
+      automatically.{% else %}{{ _acm_named_restore_read.problem }}{% endif %}
+  vars:
+    _acm_rule_restore: "{{ _acm_named_restore_read.restore }}"
+    _acm_judged_again: >-
+      {%- if _acm_named_restore_read.status == 'not_found' -%}gone
+      {%- elif _acm_named_restore_read.status != 'ok' -%}unreadable
+      {%- elif _acm_rule_restore.metadata.uid != _acm_judged_target.uid -%}replaced
+      {%- elif not (_acm_judged_still_deletable | bool) -%}unexpected
+      {%- else -%}pending
+      {%- endif -%}
+  when: _acm_judged_outcome == 'conflict'
