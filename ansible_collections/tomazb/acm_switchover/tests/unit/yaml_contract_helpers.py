@@ -40,6 +40,9 @@ def _workflow_entry_sections(outer: dict) -> tuple:
         "rescue" not in outer and "rescue" not in assessment and "rescue" not in identity and "rescue" not in recovery
     )
     assert tasks.index(assessment) < tasks.index(identity) < tasks.index(recovery) < tasks.index(phases)
+    # #517: each admits reserved extra-var names before its own condition is read.
     for active in (identity, recovery, phases):
-        assert _when_text(active) == "not (acm_switchover_backup_completed_assessed | bool)"
+        assert _when_text(active) == (
+            "lookup('tomazb.acm_switchover.admit_internal_inputs') not (acm_switchover_backup_completed_assessed | bool)"
+        )
     return assessment, identity, recovery, phases

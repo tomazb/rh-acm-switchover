@@ -25,7 +25,9 @@
     checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
     status: enter
   register: _checkpoint_enter
-  when: acm_switchover_execution.checkpoint.enabled | default(false)
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_execution.checkpoint.enabled | default(false)
 
 # Without this, a checkpoint-resumed run writes argocd_run_id: '' at phase end,
 # erasing the pause obligation recorded by primary_prep, and the rescue-path
@@ -35,6 +37,7 @@
     _acm_effective_argocd:
       run_id: "{{ (((_checkpoint_enter | default({})) or {}).get('facts', {}) or {}).get('argocd_run_id') }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_features.argocd.manage | default(false)
     - acm_switchover_execution.checkpoint.enabled | default(false)
     - ((acm_switchover_argocd | default({})).get('run_id') | default('', true)) | length == 0
@@ -47,7 +50,9 @@
   ansible.builtin.include_role:
     name: tomazb.acm_switchover.argocd_manage
     tasks_from: repause_recovery
-  when: not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
 
 # #635: the refusal of a dropped skip_observability_checks runs after the checkpoint enter and
 # the Argo CD re-pause recovery, before any phase work and outside the phase rescue, so a
@@ -57,11 +62,14 @@
 - name: Refuse dropping skip_observability_checks before the activation phase
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_refusal.yml"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
     - not (_acm_observability_resume_rules_applied | default(false) | bool)
 
 - name: Run activation phase
-  when: not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
   block:
     # The direct role entry (docs/variable-reference.md) proves its operator inputs
     # before any mutation.
@@ -117,6 +125,17 @@
           disable_auto_import_clear: "{{ acm_switchover_clear_auto_import_result | default({}) }}"
           immediate_import: "{{ acm_switchover_immediate_import_result | default({}) }}"
   rescue:
+    # #517: a policy refusal is re-raised before any failure bookkeeping, so the checkpoint, the
+    # re-pause marker and every paused Application stay as they were.
+    - name: Re-raise a policy refusal before failure bookkeeping
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     # Only an acknowledged write proves the marker durable; a visible one may not be.
     - name: Record the original activation failure
       ansible.builtin.set_fact:
@@ -165,6 +184,15 @@
           ansible.builtin.set_fact:
             _acm_repause_marker_durable: "{{ _acm_fail_transition.argocd_repause_recorded | default(false) }}"
       rescue:
+        - name: Re-raise a policy refusal of the failure write
+          tomazb.acm_switchover.checkpoint_phase:
+            propagate_refusal:
+              code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+              msg: "{{ _acm_phase_failure }} {{ ansible_failed_result.msg }}"
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - ansible_failed_result.acm_switchover_policy_refusal is defined
+
         - name: Report the failure the checkpoint could not record
           ansible.builtin.fail:
             msg: >-
@@ -202,5 +230,6 @@
           ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('auto_import_strategy_changed', false)
         }}
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_execution.checkpoint.enabled | default(false)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))

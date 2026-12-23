@@ -80,7 +80,9 @@
             tasks_from: identity_barrier
           vars:
             _acm_identity_barrier_requires_checkpoint: true
-          when: not (acm_switchover_backup_completed_assessed | bool)
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - not (acm_switchover_backup_completed_assessed | bool)
 
         # PR C decisions amendment 2.2 rule 3: a retry re-pauses Argo CD before any
         # further phase work when a failure rescue left the re-pause marker.
@@ -88,7 +90,9 @@
           ansible.builtin.include_role:
             name: tomazb.acm_switchover.argocd_manage
             tasks_from: repause_recovery
-          when: not (acm_switchover_backup_completed_assessed | bool)
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - not (acm_switchover_backup_completed_assessed | bool)
 
         # #635: a resume past a completed preflight may keep the skip_observability_checks
         # the run started with, but not drop it. Refused here, after the Argo CD re-pause and
@@ -98,11 +102,14 @@
             name: tomazb.acm_switchover.common
             tasks_from: observability_skip_on_resume
           when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
             - not (acm_switchover_backup_completed_assessed | bool)
             - (_checkpoint_enter | default({})).skipped_phase | default(false)
 
         - name: Run post-barrier switchover phases
-          when: not (acm_switchover_backup_completed_assessed | bool)
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - not (acm_switchover_backup_completed_assessed | bool)
           # #635: a resume had the skip_observability_checks rules applied above, and a run
           # whose preflight runs below decides afresh, so the phase roles do not apply them
           # again. A block variable, not a fact: it ends with this play.
@@ -135,6 +142,17 @@
                 name: tomazb.acm_switchover.finalization
 
           rescue:
+            # #517: a policy refusal is no phase failure: it is re-raised before any rescue work, so no
+            # Argo CD resume, re-pause record or checkpoint reset follows it.
+            - name: Re-raise a policy refusal before the switchover failure rescue
+              tomazb.acm_switchover.checkpoint_phase:
+                propagate_refusal:
+                  code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+                  msg: "{{ ansible_failed_result.msg }}"
+              when:
+                - lookup('tomazb.acm_switchover.admit_internal_inputs')
+                - ansible_failed_result.acm_switchover_policy_refusal is defined
+
             - name: Record the original switchover failure
               ansible.builtin.set_fact:
                 _acm_switchover_failure: "{{ ansible_failed_result.msg | default('Switchover failed') }}"
@@ -195,6 +213,15 @@
                   check_mode: true
                   when: (((acm_switchover_execution | default({}, true)).checkpoint | default({}, true)).enabled | default(false)) is sameas true
               rescue:
+                - name: Re-raise a policy refusal of the hub identity proof
+                  tomazb.acm_switchover.checkpoint_phase:
+                    propagate_refusal:
+                      code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+                      msg: "{{ _acm_switchover_failure }} {{ ansible_failed_result.msg }}"
+                  when:
+                    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+                    - ansible_failed_result.acm_switchover_policy_refusal is defined
+
                 - name: Refuse every failure-rescue write on the unproven hub identity
                   ansible.builtin.fail:
                     msg: >-
@@ -213,6 +240,15 @@
                     checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
                   register: _argocd_rescue_checkpoint
               rescue:
+                - name: Re-raise a policy refusal of the checkpoint read
+                  tomazb.acm_switchover.checkpoint_phase:
+                    propagate_refusal:
+                      code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+                      msg: "{{ _acm_switchover_failure }} {{ ansible_failed_result.msg }}"
+                  when:
+                    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+                    - ansible_failed_result.acm_switchover_policy_refusal is defined
+
                 # Unreadable: journal presence is unproven, so the journal rules apply.
                 - name: Record the unreadable checkpoint for the failure rescue
                   ansible.builtin.set_fact:
@@ -240,32 +276,41 @@
                   No Application was resumed; any the switchover paused stay paused.
                   {{ _acm_rescue_keep_pause_guidance }}
               when:
+                - lookup('tomazb.acm_switchover.admit_internal_inputs')
                 - _acm_role_entry_identity_refused | default(false) | bool
                 - acm_switchover_features.argocd.manage | default(false) | bool
 
             # #681: a refused identity proof also marks _acm_role_entry_identity_refused. The
             # writers below skip on it as well, but it only ever removes a write: the guard above
             # is what allows one.
-            - name: Attempt Argo CD resume on secondary hub after failure
-              ansible.builtin.include_role:
-                name: tomazb.acm_switchover.argocd_manage
-              vars:
-                acm_switchover_argocd_mode_override: resume
-                _argocd_discover_hub: secondary
+            - name: Resume Argo CD on the secondary hub after failure as best effort
               when:
+                - lookup('tomazb.acm_switchover.admit_internal_inputs')
                 - not (_acm_role_entry_identity_refused | default(false) | bool)
                 - not (_acm_rescue_under_journal | bool)
                 - acm_switchover_features.argocd.manage | default(false)
                 - acm_switchover_features.argocd.resume_on_failure | default(false)
-              ignore_errors: true  # noqa: ignore-errors
+              block:
+                - name: Attempt Argo CD resume on secondary hub after failure
+                  ansible.builtin.include_role:
+                    name: tomazb.acm_switchover.argocd_manage
+                  vars:
+                    acm_switchover_argocd_mode_override: resume
+                    _argocd_discover_hub: secondary
+              rescue:
+                # An ordinary failure of this best effort is not reported further; a policy refusal is.
+                - name: Re-raise a policy refusal from the secondary hub resume
+                  tomazb.acm_switchover.checkpoint_phase:
+                    propagate_refusal:
+                      code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+                      msg: "{{ _acm_switchover_failure }} {{ ansible_failed_result.msg }}"
+                  when:
+                    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+                    - ansible_failed_result.acm_switchover_policy_refusal is defined
 
-            - name: Attempt Argo CD resume on primary hub after failure
-              ansible.builtin.include_role:
-                name: tomazb.acm_switchover.argocd_manage
-              vars:
-                acm_switchover_argocd_mode_override: resume
-                _argocd_discover_hub: primary
+            - name: Resume Argo CD on the primary hub after failure as best effort
               when:
+                - lookup('tomazb.acm_switchover.admit_internal_inputs')
                 - not (_acm_role_entry_identity_refused | default(false) | bool)
                 - not (_acm_rescue_under_journal | bool)
                 - acm_switchover_features.argocd.manage | default(false)
@@ -273,31 +318,59 @@
                 - acm_switchover_hubs.primary is defined
                 - (acm_switchover_hubs.primary.kubeconfig | default('')) | length > 0
                 - (acm_switchover_hubs.primary.context | default('')) | length > 0
-              ignore_errors: true  # noqa: ignore-errors
+              block:
+                - name: Attempt Argo CD resume on primary hub after failure
+                  ansible.builtin.include_role:
+                    name: tomazb.acm_switchover.argocd_manage
+                  vars:
+                    acm_switchover_argocd_mode_override: resume
+                    _argocd_discover_hub: primary
+              rescue:
+                # An ordinary failure of this best effort is not reported further; a policy refusal is.
+                - name: Re-raise a policy refusal from the primary hub resume
+                  tomazb.acm_switchover.checkpoint_phase:
+                    propagate_refusal:
+                      code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+                      msg: "{{ _acm_switchover_failure }} {{ ansible_failed_result.msg }}"
+                  when:
+                    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+                    - ansible_failed_result.acm_switchover_policy_refusal is defined
 
-            - name: Reset primary prep checkpoint after Argo CD resume on failure
-              tomazb.acm_switchover.checkpoint_phase:
-                phase: primary_prep
-                checkpoint: "{{ acm_switchover_execution.checkpoint | combine({'reset_from': 'primary_prep'}) }}"
-                status: reset
-                operational_data:
-                  argocd_run_id: >-
-                    {{
-                      ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
-                      or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
-                    }}
-                  # An empty map means this run neither loaded nor discovered one (an entry refusal
-                  # ahead of the rehydration); '' is dropped by checkpoint_phase, so the recorded map stays.
-                  argocd_discovery_namespaces: >-
-                    {{ acm_switchover_argocd_discovery_namespaces
-                       if (acm_switchover_argocd_discovery_namespaces | default({}) | length) > 0 else '' }}
+            - name: Reset the primary_prep checkpoint after failure as best effort
               when:
+                - lookup('tomazb.acm_switchover.admit_internal_inputs')
                 - not (_acm_role_entry_identity_refused | default(false) | bool)
                 - not (_acm_rescue_under_journal | bool)
                 - acm_switchover_features.argocd.manage | default(false)
                 - acm_switchover_features.argocd.resume_on_failure | default(false)
                 - acm_switchover_execution.checkpoint.enabled | default(false)
-              ignore_errors: true  # noqa: ignore-errors
+              block:
+                - name: Reset primary prep checkpoint after Argo CD resume on failure
+                  tomazb.acm_switchover.checkpoint_phase:
+                    phase: primary_prep
+                    checkpoint: "{{ acm_switchover_execution.checkpoint | combine({'reset_from': 'primary_prep'}) }}"
+                    status: reset
+                    operational_data:
+                      argocd_run_id: >-
+                        {{
+                          ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+                          or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+                        }}
+                      # An empty map means this run neither loaded nor discovered one (an entry refusal
+                      # ahead of the rehydration); '' is dropped by checkpoint_phase, so the recorded map stays.
+                      argocd_discovery_namespaces: >-
+                        {{ acm_switchover_argocd_discovery_namespaces
+                           if (acm_switchover_argocd_discovery_namespaces | default({}) | length) > 0 else '' }}
+              rescue:
+                # An ordinary failure of this best effort is not reported further; a policy refusal is.
+                - name: Re-raise a policy refusal from the checkpoint reset
+                  tomazb.acm_switchover.checkpoint_phase:
+                    propagate_refusal:
+                      code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+                      msg: "{{ _acm_switchover_failure }} {{ ansible_failed_result.msg }}"
+                  when:
+                    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+                    - ansible_failed_result.acm_switchover_policy_refusal is defined
 
             - name: Resume Argo CD under the migration journal after failure
               ansible.builtin.include_role:
@@ -308,6 +381,7 @@
                   - secondary
                   - primary
               when:
+                - lookup('tomazb.acm_switchover.admit_internal_inputs')
                 - not (_acm_role_entry_identity_refused | default(false) | bool)
                 - _acm_rescue_under_journal | bool
                 - not (_argocd_repause_failed | default(false) | bool)
@@ -330,6 +404,7 @@
           ignore_errors: false
 
         - name: Build switchover report contract
+          when: lookup('tomazb.acm_switchover.admit_internal_inputs')
           ansible.builtin.set_fact:
             acm_switchover_report:
               schema_version: "1.0"
@@ -373,6 +448,7 @@
                 checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}, true) }}"
           rescue:
             - name: Fail on the unwritten switchover report artifact without hiding the run's own failure
+              when: lookup('tomazb.acm_switchover.admit_internal_inputs')
               ansible.builtin.fail:
                 msg: >-
                   {{ ansible_failed_result.msg | default('The switchover report artifact was not written.', true) }}

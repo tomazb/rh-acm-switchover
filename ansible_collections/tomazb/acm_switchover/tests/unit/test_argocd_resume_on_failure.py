@@ -28,6 +28,36 @@ def _get_task_block(playbook: list[dict]) -> dict:
     raise AssertionError("No rescue block found in playbook")
 
 
+_RESCUED_CODE = "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+
+
+def _propagates_refusals_only(rescue: list[dict]) -> bool:
+    """Whether a best-effort block's rescue only re-raises a rescued #517 policy refusal."""
+    if len(rescue) != 1:
+        return False
+    (task,) = rescue
+    propagated = (task.get("tomazb.acm_switchover.checkpoint_phase") or {}).get("propagate_refusal") or {}
+    return propagated.get("code") == _RESCUED_CODE and task.get("when") == [
+        "lookup('tomazb.acm_switchover.admit_internal_inputs')",
+        "ansible_failed_result.acm_switchover_policy_refusal is defined",
+    ]
+
+
+def _effective_rescue(rescue_tasks: list[dict]) -> list[dict]:
+    """The rescue with each best-effort block read as its one task under the block's condition.
+
+    #517: the journal-free resume and reset steps are blocks whose rescue swallows an
+    ordinary failure (as ``ignore_errors`` did) but re-raises a policy refusal.
+    """
+    effective = []
+    for task in rescue_tasks:
+        if "block" in task and len(task["block"]) == 1 and _propagates_refusals_only(task.get("rescue") or []):
+            effective.append({**task["block"][0], "when": task.get("when", []), "_best_effort": True})
+        else:
+            effective.append(task)
+    return effective
+
+
 def _get_switchover_recovery_blocks(playbook: list[dict]) -> tuple[dict, dict]:
     """Return the outer reporting block and its post-identity recovery block."""
     tasks = playbook[0].get("tasks", [])
@@ -82,7 +112,7 @@ def test_switchover_rescue_resumes_argocd_on_secondary():
     """switchover.yml rescue must attempt ArgoCD resume on secondary hub."""
     playbook = _load_playbook("switchover.yml")
     _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
-    rescue_tasks = recovery_block["rescue"]
+    rescue_tasks = _effective_rescue(recovery_block["rescue"])
 
     resume_tasks = [
         t
@@ -104,7 +134,7 @@ def test_switchover_rescue_resumes_argocd_on_primary():
     """switchover.yml rescue must attempt ArgoCD resume on primary hub."""
     playbook = _load_playbook("switchover.yml")
     _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
-    rescue_tasks = recovery_block["rescue"]
+    rescue_tasks = _effective_rescue(recovery_block["rescue"])
 
     resume_tasks = [
         t
@@ -129,7 +159,7 @@ def test_switchover_rescue_has_resume_on_failure_guard():
     """switchover.yml rescue resume tasks must be guarded by resume_on_failure flag."""
     playbook = _load_playbook("switchover.yml")
     _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
-    rescue_tasks = recovery_block["rescue"]
+    rescue_tasks = _effective_rescue(recovery_block["rescue"])
 
     resume_tasks = [
         t
@@ -146,7 +176,7 @@ def test_switchover_rescue_resets_primary_prep_checkpoint_after_resume_on_failur
     """After best-effort resume, retry must rerun primary_prep and re-pause GitOps."""
     playbook = _load_playbook("switchover.yml")
     _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
-    rescue_tasks = recovery_block["rescue"]
+    rescue_tasks = _effective_rescue(recovery_block["rescue"])
 
     reset_tasks = [
         task for task in rescue_tasks if task.get("tomazb.acm_switchover.checkpoint_phase", {}).get("status") == "reset"
@@ -173,7 +203,7 @@ def test_switchover_rescue_reset_preserves_argocd_run_id_for_retry():
     _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     reset_tasks = [
         task
-        for task in recovery_block["rescue"]
+        for task in _effective_rescue(recovery_block["rescue"])
         if task.get("tomazb.acm_switchover.checkpoint_phase", {}).get("status") == "reset"
     ]
 
@@ -191,7 +221,7 @@ def test_switchover_rescue_reset_preserves_argocd_discovery_namespaces_for_retry
     _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     reset_tasks = [
         task
-        for task in recovery_block["rescue"]
+        for task in _effective_rescue(recovery_block["rescue"])
         if task.get("tomazb.acm_switchover.checkpoint_phase", {}).get("status") == "reset"
     ]
 
@@ -229,25 +259,28 @@ def _journal_resume_task(rescue_tasks):
     return task
 
 
-def test_switchover_rescue_uses_ignore_errors():
-    """Journal-free resume tasks keep ignore_errors (unchanged since before R4-04)."""
+def test_switchover_rescue_resumes_best_effort_but_propagates_refusals():
+    """Journal-free resume and reset stay best effort; a #517 policy refusal is re-raised (no ignore_errors)."""
     playbook = _load_playbook("switchover.yml")
     _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
-    rescue_tasks = recovery_block["rescue"]
+    rescue_tasks = _effective_rescue(recovery_block["rescue"])
 
     resume_tasks = _journal_free_resume_tasks(rescue_tasks)
     assert len(resume_tasks) == 2
-    for task in resume_tasks:
-        assert (
-            task.get("ignore_errors") is True
-        ), f"Resume task must have ignore_errors: true, got: {task.get('ignore_errors')}"
+    reset_tasks = [
+        t for t in rescue_tasks if t.get("tomazb.acm_switchover.checkpoint_phase", {}).get("status") == "reset"
+    ]
+    for task in [*resume_tasks, *reset_tasks]:
+        assert task.get("_best_effort") is True, task.get("name")
+        assert "ignore_errors" not in task
+    assert not [t for t in recovery_block["rescue"] if "ignore_errors" in t]
 
 
 def test_switchover_rescue_reraises_failure():
     """switchover.yml rescue must re-raise the original failure after resume attempt."""
     playbook = _load_playbook("switchover.yml")
     _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
-    rescue_tasks = recovery_block["rescue"]
+    rescue_tasks = _effective_rescue(recovery_block["rescue"])
 
     fail_tasks = [t for t in rescue_tasks if "ansible.builtin.fail" in t]
     assert len(fail_tasks) >= 1, "rescue must re-raise original failure with ansible.builtin.fail"
@@ -297,7 +330,7 @@ def test_restore_only_rescue_resumes_secondary_only():
     """restore_only.yml rescue must resume ArgoCD on secondary hub only (no primary)."""
     playbook = _load_playbook("restore_only.yml")
     task_block = _get_task_block(playbook)
-    rescue_tasks = task_block["rescue"]
+    rescue_tasks = _effective_rescue(task_block["rescue"])
 
     resume_tasks = _journal_free_resume_tasks(rescue_tasks)
     assert (
@@ -313,7 +346,7 @@ def test_restore_only_rescue_has_resume_on_failure_guard():
     """restore_only.yml rescue resume tasks must be guarded by resume_on_failure flag."""
     playbook = _load_playbook("restore_only.yml")
     task_block = _get_task_block(playbook)
-    rescue_tasks = task_block["rescue"]
+    rescue_tasks = _effective_rescue(task_block["rescue"])
 
     resume_tasks = [
         t
@@ -326,25 +359,32 @@ def test_restore_only_rescue_has_resume_on_failure_guard():
         assert "resume_on_failure" in when_text, f"Resume task must be guarded by resume_on_failure flag. when: {when}"
 
 
-def test_restore_only_rescue_uses_ignore_errors():
-    """Journal-free restore_only resume keeps ignore_errors (unchanged since before R4-04)."""
+def test_restore_only_rescue_resumes_best_effort_but_propagates_refusals():
+    """Journal-free restore_only resume stays best effort; a #517 policy refusal is re-raised."""
     playbook = _load_playbook("restore_only.yml")
     task_block = _get_task_block(playbook)
-    rescue_tasks = task_block["rescue"]
+    rescue_tasks = _effective_rescue(task_block["rescue"])
 
     resume_tasks = _journal_free_resume_tasks(rescue_tasks)
     assert len(resume_tasks) == 1
     for task in resume_tasks:
-        assert (
-            task.get("ignore_errors") is True
-        ), f"Resume task must have ignore_errors: true, got: {task.get('ignore_errors')}"
+        assert task.get("_best_effort") is True, task.get("name")
+        assert "ignore_errors" not in task
+    assert not [t for t in task_block["rescue"] if "ignore_errors" in t]
+
+
+def test_both_playbook_rescues_re_raise_a_policy_refusal_first():
+    """#517: no resume, reset or report outcome follows a rescued policy refusal."""
+    for name in ("switchover.yml", "restore_only.yml"):
+        rescue = _get_task_block(_load_playbook(name))["rescue"]
+        assert _propagates_refusals_only(rescue[:1]), name
 
 
 def test_restore_only_rescue_reraises_failure():
     """restore_only.yml rescue must re-raise the original failure after resume attempt."""
     playbook = _load_playbook("restore_only.yml")
     task_block = _get_task_block(playbook)
-    rescue_tasks = task_block["rescue"]
+    rescue_tasks = _effective_rescue(task_block["rescue"])
 
     fail_tasks = [t for t in rescue_tasks if "ansible.builtin.fail" in t]
     assert len(fail_tasks) >= 1, "rescue must re-raise original failure with ansible.builtin.fail"

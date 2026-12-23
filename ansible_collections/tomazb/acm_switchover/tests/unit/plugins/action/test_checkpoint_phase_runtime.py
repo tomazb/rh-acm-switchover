@@ -38,6 +38,10 @@ from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_in
     REFUSAL_RESERVED_INPUT,
     REFUSAL_RESULT_KEY,
 )
+from ansible_collections.tomazb.acm_switchover.tests.unit.plugins.action.argocd_replay_helpers import (
+    complete_replay,
+    in_recovery_file,
+)
 
 try:
     from ansible.template import trust_as_template
@@ -5582,6 +5586,9 @@ def _mode_reader(tmp_path, operation) -> ActionModule:
     }
     checkpoint = {"enabled": True, "backend": "file", "path": str(path)}
     action = _make_checkpoint_action({**arguments[operation], "checkpoint": checkpoint})
+    if operation == "repause":
+        action._task.args["replay"] = complete_replay(path)
+        in_recovery_file(action)
     action._execute_module = MagicMock(return_value=_namespace_result("primary-uid"))
     return action
 
@@ -5782,6 +5789,7 @@ _ADMISSION_CALLS: dict[str, dict[str, Any]] = {
     "standalone": {"phase": "decommission", "status": "enter", "standalone_decommission_identity": True},
     "propagate_refusal": {"propagate_refusal": {"code": REFUSAL_CONFIRMATION, "msg": "x"}},
     "primary_prep_proof": {"primary_prep_proof": "begin"},
+    "argocd_proof": {"argocd_proof": "begin", "phase": "activation"},
     "disabled": {**_PHASE_CALL, "checkpoint": {"enabled": False}},
     "malformed-proof-hubs": {**_PHASE_CALL, "proof_hubs": None},
     "malformed-identity-barrier": {**_PHASE_CALL, "identity_barrier": "maybe"},

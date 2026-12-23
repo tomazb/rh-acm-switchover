@@ -29,6 +29,7 @@
 
 - name: Discover primary hub ACM-touching Argo CD Applications for advisory output
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (acm_switchover_features.skip_gitops_check | default(false))
     - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
   block:
@@ -53,6 +54,15 @@
         msg: "[primary] Unable to complete Argo CD check; continuing without raw failure details"
       when: (_gitops_primary_argocd_discovery_status | default({})).get('status', '') == 'error'
   rescue:
+    - name: Re-raise a policy refusal from the primary hub advisory discovery
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     - name: Continue after primary hub Argo CD advisory discovery failure
       ansible.builtin.debug:
         msg: "[primary] Unable to complete Argo CD check; continuing without raw failure details"
@@ -65,7 +75,9 @@
           category: included-role
 
 - name: Discover secondary hub ACM-touching Argo CD Applications for advisory output
-  when: not (acm_switchover_features.skip_gitops_check | default(false))
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not (acm_switchover_features.skip_gitops_check | default(false))
   block:
     - name: Run secondary hub read-only Argo CD discovery
       ansible.builtin.include_role:
@@ -88,6 +100,15 @@
         msg: "[secondary] Unable to complete Argo CD check; continuing without raw failure details"
       when: (_gitops_secondary_argocd_discovery_status | default({})).get('status', '') == 'error'
   rescue:
+    - name: Re-raise a policy refusal from the secondary hub advisory discovery
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     - name: Continue after secondary hub Argo CD advisory discovery failure
       ansible.builtin.debug:
         msg: "[secondary] Unable to complete Argo CD check; continuing without raw failure details"
@@ -103,6 +124,7 @@
   ansible.builtin.debug:
     msg: "[primary] No ACM-touching Argo CD Applications detected"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (acm_switchover_features.skip_gitops_check | default(false))
     - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
     - (_gitops_primary_argocd_discovery_status | default({})).get('status', '') != 'error'
@@ -140,6 +162,7 @@
 
 - name: Recommend an Argo CD pause when ACM-touching Applications sync automatically
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (acm_switchover_features.skip_gitops_check | default(false))
     - not (acm_switchover_features.argocd.manage | default(false))
     - _gitops_autosync_count | int > 0
@@ -164,7 +187,9 @@
           ACM-touching Application(s) with auto-sync detected. Use argocd.manage=true
           to pause auto-sync on the secondary hub before restore. Without pausing,
           Argo CD may revert restored resources.
-      when: _gitops_restore_only | bool
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _gitops_restore_only | bool
 
     - name: Report switchover Argo CD advisory recommendation
       ansible.builtin.debug:

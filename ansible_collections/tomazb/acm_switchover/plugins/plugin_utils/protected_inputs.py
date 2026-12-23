@@ -235,6 +235,17 @@ def decommission_confirmed(task_vars: Mapping, templar: Any) -> bool:
     return isinstance(confirmed, (bool, int, str)) and str(confirmed).lower() in ("true", "yes", "on", "1")
 
 
+def effective_operation(task_vars: Mapping, templar: Any) -> Mapping:
+    """``_acm_effective_operation | default(acm_switchover_operation | default({}), true)``.
+
+    Callers admit the extra vars first, so a pinned ``_acm_effective_operation`` is the
+    collection's own.
+    """
+    return _rendered_mapping(task_vars.get("_acm_effective_operation"), templar) or _rendered_mapping(
+        task_vars.get("acm_switchover_operation"), templar
+    )
+
+
 def decommission_authorization(task: Any, task_vars: Mapping, *, kind: str | None, templar: Any) -> str | None:
     """How a decommission step is authorized, or None when it is not.
 
@@ -244,8 +255,7 @@ def decommission_authorization(task: Any, task_vars: Mapping, *, kind: str | Non
     ``secondary`` and the include is the Observability teardown alone
     (``tasks_from: delete_observability``, ``kind`` MultiClusterObservability).
 
-    Callers admit the extra vars first, so a pinned ``_acm_effective_operation`` is the
-    collection's own. ``kind`` None asks for the whole decommission.
+    ``kind`` None asks for the whole decommission.
     """
     if decommission_confirmed(task_vars, templar):
         return "confirmed"
@@ -258,10 +268,7 @@ def decommission_authorization(task: Any, task_vars: Mapping, *, kind: str | Non
         or not _role_is(getattr(include, "_parent_role", None), "finalization")
     ):
         return None
-    # _acm_effective_operation | default(acm_switchover_operation | default({}), true)
-    operation = _rendered_mapping(task_vars.get("_acm_effective_operation"), templar) or _rendered_mapping(
-        task_vars.get("acm_switchover_operation"), templar
-    )
+    operation = effective_operation(task_vars, templar)
     old_hub_action = _rendered(operation.get("old_hub_action", "secondary"), templar)
     if old_hub_action == "decommission":
         return "embedded"

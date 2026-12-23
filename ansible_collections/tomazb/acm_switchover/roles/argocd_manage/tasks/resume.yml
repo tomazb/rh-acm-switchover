@@ -1,4 +1,24 @@
 ---
+- name: Refuse a mock Argo CD Application list in execute mode
+  tomazb.acm_switchover.checkpoint_phase:
+    propagate_refusal:
+      code: ACM517_INTERNAL_PROOF
+      msg: >-
+        Refusing acm_switchover_argocd_mock_apps in execute mode: it is a preview fixture for tests.
+        Remove it to resume the Argo CD Applications of the hub.
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_argocd_mock_apps is defined
+    - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
+
+# #517: an executing run acts only on the Applications this role entry read from this hub, so this
+# file, entered alone, neither resumes anything nor reports that there was nothing to resume.
+- name: Require this role entry's own Argo CD discovery of the hub
+  tomazb.acm_switchover.checkpoint_phase:
+    argocd_proof: require
+    hub: "{{ _argocd_discover_hub | default('primary') }}"
+    discovery: "{{ (_argocd_discovery_proof | default({})).proof | default({}) }}"
+
 # A non-empty acm_switchover_argocd.run_id means a pause may have landed (minted
 # only after pause-mode discovery confirmed Argo CD installed, or supplied via
 # checkpoint/operator). If discovery cannot see Applications now, resume cannot
@@ -19,6 +39,7 @@
       restore API visibility and retry, or resume Python-paused applications with
       acm_switchover.py --argocd-resume-only.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (acm_switchover_argocd_installed | default(false))
     - acm_switchover_argocd_mock_apps is not defined
     - >-
@@ -34,8 +55,18 @@
       (acm_switchover_argocd_discovery_namespaces | default({}) | length) == 0
       or _argocd_discover_hub in (acm_switchover_argocd_discovery_namespaces | default({}))
 
+# This entry's own read of the hub failed: that proves no absence, so nothing is reported as done.
+- name: Fail when this role entry's Argo CD discovery failed
+  ansible.builtin.fail:
+    msg: "Argo CD discovery failed; verify controller access and input, then retry."
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - (((_argocd_discovery_proof | default({})).proof | default({})).status | default('')) == 'error'
+
 - name: Resume auto-sync on previously paused applications
-  when: acm_switchover_argocd_installed | default(false)
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_argocd_installed | default(false)
   vars:
     # Determine the expected run_id for marker safety — only resume apps we paused.
     _argocd_expected_run_id: >-
@@ -53,39 +84,9 @@
           to the run_id from the pause operation, or use the switchover report
           artifact to find it.
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - _argocd_expected_run_id == ''
-
-    # In mock mode (integration testing without a real cluster), count all provided
-    # apps as restored (the fixture ensures they all have the pause annotation).
-    - name: Record mock resume summary
-      ansible.builtin.set_fact:
-        acm_switchover_argocd_summary: >-
-          {{
-            (acm_switchover_argocd_summary | default({'paused': 0, 'restored': 0}))
-            | combine({
-                'paused': ((acm_switchover_argocd_summary | default({})).get('paused', 0) | int),
-                'restored': (
-                  ((acm_switchover_argocd_summary | default({})).get('restored', 0) | int)
-                  + (acm_switchover_argocd_acm_apps | length | int)
-                )
-              })
-          }}
-        acm_switchover_argocd_summary_by_hub: >-
-          {%- set hub = _argocd_discover_hub -%}
-          {%- set existing = (acm_switchover_argocd_summary_by_hub | default({})).get(hub, {}) -%}
-          {{
-            (acm_switchover_argocd_summary_by_hub | default({}))
-            | combine({
-                hub: {
-                  'paused': (existing.get('paused', 0) | int),
-                  'restored': (existing.get('restored', 0) | int) + (acm_switchover_argocd_acm_apps | length | int)
-                }
-              })
-          }}
-      when:
-        - acm_switchover_argocd_mock_apps is defined
-        - acm_switchover_execution.mode | default('dry_run') == 'execute'
 
     # Live mode: iterate apps that have the pause annotation AND whose run_id matches.
     # The complex key name (acm-switchover.argoproj.io/paused-by) cannot be used with
@@ -111,10 +112,11 @@
                 item.metadata.annotations['acm-switchover.argoproj.io/original-sync-policy']
                 | from_json
               }}
-      loop: "{{ acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - acm_switchover_execution.mode | default('dry_run') == 'execute'
         - "'acm-switchover.argoproj.io/paused-by' in item.metadata.annotations"
@@ -130,10 +132,11 @@
           Skipped {{ item.metadata.namespace }}/{{ item.metadata.name }} —
           paused by run_id '{{ item.metadata.annotations['acm-switchover.argoproj.io/paused-by'] }}'
           (expected '{{ _argocd_expected_run_id }}')
-      loop: "{{ acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - _argocd_expected_run_id != ''
         - "'acm-switchover.argoproj.io/paused-by' in item.metadata.annotations"
@@ -180,6 +183,7 @@
               })
           }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - acm_switchover_execution.mode | default('dry_run') == 'execute'
 
@@ -205,7 +209,9 @@
           {%- endfor -%}
           {%- endif -%}
           {{ ns.count }}
-      when: acm_switchover_execution.mode | default('dry_run') != 'execute'
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - acm_switchover_execution.mode | default('dry_run') != 'execute'
 
     - name: Record resume preview summary
       ansible.builtin.set_fact:
@@ -234,7 +240,9 @@
                 }
               })
           }}
-      when: acm_switchover_execution.mode | default('dry_run') != 'execute'
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - acm_switchover_execution.mode | default('dry_run') != 'execute'
 
     # Ownership cannot be established for a policy annotation without its marker;
     # mutating would risk resuming an application paused by someone else.
@@ -246,10 +254,11 @@
           'acm-switchover.argoproj.io/paused-by' marker. Ownership cannot be
           established; leaving the application untouched. Inspect and remove the
           orphaned annotation manually.
-      loop: "{{ acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - "'acm-switchover.argoproj.io/paused-by' not in item.metadata.annotations"
         - "'acm-switchover.argoproj.io/original-sync-policy' in item.metadata.annotations"
@@ -267,10 +276,11 @@
           was paused by the Python tool, resume it with:
           acm_switchover.py --argocd-resume-only. Never patching spec.syncPolicy
           without a recoverable policy (ADR-0001).
-      loop: "{{ acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - "'acm-switchover.argoproj.io/paused-by' in item.metadata.annotations"
         - item.metadata.annotations['acm-switchover.argoproj.io/paused-by'] == _argocd_expected_run_id

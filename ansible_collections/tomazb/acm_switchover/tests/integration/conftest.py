@@ -533,9 +533,10 @@ def run_argocd_discovery_fixture(tmp_path):
         }
         if mock_apps is not None:
             vars_payload["acm_switchover_argocd_mock_apps"] = mock_apps
+            # #517: the mock Application list is a preview fixture; execute refuses it.
+            vars_payload["acm_switchover_execution"] = {"mode": "validate"}
 
-        vars_file = tmp_path / "argocd-discovery-vars.yml"
-        vars_file.write_text(yaml.safe_dump(vars_payload, sort_keys=False))
+        # #517: reserved internal names are play variables here, never extra vars.
         playbook_path = tmp_path / "argocd-discovery.yml"
         playbook_path.write_text(
             yaml.safe_dump(
@@ -544,6 +545,7 @@ def run_argocd_discovery_fixture(tmp_path):
                         "hosts": "localhost",
                         "connection": "local",
                         "gather_facts": False,
+                        "vars": vars_payload,
                         "tasks": [
                             {
                                 "name": "Run Argo CD discovery task path",
@@ -574,8 +576,6 @@ def run_argocd_discovery_fixture(tmp_path):
             str(playbook_path),
             "-i",
             "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
-            "-e",
-            f"@{vars_file}",
         ]
         if check_mode:
             command.append("--check")
@@ -592,9 +592,54 @@ def run_argocd_discovery_fixture(tmp_path):
     return _run
 
 
+_PAUSED_BY = "acm-switchover.argoproj.io/paused-by"
+
+
+def _live_application(app: dict) -> dict:
+    """A fixture Application as the API serves it (the mock list omits server fields)."""
+    served = json.loads(json.dumps(app))
+    served.setdefault("apiVersion", "argoproj.io/v1alpha1")
+    served.setdefault("kind", "Application")
+    served["metadata"].setdefault("resourceVersion", "1")
+    served["metadata"].setdefault("annotations", {})
+    served.setdefault("spec", {}).setdefault("syncPolicy", {})
+    return served
+
+
+def _fixture_run_id(pause_apps: list[dict], resume_apps: list[dict]) -> str | None:
+    """The run ID the resume Applications were paused under for the Applications this run pauses."""
+    automated = {
+        (app["metadata"]["namespace"], app["metadata"]["name"])
+        for app in pause_apps
+        if ((app.get("spec") or {}).get("syncPolicy") or {}).get("automated")
+    }
+    run_ids = {
+        ((app["metadata"].get("annotations") or {}).get(_PAUSED_BY))
+        for app in resume_apps
+        if (app["metadata"]["namespace"], app["metadata"]["name"]) in automated
+    } - {None}
+    assert len(run_ids) <= 1, run_ids
+    return next(iter(run_ids), None)
+
+
 @pytest.fixture
 def run_argocd_fixture(tmp_path):
-    def _run(fixture_name: str, overrides: dict | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
+    """Run playbooks/argocd_manage_test.yml with a fixture's variables as play variables.
+
+    #517: reserved internal names are refused as extra vars, and the mock Application list is
+    a preview-only fixture. Previews keep it; an execute run serves the same Applications
+    from a stateful fake API on each hub instead (pause on primary, resume on secondary),
+    unless ``mock_in_execute`` asks for the refused combination itself.
+    """
+    hubs: list[FakeArgoCDHub] = []
+
+    def _run(
+        fixture_name: str,
+        overrides: dict | None = None,
+        *,
+        mock_in_execute: bool = False,
+        native_check: bool = False,
+    ) -> tuple[subprocess.CompletedProcess[str], dict]:
         repo_root = _find_repo_root()
         fixture_path = (
             repo_root / "ansible_collections/tomazb/acm_switchover/tests/integration/fixtures/argocd" / fixture_name
@@ -602,50 +647,93 @@ def run_argocd_fixture(tmp_path):
         vars_payload = yaml.safe_load(fixture_path.read_text()) or {}
         if overrides:
             _merge_test_vars(vars_payload, overrides)
+        # The examples inventory pins acm_switchover_execution.mode to execute.
+        mode = (vars_payload.get("acm_switchover_execution") or {}).get("mode", "execute")
+        if mode == "execute" and not mock_in_execute:
+            pause_apps = vars_payload.pop("acm_switchover_argocd_mock_apps", [])
+            resume_apps = vars_payload.pop("acm_switchover_argocd_mock_apps_for_resume", pause_apps)
+            primary = FakeArgoCDHub(
+                cluster_uid="primary-uid", applications=[_live_application(app) for app in pause_apps]
+            )
+            hubs.append(primary)
+            secondary = FakeArgoCDHub(
+                cluster_uid="secondary-uid", applications=[_live_application(app) for app in resume_apps]
+            )
+            hubs.append(secondary)
+            served = {}
+            for role, hub in (("primary", primary), ("secondary", secondary)):
+                kubeconfig = tmp_path / f"{role}.kubeconfig"
+                write_kubeconfig(kubeconfig, context=f"{role}-hub", server=hub.url)
+                served[role] = {"kubeconfig": str(kubeconfig), "context": f"{role}-hub"}
+            vars_payload["acm_switchover_hubs"] = served
+            run_id = _fixture_run_id(pause_apps, resume_apps)
+            if run_id is not None and not (vars_payload.get("acm_switchover_argocd") or {}).get("run_id"):
+                vars_payload.setdefault("acm_switchover_argocd", {})["run_id"] = run_id
 
-        vars_file = tmp_path / "vars.yml"
-        vars_file.write_text(yaml.safe_dump(vars_payload, sort_keys=False))
-
-        env = _ansible_env(repo_root, tmp_path)
-
+        playbook_path = tmp_path / "argocd-manage-test.yml"
+        playbook_path.write_text(
+            yaml.safe_dump(
+                [
+                    {
+                        "ansible.builtin.import_playbook": str(
+                            repo_root / "ansible_collections/tomazb/acm_switchover/playbooks/argocd_manage_test.yml"
+                        ),
+                        "vars": vars_payload,
+                    }
+                ],
+                sort_keys=False,
+            )
+        )
         summary_path = tmp_path / "summary.json"
-
         completed = subprocess.run(
             [
                 "ansible-playbook",
-                "ansible_collections/tomazb/acm_switchover/playbooks/argocd_manage_test.yml",
+                str(playbook_path),
                 "-i",
                 "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
                 "-e",
-                f"@{vars_file}",
-                "-e",
                 f"summary_path={summary_path}",
+                *(["--check"] if native_check else []),
             ],
             cwd=repo_root,
             capture_output=True,
             text=True,
             check=False,
-            env=env,
+            env=_ansible_env(repo_root, tmp_path),
             timeout=300,
         )
 
         summary = json.loads(summary_path.read_text()) if summary_path.exists() else {}
         return completed, summary
 
-    return _run
+    try:
+        yield _run
+    finally:
+        for hub in hubs:
+            hub.close()
 
 
 @pytest.fixture
 def run_argocd_scoped_validation(tmp_path):
     def _run(*, query, namespaces) -> subprocess.CompletedProcess[str]:
         repo_root = _find_repo_root()
-        vars_file = tmp_path / "argocd-scoped-validation-vars.yml"
-        vars_file.write_text(
+        # #517: the injected internal results are play variables, never extra vars.
+        playbook_path = tmp_path / "argocd-scoped-validation.yml"
+        playbook_path.write_text(
             yaml.safe_dump(
-                {
-                    "_argocd_scoped_live_query": query,
-                    "_argocd_trusted_discovery_namespaces": namespaces,
-                },
+                [
+                    {
+                        "ansible.builtin.import_playbook": str(
+                            repo_root
+                            / "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks"
+                            / "argocd_scoped_validation.yml"
+                        ),
+                        "vars": {
+                            "_argocd_scoped_live_query": query,
+                            "_argocd_trusted_discovery_namespaces": namespaces,
+                        },
+                    }
+                ],
                 sort_keys=False,
             ),
             encoding="utf-8",
@@ -654,11 +742,9 @@ def run_argocd_scoped_validation(tmp_path):
         return subprocess.run(
             [
                 "ansible-playbook",
-                "ansible_collections/tomazb/acm_switchover/tests/integration/playbooks/argocd_scoped_validation.yml",
+                str(playbook_path),
                 "-i",
                 "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
-                "-e",
-                f"@{vars_file}",
             ],
             cwd=repo_root,
             capture_output=True,

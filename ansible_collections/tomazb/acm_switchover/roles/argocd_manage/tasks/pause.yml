@@ -1,6 +1,36 @@
 ---
+- name: Refuse a mock Argo CD Application list in execute mode
+  tomazb.acm_switchover.checkpoint_phase:
+    propagate_refusal:
+      code: ACM517_INTERNAL_PROOF
+      msg: >-
+        Refusing acm_switchover_argocd_mock_apps in execute mode: it is a preview fixture for tests.
+        Remove it to pause the Argo CD Applications of the hub.
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_argocd_mock_apps is defined
+    - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
+
+# #517: an executing run acts only on the Applications this role entry read from this hub, so this
+# file, entered alone, neither pauses anything nor reports that there was nothing to pause.
+- name: Require this role entry's own Argo CD discovery of the hub
+  tomazb.acm_switchover.checkpoint_phase:
+    argocd_proof: require
+    hub: "{{ _argocd_discover_hub | default('primary') }}"
+    discovery: "{{ (_argocd_discovery_proof | default({})).proof | default({}) }}"
+
+# This entry's own read of the hub failed: that proves no absence, so nothing is reported as done.
+- name: Fail when this role entry's Argo CD discovery failed
+  ansible.builtin.fail:
+    msg: "Argo CD discovery failed; verify controller access and input, then retry."
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - (((_argocd_discovery_proof | default({})).proof | default({})).status | default('')) == 'error'
+
 - name: Pause auto-sync on discovered applications
-  when: acm_switchover_argocd_installed | default(false)
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_argocd_installed | default(false)
   vars:
     _argocd_pause_run_id: >-
       {{
@@ -8,36 +38,6 @@
         or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
       }}
   block:
-    # In mock mode (integration testing without a real cluster), skip k8s patching.
-    - name: Record mock pause summary
-      ansible.builtin.set_fact:
-        acm_switchover_argocd_summary: >-
-          {{
-            (acm_switchover_argocd_summary | default({'paused': 0, 'restored': 0}))
-            | combine({
-                'paused': (
-                  ((acm_switchover_argocd_summary | default({})).get('paused', 0) | int)
-                  + (acm_switchover_argocd_acm_apps | length | int)
-                ),
-                'restored': ((acm_switchover_argocd_summary | default({})).get('restored', 0) | int)
-              })
-          }}
-        acm_switchover_argocd_summary_by_hub: >-
-          {%- set hub = _argocd_discover_hub | default('primary') -%}
-          {%- set existing = (acm_switchover_argocd_summary_by_hub | default({})).get(hub, {}) -%}
-          {{
-            (acm_switchover_argocd_summary_by_hub | default({}))
-            | combine({
-                hub: {
-                  'paused': (existing.get('paused', 0) | int) + (acm_switchover_argocd_acm_apps | length | int),
-                  'restored': (existing.get('restored', 0) | int)
-                }
-              })
-          }}
-      when:
-        - acm_switchover_argocd_mock_apps is defined
-        - acm_switchover_execution.mode | default('dry_run') == 'execute'
-
     # Discovery mints a run_id in pause mode when Argo CD is installed; a pause
     # marker written without one could never be matched by any resume run.
     - name: Require run_id before pausing
@@ -47,6 +47,7 @@
           in pause mode when Argo CD is installed. Refusing to write an
           unmatchable pause marker.
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
         - (_argocd_pause_run_id | default('', true) | length) == 0
@@ -66,10 +67,11 @@
           }}, and overwriting it would destroy the saved original policy.
           Resume or clean up the earlier pause first (Python-paused Applications:
           acm_switchover.py --argocd-resume-only).
-      loop: "{{ acm_switchover_argocd_acm_apps }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_acm_apps) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
         - item.autosync_enabled | bool
@@ -106,11 +108,12 @@
                 (item.spec.syncPolicy | default({}))
                 | combine({'automated': none})
               }}
-      loop: "{{ acm_switchover_argocd_acm_apps }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_acm_apps) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       register: acm_argocd_pause_results
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - acm_switchover_execution.mode | default('dry_run') == 'execute'
         - item.autosync_enabled | bool
@@ -127,11 +130,12 @@
         kind: Application
         namespace: "{{ item.metadata.namespace }}"
         name: "{{ item.metadata.name }}"
-      loop: "{{ acm_switchover_argocd_acm_apps }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_acm_apps) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       register: acm_argocd_post_pause_apps
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - acm_switchover_execution.mode | default('dry_run') == 'execute'
         - not ansible_check_mode
@@ -143,10 +147,11 @@
           Argo CD Application {{ item.item.metadata.namespace }}/{{ item.item.metadata.name }}
           auto-sync remains enabled after pause. Check for Argo CD controller reconciliation,
           ApplicationSet management, or RBAC/patch conflicts before retrying.
-      loop: "{{ acm_argocd_post_pause_apps.results | default([]) }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_argocd_post_pause_apps.results | default([])) }}"
       loop_control:
         label: "{{ item.item.metadata.namespace }}/{{ item.item.metadata.name }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - acm_switchover_execution.mode | default('dry_run') == 'execute'
         - not (item.skipped | default(false))
@@ -194,6 +199,7 @@
               })
           }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_mock_apps is not defined
         - acm_switchover_execution.mode | default('dry_run') == 'execute'
 
@@ -211,7 +217,9 @@
           {%- endif -%}
           {%- endfor -%}
           {{ ns.count }}
-      when: acm_switchover_execution.mode | default('dry_run') != 'execute'
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - acm_switchover_execution.mode | default('dry_run') != 'execute'
 
     - name: Record pause preview summary
       ansible.builtin.set_fact:
@@ -240,4 +248,25 @@
                 }
               })
           }}
-      when: acm_switchover_execution.mode | default('dry_run') != 'execute'
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - acm_switchover_execution.mode | default('dry_run') != 'execute'
+
+# #517: under a re-pause replay (repause_recovery.yml) this hub's outcome joins the proof the
+# marker clear needs: Argo CD absent, already paused, or paused above and read back. Elsewhere
+# there is nothing to attest.
+- name: Attest this hub's Argo CD re-pause
+  tomazb.acm_switchover.checkpoint_phase:
+    argocd_proof: attest
+    hub: "{{ _argocd_discover_hub | default('primary') }}"
+    discovery: "{{ (_argocd_discovery_proof | default({})).proof | default({}) }}"
+    replay: "{{ (_argocd_repause_replay | default({})).proof | default({}) }}"
+    run_id: >-
+      {{
+        ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
+        or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
+      }}
+    target: "{{ (_acm_effective_hubs | default(acm_switchover_hubs | default({})))[_argocd_discover_hub | default('primary')] | default({}) }}"
+    pause_results: "{{ acm_argocd_pause_results | default({}) }}"
+    post_pause: "{{ acm_argocd_post_pause_apps | default({}) }}"
+  register: _argocd_repause_replay

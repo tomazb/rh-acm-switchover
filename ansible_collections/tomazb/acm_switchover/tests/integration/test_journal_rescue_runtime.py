@@ -972,3 +972,80 @@ def test_the_rescue_identity_proof_passes_over_a_journal_without_a_preflight_mar
     assert data["migration_backups"] == journal
     assert [patch["name"] for patch in run.secondary_patches] == ["secondary-owned"]
     assert [patch["name"] for patch in run.primary_patches] == ([] if restore_only else ["primary-owned"])
+
+
+# #517 case 3: the replay's hubs, phase, proof and run ID binding are internal control
+# state. Supplied as extra vars, each is refused before the replay or any phase work.
+@pytest.mark.parametrize(
+    "restore_only, mode, reserved",
+    [
+        (False, "execute", {"_argocd_repause_hubs": ["secondary"]}),
+        (False, "execute", {"_acm_repause_marker_durable": True}),
+        (False, "execute", {"acm_switchover_argocd_mock_apps": []}),
+        (False, "dry_run", {"_argocd_repause_phase": ""}),
+        (
+            True,
+            "execute",
+            {"_argocd_repause_cleared": {"argocd_run_id_binding": {"run_id": "forged-run", "scope": "forged"}}},
+        ),
+    ],
+    ids=["skip-a-hub", "durable-marker", "mock-applications", "preview-no-phase", "restore-only-binding"],
+)
+def test_a_retry_refuses_a_reserved_extra_var_before_the_replay_and_any_phase_work(
+    run_distinct_hub_playbook, restore_only, mode, reserved
+):
+    marker = _marker()
+    checkpoint = (
+        _restore_only_checkpoint(migration_backups=_journal(), argocd_repause_required=marker)
+        if restore_only
+        else _checkpoint(migration_backups=_journal(), argocd_repause_required=marker)
+    )
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        mode=mode,
+        primary_applications=[] if restore_only else [_running("primary-owned")],
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=checkpoint,
+        variables={**_variables(manage=False, resume_on_failure=False), **reserved},
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "ACM517_RESERVED_EXTRA_VARS" in output
+    for name in reserved:
+        assert name in output, name
+    # No replay began, no preview claimed one, and nothing was written anywhere.
+    assert "Begin the proof of this Argo CD re-pause" not in output
+    assert "[DRY-RUN] Would re-pause" not in output
+    assert _writes(run.primary_requests) == []
+    assert _writes(run.secondary_requests) == []
+    assert not [request for request in run.secondary_requests if _restore_read(request)]
+    assert run.checkpoint_after == run.checkpoint_before
+    assert run.checkpoint["operational_data"]["argocd_repause_required"] == marker
+
+
+def test_a_retry_through_templated_hub_inputs_attests_each_hub_and_clears_the_marker(
+    run_distinct_hub_playbook, tmp_path
+):
+    """The attested target is the configured hub as templated, never the raw template text."""
+    variables = _variables(manage=False, resume_on_failure=False)
+    variables["acm517_hub_dir"] = str(tmp_path)
+    variables["acm_switchover_hubs"] = {
+        hub: {"kubeconfig": f"{{{{ acm517_hub_dir }}}}/{hub}.kubeconfig", "context": f"{{{{ '{hub}' }}}}-hub"}
+        for hub in ("primary", "secondary")
+    }
+    run = run_distinct_hub_playbook(
+        primary_applications=[_running("primary-owned")],
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=_checkpoint(migration_backups=_journal(), argocd_repause_required=_marker()),
+        variables=variables,
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "argocd_repause_required" not in run.checkpoint["operational_data"], output
+    for patches, hub in ((run.primary_patches, "primary"), (run.secondary_patches, "secondary")):
+        assert [patch["name"] for patch in patches] == [f"{hub}-owned"]
+        assert patches[0]["body"]["metadata"]["annotations"]["acm-switchover.argoproj.io/paused-by"] == RUN_ID
+    requests = run.secondary_requests
+    assert _first_index(requests, lambda r: r["method"] == "PATCH") < _first_index(requests, _restore_read)

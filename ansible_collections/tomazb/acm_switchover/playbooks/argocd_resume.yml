@@ -61,6 +61,7 @@
       ansible.builtin.set_fact:
         _argocd_resume_checkpoint_path: "{{ (acm_switchover_execution | default({})).get('checkpoint', {}).get('path', '') }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_resume_checkpoint_lookup_required | default(false)
 
     - name: Resolve checkpoint path to absolute path (controller-side)
@@ -72,6 +73,7 @@
             else (lookup('env', 'PWD') ~ '/' ~ _argocd_resume_checkpoint_path)
           }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_resume_checkpoint_lookup_required | default(false)
 
     - name: Validate persisted checkpoint path
@@ -79,6 +81,7 @@
         path: "{{ _argocd_resume_checkpoint_path_abs }}"
         path_type: artifact
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_resume_checkpoint_lookup_required | default(false)
         - (_argocd_resume_checkpoint_path_abs | default('')) | length > 0
 
@@ -87,6 +90,7 @@
         path: "{{ _argocd_resume_checkpoint_path_abs }}"
       register: _argocd_resume_checkpoint_stat
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_resume_checkpoint_lookup_required | default(false)
         - (_argocd_resume_checkpoint_path_abs | default('')) | length > 0
 
@@ -95,6 +99,7 @@
         src: "{{ _argocd_resume_checkpoint_path_abs }}"
       register: _argocd_resume_checkpoint_slurp
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_resume_checkpoint_lookup_required | default(false)
         - (_argocd_resume_checkpoint_stat.stat.exists | default(false))
 
@@ -102,6 +107,7 @@
       ansible.builtin.set_fact:
         _argocd_resume_checkpoint: "{{ _argocd_resume_checkpoint_slurp.content | b64decode | from_json }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_resume_checkpoint_lookup_required | default(false)
         - (_argocd_resume_checkpoint_stat.stat.exists | default(false))
 
@@ -110,6 +116,7 @@
         _acm_effective_argocd:
           run_id: "{{ (_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id') }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_resume_checkpoint_lookup_required | default(false)
         - _argocd_resume_checkpoint is defined
         - ((_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id') | default('', true)) | length > 0
@@ -118,6 +125,7 @@
       ansible.builtin.fail:
         msg: "Checkpoint operational_data.argocd_discovery_namespaces must be a mapping."
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_execution.checkpoint.enabled | default(false)
         - _argocd_resume_checkpoint is defined
         - (((_argocd_resume_checkpoint | default({})).get('operational_data') or {}) is mapping)
@@ -160,11 +168,12 @@
       vars:
         _argocd_application_namespace_pattern: '[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?'
       loop: >-
-        {{
+        {{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (
           (_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_discovery_namespaces', {})
           | dict2items
-        }}
+        ) }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_execution.checkpoint.enabled | default(false)
         - _argocd_resume_checkpoint is defined
         - ((_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_discovery_namespaces')) is mapping
@@ -175,6 +184,7 @@
         acm_switchover_argocd_discovery_namespaces: >-
           {{ (_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_discovery_namespaces', {}) }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_execution.checkpoint.enabled | default(false)
         - _argocd_resume_checkpoint is defined
         - ((_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_discovery_namespaces')) is mapping
@@ -287,7 +297,17 @@
             acm_switchover_argocd_mode_override: resume
             _argocd_discover_hub: secondary
       rescue:
+        - name: Re-raise a policy refusal from the secondary hub resume
+          tomazb.acm_switchover.checkpoint_phase:
+            propagate_refusal:
+              code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+              msg: "{{ ansible_failed_result.msg }}"
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - ansible_failed_result.acm_switchover_policy_refusal is defined
+
         - name: Record secondary hub resume failure
+          when: lookup('tomazb.acm_switchover.admit_internal_inputs')
           ansible.builtin.set_fact:
             _argocd_resume_hub_failures: >-
               {{
@@ -297,6 +317,7 @@
 
     - name: Resume autosync on primary hub
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_resume_effective_hubs.primary is defined
         - ((_argocd_resume_effective_hubs.primary | default({})).kubeconfig | default('')) | length > 0
         - ((_argocd_resume_effective_hubs.primary | default({})).context | default('')) | length > 0
@@ -309,6 +330,15 @@
             acm_switchover_argocd_mode_override: resume
             _argocd_discover_hub: primary
       rescue:
+        - name: Re-raise a policy refusal from the primary hub resume
+          tomazb.acm_switchover.checkpoint_phase:
+            propagate_refusal:
+              code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+              msg: "{{ ansible_failed_result.msg }}"
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - ansible_failed_result.acm_switchover_policy_refusal is defined
+
         - name: Record primary hub resume failure
           ansible.builtin.set_fact:
             _argocd_resume_hub_failures: >-
@@ -323,7 +353,9 @@
           Argo CD resume failed on
           {{ _argocd_resume_hub_failures | map(attribute='hub') | join(', ') }}:
           {{ _argocd_resume_hub_failures | map(attribute='error') | join(' | ') }}
-      when: (_argocd_resume_hub_failures | default([]) | length) > 0
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - (_argocd_resume_hub_failures | default([]) | length) > 0
 
     - name: Publish standalone Argo CD resume result
       ansible.builtin.set_fact:

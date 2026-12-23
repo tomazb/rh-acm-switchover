@@ -97,6 +97,7 @@ def test_finalization_uses_the_same_proof_before_its_entry():
 
 
 PLAYBOOKS = Path(__file__).resolve().parents[2] / "playbooks"
+ADMIT = "lookup('tomazb.acm_switchover.admit_internal_inputs')"
 MARKER_GATE = "not (_acm_role_entry_identity_refused | default(false) | bool)"
 
 
@@ -124,6 +125,7 @@ def _writes(task: dict) -> bool:
     return role == "tomazb.acm_switchover.argocd_manage" or (
         checkpoint is not None
         and not (checkpoint or {}).get("read_facts")
+        and set(checkpoint) != {"propagate_refusal"}  # #517: fails the task, reads and writes nothing
         and not ((checkpoint or {}).get("identity_barrier") and task.get("check_mode") is True)
     )
 
@@ -176,15 +178,19 @@ def test_the_play_rescue_proves_the_hub_identity_before_any_recovery_write(playb
     assert writers
     flat = list(_walk(rescue))
     assert sorted({hub for index in writers for hub in _writer_hubs(flat[index])}) == hubs
-    (refuse,) = guard["rescue"]
+    # #517: a policy refusal of the proof is re-raised as one before anything can reword it.
+    reraise, refuse = guard["rescue"]
+    assert set(reraise[CHECKPOINT]) == {"propagate_refusal"}
+    assert reraise["when"] == [ADMIT, "ansible_failed_result.acm_switchover_policy_refusal is defined"]
     assert set(refuse) == {"name", "ansible.builtin.fail"}
     # Round 9: both reports that nothing was resumed carry the one guidance text.
-    guidance = rescue[0]["ansible.builtin.set_fact"]["_acm_rescue_keep_pause_guidance"]
+    guidance = rescue[1]["ansible.builtin.set_fact"]["_acm_rescue_keep_pause_guidance"]
     (report,) = [task for task in flat if "refused role entry leaves in place" in task["name"]]
     placeholder = "{{ _acm_rescue_keep_pause_guidance }}"
     outcome = report["ansible.builtin.set_fact"]["_argocd_rescue_outcome"]
     assert placeholder in refuse["ansible.builtin.fail"]["msg"] and placeholder in outcome
     assert report["when"] == [
+        ADMIT,
         "_acm_role_entry_identity_refused | default(false) | bool",
         "acm_switchover_features.argocd.manage | default(false) | bool",
     ]
@@ -195,14 +201,20 @@ def test_the_play_rescue_proves_the_hub_identity_before_any_recovery_write(playb
     assert "restore the pause where it is not" in retry
     assert "argocd_resume.yml" not in retry
     assert abandon.startswith("resume them with playbooks/argocd_resume.yml after review.")
-    # Only the failure record comes first; it reads nothing and writes nothing.
-    assert [set(task) - {"name"} for task in rescue[:guard_at]] == [{"ansible.builtin.set_fact"}]
+    # Only the re-raise of a policy refusal (#517) and the failure record come first; they read
+    # and write nothing.
+    first, *before = rescue[:guard_at]
+    assert set(first) == {"name", CHECKPOINT, "when"}
+    assert set(first[CHECKPOINT]) == {"propagate_refusal"}
+    assert [set(task) - {"name"} for task in before] == [{"ansible.builtin.set_fact"}]
     assert min(writers) > flat.index(guard)
     # No rescue task carries tags, so every tag selection runs the guard with the writers.
     for task in flat:
         assert "tags" not in task, task["name"]
-    # The marker may still skip a writer; it never allows one.
+    # The marker may still skip a writer; it never allows one. A best-effort writer has its
+    # conditions on the block around it (#517).
     for index in writers:
-        assert MARKER_GATE in flat[index]["when"], flat[index]["name"]
+        (owner,) = [task for task in rescue if any(inner is flat[index] for inner in _walk([task]))]
+        assert MARKER_GATE in owner["when"], flat[index]["name"]
     (reject,) = [task for task in play["pre_tasks"] if "role-entry identity refusal marker" in task.get("name", "")]
     assert reject["ansible.builtin.assert"]["that"] == ["_acm_role_entry_identity_refused is not defined"]

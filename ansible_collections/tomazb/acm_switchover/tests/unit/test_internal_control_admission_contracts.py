@@ -24,6 +24,13 @@ ADMISSION_CALL = "lookup('tomazb.acm_switchover.admit_internal_inputs')"
 #: Files in which every decision is protected.
 PROTECTED_TASK_FILES = (
     "playbooks/decommission.yml",
+    "roles/argocd_manage/tasks/discover.yml",
+    "roles/argocd_manage/tasks/journal_rescue.yml",
+    "roles/argocd_manage/tasks/main.yml",
+    "roles/argocd_manage/tasks/pause.yml",
+    "roles/argocd_manage/tasks/repause_recovery.yml",
+    "roles/argocd_manage/tasks/resume.yml",
+    "roles/argocd_manage/tasks/validate_scoped_discovery.yml",
     "roles/decommission/tasks/delete_managed_clusters.yml",
     "roles/decommission/tasks/delete_multiclusterhub.yml",
     "roles/decommission/tasks/delete_observability.yml",
@@ -58,6 +65,50 @@ PROTECTED_TASK_SCOPES = {
             "Mark checkpoint phase completion",
         }
     ),
+}
+
+#: Files #517 protects except for the named tasks. The list is exact: a task that begins to admit
+#: first leaves it, and a new one that does not is reported.
+UNPROTECTED_TASKS = {
+    # The entry checks refuse some internal names with a message of their own; the hub routing of
+    # the standalone resume and its summary are outside #517.
+    "playbooks/switchover.yml": {
+        "Reject externally supplied internal role-entry identity refusal marker",
+        "Reject externally supplied internal effective hubs variable",
+        "Reject externally supplied internal effective operation variable",
+        "Reject restore-only mode in switchover playbook",
+    },
+    "playbooks/restore_only.yml": {
+        "Reject externally supplied internal role-entry identity refusal marker",
+        "Reject externally supplied internal effective hubs variable",
+        "Assert restore-only effective operation pins",
+    },
+    "playbooks/argocd_resume.yml": {
+        "Reject externally supplied internal effective hubs variable",
+        "Read primary kube-system namespace identity",
+        "Read secondary kube-system namespace identity",
+        "Publish Argo CD resume live hub identities",
+        "Validate checkpoint identity before Argo CD resume",
+        "Resolve effective hub mapping for standalone Argo CD resume",
+        "Include argocd_manage for secondary hub resume",
+        "Publish standalone Argo CD resume result",
+        "Report standalone Argo CD resume summary",
+    },
+    # These run inside a phase block whose own condition admits first.
+    "roles/activation/tasks/main.yml": {"Verify passive sync when method is passive"},
+    "roles/post_activation/tasks/main.yml": {
+        "Refuse an invalid recorded migration journal",
+        "Persist the post-activation name evidence",
+        "Report the post-activation evidence a preview would record",
+        "Persist the post-activation completion evidence",
+    },
+    "roles/preflight/tasks/validate_gitops.yml": {
+        "Record generic GitOps drift warning",
+        "Initialize Argo CD advisory results",
+        "Report secondary hub with no ACM-touching Argo CD Applications",
+        "Report primary hub ACM-touching Argo CD Application count",
+        "Report secondary hub ACM-touching Argo CD Application count",
+    },
 }
 
 #: Actions that run admission themselves before they use any argument.
@@ -168,6 +219,12 @@ def test_admission_is_evaluated_first_in_every_protected_decision(relative):
     Arguments of an action that admits by itself need nothing more.
     """
     assert list(_unadmitted_decisions(relative, _protected_tasks(relative))) == []
+
+
+@pytest.mark.parametrize("relative", sorted(UNPROTECTED_TASKS))
+def test_admission_is_evaluated_first_except_in_the_named_tasks(relative):
+    found = {name for name, _kind in _unadmitted_decisions(relative, _protected_tasks(relative))}
+    assert found == UNPROTECTED_TASKS[relative]
 
 
 def _names(tasks):

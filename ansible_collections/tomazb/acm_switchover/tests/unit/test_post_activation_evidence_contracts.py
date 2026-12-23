@@ -92,7 +92,8 @@ def test_both_evidence_writes_run_under_the_phase_failure_rescue():
     phase = _phase_block()
     writers = [task for task in _flat(phase["block"]) if WRITER in task]
     assert [task[WRITER]["status"] for task in writers] == ["update", "update"]
-    (fail,) = [task for task in _flat(phase["rescue"]) if WRITER in task]
+    # #517: the rescue's other checkpoint_phase calls only re-raise a policy refusal.
+    (fail,) = [task for task in _flat(phase["rescue"]) if WRITER in task and "propagate_refusal" not in task[WRITER]]
     assert fail[WRITER]["status"] == "fail" and "argocd_repause" in fail[WRITER]
 
 

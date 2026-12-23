@@ -543,6 +543,7 @@ def _mutated_roles(tmp_path, relative: str, old: str, new: str) -> Path:
             "Remove automated sync policy",
             "      register: acm_argocd_pause_results\n"
             "      when:\n"
+            "        - lookup('tomazb.acm_switchover.admit_internal_inputs')\n"
             "        - acm_switchover_argocd_mock_apps is not defined\n"
             "        - acm_switchover_execution.mode | default('dry_run') == 'execute'\n",
         ),
