@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NoReturn, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional, Sequence
 
 from kubernetes.client.rest import ApiException
 
@@ -78,7 +78,7 @@ from lib.migration_evidence import MigrationEvidenceError
 from lib.run_record import RunRecord, StateStructureError
 from lib.strict_read import StrictReadStatus
 from lib.utils import Phase, StateManager, dry_run_skip, is_acm_version_ge
-from lib.waiter import WaitConditionResult, wait_for_condition, wait_for_restore_deletion
+from lib.waiter import WaitConditionResult, wait_for_condition
 from modules.backup_continuity import BackupContinuityError, resolve_enable_boundary, verify_backup_continuity
 
 from .activation import SecondaryActivation
@@ -95,6 +95,97 @@ logger = logging.getLogger("acm_switchover")
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _identifies_restore(restore: Any, name: str) -> bool:
+    """Whether this reply is the backup namespace's Restore ``name``, with a UID and resourceVersion to bind to."""
+    metadata = restore.get("metadata") if isinstance(restore, dict) else None
+    if not isinstance(metadata, dict):
+        return False
+    return (metadata.get("name"), metadata.get("namespace")) == (name, BACKUP_NAMESPACE) and all(
+        isinstance(value, str) and value and value == value.strip()
+        for value in (metadata.get("uid"), metadata.get("resourceVersion"))
+    )
+
+
+def _require_bindable_restores(restores: Sequence[Dict]) -> None:
+    """Refuse the whole inventory, before any DELETE, when one of its Restores could not be bound to."""
+    names = [restore["metadata"]["name"] for restore in restores]
+    for name, restore in zip(names, restores):
+        if not _identifies_restore(restore, name):
+            raise SwitchoverError(
+                f"Restore {name} was listed without metadata.namespace {BACKUP_NAMESPACE} or without a usable "
+                "metadata.uid or metadata.resourceVersion, so a DELETE could not be bound to it. Nothing was deleted."
+            )
+        if names.count(name) > 1:
+            raise SwitchoverError(
+                f"Restore {name} was listed more than once, so a DELETE could not be bound to one object. "
+                "Nothing was deleted. Inspect the hub, then rerun finalization."
+            )
+
+
+def _replaced_restore_message(name: str, read_uid: str, found_uid: str) -> str:
+    return (
+        f"Restore {name} was replaced after it was read (UID {read_uid} was read, UID {found_uid} is there now). "
+        "The replacement was not deleted. Inspect it, then rerun finalization."
+    )
+
+
+def _unexpected_restores_message(names: Sequence[str]) -> str:
+    return (
+        "Found unexpected Restore resource(s) blocking BackupSchedule enablement: "
+        + ", ".join(names)
+        + ". Refusing to delete non-switchover Restore resources automatically."
+    )
+
+
+def _old_hub_restore_body() -> Dict[str, Any]:
+    """The passive sync Restore every old hub gets when it becomes the new secondary."""
+    return {
+        "apiVersion": CLUSTER_BACKUP_API_VERSION_FULL,
+        "kind": "Restore",
+        "metadata": {
+            "name": RESTORE_PASSIVE_SYNC_NAME,
+            "namespace": BACKUP_NAMESPACE,
+        },
+        "spec": {
+            SPEC_SYNC_RESTORE_WITH_NEW_BACKUPS: True,
+            "restoreSyncInterval": "10m",
+            "cleanupBeforeRestore": CLEANUP_BEFORE_RESTORE_VALUE,
+            SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME: VELERO_BACKUP_SKIP,
+            "veleroCredentialsBackupName": VELERO_BACKUP_LATEST,
+            "veleroResourcesBackupName": VELERO_BACKUP_LATEST,
+        },
+    }
+
+
+# The Restore controller's finalizer update writes the whole object back, and its Go type
+# (metav1.Duration) spells the requested 10m as 10m0s, so a read-back may see either.
+_SYNC_INTERVAL_READ_BACK = ("10m", "10m0s")
+
+
+def _old_hub_restore_mismatch(live: Optional[Dict], requested_spec: Dict[str, Any], created_uid: str) -> Optional[str]:
+    """Why the Restore read back is not the one just created, or None when it is."""
+    if live is None:
+        return "it is absent"
+    metadata = live.get("metadata") or {}
+    if metadata.get("uid") != created_uid:
+        return f"found UID {metadata.get('uid')}, created UID {created_uid}"
+    if metadata.get("deletionTimestamp"):
+        return "it is being deleted"
+    live_spec = live.get("spec")
+    if not isinstance(live_spec, dict):
+        return "it has no spec"
+
+    def as_requested(key: str, value: Any) -> bool:
+        live_value = live_spec.get(key)
+        # The type counts too: 1 == True in Python, and the API's booleans are not numbers.
+        return type(live_value) is type(value) and live_value in (
+            _SYNC_INTERVAL_READ_BACK if key == "restoreSyncInterval" else (value,)
+        )
+
+    different = sorted(key for key, value in requested_spec.items() if not as_requested(key, value))
+    return f"these spec fields differ from the request: {', '.join(different)}" if different else None
 
 
 # A strict read that would end after the absence-poll deadline: never classified.
@@ -634,6 +725,10 @@ class Finalization:
         transaction: only once that cleanup is terminal are the other
         switchover Restores classified here, and an object at the journaled
         locator blocks instead of being deleted.
+
+        Each DELETE is bound to the object the inventory showed (#611): see
+        _delete_judged_restore. A refused one does not stop the others, and any
+        of them fails the cleanup before BackupSchedule enablement.
         """
         archived_restores = []
         delete_failures = []
@@ -671,15 +766,13 @@ class Finalization:
             if not self._is_cleanup_candidate_restore(restore)
         )
         if unexpected_restores:
-            raise SwitchoverError(
-                "Found unexpected Restore resource(s) blocking BackupSchedule enablement: "
-                + ", ".join(unexpected_restores)
-                + ". Refusing to delete non-switchover Restore resources automatically."
-            )
+            raise SwitchoverError(_unexpected_restores_message(unexpected_restores))
+        if not self.dry_run:
+            _require_bindable_restores(all_restores)
 
         logger.info("Found %s switchover restore resource(s) to clean up", len(all_restores))
 
-        deleted_names: List[str] = []
+        deleted_uids: Dict[str, str] = {}
         for restore in all_restores:
             restore_name = (restore.get("metadata", {}) or {}).get("name", "unknown")
             try:
@@ -694,27 +787,21 @@ class Finalization:
                 )
 
                 logger.info("Deleting restore resource: %s", restore_name)
-                deleted = self.secondary.delete_custom_resource(
-                    group=CLUSTER_BACKUP_API_GROUP,
-                    version=CLUSTER_BACKUP_API_VERSION,
-                    plural=RESTORE_PLURAL,
-                    name=restore_name,
-                    namespace=BACKUP_NAMESPACE,
-                    timeout_seconds=DELETE_REQUEST_TIMEOUT,
-                    return_false_on_not_found=True,
+                if self.dry_run:
+                    logger.info("[DRY-RUN] Would delete %s/%s", RESTORE_PLURAL, restore_name)
+                    logger.info("Deleted restore resource: %s", restore_name)
+                    continue
+                deleted_uid = self._delete_judged_restore(
+                    self.secondary, restore_name, restore, still_deletable=self._is_cleanup_candidate_restore
                 )
-                if deleted is False:
+                if deleted_uid is None:
                     logger.info("Restore resource already absent: %s", restore_name)
                 else:
-                    deleted_names.append(restore_name)
+                    deleted_uids[restore_name] = deleted_uid
                     logger.info("Deleted restore resource: %s", restore_name)
-            except ApiException as e:
-                if getattr(e, "status", None) != 404:
-                    logger.warning("Error deleting restore %s: %s", restore_name, e)
-                    delete_failures.append(f"{restore_name}: {e.status} {e.reason}")
             except Exception as e:
                 logger.warning("Error deleting restore %s: %s", restore_name, e)
-                delete_failures.append(f"{restore_name}: {e}")
+                delete_failures.append(str(e))
 
         # Save archived restores to state for audit trail
         if archived_restores:
@@ -726,19 +813,96 @@ class Finalization:
                 "Failed to delete restore resource(s) before enabling BackupSchedule: " + "; ".join(delete_failures)
             )
 
-        if deleted_names and not self.dry_run:
-            self._wait_for_restores_deleted(deleted_names)
+        if deleted_uids:
+            self._wait_for_restores_deleted(deleted_uids)
+
+    @staticmethod
+    def _read_restore_strict(client: KubeClient, name: str, request_timeout: Optional[int] = None) -> Optional[Dict]:
+        """One strict GET of a Restore: the object, None for a proven 404, or SwitchoverError.
+
+        A reply that does not name exactly this Restore, or carries no usable UID and
+        resourceVersion, is a failed read: never absence, and never another object to act on.
+        """
+        outcome = client.get_custom_resource_strict(
+            group=CLUSTER_BACKUP_API_GROUP,
+            version=CLUSTER_BACKUP_API_VERSION,
+            plural=RESTORE_PLURAL,
+            name=name,
+            namespace=BACKUP_NAMESPACE,
+            **({} if request_timeout is None else {"request_timeout": request_timeout}),
+        )
+        if outcome.status is StrictReadStatus.OBJECT_ABSENT:
+            return None
+        failure = f"{outcome.status.value}: {outcome.reason}"
+        if outcome.is_success:
+            if _identifies_restore(outcome.resource, name):
+                return outcome.resource
+            failure = "the reply does not identify it by name, namespace, UID and resourceVersion"
+        raise SwitchoverError(
+            f"Restore {name} could not be read ({failure}); unreadable is never absent. "
+            "Rerun finalization after resolving the read failure."
+        )
+
+    def _delete_judged_restore(
+        self, client: KubeClient, name: str, judged: Dict, *, still_deletable: Callable[[Dict], bool]
+    ) -> Optional[str]:
+        """Delete exactly the Restore the caller judged, never another one at its name (#611).
+
+        ``name`` is the caller's and, like the judged UID, stays the target of every attempt; only
+        the resourceVersion is refreshed. When a DELETE conflicts, a fresh strict read decides:
+        the same UID is judged again by ``still_deletable`` and retried at its new
+        resourceVersion, within the shared cleanup bound; another UID is kept.
+        Only an accepted DELETE or a proven absence counts as success, so an unanswered or
+        refused one fails and a rerun starts from a fresh read.
+
+        Returns the UID whose disappearance the caller waits for, or None when it is already gone.
+        """
+        uid, resource_version = judged["metadata"]["uid"], judged["metadata"]["resourceVersion"]
+        attempts = cleanup_schedule()["attempts"]
+        for _attempt in range(attempts):
+            result = client.delete_restore_guarded(
+                name,
+                namespace=BACKUP_NAMESPACE,
+                uid=uid,
+                resource_version=resource_version,
+                timeout_seconds=DELETE_REQUEST_TIMEOUT,
+            )
+            if result["accepted"]:
+                return uid
+            if result["reason"] == "not_found":
+                return None
+            if result["reason"] != "precondition_failed":
+                raise SwitchoverError(
+                    f"The DELETE of Restore {name} was not confirmed ({result['reason']}), so it is not known to be "
+                    "deleted. Check the hub, then rerun finalization: it starts from a fresh read."
+                )
+            current = self._read_restore_strict(client, name)
+            if current is None:
+                return None
+            if current["metadata"]["uid"] != uid:
+                raise SwitchoverError(_replaced_restore_message(name, uid, current["metadata"]["uid"]))
+            if not still_deletable(current):
+                raise SwitchoverError(_unexpected_restores_message([name]))
+            resource_version = current["metadata"]["resourceVersion"]
+        raise SwitchoverError(
+            f"Restore {name} changed before each of {attempts} guarded DELETE attempts, so it was not deleted. "
+            "Find out what keeps changing it, then rerun finalization."
+        )
 
     def _poll_restore_names_once(
         self,
-        candidate_names: Sequence[str],
+        deleted_uids: Mapping[str, str],
         deadline: float,
         timeout: int,
         last_present: Sequence[str],
     ) -> List[str]:
-        """Run one bounded strict-GET pass across all candidate Restores before deadline."""
+        """Run one bounded strict-GET pass across all deleted Restores before deadline.
+
+        Only the deleted UID is waited for: another UID at the name is a replacement, which is
+        kept and ends the wait at once.
+        """
         still_present: List[str] = []
-        for restore_name in candidate_names:
+        for restore_name, deleted_uid in deleted_uids.items():
             request_timeout = poll_read_timeout(remaining=deadline - time.monotonic())
             if request_timeout is None:
                 raise SwitchoverError(
@@ -746,48 +910,39 @@ class Finalization:
                     f"after {timeout}s: {', '.join(still_present or last_present)}"
                 )
 
-            outcome = self.secondary.get_custom_resource_strict(
-                group=CLUSTER_BACKUP_API_GROUP,
-                version=CLUSTER_BACKUP_API_VERSION,
-                plural=RESTORE_PLURAL,
-                name=restore_name,
-                namespace=BACKUP_NAMESPACE,
-                request_timeout=request_timeout,
-            )
-            if outcome.status is StrictReadStatus.OBJECT_ABSENT:
-                continue
-            if not outcome.is_success:
+            try:
+                current = self._read_restore_strict(self.secondary, restore_name, request_timeout)
+            except SwitchoverError as exc:
                 if time.monotonic() >= deadline:
                     raise SwitchoverError(
                         "Timeout waiting for restore resource(s) to be deleted before enabling BackupSchedule "
                         f"after {timeout}s: {', '.join(still_present or last_present)}"
-                    )
+                    ) from exc
                 raise SwitchoverError(
-                    f"Failed to verify deletion of restore '{restore_name}' before enabling BackupSchedule "
-                    f"({outcome.status.value}: {outcome.reason})"
-                )
+                    f"Failed to verify deletion of restore '{restore_name}' before enabling BackupSchedule: {exc}"
+                ) from exc
+            if current is None:
+                continue
+            if current["metadata"]["uid"] != deleted_uid:
+                raise SwitchoverError(_replaced_restore_message(restore_name, deleted_uid, current["metadata"]["uid"]))
             still_present.append(restore_name)
         return still_present
 
     def _wait_for_restores_deleted(
         self,
-        restore_names: Sequence[str],
+        deleted_uids: Mapping[str, str],
         timeout: int = RESTORE_CLEANUP_POLL_TIMEOUT,
         interval: int = RESTORE_CLEANUP_POLL_INTERVAL,
     ) -> None:
         """Wait until all deleted non-journaled Restore resources disappear before enabling BackupSchedule."""
-        candidate_names = list(dict.fromkeys(restore_names))
-        if not candidate_names:
-            return
-
         logger.info(
             "Waiting for deletion of %s restore resource(s): %s",
-            len(candidate_names),
-            ", ".join(candidate_names),
+            len(deleted_uids),
+            ", ".join(deleted_uids),
         )
         start = time.monotonic()
         deadline = start + timeout
-        last_present = list(candidate_names)
+        last_present = list(deleted_uids)
 
         while True:
             if poll_read_timeout(remaining=deadline - time.monotonic()) is None:
@@ -796,7 +951,7 @@ class Finalization:
                     f"after {timeout}s: {', '.join(last_present)}"
                 )
 
-            still_present = self._poll_restore_names_once(candidate_names, deadline, timeout, last_present)
+            still_present = self._poll_restore_names_once(deleted_uids, deadline, timeout, last_present)
             if not still_present:
                 if time.monotonic() > deadline:
                     raise SwitchoverError(
@@ -1343,70 +1498,83 @@ class Finalization:
         # Always delete and recreate the passive-sync restore. Even when the spec
         # already says "skip", stale status/controller state can leave the old hub
         # without a usable passive-sync restore for the next failback.
-        existing_restore = self.primary.get_custom_resource(
-            group=CLUSTER_BACKUP_API_GROUP,
-            version=CLUSTER_BACKUP_API_VERSION,
-            plural=RESTORE_PLURAL,
-            name=RESTORE_PASSIVE_SYNC_NAME,
-            namespace=BACKUP_NAMESPACE,
-        )
+        existing_restore = self._read_restore_strict(self.primary, RESTORE_PASSIVE_SYNC_NAME)
 
-        if existing_restore:
-            mc_backup = existing_restore.get("spec", {}).get(SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME)
+        if existing_restore is not None:
+            mc_backup = (existing_restore.get("spec") or {}).get(SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME)
             logger.info(
                 "Existing passive sync restore on old primary has veleroManagedClustersBackupName=%s; "
                 "deleting it so finalization creates a fresh passive-sync restore",
                 mc_backup or "unknown",
             )
             try:
-                self.primary.delete_custom_resource(
-                    group=CLUSTER_BACKUP_API_GROUP,
-                    version=CLUSTER_BACKUP_API_VERSION,
-                    plural=RESTORE_PLURAL,
-                    name=RESTORE_PASSIVE_SYNC_NAME,
-                    namespace=BACKUP_NAMESPACE,
-                    timeout_seconds=DELETE_REQUEST_TIMEOUT,
+                deleted_uid = self._delete_judged_restore(
+                    self.primary, RESTORE_PASSIVE_SYNC_NAME, existing_restore, still_deletable=lambda _restore: True
                 )
-            except ApiException as e:
-                raise SwitchoverError("Failed to delete stale passive sync restore on old primary hub") from e
+            except SwitchoverError as e:
+                raise SwitchoverError(f"Failed to delete stale passive sync restore on old primary hub: {e}") from e
+            if deleted_uid is not None:
+                self._wait_for_primary_restore_deletion(RESTORE_PASSIVE_SYNC_NAME, deleted_uid)
 
-            self._wait_for_primary_restore_deletion(RESTORE_PASSIVE_SYNC_NAME)
-
-        # Create passive sync restore on old primary
-        restore_body = {
-            "apiVersion": CLUSTER_BACKUP_API_VERSION_FULL,
-            "kind": "Restore",
-            "metadata": {
-                "name": RESTORE_PASSIVE_SYNC_NAME,
-                "namespace": BACKUP_NAMESPACE,
-            },
-            "spec": {
-                SPEC_SYNC_RESTORE_WITH_NEW_BACKUPS: True,
-                "restoreSyncInterval": "10m",
-                "cleanupBeforeRestore": CLEANUP_BEFORE_RESTORE_VALUE,
-                SPEC_VELERO_MANAGED_CLUSTERS_BACKUP_NAME: VELERO_BACKUP_SKIP,
-                "veleroCredentialsBackupName": VELERO_BACKUP_LATEST,
-                "veleroResourcesBackupName": VELERO_BACKUP_LATEST,
-            },
-        }
-
-        try:
-            self.primary.create_custom_resource(
-                group=CLUSTER_BACKUP_API_GROUP,
-                version=CLUSTER_BACKUP_API_VERSION,
-                plural=RESTORE_PLURAL,
-                body=restore_body,
-                namespace=BACKUP_NAMESPACE,
-            )
-        except ApiException as e:
-            raise SwitchoverError("Failed to create passive sync restore on old primary hub") from e
+        self._create_old_hub_restore_proven()
         logger.info("Created passive sync restore on old primary hub")
 
-    def _wait_for_primary_restore_deletion(self, restore_name: str, timeout: int = RESTORE_WAIT_TIMEOUT) -> None:
-        """Wait until a restore resource is fully deleted from the old primary hub."""
-        wait_for_restore_deletion(
-            self.primary, restore_name, dry_run=self.dry_run, timeout=timeout, where=" on primary", logger=logger
+    def _create_old_hub_restore_proven(self) -> None:
+        """Create the old hub's passive sync Restore with one POST, then prove it with one strict read (#611).
+
+        A Restore already at the name is a conflict: it is neither adopted nor changed. An
+        unanswered create fails too, because a rerun reads the hub afresh and replaces whatever
+        is there.
+        """
+        body = _old_hub_restore_body()
+        failed = f"Failed to create passive sync restore on old primary hub: Restore {RESTORE_PASSIVE_SYNC_NAME}"
+        result = self.primary.create_restore_guarded(body, namespace=BACKUP_NAMESPACE)
+        if result["conflict"]:
+            raise SwitchoverError(
+                f"{failed} was not created because the name is already taken. The Restore found there was neither "
+                "adopted nor changed. Inspect it, then rerun finalization."
+            )
+        if not result["accepted"]:
+            raise SwitchoverError(
+                f"{failed} was not confirmed ({result['reason']}), so it may or may not exist. Rerun finalization: "
+                "it starts from a fresh read."
+            )
+        live = self._read_restore_strict(self.primary, RESTORE_PASSIVE_SYNC_NAME)
+        mismatch = _old_hub_restore_mismatch(live, body["spec"], result["uid"])
+        if mismatch:
+            raise SwitchoverError(
+                f"{failed} is not proven after its create: {mismatch}. Inspect it, then rerun finalization."
+            )
+
+    def _wait_for_primary_restore_deletion(
+        self, restore_name: str, deleted_uid: str, timeout: int = RESTORE_WAIT_TIMEOUT
+    ) -> None:
+        """Wait until the deleted Restore (this UID) is gone from the old primary hub.
+
+        A failed read or another UID at the name ends the wait at once.
+        """
+
+        def _poll_restore_deletion() -> WaitConditionResult:
+            restore = self._read_restore_strict(self.primary, restore_name)
+            if restore is None:
+                return WaitConditionResult.complete("deleted")
+            if restore["metadata"]["uid"] != deleted_uid:
+                raise SwitchoverError(_replaced_restore_message(restore_name, deleted_uid, restore["metadata"]["uid"]))
+            status = restore.get("status")
+            phase = status.get("phase", "unknown") if isinstance(status, dict) else "unknown"
+            return WaitConditionResult.pending(f"still present (phase={phase})")
+
+        completed = wait_for_condition(
+            f"deletion of restore {restore_name} on primary",
+            _poll_restore_deletion,
+            timeout=timeout,
+            interval=RESTORE_POLL_INTERVAL,
+            fast_interval=RESTORE_FAST_POLL_INTERVAL,
+            fast_timeout=RESTORE_FAST_POLL_TIMEOUT,
+            logger=logger,
         )
+        if not completed:
+            raise FatalError(f"Timeout waiting for restore {restore_name} to be deleted on primary after {timeout}s")
 
     def _fix_backup_schedule_collision(self):
         """Repair an observed BackupSchedule collision by deleting and re-creating the schedule (#341).

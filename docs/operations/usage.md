@@ -902,11 +902,9 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
    If any listed Restore matches neither, finalization stops with
    `Found unexpected Restore resource(s) blocking BackupSchedule enablement` and sends no DELETE
    in this cleanup; move or delete that Restore, then re-run. If all listed Restores match, it
-   sends a DELETE for each listed name. The DELETE goes by name, with no UID or resourceVersion
-   precondition, so it acts on whatever holds that name at that moment: a Restore created at a
-   listed name after the list is deleted without being classified
-   ([#611](https://github.com/tomazb/rh-acm-switchover/issues/611) tracks the code). A failed
-   DELETE stops finalization.
+   deletes each of them [by identity](#deletes-bound-to-the-restore-that-was-read) and waits until
+   they are gone. A Restore that could not be deleted does not stop the DELETEs of the others, and
+   then stops finalization before the BackupSchedule step.
    - *First pass.* When this stop happens on the first finalization pass, activation and
      post-activation are complete, the journaled Restore cleanup is complete or repaired, and with
      `--old-hub-action secondary` the old hub's observability teardown (step 2) has run where it
@@ -926,24 +924,24 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
    `restore-acm-passive-sync` with the standard passive spec (`syncRestoreWithNewBackups: true`,
    `restoreSyncInterval: 10m`, `cleanupBeforeRestore: CleanupRestored`, ManagedClusters `skip`,
    credentials and resources `latest`), whatever the existing object's spec or phase. This step
-   reads, deletes and creates that name only; it touches no other Restore on the old hub.
-   - *Steps.* Every request in this step goes by name, with no UID or resourceVersion
-     precondition, so it acts on whatever holds `restore-acm-passive-sync` at that moment
-     ([#611](https://github.com/tomazb/rh-acm-switchover/issues/611) tracks the code). The Python
-     CLI reads the name at the disposition: if the read returns an object, it sends a DELETE,
-     waits until the name is absent and then sends a create with the standard body; if it returns
-     nothing, it sends only the create; if the read fails, the step fails before any write. The
-     collection decides whether to send the DELETE from a read taken earlier in the finalization
-     pass, before the promoted-hub Restore cleanup; after a DELETE it waits until the name is
-     absent, then writes the standard body with `state: present`.
-   - *Outcomes.* If the Python create is rejected with HTTP 409, the CLI reads the name back: an
-     object that matches the requested body is accepted; any other object fails the step and is
-     left in place; an empty read-back also fails the step. Any other rejection fails the step. The
-     collection's `state: present` updates an object it finds at the name in place by merge, so
-     fields outside the standard body survive; if its create gets HTTP 409 for an object that
-     appeared after its read, `kubernetes.core` 6.5.0 warns and continues, and the run can report
-     success with another object at the name. A create that fails without a definite answer
-     leaves the outcome unknown.
+   deletes and creates that name only; it changes no other Restore on the old hub.
+   - *Steps.* Finalization reads the name immediately before it decides; a failed read stops the
+     step before any write. If a Restore is there, it deletes it
+     [by identity](#deletes-bound-to-the-restore-that-was-read) and waits until it is gone. It then
+     sends one create with the standard body and reads the Restore back once. The step succeeds
+     only when that read returns the UID of the create's response, no deletion in progress, and
+     every field of the standard spec with its requested value; other fields may be present.
+     `restoreSyncInterval` may read back as `10m` or `10m0s`: the Restore controller rewrites the
+     same duration in its own format.
+   - *Failures.* Each of these stops the step with a message that names the reason:
+     - *`the name is already taken`*: another client created a Restore after the read. It was
+       neither adopted nor changed. Inspect it, and rerun finalization if it may be replaced: the
+       rerun deletes it and creates the standard one.
+     - *`was not confirmed`*: the create got no definite answer, so the Restore may or may not
+       exist. Rerun finalization: it starts from a fresh read and replaces what it finds.
+     - *`is not proven after its create`*: the read-back found nothing, another UID, a Restore
+       being deleted, or the named fields with other values. Find out what changed the Restore on
+       the old hub, then rerun finalization.
    - *Check after every run.* After every switchover with `--old-hub-action secondary`, whatever
      its result, check on the old hub that `restore-acm-passive-sync` exists, that it has
      `spec.syncRestoreWithNewBackups: true`, and which phase it reports:
@@ -957,6 +955,27 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
      collection runs it on every finalization pass until finalization completes, so a re-run also
      replaces a `restore-acm-passive-sync` that an earlier pass created.
    - `--old-hub-action decommission` or `none`, and `--restore-only`, do not run this step.
+
+#### Deletes bound to the Restore that was read
+
+Points 2 (the cleanup before BackupSchedule enablement) and 3 decide from a read. Both form factors
+send each DELETE with the UID and resourceVersion of the object they read
+([#611](https://github.com/tomazb/rh-acm-switchover/issues/611)), so a Restore that another client
+puts at the same name is not deleted. What you see when the Restore changed in between:
+
+| Since the read, the Restore | Finalization | What to do |
+|---|---|---|
+| was updated, for example its status | reads it again, applies the same rule and retries, at most 4 DELETE attempts | nothing; after 4 conflicts it stops with `changed before each of 4 guarded DELETE attempts`: find out what keeps changing it, then rerun finalization |
+| no longer matches the rule of point 2 (its sync flag was turned off) | stops with `Found unexpected Restore resource(s)` and keeps it | move or delete the Restore, then rerun finalization |
+| is already gone | continues | nothing |
+| was replaced: another UID holds the name, before the DELETE or while finalization waits for the deleted one | stops at once with `was replaced after it was read` and keeps the replacement | inspect the replacement and find out who created it. A rerun reads the hub afresh and applies the same rules to it: it is deleted if it matches point 2, and always in point 3. If you want to keep it, move it before you rerun |
+
+A DELETE without a definite answer (`was not confirmed`) also stops finalization. It was sent once
+and is not repeated, also when the API server answered 429 or 503 with `Retry-After`. So does a
+failed read (`could not be read`, `Failed to verify deletion`), which includes a reply that names
+another Restore or namespace, has no usable UID or resourceVersion, or lists one name more than
+once. None of these counts as deleted. Resolve the cause, then rerun finalization: it starts from a
+fresh read.
 
 ### BackupSchedule collision repair
 
@@ -1421,7 +1440,7 @@ python acm_switchover.py \
   handling.
 - If the MCO is managed by GitOps (ArgoCD/Flux), coordinate deletion to avoid drift.
 - Finalization replaces the old hub's `restore-acm-passive-sync` with the standard passive spec,
-  healthy or not; the form factors differ in when they decide to delete it, see
+  healthy or not, and proves the new one with a read-back; see
   [Restores the tool deletes or replaces](#restores-the-tool-deletes-or-replaces).
 
 ## Returning to Original Hub (Reverse Switchover)

@@ -739,6 +739,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unaffected. See `docs/operations/usage.md` (Migration Evidence). Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 
+- **Finalization deletes and replaces only the Restore it read (#611).** The cleanup before
+  BackupSchedule enablement and the old hub's `restore-acm-passive-sync` replacement read first and
+  then wrote by name, so a Restore that another client put at the name in between was deleted
+  without being judged, or was adopted or changed on create. Both form factors now send each DELETE
+  with the UID and resourceVersion of the object they read. A Restore that only changed is read
+  again, judged by the same rule and retried, at most 4 attempts. A replacement is kept, also while
+  finalization waits for the deleted Restore to go; finalization stops with
+  `was replaced after it was read`, and a rerun starts from a fresh read. The old hub's Restore is
+  read immediately before the decision, so the collection no longer decides from a read taken
+  earlier in the pass (#608). It is created with one request: a Restore already at the name is a
+  failure and stays unchanged. The step succeeds only when one read-back shows the created UID and
+  every requested spec field. A DELETE or create without a definite answer, and a failed read, are
+  failures. A reply that names another Restore or namespace, has no usable UID or resourceVersion,
+  or lists one name twice counts as a failed read, not as absence. A caller's `ignore_errors: true`
+  no longer lets the collection's two steps go on to a write after a refusal. A failed read while waiting for the deletion is no longer retried within the wait. In
+  the collection's `--check` mode these steps send no write request. See "Deletes bound to the
+  Restore that was read" in `docs/operations/usage.md`. Refs
+  [#611](https://github.com/tomazb/rh-acm-switchover/issues/611),
+  [#608](https://github.com/tomazb/rh-acm-switchover/issues/608).
+- **The HTTP client no longer repeats a write (#611).** The Kubernetes client's transport sent a
+  DELETE or PUT up to four times when its reply was lost, or when the API server answered 429 or 503
+  with `Retry-After`. A repeated DELETE could then report `not found` for an object that the first
+  one had deleted, or delete although the first answer was unknown. For the Python CLI's requests to
+  the two hubs, and in the collection's `acm_restore_guarded_mutation` module, only GET and HEAD are
+  now repeated there. The client for the klusterlet repair on a managed cluster is unchanged.
+  What you may notice: a Restore DELETE that is answered 429 or 503 stops finalization as
+  `was not confirmed` instead of being repeated; rerun finalization. The Python CLI's own five
+  attempts, for the calls that have them, are unchanged. A write that fails in TLS is not repeated by
+  the transport either; reads keep all the retries they had. Refs
+  [#611](https://github.com/tomazb/rh-acm-switchover/issues/611).
+
 - **A resumed Python activation clears a `disable-auto-import` that came back on the destination
   hub (#623).** Once the step `clear_destination_disable_auto_import` was recorded complete, a
   resume skipped it. If the annotation returned before the resume, for example because GitOps

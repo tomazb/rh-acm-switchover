@@ -1,0 +1,83 @@
+---
+# #611: wait until every Restore in _acm_deleted_restores ({name: uid}) is gone from the
+# _acm_judged_hub hub, and set _acm_restores_absent to true only when a list proved it. Only the
+# deleted UID is waited for: another UID at the name is a replacement, which is kept and ends the
+# wait at once, as does a failed read or a list whose rows cannot be told apart. The collection
+# mirror of Finalization._wait_for_restores_deleted and _wait_for_primary_restore_deletion.
+
+- name: Take the deleted Restores for present until a read proves otherwise
+  ansible.builtin.set_fact:
+    _acm_restores_absent: false
+
+- name: Wait for the deleted Restores
+  vars:
+    _acm_restore_rows: "{{ _acm_deleted_restores_read.resources | default([]) }}"
+    # Why the last list proves nothing; empty when it can be judged.
+    _acm_wait_unreadable: >-
+      {{
+        _acm_deleted_restores_read.read_status | default('error')
+        if (_acm_deleted_restores_read.read_status | default('error')) != 'ok'
+        else (_acm_restore_row_problems | join('; '))
+      }}
+    # {name: uid} of what the last read found at the deleted names.
+    _acm_wait_found: >-
+      {%- set found = {} -%}
+      {%- for restore in (_acm_restore_rows if (_acm_wait_unreadable | length) == 0 else []) -%}
+      {%- if restore.metadata.name in _acm_deleted_restores -%}
+      {%- set _ = found.update({restore.metadata.name: restore.metadata.uid}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ found }}
+    _acm_wait_replaced: >-
+      {%- set replaced = [] -%}
+      {%- for name, uid in _acm_wait_found.items() -%}
+      {%- if uid != _acm_deleted_restores[name] -%}{%- set _ = replaced.append(name) -%}{%- endif -%}
+      {%- endfor -%}
+      {{ replaced }}
+  block:
+    - name: Read the Restores until the deleted ones are gone
+      block:
+        - name: Read the Restores until the wait is decided
+          tomazb.acm_switchover.acm_k8s_read_outcome:
+            read_mode: list
+            api_version: cluster.open-cluster-management.io/v1beta1
+            kind: Restore
+            resource_name: restores
+            namespace: open-cluster-management-backup
+            kubeconfig: "{{ acm_switchover_hubs[_acm_judged_hub].kubeconfig }}"
+            context: "{{ acm_switchover_hubs[_acm_judged_hub].context }}"
+          register: _acm_deleted_restores_read
+          retries: 40
+          delay: 3
+          until: >-
+            (_acm_wait_unreadable | length) > 0
+            or (_acm_wait_replaced | length) > 0
+            or (_acm_wait_found | length) == 0
+          no_log: true
+      rescue:
+        - name: Report the Restores that did not disappear in time
+          ansible.builtin.fail:
+            msg: >-
+              Timeout waiting for restore resource(s) to be deleted: {{ _acm_wait_found.keys() | join(', ') }}.
+              Rerun finalization once they are gone.
+
+    - name: Record whether the deleted Restores are proven absent
+      ansible.builtin.set_fact:
+        _acm_restores_absent: "{{ (_acm_wait_unreadable | length) == 0 and (_acm_wait_found | length) == 0 }}"
+
+    - name: Refuse to take an unreadable inventory for absence
+      ansible.builtin.fail:
+        msg: >-
+          Failed to verify deletion of restore(s) {{ _acm_deleted_restores.keys() | join(', ') }}
+          ({{ _acm_wait_unreadable }}); unreadable is never absent.
+          Rerun finalization after resolving the read failure.
+      when: (_acm_wait_unreadable | length) > 0
+
+    - name: Keep a Restore that replaced a deleted one
+      ansible.builtin.fail:
+        msg: >-
+          Restore {{ _acm_wait_replaced | first }} was replaced after it was read
+          (UID {{ _acm_deleted_restores[_acm_wait_replaced | first] }} was read,
+          UID {{ _acm_wait_found[_acm_wait_replaced | first] }} is there now).
+          The replacement was not deleted. Inspect it, then rerun finalization.
+      when: (_acm_wait_replaced | length) > 0

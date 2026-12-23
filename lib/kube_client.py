@@ -26,6 +26,7 @@ from tenacity import RetryCallState, retry, retry_if_exception, stop_after_attem
 from urllib3.exceptions import HTTPError, MaxRetryError, NewConnectionError, ProtocolError, ProxyError
 from urllib3.exceptions import SSLError as Urllib3SSLError
 from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
+from urllib3.util import Retry
 
 from lib.constants import (
     BACKUP_SCHEDULE_PLURAL,
@@ -672,6 +673,33 @@ def api_call(
     return decorator
 
 
+def _repeat_only_reads(api_client: Any) -> None:
+    """Leave GET and HEAD to urllib3's own retries, and never let it repeat another request (#611).
+
+    urllib3 on its own also repeats a DELETE or PUT whose reply was lost, or that was answered 429
+    or 503 with Retry-After: the second one then acts on, or reports, a hub the first already
+    changed. A failed connect may still be retried, because nothing was sent. A TLS failure may
+    not, because it can also come after the request was sent. Reads keep all of these retries:
+    strict reads have no other retry layer.
+
+    The policy is given with each request because the SDK copies ``configuration.retries`` into its
+    pool before a caller can set it, and urllib3 1.26 forgets a pool's own policy after a redirect.
+    """
+    pool_manager = api_client.rest_client.pool_manager
+    urlopen = pool_manager.urlopen
+    # Only connects are left: this list excludes the methods it is used for (an empty one would
+    # allow them all), and TLS failures count as `other`, where urllib3 ignores the method.
+    write_policy = Retry(total=3, other=0, allowed_methods=frozenset({"GET", "HEAD"}))
+
+    def urlopen_by_method(method, url, **kwargs):
+        if method.upper() not in ("GET", "HEAD"):
+            # urllib3 follows a redirect through here with the retries that are left; they win.
+            kwargs.setdefault("retries", write_policy)
+        return urlopen(method, url, **kwargs)
+
+    pool_manager.urlopen = urlopen_by_method
+
+
 class KubeClient:
     """Wrapper for Kubernetes API client with ACM-specific helpers."""
 
@@ -712,12 +740,10 @@ class KubeClient:
 
         # Configure only this per-context ApiClient instance.
         configuration = api_client.configuration
-        # Tenacity handles retries for API calls; disable urllib3 retries to avoid double retry layers.
-        # NOTE: With this setting, the underlying HTTP client will not retry failed requests on its own.
-        #       Any operation that is not wrapped by the Tenacity-based retry decorator (e.g., @retry_api_call),
-        #       or if Tenacity is disabled/misconfigured, will perform no automatic retries and may fail on
-        #       transient network or server errors.
-        configuration.retries = 0
+        # Two retry layers: the HTTP client repeats reads as urllib3 does by default, and
+        # @retry_api_call (Tenacity) repeats whatever it wraps. A write without that decorator is
+        # therefore sent once.
+        _repeat_only_reads(api_client)
         configuration.timeout = request_timeout
         # The API server URL this context resolved to, for operator messages only (#629):
         # never a token, a certificate or other kubeconfig content. Printers pass it

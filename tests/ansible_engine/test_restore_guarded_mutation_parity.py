@@ -187,7 +187,7 @@ def python_client():
         "lib.kube_client.client.CustomObjectsApi"
     ), patch("lib.kube_client.client.CoreV1Api"), patch("lib.kube_client.client.AppsV1Api"):
         # The pre-37 client shape: no `param_serialize`, so requests take the legacy `call_api` path.
-        api_client = MagicMock(name="api_client", spec=["call_api", "configuration"])
+        api_client = MagicMock(name="api_client", spec=["call_api", "configuration", "rest_client"])
         new_client.return_value = api_client
         yield python_form.KubeClient(context="secondary-hub", dry_run=False)
 

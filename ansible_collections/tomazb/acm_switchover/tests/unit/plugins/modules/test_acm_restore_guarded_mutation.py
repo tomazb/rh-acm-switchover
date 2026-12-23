@@ -9,6 +9,7 @@ no-mutation conflict, never retried and never replaced by an unguarded request.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any, Dict
 from urllib.parse import urlsplit
 
@@ -22,6 +23,9 @@ from urllib3.exceptions import ProtocolError, ReadTimeoutError
 from urllib3.response import HTTPResponse
 
 from ansible_collections.tomazb.acm_switchover.plugins.modules import acm_restore_guarded_mutation as module
+from ansible_collections.tomazb.acm_switchover.tests.integration.transport_fake_api import (
+    assert_only_reads_are_repeated,
+)
 
 # Unit expectations for this module (R4-04 Task 4). Equality with the Python
 # KubeClient helpers is enforced by tests/ansible_engine/test_restore_guarded_mutation_parity.py at the
@@ -1022,3 +1026,22 @@ def test_a_backup_schedule_accepts_no_patch_or_delete(monkeypatch, action):
     assert (result["failed"], result["reason"]) == (True, "invalid_input")
     assert "accepts only action=create" in result["msg"]
     assert result["_resolved"] == []
+
+
+def test_the_module_client_repeats_reads_and_never_a_write(monkeypatch):
+    """Counted on a real socket: a transport repeat of the guarded DELETE is a second DELETE (#611)."""
+
+    class _Resources:
+        def get(self, **_kwargs):
+            return "resource"
+
+    def api_client_for(url):
+        configuration = Configuration()
+        configuration.host = url
+        api_client = ApiClient(configuration)
+        client = SimpleNamespace(client=api_client, resources=_Resources())
+        monkeypatch.setattr(module, "build_dynamic_client", lambda *_args: client)
+        assert module._resolve_restore_resource("/tmp/kc", "hub", 5) == "resource"
+        return api_client
+
+    assert_only_reads_are_repeated(api_client_for)
