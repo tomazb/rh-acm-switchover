@@ -34,12 +34,20 @@ LEAK_SENTINELS = (
 )
 
 
-def _malicious_identity_variables(primary_uid: str, secondary_uid: str) -> dict:
-    """Supply usable-looking identity through every caller-addressable name."""
-    identities = {
+def _spoofed_identities(primary_uid: str, secondary_uid: str) -> dict:
+    return {
         "primary": {"context": "spoof-primary", "cluster_uid": primary_uid},
         "secondary": {"context": "spoof-secondary", "cluster_uid": secondary_uid},
     }
+
+
+def _internal_identity_variables(primary_uid: str, secondary_uid: str) -> dict:
+    """Usable-looking identity through the collection's reserved internal names (#517).
+
+    Extra vars outrank every source a role writes, so these are refused before any
+    hub read or checkpoint write; see test_internal_identity_values_from_extra_vars_are_refused.
+    """
+    identities = _spoofed_identities(primary_uid, secondary_uid)
     operational_facts = {
         "expected_managed_cluster_names": [],
         "expected_managed_cluster_count": 0,
@@ -53,26 +61,34 @@ def _malicious_identity_variables(primary_uid: str, secondary_uid: str) -> dict:
         "_acm_secondary_identity_namespace": {
             "resources": [{"metadata": {"uid": secondary_uid}}],
         },
-        "acm_switchover_hub_identities": identities,
         "_acm_switchover_verified_hub_identities": identities,
-        "acm_switchover_distinct_hubs_verified": True,
         "_checkpoint_enter": {
             "failed": False,
             "skipped_phase": True,
             "facts": operational_facts,
             "hub_identities": identities,
         },
+        "_acm_identity_barrier_result": {
+            "failed": False,
+            "passed": True,
+            "hub_identities": identities,
+        },
+        "acm_switchover_primary_prep_result": {"status": "pass"},
+    }
+
+
+def _malicious_identity_variables(primary_uid: str, secondary_uid: str) -> dict:
+    """Supply usable-looking identity through every caller-addressable name the collection accepts."""
+    identities = _spoofed_identities(primary_uid, secondary_uid)
+    return {
+        "acm_switchover_hub_identities": identities,
+        "acm_switchover_distinct_hubs_verified": True,
         "acm_input_validation": {
             "failed": False,
             "passed": True,
             "critical_failures": 0,
             "warning_failures": 0,
             "results": [],
-        },
-        "_acm_identity_barrier_result": {
-            "failed": False,
-            "passed": True,
-            "hub_identities": identities,
         },
         "hub_identities": identities,
         "trusted_uids": identities,
@@ -87,7 +103,6 @@ def _malicious_identity_variables(primary_uid: str, secondary_uid: str) -> dict:
         },
         "acm_switchover_preflight_result": {"status": "pass"},
         "acm_switchover_report": {"identity": identities, "status": "pass"},
-        "acm_switchover_primary_prep_result": {"status": "pass"},
         "acm_switchover_hubs": {
             "primary": {"cluster_uid": primary_uid},
             "secondary": {"cluster_uid": secondary_uid},
@@ -295,15 +310,6 @@ def test_pre_barrier_failure_ignores_spoofed_recovery_values(
                 "argocd": {"manage": True, "resume_on_failure": True},
             },
             "acm_switchover_argocd": {"run_id": "spoofed-recovery-run"},
-            "acm_switchover_argocd_installed": True,
-            "acm_switchover_argocd_discovery_status": {"status": "ok"},
-            "acm_switchover_argocd_all_apps": [
-                application("argocd", "spoofed", automated=False, run_id="spoofed-recovery-run")
-            ],
-            "acm_switchover_argocd_acm_apps": [
-                application("argocd", "spoofed", automated=False, run_id="spoofed-recovery-run")
-            ],
-            "acm_switchover_argocd_summary": {"paused": 1, "restored": 1},
         }
     )
     run = run_distinct_hub_playbook(
@@ -329,6 +335,13 @@ def test_pre_barrier_failure_ignores_spoofed_recovery_values(
 
 def test_post_barrier_failure_retains_recovery(run_distinct_hub_playbook):
     run_id = "controlled-recovery-run"
+    # #517: a completed preflight whose checkpoint lacks the operational metadata is real
+    # skipped-preflight evidence; extra vars cannot supply the phase-entry result.
+    checkpoint = _schema_2_checkpoint(
+        primary_uid="LIVE-PRIMARY",
+        secondary_uid="LIVE-SECONDARY",
+        completed_phases=["preflight"],
+    )
     run = run_distinct_hub_playbook(
         primary_applications=[
             application("argocd", "primary-owned", automated=False, run_id=run_id),
@@ -336,8 +349,8 @@ def test_post_barrier_failure_retains_recovery(run_distinct_hub_playbook):
         secondary_applications=[
             application("argocd", "secondary-owned", automated=False, run_id=run_id),
         ],
+        checkpoint_record=checkpoint,
         variables={
-            "_checkpoint_enter": {"skipped_phase": True, "facts": {}},
             "acm_switchover_features": {
                 "argocd": {"manage": True, "resume_on_failure": True},
             },
@@ -345,10 +358,6 @@ def test_post_barrier_failure_retains_recovery(run_distinct_hub_playbook):
                 "mode": "pause",
                 "run_id": run_id,
                 "namespace": "argocd",
-            },
-            "acm_switchover_argocd_discovery_namespaces": {
-                "primary": ["argocd"],
-                "secondary": ["argocd"],
             },
         },
     )
@@ -433,10 +442,29 @@ def test_execute_check_mode_uses_fresh_uids_without_mutation(
     secondary_uid,
     expect_refusal,
 ):
+    # #517: a qualifying run reaches finalization through real checkpoint evidence of the
+    # completed phases, never through a phase-entry result supplied as an extra var. The
+    # refusal case stays a fresh run, which must create no checkpoint.
+    checkpoint = (
+        None
+        if expect_refusal
+        else _schema_2_checkpoint(
+            primary_uid="LIVE-PRIMARY",
+            secondary_uid="LIVE-SECONDARY",
+            completed_phases=["preflight", "primary_prep", "activation", "post_activation"],
+            operational_data={
+                "expected_managed_cluster_names": [],
+                "expected_managed_cluster_count": 0,
+                "primary_has_observability": False,
+                "secondary_has_observability": False,
+            },
+        )
+    )
     run = run_distinct_hub_playbook(
         primary_uid="LIVE-PRIMARY",
         secondary_uid=secondary_uid,
         native_check=True,
+        checkpoint_record=checkpoint,
         variables=_malicious_identity_variables("STALE-A", "STALE-B"),
     )
     output = _visible_output(run)
@@ -445,13 +473,15 @@ def test_execute_check_mode_uses_fresh_uids_without_mutation(
     # read-only entry barriers of primary_prep, activation, post_activation (#681) and
     # finalization. Equality refuses at preflight.
     expected_reads = 1 if expect_refusal else 5
-    assert len(_identity_gets(run.primary_requests)) == expected_reads
+    assert len(_identity_gets(run.primary_requests)) == expected_reads, output
     assert len(_identity_gets(run.secondary_requests)) == expected_reads
     assert (EQUAL_UID_REFUSAL in output) is expect_refusal
-    assert ("Run remaining preflight validation" in output) is not expect_refusal
+    assert ("Validate required checkpoint data when preflight is skipped" in output) is not expect_refusal
     if expect_refusal:
         assert run.completed.returncode != 0
-    assert run.checkpoint_after is None
+        assert run.checkpoint_after is None
+    else:
+        assert run.checkpoint_after == run.checkpoint_before
     assert _write_requests(run) == []
 
 
@@ -476,22 +506,24 @@ def test_checkpoint_disabled_still_rejects_live_uid_equality(
 def test_dry_run_uses_explicit_override_without_api_writes(
     run_distinct_hub_playbook,
 ):
-    variables = _malicious_identity_variables("OVERRIDE-A", "OVERRIDE-B")
-    variables["_checkpoint_enter"] = {
-        "skipped_phase": True,
-        "facts": {
+    # #517: the skipped preflight comes from a real completed-preflight checkpoint record.
+    checkpoint = _schema_2_checkpoint(
+        primary_uid="OVERRIDE-A",
+        secondary_uid="OVERRIDE-B",
+        completed_phases=["preflight"],
+        operational_data={
             "expected_managed_cluster_names": [],
             "expected_managed_cluster_count": 0,
             "primary_has_observability": False,
             "secondary_has_observability": False,
         },
-    }
+    )
     run = run_distinct_hub_playbook(
         primary_uid="LIVE-SAME",
         secondary_uid="LIVE-SAME",
         mode="dry_run",
-        checkpoint_enabled=False,
-        variables=variables,
+        checkpoint_record=checkpoint,
+        variables=_malicious_identity_variables("OVERRIDE-A", "OVERRIDE-B"),
     )
     output = _visible_output(run)
 
@@ -500,6 +532,49 @@ def test_dry_run_uses_explicit_override_without_api_writes(
     assert _identity_gets(run.primary_requests) == []
     assert _identity_gets(run.secondary_requests) == []
     assert _write_requests(run) == []
+    assert run.checkpoint_after == run.checkpoint_before
+
+
+_RESERVED_RECOVERY_EVIDENCE = {
+    "acm_switchover_argocd_installed": True,
+    "acm_switchover_argocd_discovery_status": {"status": "ok"},
+    "acm_switchover_argocd_all_apps": [
+        application("argocd", "spoofed", automated=False, run_id="spoofed-recovery-run")
+    ],
+    "acm_switchover_argocd_acm_apps": [
+        application("argocd", "spoofed", automated=False, run_id="spoofed-recovery-run")
+    ],
+    "acm_switchover_argocd_summary": {"paused": 1, "restored": 1},
+}
+
+
+@pytest.mark.parametrize("mode", ["execute", "dry_run"])
+def test_internal_identity_values_from_extra_vars_are_refused(run_distinct_hub_playbook, mode):
+    """#517: substituted internal identity, phase-entry and recovery values refuse before any write."""
+    variables = {
+        **_malicious_identity_variables("FAKE-A", "FAKE-B"),
+        **_internal_identity_variables("FAKE-A", "FAKE-B"),
+        **_RESERVED_RECOVERY_EVIDENCE,
+        "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": True}},
+    }
+    checkpoint = _schema_2_checkpoint(primary_uid="LIVE-SAME", secondary_uid="LIVE-SAME")
+    run = run_distinct_hub_playbook(
+        primary_uid="LIVE-SAME",
+        secondary_uid="LIVE-SAME",
+        mode=mode,
+        checkpoint_record=checkpoint,
+        variables=variables,
+    )
+    output = _visible_output(run)
+
+    assert run.completed.returncode != 0
+    assert "ACM517_RESERVED_EXTRA_VARS" in output
+    for name in sorted(set(_internal_identity_variables("A", "B")) | set(_RESERVED_RECOVERY_EVIDENCE)):
+        assert name in output, name
+    assert EQUAL_UID_REFUSAL not in output
+    assert "Attempt Argo CD resume" not in output
+    assert _write_requests(run) == []
+    assert run.checkpoint_after == run.checkpoint_before
 
 
 def test_completed_preflight_rereads_before_using_skipped_phase(
@@ -560,7 +635,6 @@ def test_an_executing_run_without_checkpointing_is_refused_before_any_mutation(r
 ARGOCD_RECOVERY_VARIABLES = {
     "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": True}},
     "acm_switchover_argocd": {"mode": "pause", "run_id": "controlled-recovery-run", "namespace": "argocd"},
-    "acm_switchover_argocd_discovery_namespaces": {"primary": ["argocd"], "secondary": ["argocd"]},
 }
 ROLE_ENTRY_RESCUE_TASKS = (
     "Attempt Argo CD resume on secondary hub after failure",
@@ -616,13 +690,14 @@ TAG_SELECTIONS = {
 MARKERS = {"marker-absent": {}, "marker-false": {"_acm_role_entry_identity_refused": False}}
 
 
-def _recovery_checkpoint(*, restore_only: bool) -> dict:
-    operational_data = {
-        "expected_managed_cluster_names": [],
-        "expected_managed_cluster_count": 0,
-        "primary_has_observability": False,
-        "secondary_has_observability": False,
-    }
+def _recovery_checkpoint(*, restore_only: bool, operational_data: dict | None = None) -> dict:
+    if operational_data is None:
+        operational_data = {
+            "expected_managed_cluster_names": [],
+            "expected_managed_cluster_count": 0,
+            "primary_has_observability": False,
+            "secondary_has_observability": False,
+        }
     if restore_only:
         checkpoint = _schema_2_checkpoint(
             primary_uid="",
@@ -699,7 +774,8 @@ def _assert_only_the_pause_run_id_was_persisted(run) -> None:
     expected = json.loads(run.checkpoint_before)
     expected["operational_data"].update(
         argocd_run_id="controlled-recovery-run",
-        argocd_discovery_namespaces={"primary": ["argocd"], "secondary": ["argocd"]},
+        # A restore-only run discovers the secondary alone.
+        argocd_discovery_namespaces={"secondary": ["argocd"]},
     )
     after = json.loads(run.checkpoint_after)
     assert {**after, "updated_at": None} == {**expected, "updated_at": None}
@@ -741,7 +817,7 @@ def test_no_tag_selection_or_supplied_marker_lets_the_rescue_write_to_a_rejected
     run = _drifting_recovery_run(
         run_distinct_hub_playbook,
         restore_only=restore_only,
-        variables=MARKERS[marker],
+        internal_vars=MARKERS[marker],
         cli_args=cli_args,
         env_update=env_update,
     )
@@ -776,7 +852,8 @@ def test_a_hub_that_changes_during_an_ordinary_phase_failure_gets_no_recovery_wr
         secondary_applications=[
             application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
         ],
-        variables={**ARGOCD_RECOVERY_VARIABLES, "_checkpoint_enter": {"skipped_phase": True, "facts": {}}},
+        checkpoint_record=_recovery_checkpoint(restore_only=restore_only, operational_data={}),
+        variables=ARGOCD_RECOVERY_VARIABLES,
     )
     output = _visible_output(run)
 
@@ -799,7 +876,7 @@ def test_starting_at_the_activation_task_still_proves_the_hub_before_any_rescue_
     run_distinct_hub_playbook, restore_only
 ):
     """--start-at-task skips the pre_tasks, the Backup continuity assessment and the preflight
-    barrier. Supplying the assessment's result as an extra var lets the run reach activation; the
+    barrier. Supplying the assessment's result as a host variable lets the run reach activation; the
     activation entry and the rescue's own proof still refuse a hub that answers as cluster C."""
     run = run_distinct_hub_playbook(
         restore_only=restore_only,
@@ -810,9 +887,8 @@ def test_starting_at_the_activation_task_still_proves_the_hub_before_any_rescue_
         ],
         variables={
             **ARGOCD_RECOVERY_VARIABLES,
-            **MARKERS["marker-false"],
-            "acm_switchover_backup_completed_assessed": False,
         },
+        internal_vars={**MARKERS["marker-false"], "acm_switchover_backup_completed_assessed": False},
         cli_args=("--start-at-task", "Run activation"),
     )
 
@@ -823,15 +899,28 @@ def test_starting_at_the_activation_task_still_proves_the_hub_before_any_rescue_
     assert RESCUE_GUARD_REFUSAL in output
 
 
+@pytest.mark.parametrize("selection", tuple(TAG_SELECTIONS))
 @pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
-def test_an_externally_supplied_role_entry_refusal_marker_is_rejected(run_distinct_hub_playbook, restore_only):
-    """A supplied marker is refused before any hub read; it could only confuse the report."""
+def test_an_externally_supplied_role_entry_refusal_marker_is_rejected(
+    run_distinct_hub_playbook, restore_only, selection
+):
+    """A supplied marker is refused before any hub read; it could only confuse the report. Where
+    the tag selection drops the always-tagged rejection, the preflight barrier admits first (#517)."""
+    cli_args, env_update = TAG_SELECTIONS[selection]
     run = run_distinct_hub_playbook(
         restore_only=restore_only,
-        variables={"_acm_role_entry_identity_refused": False},
+        variables=MARKERS["marker-false"],
+        cli_args=cli_args,
+        env_update=env_update,
     )
     assert run.completed.returncode != 0
-    assert "_acm_role_entry_identity_refused is an internal variable" in _visible_output(run)
+    rejected_up_front = selection in ("default", "tags-untagged")
+    refusal = (
+        "_acm_role_entry_identity_refused is an internal variable"
+        if rejected_up_front
+        else "ACM517_RESERVED_EXTRA_VARS"
+    )
+    assert refusal in _visible_output(run)
     assert _identity_gets(run.primary_requests) == []
     assert _identity_gets(run.secondary_requests) == []
     assert _write_requests(run) == []
@@ -864,8 +953,8 @@ def _restore_only_checkpoint_under_switchover(run_distinct_hub_playbook, **kwarg
         variables={
             **ARGOCD_RECOVERY_VARIABLES,
             "acm_switchover_operation": RESTORE_ONLY_OPERATION,
-            "acm_switchover_backup_completed_assessed": False,
         },
+        internal_vars={"acm_switchover_backup_completed_assessed": False},
         **kwargs,
     )
 
@@ -945,7 +1034,8 @@ def test_an_unavailable_rescue_identity_read_keeps_the_error_and_separates_retry
         secondary_applications=[
             application("argocd", "secondary-owned", automated=False, run_id="controlled-recovery-run")
         ],
-        variables={**ARGOCD_RECOVERY_VARIABLES, "_checkpoint_enter": {"skipped_phase": True, "facts": {}}},
+        checkpoint_record=_recovery_checkpoint(restore_only=restore_only, operational_data={}),
+        variables=ARGOCD_RECOVERY_VARIABLES,
     )
     output = " ".join(_visible_output(run).split())
 

@@ -32,6 +32,11 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
     validate_operation_inputs,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import (
+    REFUSAL_CONFIRMATION,
+    REFUSAL_RESERVED_INPUT,
+    REFUSAL_RESULT_KEY,
+)
 
 try:
     from ansible.template import trust_as_template
@@ -5741,3 +5746,80 @@ def test_the_identity_barrier_refuses_an_unknown_mode(tmp_path, mode, check_mode
 
     action._execute_module.assert_not_called()
     assert _dir_snapshot(tmp_path) == before
+
+
+# --- #517: reserved extra vars are refused before any argument check, dispatch or checkpoint access
+
+
+@pytest.fixture
+def reserved_extra_vars(monkeypatch):
+    supplied = {"_acm_effective_operation": {"restore_only": True}, "acm_switchover_operation": {}}
+    monkeypatch.setattr("ansible.utils.vars.load_extra_vars", lambda loader: supplied)
+
+
+_PHASE_CALL: dict[str, Any] = {"phase": "finalization", "status": "enter"}
+_IDENTITY_CALL: dict[str, Any] = {"identity_barrier": True, "phase": "preflight", "status": "enter"}
+# One call per dispatch branch, then calls that an argument check or an early return would answer.
+_ADMISSION_CALLS: dict[str, dict[str, Any]] = {
+    **{status: {**_PHASE_CALL, "status": status} for status in ("enter", "pass", "fail", "reset", "update")},
+    "read_facts": {"read_facts": True},
+    "teardown_record": {"teardown_record": {"key": "k", "expected_uid": "u", "phase": "delete_started"}},
+    "clear_argocd_repause": {"clear_argocd_repause": True},
+    "identity_barrier": _IDENTITY_CALL,
+    "proof_hubs": {**_IDENTITY_CALL, "phase": "activation", "proof_hubs": ["secondary"]},
+    "standalone": {"phase": "decommission", "status": "enter", "standalone_decommission_identity": True},
+    "propagate_refusal": {"propagate_refusal": {"code": REFUSAL_CONFIRMATION, "msg": "x"}},
+    "disabled": {**_PHASE_CALL, "checkpoint": {"enabled": False}},
+    "malformed-proof-hubs": {**_PHASE_CALL, "proof_hubs": None},
+    "malformed-identity-barrier": {**_PHASE_CALL, "identity_barrier": "maybe"},
+    "no-arguments": {},
+}
+
+
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("call_name", sorted(_ADMISSION_CALLS))
+def test_every_checkpoint_call_refuses_reserved_extra_vars_first(tmp_path, reserved_extra_vars, call_name, check_mode):
+    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    before = _dir_snapshot(tmp_path)
+    action = _make_checkpoint_action(
+        {"checkpoint": {"enabled": True, "backend": "file", "path": str(path)}, **_ADMISSION_CALLS[call_name]}
+    )
+    action._play_context.check_mode = check_mode
+    action._execute_module = MagicMock()
+
+    with pytest.raises(AnsibleActionFail, match="_acm_effective_operation") as excinfo:
+        action.run(task_vars=_task_vars_with_operation_identity())
+
+    assert excinfo.value.result[REFUSAL_RESULT_KEY] == REFUSAL_RESERVED_INPUT
+    action._execute_module.assert_not_called()
+    assert _dir_snapshot(tmp_path) == before
+
+
+def test_a_k8s_auth_refusal_comes_before_admission(tmp_path, reserved_extra_vars, monkeypatch):
+    monkeypatch.setenv("K8S_AUTH_HOST", "https://elsewhere.invalid")
+    result = _make_checkpoint_action(dict(_PHASE_CALL)).run(task_vars=_task_vars_with_operation_identity())
+    assert result["failed"] is True and "K8S_AUTH_HOST" in result["msg"]
+    assert REFUSAL_RESULT_KEY not in result
+
+
+def test_propagate_refusal_raises_the_rescued_refusal_again():
+    action = _make_checkpoint_action(
+        {"propagate_refusal": {"code": REFUSAL_CONFIRMATION, "msg": f"Not confirmed. [{REFUSAL_CONFIRMATION}]"}}
+    )
+    with pytest.raises(AnsibleActionFail) as excinfo:
+        action.run(task_vars={})
+    assert str(excinfo.value).count(REFUSAL_CONFIRMATION) == 1
+    assert excinfo.value.result[REFUSAL_RESULT_KEY] == REFUSAL_CONFIRMATION
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"propagate_refusal": None},
+        {"propagate_refusal": {"code": "other", "msg": "x"}},
+        {"propagate_refusal": {"code": REFUSAL_CONFIRMATION, "msg": "x"}, "phase": "preflight"},
+    ],
+)
+def test_propagate_refusal_always_fails_whatever_it_is_given(args):
+    result = _make_checkpoint_action(args).run(task_vars={})
+    assert result["failed"] is True and "propagate_refusal takes only" in result["msg"]

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from ansible.errors import AnsibleActionFail, AnsibleError
+from ansible.errors import AnsibleActionFail
 from ansible.plugins.action import ActionBase
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint import (
@@ -50,11 +50,14 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
     teardown_records,
     validate_operation_identity,
 )
-from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import VALIDATION_EXECUTION_MODE_CHOICES
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
     ValidationError,
     validate_context_name,
     validate_report_artifact_path,
+)
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.execution_mode import (
+    known_execution_mode,
+    rendered_execution_mode,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env import (
     CHECK_INCOMPLETE_MESSAGE,
@@ -62,14 +65,11 @@ from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env
     k8s_auth_env_check_refusal,
     k8s_auth_env_task_refusal,
 )
-
-try:
-    from ansible.template import trust_as_template
-except ImportError:  # ansible-core < 2.19 renders every string
-
-    def trust_as_template(value):
-        return value
-
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import (
+    admission_refusal,
+    raise_action_refusal,
+    rescued_refusal,
+)
 
 # The fact that fences an applied reset_from for the rest of the invocation.
 REWIND_FENCE_FACT = "_acm_switchover_rewind_consumed"
@@ -230,7 +230,15 @@ class ActionModule(ActionBase):
         if refusal is not None:
             return refusal
 
+        # #517: extra vars outrank everything the roles write, so a reserved internal name among
+        # them is refused next, before any argument check, dispatch or checkpoint access.
+        reserved = admission_refusal(self._loader)
+        if reserved is not None:
+            raise_action_refusal(reserved)
+
         args = self._task.args
+        if "propagate_refusal" in args:
+            return self._run_propagate_refusal()
         # #681 round 8: checked before any dispatch, so a task that names proof_hubs either runs the
         # read-only comparison or is refused, whatever else it asks for.
         if "proof_hubs" in args and (
@@ -301,7 +309,7 @@ class ActionModule(ActionBase):
                 task_vars=task_vars,
             )
 
-        execution_mode = self._execution_mode(task_vars)
+        execution_mode = rendered_execution_mode(task_vars, self._templar)
         # Templated booleans reach an action as strings on older ansible-core releases.
         argocd_repause = coerce_bool(args.get("argocd_repause", False))
         if argocd_repause is None or (argocd_repause and (status != "fail" or phase not in JOURNAL_RESCUE_PHASES)):
@@ -327,48 +335,19 @@ class ActionModule(ActionBase):
             argocd_repause=argocd_repause,
         )
 
-    def _execution_mode(self, task_vars: Mapping) -> str:
-        """acm_switchover_execution.mode as the roles read it: rendered, and dry_run when absent.
+    def _run_propagate_refusal(self) -> dict:
+        """Re-raise a policy refusal a rescue caught, keeping its result discriminator (#517).
 
-        Task variables hold the supplied text, so a template in the mode, or one that supplies the
-        whole mapping, is rendered here (#718). Only the mode is rendered, because another key may
-        name a variable this task has no use for.
+        A rescue that re-raised with ``ansible.builtin.fail`` would hand an enclosing rescue an
+        ordinary failure, which it could treat as an operational fault and recover from.
         """
-
-        def rendered(value):
-            try:
-                return self._templar.template(value) if isinstance(value, str) else value
-            except AnsibleError as exc:
-                raise AnsibleActionFail(f"acm_switchover_execution.mode cannot be rendered: {exc}") from exc
-
-        supplied = task_vars.get("acm_switchover_execution")
-        execution = rendered(supplied)
-        if execution is None:
-            execution = {}
-        if not isinstance(execution, Mapping):
-            raise AnsibleActionFail("acm_switchover_execution must be a mapping.")
-        # ansible-core 2.19 and later drop an omitted key from a mapping they render, so it would pass
-        # for an absent one. The expression sees the key that the roles see.
-        if isinstance(supplied, str) and "mode" not in execution:
-            if rendered(trust_as_template("{{ 'mode' in (acm_switchover_execution or {}) }}")):
-                raise self._mode_failure("an omitted value")
-        return self._known_mode(rendered(execution.get("mode", "dry_run")))
-
-    @staticmethod
-    def _mode_failure(given: str) -> AnsibleActionFail:
-        return AnsibleActionFail(f"acm_switchover_execution.mode must be execute, validate or dry_run, not {given}.")
-
-    @classmethod
-    def _known_mode(cls, mode) -> str:
-        """Refuse any other value, whatever the caller checked.
-
-        It is no preview: the decommission role deletes in every mode but dry_run. Nor may it save:
-        the finalization role proves its hubs only when the mode is execute.
-        """
-        if mode in VALIDATION_EXECUTION_MODE_CHOICES:
-            return mode
-        # ansible-core 2.16 renders omit to a placeholder text; later releases refuse to render it.
-        raise cls._mode_failure("an omitted value" if "__omit_place_holder__" in str(mode) else f"'{mode}'")
+        refusal = rescued_refusal(self._task.args.get("propagate_refusal"))
+        if refusal is None or set(self._task.args) != {"propagate_refusal"}:
+            return {
+                "failed": True,
+                "msg": "propagate_refusal takes only the code and msg of a rescued policy refusal.",
+            }
+        raise_action_refusal(refusal)
 
     def _run_clear_argocd_repause(self, *, task_vars: dict) -> dict:
         """Discharge the Argo CD re-pause marker after the retry re-paused (amendment 2.2 rule 3).
@@ -399,7 +378,7 @@ class ActionModule(ActionBase):
             validate_report_artifact_path(path)
         except ValidationError as exc:
             return {"failed": True, "msg": str(exc)}
-        execution_mode = self._execution_mode(task_vars)
+        execution_mode = rendered_execution_mode(task_vars, self._templar)
         is_non_mutating = getattr(self._play_context, "check_mode", False) is True or execution_mode in {
             "dry_run",
             "validate",
@@ -478,7 +457,7 @@ class ActionModule(ActionBase):
             return enabled_error
         # Reading facts saves nothing in any mode, and the playbooks do it before their input check,
         # which reports a wrong mode.
-        execution_mode = None if read_facts else self._execution_mode(task_vars)
+        execution_mode = None if read_facts else rendered_execution_mode(task_vars, self._templar)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
         is_non_mutating = read_facts or is_check_mode or execution_mode in {"dry_run", "validate"}
 
@@ -589,9 +568,9 @@ class ActionModule(ActionBase):
         if not isinstance(checkpoint_config, Mapping):
             checkpoint_config = {}
 
-        execution_mode = self._known_mode(execution.get("mode", "execute"))
+        execution_mode = known_execution_mode(execution.get("mode", "execute"))
         # Ansible drops an omitted mode from the argument, and the default above would hide it.
-        self._execution_mode(task_vars)
+        rendered_execution_mode(task_vars, self._templar)
 
         restore_only = operation.get("restore_only") is True
         required_roles = ("secondary",) if restore_only else ("primary", "secondary")
@@ -863,7 +842,7 @@ class ActionModule(ActionBase):
 
         validated_primary = {"context": context, "kubeconfig": kubeconfig}
 
-        execution_mode = self._execution_mode(task_vars)
+        execution_mode = rendered_execution_mode(task_vars, self._templar)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
 
         # Non-mutating modes persist no authoritative identity and perform NO

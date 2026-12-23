@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,7 @@ from ansible_collections.tomazb.acm_switchover.tests.conftest import (
     _materialize_fixture_kubeconfigs,
     _merge_test_vars,
     _seed_fixture_defaults,
+    internal_inventory,
 )
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import (
     FakeArgoCDHub,
@@ -28,6 +30,39 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.uid_guarded_del
     FakeGuardedDeleteAPI,
     mco_object,
 )
+
+_COLLECTION = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope="session")
+def installed_collection(tmp_path_factory) -> Path:
+    """The collections path of a private install of the built archive (#517).
+
+    For tests that must prove a behaviour of the packaged collection, not of the checkout.
+    """
+    root = tmp_path_factory.mktemp("archive")
+    # A checkout that ansible-galaxy can see makes the install a silent "already installed" no-op.
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    env.update(ANSIBLE_NOCOLOR="1", ANSIBLE_COLLECTIONS_PATH=str(root), ANSIBLE_COLLECTIONS_SCAN_SYS_PATH="False")
+
+    def galaxy(*arguments):
+        completed = subprocess.run(
+            ["ansible-galaxy", "collection", *arguments],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=root,
+            env=env,
+            timeout=300,
+        )
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+
+    galaxy("build", str(_COLLECTION), "--output-path", str(root / "dist"))
+    (archive,) = (root / "dist").glob("tomazb-acm_switchover-*.tar.gz")
+    galaxy("install", str(archive), "-p", str(root), "--no-deps", "--force")
+    installed = root / "ansible_collections/tomazb/acm_switchover"
+    assert (installed / "MANIFEST.json").is_file() and not (installed / "tests").exists()
+    return root
 
 
 @dataclass(frozen=True)
@@ -255,6 +290,7 @@ def run_distinct_hub_playbook(tmp_path):
         checkpoint_enabled: bool = True,
         checkpoint_record: dict | None = None,
         variables: dict | None = None,
+        internal_vars: dict | None = None,
         native_check: bool = False,
         secondary_patch_failure_status: int | None = None,
         primary_patch_failure_status: int | None = None,
@@ -397,6 +433,7 @@ def run_distinct_hub_playbook(tmp_path):
                 f"ansible_collections/tomazb/acm_switchover/playbooks/{playbook_name}",
                 "-i",
                 "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
+                *internal_inventory(tmp_path, internal_vars or {}),
                 "-e",
                 f"@{vars_file}",
             ]

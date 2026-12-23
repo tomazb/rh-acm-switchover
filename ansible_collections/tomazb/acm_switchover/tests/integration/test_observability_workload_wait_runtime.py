@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 import yaml
 
-from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, split_reserved_vars
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import (
     FakeMigrationHub,
@@ -294,7 +294,9 @@ def run_post_activation(tmp_path):
             }
         )
         vars_file = tmp_path / "vars.yml"
-        vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+        # #517: internal knobs reach the role as play vars.
+        play_vars, extra_vars = split_reserved_vars(variables)
+        vars_file.write_text(yaml.safe_dump(extra_vars, sort_keys=False), encoding="utf-8")
         published = tmp_path / "published.json"
         role = {"name": "tomazb.acm_switchover.post_activation"}
         tasks = [
@@ -316,7 +318,13 @@ def run_post_activation(tmp_path):
             },
             {"name": "Report the phase", "ansible.builtin.debug": {"msg": "POST_ACTIVATION=ok"}},
         ]
-        play = {"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}
+        play = {
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "vars": play_vars,
+            "tasks": tasks,
+        }
         playbook = tmp_path / "post_activation.yml"
         playbook.write_text(yaml.safe_dump([play], sort_keys=False), encoding="utf-8")
         delays = tmp_path / "delays.txt"

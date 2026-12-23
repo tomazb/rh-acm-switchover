@@ -236,7 +236,7 @@ def test_the_integrated_path_waits_then_proves_the_evidence_then_decides():
             [_mc("local-cluster"), _mc("spoke-a", "True", lease_duration_seconds=1)],
             [_mc("local-cluster"), _mc("spoke-a", lease_duration_seconds=1)],
         ],
-        extra_vars_overrides=_POLL_FAST,
+        internal_vars=_POLL_FAST,
     )
 
     assert result["returncode"] == 0
@@ -273,7 +273,7 @@ def test_a_restore_at_the_locator_after_the_cleanup_stops_before_any_delete(rest
             [_mc("local-cluster"), _mc("spoke-a", "True", lease_duration_seconds=1)],
             [_mc("local-cluster"), _mc("spoke-a", lease_duration_seconds=1)],
         ],
-        extra_vars_overrides=_POLL_FAST,
+        internal_vars=_POLL_FAST,
         **_EVERYTHING_PRESENT,
     )
 
@@ -302,7 +302,7 @@ def test_a_pre_wait_that_reaches_its_bound_ends_in_the_gates_recorded_refusal(tm
         integrated_finalization=True,
         collection_root=root,
         managed_cluster_objects=[_mc("local-cluster"), _mc("spoke-a", "True", lease_duration_seconds=1)],
-        extra_vars_overrides={"_acm_old_hub_detach_poll_interval": 1},
+        internal_vars={"_acm_old_hub_detach_poll_interval": 1},
         **_EVERYTHING_PRESENT,
     )
 
@@ -334,7 +334,7 @@ def test_an_unreadable_read_stops_the_pre_wait_at_once_and_the_gate_decides(stat
             [_mc("local-cluster"), _mc("spoke-a")],
         ],
         managed_cluster_list_statuses=statuses,
-        extra_vars_overrides=_POLL_FAST,
+        internal_vars=_POLL_FAST,
         **({} if outcome == "pass" else _EVERYTHING_PRESENT),
     )
 
@@ -353,7 +353,7 @@ def test_an_unreadable_first_read_never_waits_and_the_gate_decides():
     result = run_decommission_role(
         integrated_finalization=True,
         managed_cluster_list_statuses=[500, 500],
-        extra_vars_overrides=_POLL_FAST,
+        internal_vars=_POLL_FAST,
         **_EVERYTHING_PRESENT,
     )
 
@@ -472,15 +472,11 @@ def _assert_probe_outcome(result, *, not_unknown, never_reached=()):
     assert result["acm_switchover_decommission_result"]["status"] == "fail"
 
 
-@pytest.mark.parametrize(
-    "extra_vars",
-    [{"_acm_mc_detachment": _FORGED_PASS}, {"acm_switchover_mc_detachment": _FORGED_PASS}],
-    ids=["gate-register", "round-1-register-name"],
-)
-def test_a_forged_gate_result_cannot_pass_a_connected_cluster(extra_vars):
+def test_a_forged_gate_result_cannot_pass_a_connected_cluster():
+    """Under the register name of round 1, which no task reads any more and the collection accepts."""
     result = run_decommission_role(
         managed_cluster_objects=[_mc("local-cluster"), _mc("spoke-a", "True"), _mc("spoke-b")],
-        extra_vars_overrides=extra_vars,
+        extra_vars_overrides={"acm_switchover_mc_detachment": _FORGED_PASS},
         **_EVERYTHING_PRESENT,
     )
 
@@ -489,19 +485,28 @@ def test_a_forged_gate_result_cannot_pass_a_connected_cluster(extra_vars):
 
 @pytest.mark.parametrize(
     "extra_vars",
-    [{"_acm_mc_target_detachment_state": "detached"}, {"_acm_mc_not_detached_refusal": {}}],
-    ids=["per-delete-state", "per-delete-refusal"],
+    [
+        {"_acm_mc_detachment": _FORGED_PASS},
+        {"_acm_mc_target_detachment_state": "detached"},
+        {"_acm_mc_not_detached_refusal": {}},
+    ],
+    ids=["gate-register", "per-delete-state", "per-delete-refusal"],
 )
-def test_a_forged_per_delete_variable_cannot_pass_a_reconnected_cluster(extra_vars):
+def test_a_forged_detachment_variable_is_refused_by_name_before_any_delete(extra_vars):
+    """#517: an extra var outranks the register or fact these checks write, so its name is refused."""
     result = run_decommission_role(
-        managed_clusters=["spoke-a", "spoke-b", "spoke-c"],
-        managed_cluster_named_overrides={"spoke-b": _mc("spoke-b", "True")},
-        observability_outcome="precondition_noop",
-        mch_present=True,
+        managed_cluster_objects=[_mc("local-cluster"), _mc("spoke-a", "True"), _mc("spoke-b")],
         extra_vars_overrides=extra_vars,
+        **_EVERYTHING_PRESENT,
     )
 
-    _assert_probe_outcome(result, not_unknown=["spoke-b"], never_reached=["spoke-c"])
+    assert result["returncode"] != 0
+    refused = [task for task in result["tasks"] if task["failed"]][0]
+    assert refused["result"].get("acm_switchover_policy_refusal") == "ACM517_RESERVED_EXTRA_VARS", refused
+    assert next(iter(extra_vars)) in refused["result"]["msg"]
+    assert result["delete_calls"] == []
+    assert result["acm_switchover_decommission_result"].get("status") != "pass"
+    assert result["checkpoint_file"]["text_after"] == result["checkpoint_file"]["text_before"]
 
 
 # ------------------------------------------- the DELETE is bound to the judged object (H2)
@@ -597,7 +602,7 @@ def test_the_integrated_path_under_check_mode_skips_the_pre_wait_and_reads_once(
             [_mc("local-cluster"), _mc("spoke-a", "True", lease_duration_seconds=1)],
             [_mc("local-cluster"), _mc("spoke-a", lease_duration_seconds=1)],
         ],
-        extra_vars_overrides=_POLL_FAST,
+        internal_vars=_POLL_FAST,
         **_EVERYTHING_PRESENT,
     )
 

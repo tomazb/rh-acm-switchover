@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, split_reserved_vars
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
 from ansible_collections.tomazb.acm_switchover.tests.integration.r3_02_fake_api import FakeR302API
@@ -326,6 +326,8 @@ def _run_direct_obs_role(
         "_acm_mc_readiness_poll_delays": [0],
         **(extra_vars or {}),
     }
+    # #517: the reconcile and readiness knobs reach the role entry as play vars.
+    play_vars, extra_vars = split_reserved_vars(variables)
     playbook = tmp_path / f"direct-{role}.yml"
     playbook.write_text(
         yaml.safe_dump(
@@ -334,6 +336,7 @@ def _run_direct_obs_role(
                     "hosts": "localhost",
                     "connection": "local",
                     "gather_facts": False,
+                    "vars": play_vars,
                     "tasks": [
                         {
                             "name": f"Enter {role} directly",
@@ -348,8 +351,8 @@ def _run_direct_obs_role(
     )
     vars_file = tmp_path / "vars.yml"
     # A supplied settings dictionary must carry every documented key (#630).
-    variables = with_complete_settings(variables)
-    vars_file.write_text(json.dumps(variables), encoding="utf-8")
+    extra_vars = with_complete_settings(extra_vars)
+    vars_file.write_text(json.dumps(extra_vars), encoding="utf-8")
     return subprocess.run(
         ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],
         cwd=_repo_root(),

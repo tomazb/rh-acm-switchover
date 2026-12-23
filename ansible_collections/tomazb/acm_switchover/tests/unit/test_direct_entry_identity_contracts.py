@@ -45,8 +45,14 @@ def test_the_shared_proof_is_a_read_only_identity_comparison_with_resets_neutral
     assert "vars" not in task
     assert task["check_mode"] is True
     assert "register" not in task
-    # C3: a refusal marks itself for the playbook rescue, then fails.
-    mark, refuse = proof["rescue"]
+    # #517: a policy refusal is re-raised as one, behind admission, before it could be relabelled.
+    # C3: any other refusal marks itself for the playbook rescue, then fails.
+    reraise, mark, refuse = proof["rescue"]
+    assert set(reraise[CHECKPOINT]) == {"propagate_refusal"}
+    assert reraise["when"] == [
+        "lookup('tomazb.acm_switchover.admit_internal_inputs')",
+        "ansible_failed_result.acm_switchover_policy_refusal is defined",
+    ]
     assert mark["ansible.builtin.set_fact"] == {"_acm_role_entry_identity_refused": True}
     assert "ansible.builtin.fail" in refuse
 

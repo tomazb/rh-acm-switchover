@@ -958,7 +958,8 @@ def test_the_rescue_identity_proof_passes_over_a_journal_without_a_preflight_mar
         primary_applications=[] if restore_only else [_paused("primary-owned")],
         secondary_applications=[_paused("secondary-owned")],
         checkpoint_record=checkpoint,
-        variables={**_variables(), "acm_switchover_backup_completed_assessed": False},
+        variables=_variables(),
+        internal_vars={"acm_switchover_backup_completed_assessed": False},
         cli_args=("--start-at-task", "Run activation"),
     )
     output = _output(run)

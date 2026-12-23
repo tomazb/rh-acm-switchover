@@ -7,6 +7,8 @@ version_added: "0.1.0"
 description:
   - Used by the collection roles to enter, complete, fail, or reset phases and to persist migration and teardown evidence.
   - The action plugin runs on the controller and stores the checkpoint at the configured file path.
+  - Every call is refused, before it reads or writes the checkpoint, when a reserved internal name of the
+    collection was supplied as an extra var.
 author:
   - ACM Switchover Contributors (@tomazb)
 options:
@@ -88,6 +90,11 @@ options:
   clear_argocd_repause:
     type: bool
     description: Clear the stored marker after a retry has re-paused Argo CD.
+  propagate_refusal:
+    type: dict
+    description:
+      - The C(code) and C(msg) of a policy refusal that a rescue caught. The task fails with that refusal again,
+        still marked, so an enclosing rescue can tell it from an operational failure. It takes no other option.
 """
 
 EXAMPLES = r"""

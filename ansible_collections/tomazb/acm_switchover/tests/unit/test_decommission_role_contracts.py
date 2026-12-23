@@ -2692,6 +2692,7 @@ def run_decommission_role(
     old_hub_evidence: bool = True,
     decommission_confirmed: Optional[bool] = True,
     extra_vars_overrides: Optional[dict] = None,
+    internal_vars: Optional[dict] = None,
     earlier_invocation_facts: Optional[dict] = None,
     destination_restore_at_locator: bool = False,
     destination_restore_appears_on_managed_cluster_list: Optional[int] = None,
@@ -2709,6 +2710,7 @@ def run_decommission_role(
     from ansible_collections.tomazb.acm_switchover.tests.conftest import (
         _ansible_env,
         _write_fixture_kubeconfig,
+        internal_inventory,
     )
 
     if not allow_unknown_execution_mode and execution_mode not in ("execute", "validate", "dry_run"):
@@ -3315,6 +3317,7 @@ def run_decommission_role(
             str(playbook_path),
             "-i",
             "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
+            *internal_inventory(workspace, internal_vars or {}),
             "-e",
             f"@{vars_file}",
             "-e",
@@ -4220,8 +4223,17 @@ def test_direct_decommission_role_with_decommission_operation_still_ignores_embe
     assert "Require confirmation gate unless dry_run" in _failed_task_names(result)
 
 
-def test_standalone_decommission_playbook_ignores_embedded_confirmation_extra_var():
-    """Standalone playbook runs must ignore `_acm_embedded_decommission_confirmed` supplied via `-e`."""
+def test_standalone_decommission_playbook_without_a_confirmation_stops_at_the_gate():
+    """Control for the test below: the same run without the reserved name reaches the confirmation gate."""
+    result = run_decommission_role(standalone_playbook=True, decommission_confirmed=False)
+
+    assert result["returncode"] != 0
+    assert result["delete_calls"] == []
+    assert _first_failed_task(result) == "Require confirmation gate unless dry_run"
+
+
+def test_standalone_decommission_playbook_refuses_embedded_confirmation_extra_var():
+    """Standalone playbook runs must refuse `_acm_embedded_decommission_confirmed` supplied via `-e`."""
     result = run_decommission_role(
         standalone_playbook=True,
         decommission_confirmed=False,
@@ -4235,7 +4247,11 @@ def test_standalone_decommission_playbook_ignores_embedded_confirmation_extra_va
 
     assert result["returncode"] != 0
     assert result["delete_calls"] == []
-    assert "Require confirmation gate unless dry_run" in _failed_task_names(result)
+    # The first checkpoint call refuses the name itself, before the confirmation gate is reached.
+    assert _first_failed_task(result) == "Enter the standalone decommission checkpoint phase"
+    refused = next(task for task in result["tasks"] if task["failed"])
+    assert "_acm_embedded_decommission_confirmed" in str(refused)
+    assert "ACM517_RESERVED_EXTRA_VARS" in str(refused)
 
 
 def test_a_direct_role_include_cannot_satisfy_the_integrated_path_evidence():

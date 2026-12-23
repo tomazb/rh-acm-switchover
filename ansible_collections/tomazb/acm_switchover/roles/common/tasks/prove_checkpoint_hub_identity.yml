@@ -56,6 +56,17 @@
         test_overrides: "{{ acm_switchover_test_overrides | default({}) }}"
       check_mode: true
   rescue:
+    # #517: a policy refusal is no hub mismatch. Admission comes first, so a supplied
+    # ansible_failed_result cannot hide one.
+    - name: Re-raise a policy refusal of the identity proof as it is
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     - name: Mark the identity refusal for the playbook failure rescue
       ansible.builtin.set_fact:
         _acm_role_entry_identity_refused: true

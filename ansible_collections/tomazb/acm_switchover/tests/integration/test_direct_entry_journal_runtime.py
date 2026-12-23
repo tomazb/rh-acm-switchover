@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, split_reserved_vars
 from ansible_collections.tomazb.acm_switchover.tests.integration import (
     test_backup_continuity_runtime as backup_continuity,
 )
@@ -106,7 +106,9 @@ def flow(tmp_path):
             }
         )
         vars_file = tmp_path / "vars.yml"
-        vars_file.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+        # #517: internal knobs reach the role as play vars.
+        play_vars, extra_vars = split_reserved_vars(payload)
+        vars_file.write_text(yaml.safe_dump(extra_vars, sort_keys=False), encoding="utf-8")
         tasks = []
         for entry in entries:
             role, options = entry if isinstance(entry, tuple) else (entry, {})
@@ -119,7 +121,16 @@ def flow(tmp_path):
         playbook = tmp_path / "play.yml"
         playbook.write_text(
             yaml.safe_dump(
-                [{"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}], sort_keys=False
+                [
+                    {
+                        "hosts": "localhost",
+                        "connection": "local",
+                        "gather_facts": False,
+                        "vars": play_vars,
+                        "tasks": tasks,
+                    }
+                ],
+                sort_keys=False,
             ),
             encoding="utf-8",
         )
