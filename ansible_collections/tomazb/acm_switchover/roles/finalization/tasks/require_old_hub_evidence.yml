@@ -42,4 +42,8 @@
 
 - name: Record whether the migration evidence is proven
   ansible.builtin.set_fact:
-    _acm_old_hub_evidence_proven: "{{ not (_acm_old_hub_evidence.failed | default(true)) }}"
+    _acm_old_hub_evidence_proven: >-
+      {{
+        not (_acm_old_hub_evidence.failed | default(true))
+        and not (_acm_old_hub_evidence.unreachable | default(false))
+      }}
