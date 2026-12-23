@@ -184,6 +184,7 @@ class RestoreIdentityHub(FakeMigrationHub):
                         "method": method,
                         "name": target,
                         "body": body,
+                        "query": urlsplit(self.path).query,
                         "live": (live.get("uid"), live.get("resourceVersion")),
                         "status": None,
                     }
@@ -197,7 +198,7 @@ class RestoreIdentityHub(FakeMigrationHub):
                     if unanswered != "lost":
                         stored = copy.deepcopy(hub.acm)
                         payload, status = hub._answer(method, name, body)
-                        if parse_qs(urlsplit(self.path).query).get("dryRun") == ["All"]:
+                        if parse_qs(entry["query"]).get("dryRun") == ["All"]:
                             hub.acm = stored
                     if unanswered:
                         # No reply at all: the client cannot know what happened to its request.

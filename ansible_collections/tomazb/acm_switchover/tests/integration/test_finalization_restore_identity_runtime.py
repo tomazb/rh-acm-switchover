@@ -273,8 +273,8 @@ def test_a_preview_sends_no_write_and_keeps_its_results(step, preview, present, 
         extra={"acm_finalization_restores_info": {"resources": list(restores)}} if step == GENERIC else None,
     )
 
+    assert hub.restore_writes() == [], hub.explain()
     assert not run.failed, run.output
-    assert hub.restore_writes() == []
     assert hub.acm == before
     if step == GENERIC:
         names = [item["metadata"]["name"] for item in restores]
