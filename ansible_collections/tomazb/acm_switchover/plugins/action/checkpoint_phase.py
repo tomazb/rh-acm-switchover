@@ -47,6 +47,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
     record_teardown_phase,
     reset_completed_phases_from,
     should_resume_phase,
+    split_resource_key,
     teardown_records,
     validate_operation_identity,
 )
@@ -67,8 +68,12 @@ from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env
 )
 from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import (
     admission_refusal,
+    confirmation_refusal,
+    decommission_authorization,
+    decommission_confirmed,
     raise_action_refusal,
     rescued_refusal,
+    task_in_collection_role,
 )
 
 # The fact that fences an applied reset_from for the rest of the invocation.
@@ -302,6 +307,13 @@ class ActionModule(ActionBase):
             return self._run_identity_barrier(tmp=tmp, task_vars=task_vars)
 
         if standalone:
+            # #517: before any standalone state is read or written, also when a tag or start-at-task
+            # selects this transition directly. Only the public confirmation counts for a standalone
+            # decommission, whatever the operation says; a dry run records nothing.
+            if rendered_execution_mode(task_vars, self._templar) != "dry_run" and not decommission_confirmed(
+                task_vars, self._templar
+            ):
+                raise_action_refusal(confirmation_refusal())
             return self._run_standalone_decommission_transition(
                 phase=phase,
                 status=status,
@@ -460,6 +472,15 @@ class ActionModule(ActionBase):
         execution_mode = None if read_facts else rendered_execution_mode(task_vars, self._templar)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
         is_non_mutating = read_facts or is_check_mode or execution_mode in {"dry_run", "validate"}
+
+        if has_record and not is_non_mutating and task_in_collection_role(self._task, "decommission"):
+            # #517: the record moves a durable teardown on, so it needs the authorization of the
+            # delete of its own kind, before the checkpoint is read.
+            record = args["teardown_record"]
+            parts = split_resource_key(record.get("key")) if isinstance(record, Mapping) else None
+            kind = parts[1] if parts else None
+            if not decommission_authorization(self._task, task_vars, kind=kind, templar=self._templar):
+                raise_action_refusal(confirmation_refusal())
 
         if not enabled:
             if has_record and not is_non_mutating:

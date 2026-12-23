@@ -14,6 +14,7 @@ if str(_UNIT_TESTS_DIR) not in sys.path:
 
 from test_decommission_role_contracts import (  # noqa: E402
     _mco_object,
+    _policy_refusals,
     run_decommission_role,
 )
 
@@ -884,4 +885,43 @@ def test_handle_old_hub_entered_without_the_migration_context_refuses_before_any
     assert result["returncode"] != 0
     assert result["requests"] == []
     assert result["delete_calls"] == []
+    assert result["checkpoint"]["operational_data"] == result["checkpoint"]["before_operational_data"]
+
+
+# --------------------------------------------------------------------------------
+# #517: the secondary adapter's teardown is authorized by its real include, and the
+# reserved internal names cannot be supplied as extra vars on that path.
+# --------------------------------------------------------------------------------
+
+
+def test_the_adapter_teardown_is_authorized_by_its_include_not_by_a_confirmation():
+    result = _adapter(decommission_confirmed=False)
+
+    assert result["returncode"] == 0
+    assert len(_mco_deletes(result)) == 1
+    gate = next(
+        task
+        for task in result["tasks"]
+        if task["name"] == "Require decommission confirmation for the MultiClusterObservability teardown"
+    )
+    assert gate["result"]["authorization"] == "embedded"
+
+
+@pytest.mark.parametrize(
+    "reserved",
+    [
+        {"acm_switchover_mco_record": {"expected_uid": "mco-uid-1", "phase": "completed"}},
+        {"_acm_mco_requested": False},
+    ],
+    ids=["durable-record", "requested-flag"],
+)
+def test_the_adapter_refuses_reserved_teardown_evidence_supplied_as_extra_vars(reserved):
+    result = _adapter(extra_vars_overrides=reserved)
+
+    refusals = _policy_refusals(result)
+    assert refusals, [task["name"] for task in result["tasks"] if task["failed"]]
+    assert {code for _, code in refusals} == {"ACM517_RESERVED_EXTRA_VARS"}
+    assert result["returncode"] != 0
+    assert result["requests"] == []
+    assert _mco_deletes(result) == []
     assert result["checkpoint"]["operational_data"] == result["checkpoint"]["before_operational_data"]

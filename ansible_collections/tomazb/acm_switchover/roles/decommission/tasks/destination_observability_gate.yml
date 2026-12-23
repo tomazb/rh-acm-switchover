@@ -50,6 +50,7 @@
 # A complete inventory with no items is a positive absence proof, exactly as a named
 # get that returns NotFound is. An unreadable inventory proves nothing at all.
 - name: Classify the source observability state
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     _acm_gate_source_unverifiable: >-
       {{
@@ -79,7 +80,9 @@
     acm_switchover_observability_gate:
       decision: blocked
       reason: source_observability_unverifiable
-  when: _acm_gate_source_unverifiable | bool
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_gate_source_unverifiable | bool
 
 - name: Report that there is no source observability to delete
   ansible.builtin.set_fact:
@@ -87,6 +90,7 @@
       decision: not_applicable
       reason: ""
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (_acm_gate_source_unverifiable | bool)
     - _acm_gate_source_absent | bool
 
@@ -96,6 +100,7 @@
       decision: blocked
       reason: source_observability_ambiguous
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (_acm_gate_source_unverifiable | bool)
     - not (_acm_gate_source_absent | bool)
     - not (_acm_gate_source_present | bool)
@@ -110,7 +115,9 @@
     context: "{{ acm_switchover_hubs.secondary.context }}"
   register: _acm_gate_destination_mco
   no_log: true
-  when: _acm_gate_source_present | bool
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_gate_source_present | bool
 
 - name: Read the destination observability namespace
   tomazb.acm_switchover.acm_k8s_read_outcome:
@@ -123,7 +130,9 @@
     context: "{{ acm_switchover_hubs.secondary.context }}"
   register: _acm_gate_destination_namespace
   no_log: true
-  when: _acm_gate_source_present | bool
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_gate_source_present | bool
 
 # The source clean-skip rule is deliberately NOT reused here: on the destination a
 # missing CRD, a missing CR and a missing namespace are all absence, never harmless.
@@ -153,7 +162,9 @@
       }}
     _acm_gate_acknowledged: >-
       {{ acm_switchover_decommission.acknowledge_observability_not_migrated | default(false) | bool }}
-  when: _acm_gate_source_present | bool
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_gate_source_present | bool
 
 - name: Block the teardown on an unverifiable or partially present destination hub
   ansible.builtin.set_fact:
@@ -161,6 +172,7 @@
       decision: blocked
       reason: destination_observability_unverifiable
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_gate_source_present | bool
     - >-
       (_acm_gate_destination_unverifiable | bool)
@@ -174,6 +186,7 @@
       decision: blocked
       reason: acknowledgement_not_applicable
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_gate_source_present | bool
     - not (_acm_gate_destination_unverifiable | bool)
     - _acm_gate_destination_present | bool
@@ -185,6 +198,7 @@
       decision: proceed
       reason: ""
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_gate_source_present | bool
     - not (_acm_gate_destination_unverifiable | bool)
     - _acm_gate_destination_present | bool
@@ -196,6 +210,7 @@
       decision: blocked
       reason: destination_observability_absent
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_gate_source_present | bool
     - not (_acm_gate_destination_unverifiable | bool)
     - _acm_gate_destination_absent | bool
@@ -207,6 +222,7 @@
       decision: proceed
       reason: ""
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_gate_source_present | bool
     - not (_acm_gate_destination_unverifiable | bool)
     - _acm_gate_destination_absent | bool
@@ -218,6 +234,7 @@
       Destination observability is proven absent and the operator acknowledged it:
       metrics continuity ends with this deletion.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_gate_source_present | bool
     - not (_acm_gate_destination_unverifiable | bool)
     - _acm_gate_destination_absent | bool
@@ -228,4 +245,6 @@
     msg: >-
       The destination-observability gate blocked the MultiClusterObservability
       teardown ({{ acm_switchover_observability_gate.reason }}). Nothing was deleted.
-  when: acm_switchover_observability_gate.decision == 'blocked'
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_observability_gate.decision == 'blocked'

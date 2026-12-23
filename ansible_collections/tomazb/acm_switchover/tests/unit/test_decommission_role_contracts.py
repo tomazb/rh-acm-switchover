@@ -109,6 +109,9 @@ _READ_ONLY_ACTIONS = frozenset(
         # capture pass to keep running under --check so preview can predict. Its
         # check-mode run is proved in tests/integration/test_pod_owner_classify_runtime.py.
         "tomazb.acm_switchover.acm_pod_owner_classify",
+        # #517: the controller-side confirmation gate reads nothing and writes nothing, and
+        # must keep running under --check, where an unconfirmed execute run is still refused.
+        "tomazb.acm_switchover.acm_decommission_confirm",
     }
 )
 
@@ -201,8 +204,25 @@ def all_checkpoint_phase_tasks(tasks: list) -> list:
     Matches the FQCN, because ``index_of_task_using`` compares raw task keys exactly
     (``_task_actions`` returns ``task`` keys, and membership is ``in`` on that list).
     A short-name match would silently find nothing.
+
+    A #517 ``propagate_refusal`` re-raise is not one: it only re-raises a rescued policy
+    refusal and never reads or writes the checkpoint (see ``refusal_reraise_tasks``).
     """
-    return [task for task in _flatten_tasks(tasks) if _CHECKPOINT_WRITER_MODULE in _task_actions(task)]
+    return [
+        task
+        for task in _flatten_tasks(tasks)
+        if _CHECKPOINT_WRITER_MODULE in _task_actions(task) and not _is_refusal_reraise(task)
+    ]
+
+
+def _is_refusal_reraise(task: dict) -> bool:
+    args = task.get(_CHECKPOINT_WRITER_MODULE)
+    return isinstance(args, dict) and "propagate_refusal" in args
+
+
+def refusal_reraise_tasks(tasks: list) -> list:
+    """Every #517 ``propagate_refusal`` re-raise, descending into block/rescue/always."""
+    return [task for task in _flatten_tasks(tasks) if _is_refusal_reraise(task)]
 
 
 def rescue_tasks_of(tasks: list) -> list:
@@ -280,14 +300,25 @@ def read_outcome_tasks(tasks: list) -> list:
     return [task for task in tasks if "tomazb.acm_switchover.acm_k8s_read_outcome" in _task_actions(task)]
 
 
+def _checkpoint_reads_or_writes(task: dict) -> bool:
+    """False for the checkpoint action's two branches that persist nothing.
+
+    ``read_facts`` reads; #517's ``propagate_refusal`` re-raises a rescued policy refusal
+    without touching the checkpoint.
+    """
+    args = task.get(_CHECKPOINT_WRITER_MODULE)
+    if not isinstance(args, dict):
+        return True
+    return not (args.get("read_facts") is True or "propagate_refusal" in args)
+
+
 def checkpoint_writer_tasks(task_files: dict) -> list:
     """Every task in ``task_files`` that enters, exits, or writes checkpoint operational_data."""
     return [
         task
         for tasks in task_files.values()
         for task in tasks
-        if _CHECKPOINT_WRITER_MODULE in _task_actions(task)
-        and not task[_CHECKPOINT_WRITER_MODULE].get("read_facts", False)
+        if _CHECKPOINT_WRITER_MODULE in _task_actions(task) and _checkpoint_reads_or_writes(task)
     ]
 
 
@@ -312,7 +343,7 @@ def mutating_tasks(task_files: dict) -> list:
         for task in tasks
         if _task_actions(task)
         and not set(_task_actions(task)).issubset(_READ_ONLY_ACTIONS)
-        and not (_CHECKPOINT_WRITER_MODULE in task and task[_CHECKPOINT_WRITER_MODULE].get("read_facts") is True)
+        and not (_CHECKPOINT_WRITER_MODULE in task and not _checkpoint_reads_or_writes(task))
     ]
 
 
@@ -349,37 +380,34 @@ class TestDecommissionMain:
         self.tasks = _flatten_tasks(yaml.safe_load(DECOMMISSION_MAIN.read_text()) or [])
 
     def test_confirmation_gate_exists(self):
-        """A fail task must exist to block unconfirmed decommission operations.
+        """The controller confirmation gate runs before the role reads or records anything.
 
         Without a confirmation gate, an operator who accidentally runs the decommission
         playbook without setting confirmed=true would destroy the cluster immediately.
+        #517: the gate is the acm_decommission_confirm action, which decides from the real
+        include chain rather than merged variables.
         """
-        fail_tasks = [t for t in self.tasks if "ansible.builtin.fail" in t]
-        confirmation_gate = [
-            t
-            for t in fail_tasks
-            if "confirmed" in str(t.get("ansible.builtin.fail", {}).get("msg", "")) or "confirmed" in _when_text(t)
-        ]
-        assert confirmation_gate, (
-            "decommission/tasks/main.yml must have a confirmation gate fail task that references "
-            "acm_switchover_decommission.confirmed"
-        )
+        top = yaml.safe_load(DECOMMISSION_MAIN.read_text()) or []
+        actions = [next(key for key in task if key not in ("name", "when", "vars")) for task in top]
+        gate = actions.index("tomazb.acm_switchover.acm_decommission_confirm")
+        assert actions[:gate] == [
+            "tomazb.acm_switchover.acm_k8s_auth_env_check",
+            "ansible.builtin.include_tasks",
+            "ansible.builtin.include_tasks",
+            "ansible.builtin.assert",
+        ], "only the entry checks and the mode assertion may run before the gate"
+        assert "when" not in top[gate], "the gate must run unconditionally; it exempts dry_run itself"
+        assert "ansible.builtin.fail" not in actions, "no merged-variable confirmation gate remains"
 
     def test_confirmation_gate_bypassed_only_in_dry_run(self):
-        """Confirmation gate must be skipped in dry-run mode but enforced for all live operations."""
-        fail_tasks = [t for t in self.tasks if "ansible.builtin.fail" in t]
-        confirmation_gate = [
-            t
-            for t in fail_tasks
-            if "confirmed" in str(t.get("ansible.builtin.fail", {}).get("msg", "")) or "confirmed" in _when_text(t)
-        ]
-        assert confirmation_gate, "Confirmation gate must exist (see test_confirmation_gate_exists)"
-        for task in confirmation_gate:
-            when = _when_text(task)
-            assert "dry_run" in when and "!=" in when, (
-                "Confirmation gate must allow dry-run to bypass with '!= dry_run' so dry-run "
-                "can be used to preview decommission without a confirmed=true flag"
-            )
+        """The gate exempts only dry_run, and runs under --check.
+
+        The exemption lives in the action (``test_protected_inputs.py``); the task
+        must not narrow it with a condition or a check-mode override.
+        """
+        top = yaml.safe_load(DECOMMISSION_MAIN.read_text()) or []
+        gate = next(task for task in top if "tomazb.acm_switchover.acm_decommission_confirm" in task)
+        assert set(gate) == {"name", "tomazb.acm_switchover.acm_decommission_confirm"}
 
     def test_primary_hub_assertion_exists(self):
         """An assert task must verify primary hub kubeconfig and context are non-empty.
@@ -778,7 +806,9 @@ class TestDetachedManagedClusterGate:
         for key in ("when", "ignore_errors", "failed_when"):
             assert key not in top[load], key
         inside = _flatten_tasks(top[block]["block"] + top[block].get("rescue", []) + top[block].get("always", []))
-        assert not [task for task in inside if "tomazb.acm_switchover.checkpoint_phase" in task]
+        # #517: re-raising a policy refusal is no checkpoint operation.
+        calls = [task for task in inside if "tomazb.acm_switchover.checkpoint_phase" in task]
+        assert not [task for task in calls if not _is_refusal_reraise(task)]
 
 
 class TestDeleteObservability:
@@ -824,9 +854,9 @@ class TestDeleteObservability:
         The predicate depends only on the configured setting and the durable record, so
         it can be -- and must be -- decided before the first MultiClusterObservability
         request. Every task that consumes the read must then carry the same predicate as
-        the FIRST element of its ``when``, because Ansible evaluates a ``when`` list in
-        order and stops at the first false: that is what keeps the dependants from
-        templating a register that a skipped read never filled.
+        the first element of its ``when`` after #517's admission, because Ansible evaluates a
+        ``when`` list in order and stops at the first false: that is what keeps the
+        dependants from templating a register that a skipped read never filled.
         """
         names = [task.get("name") for task in self.tasks]
         publisher = "Publish whether this run requests a MultiClusterObservability teardown"
@@ -843,7 +873,10 @@ class TestDeleteObservability:
         for name in dependants:
             when = task_named(self.tasks, name).get("when")
             assert isinstance(when, list), f"{name!r} must carry a list `when` that short-circuits"
-            assert when[0] == "_acm_mco_requested | bool", f"{name!r} must guard on the requested predicate first"
+            assert when[:2] == [
+                "lookup('tomazb.acm_switchover.admit_internal_inputs')",
+                "_acm_mco_requested | bool",
+            ], f"{name!r} must guard on the requested predicate first, after admission"
 
         warning = task_named(
             self.tasks,
@@ -1231,7 +1264,10 @@ class TestDeleteManagedClusters:
 
     def test_per_target_include_loops_the_work_set(self):
         include = next(task for task in self.tasks if _include_file(task) == "teardown_one_managed_cluster.yml")
-        assert "{{ _acm_mc_work_set" in str(include.get("loop", ""))
+        # #517: admission runs inside the loop source, before the work set is read.
+        assert str(include.get("loop", "")) == (
+            "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (_acm_mc_work_set) }}"
+        )
         assert include.get("loop_control", {}).get("loop_var") == "_acm_mc_target_name"
 
     def test_family_publishes_changed_and_would_change_facts(self):
@@ -1559,6 +1595,8 @@ class TestDeleteMultiClusterHubPhaseTable:
         environment.filters["ternary"] = lambda condition, yes, no=None: yes if condition else no
         environment.tests["truthy"] = operator.truth
         environment.tests["falsy"] = lambda value: not value
+        # #517's admission lookup admits here: no extra vars are supplied.
+        environment.globals["lookup"] = lambda *args, **kwargs: True
 
         for clause in clauses:
             source = "{{ (" + str(clause) + ") }}"
@@ -2697,6 +2735,7 @@ def run_decommission_role(
     destination_restore_at_locator: bool = False,
     destination_restore_appears_on_managed_cluster_list: Optional[int] = None,
     summary_path_aliases_checkpoint: bool = False,
+    start_at_task: Optional[str] = None,
 ) -> dict:
     """Run the decommission role against declared fakes and return one canonical result.
 
@@ -3325,6 +3364,8 @@ def run_decommission_role(
         ]
         if check_mode:
             command.append("--check")
+        if start_at_task is not None:
+            command.extend(["--start-at-task", start_at_task])
         completed = subprocess.run(
             command,
             cwd=repo_root,
@@ -3412,6 +3453,8 @@ def run_decommission_role(
                 "mode_after": checkpoint_mode_after,
             },
             "output": completed.stdout + completed.stderr,
+            # #517: a policy refusal must leave no summary artifact behind.
+            "summary_artifact_written": summary_path.exists(),
         }
     finally:
         api.close()
@@ -3707,6 +3750,24 @@ def test_every_standalone_transition_carries_the_explicit_identity_argument():
         assert args.get("standalone_decommission_identity") is True
         assert args.get("phase") == "decommission"
         assert "identity_barrier" not in args
+
+
+def test_the_standalone_rescue_re_raises_a_policy_refusal_before_the_fail_transition():
+    """#517: a policy refusal leaves the standalone checkpoint as it was.
+
+    Kill condition: dropping the re-raise, or moving it after the ``fail`` transition.
+    """
+    (block,) = [task for task in decommission_playbook_tasks() if "rescue" in task]
+    rescue = block["rescue"]
+    (reraise,) = refusal_reraise_tasks(rescue)
+    assert rescue.index(reraise) == 0
+    assert reraise[_CHECKPOINT_WRITER_MODULE]["propagate_refusal"]["code"] == (
+        "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+    )
+    assert reraise["when"] == [
+        "lookup('tomazb.acm_switchover.admit_internal_inputs')",
+        "ansible_failed_result.acm_switchover_policy_refusal is defined",
+    ]
 
 
 def test_the_shared_role_owns_no_checkpoint_phase_lifecycle():
@@ -4127,7 +4188,12 @@ def test_the_real_integrated_finalization_path_runs_decommission_without_standal
 
     # 5. integrated completion facts are produced
     assert result["facts"]["_old_hub_decommission_completed"] is True
-    assert result["facts"]["_acm_switchover_embedded_decommission"]["confirmed"] is True
+    # #517: this run also supplies the public confirmation, which the gate reports first; the
+    # include alone authorizes in the two tests below that omit it or set it false.
+    confirm = next(
+        task for task in result["tasks"] if task["name"] == "Require decommission confirmation unless dry_run"
+    )
+    assert confirm["result"]["authorization"] == "confirmed"
 
     # 6/7. NO standalone identity read is issued by the integrated path. The primary
     #      kube-system GET belongs to the standalone playbook only.
@@ -4147,6 +4213,13 @@ def test_the_real_integrated_finalization_path_runs_decommission_without_standal
     assert result["operation_identity"]["secondary_cluster_uid"] == "harness-secondary-uid"
 
 
+def _confirmation_authorizations(result: dict) -> set:
+    """The authorization every decommission confirmation gate of the run reported."""
+    gates = [task for task in result["tasks"] if task["module"] == "tomazb.acm_switchover.acm_decommission_confirm"]
+    assert gates, "the run must reach the decommission confirmation gates"
+    return {task["result"].get("authorization") for task in gates}
+
+
 def test_integrated_finalization_decommission_survives_extra_vars_without_confirmed():
     """Extra vars omitting `confirmed` must not shadow integrated embedded confirmation (#457)."""
     result = run_decommission_role(
@@ -4163,6 +4236,8 @@ def test_integrated_finalization_decommission_survives_extra_vars_without_confir
     mco_deletes = [call for call in result["delete_calls"] if "multiclusterobservabilities" in call["path"]]
     assert len(mco_deletes) == 1
     assert "_acm_embedded_decommission_confirmed" not in result["facts"]
+    # #517: the finalization include itself authorizes every teardown step.
+    assert _confirmation_authorizations(result) == {"embedded"}
 
 
 def test_integrated_finalization_decommission_overrides_extra_vars_confirmed_false():
@@ -4181,29 +4256,90 @@ def test_integrated_finalization_decommission_overrides_extra_vars_confirmed_fal
     mco_deletes = [call for call in result["delete_calls"] if "multiclusterobservabilities" in call["path"]]
     assert len(mco_deletes) == 1
     assert "_acm_embedded_decommission_confirmed" not in result["facts"]
+    # #517: the finalization include itself authorizes every teardown step.
+    assert _confirmation_authorizations(result) == {"embedded"}
 
 
-@pytest.mark.parametrize("decommission_confirmed", [None, False])
-def test_direct_decommission_role_still_fails_closed_without_confirmed(decommission_confirmed):
-    """Direct role invocation without explicit confirmation must still fail closed before deleting."""
-    result = run_decommission_role(decommission_confirmed=decommission_confirmed)
+_REFUSAL_CODE = re.compile(r"\[(ACM517_[A-Z_]+)\]")
 
+
+def _policy_refusals(result: dict) -> list:
+    """(task name, refusal code) of every failed task that carried a #517 policy refusal.
+
+    An action refusal carries its code in the result discriminator; an admission lookup
+    refused in a condition carries it only in the message.
+    """
+    refusals = []
+    for task in result["tasks"]:
+        outcome = task.get("result") or {}
+        if not task["failed"]:
+            continue
+        code = outcome.get("acm_switchover_policy_refusal")
+        if code is None:
+            found = _REFUSAL_CODE.search(str(outcome.get("msg", "")))
+            code = found.group(1) if found else None
+        if code is not None:
+            refusals.append((task["name"], code))
+    return refusals
+
+
+def _assert_refused_without_mutation(result: dict, code: str, at: str) -> None:
+    """The run stopped on ``code`` at ``at``: no DELETE, no checkpoint change, no success."""
+    refusals = _policy_refusals(result)
+    assert refusals and refusals[0] == (at, code), refusals or _failed_task_names(result)
+    assert {found for _, found in refusals} == {code}, "the refusal must keep its code to the end"
     assert result["returncode"] != 0
     assert result["delete_calls"] == []
-    assert "Require confirmation gate unless dry_run" in _failed_task_names(result)
+    checkpoint = result["checkpoint"]
+    assert checkpoint["operational_data"] == checkpoint["before_operational_data"]
+    assert [phase for phase in checkpoint["phases"] if not phase["failed"]] == [], "no checkpoint transition ran"
+    assert result["acm_switchover_decommission_result"] == {}
+    assert result["summary_artifact_written"] is False
+
+
+@pytest.mark.parametrize(
+    "decommission_confirmed,check_mode,execution_mode",
+    [(None, False, "execute"), (False, True, "execute"), (False, False, "validate")],
+    ids=["execute-absent", "execute-check-false", "validate-false"],
+)
+def test_direct_decommission_role_still_fails_closed_without_confirmed(
+    decommission_confirmed, check_mode, execution_mode
+):
+    """Direct role invocation without explicit confirmation must still fail closed before deleting."""
+    result = run_decommission_role(
+        decommission_confirmed=decommission_confirmed, check_mode=check_mode, execution_mode=execution_mode
+    )
+
+    _assert_refused_without_mutation(
+        result, "ACM517_DECOMMISSION_CONFIRMATION", "Require decommission confirmation unless dry_run"
+    )
+    assert result["requests"] == [], "the refusal precedes every API request"
+
+
+def test_an_unconfirmed_dry_run_preview_still_runs():
+    """The confirmation has never been required of a dry-run preview."""
+    result = run_decommission_role(execution_mode="dry_run", decommission_confirmed=None)
+
+    assert result["returncode"] == 0
+    assert result["delete_calls"] == []
+    confirm = next(
+        task for task in result["tasks"] if task["name"] == "Require decommission confirmation unless dry_run"
+    )
+    assert confirm["result"]["authorization"] == "not_required"
+    assert result["acm_switchover_decommission_result"]["status"] == "pass"
 
 
 @pytest.mark.parametrize("decommission_confirmed", [None, False])
 def test_direct_decommission_role_ignores_embedded_confirmation_extra_var(decommission_confirmed):
-    """Direct role invocation must reject `_acm_embedded_decommission_confirmed` outside finalization."""
+    """A retired embedded-confirmation name supplied via `-e` is refused as reserved input (#517)."""
     result = run_decommission_role(
         decommission_confirmed=decommission_confirmed,
         extra_vars_overrides={"_acm_embedded_decommission_confirmed": True},
     )
 
-    assert result["returncode"] != 0
-    assert result["delete_calls"] == []
-    assert "Require confirmation gate unless dry_run" in _failed_task_names(result)
+    _assert_refused_without_mutation(
+        result, "ACM517_RESERVED_EXTRA_VARS", "Require decommission confirmation unless dry_run"
+    )
 
 
 def test_direct_decommission_role_with_decommission_operation_still_ignores_embedded_confirmation():
@@ -4218,9 +4354,9 @@ def test_direct_decommission_role_with_decommission_operation_still_ignores_embe
         },
     )
 
-    assert result["returncode"] != 0
-    assert result["delete_calls"] == []
-    assert "Require confirmation gate unless dry_run" in _failed_task_names(result)
+    _assert_refused_without_mutation(
+        result, "ACM517_RESERVED_EXTRA_VARS", "Require decommission confirmation unless dry_run"
+    )
 
 
 def test_standalone_decommission_playbook_without_a_confirmation_stops_at_the_gate():
@@ -4229,7 +4365,7 @@ def test_standalone_decommission_playbook_without_a_confirmation_stops_at_the_ga
 
     assert result["returncode"] != 0
     assert result["delete_calls"] == []
-    assert _first_failed_task(result) == "Require confirmation gate unless dry_run"
+    assert _first_failed_task(result) == "Require decommission confirmation before the standalone checkpoint phase"
 
 
 def test_standalone_decommission_playbook_refuses_embedded_confirmation_extra_var():
@@ -4245,13 +4381,49 @@ def test_standalone_decommission_playbook_refuses_embedded_confirmation_extra_va
         },
     )
 
-    assert result["returncode"] != 0
-    assert result["delete_calls"] == []
-    # The first checkpoint call refuses the name itself, before the confirmation gate is reached.
-    assert _first_failed_task(result) == "Enter the standalone decommission checkpoint phase"
-    refused = next(task for task in result["tasks"] if task["failed"])
-    assert "_acm_embedded_decommission_confirmed" in str(refused)
-    assert "ACM517_RESERVED_EXTRA_VARS" in str(refused)
+    _assert_refused_without_mutation(
+        result,
+        "ACM517_RESERVED_EXTRA_VARS",
+        "Require decommission confirmation before the standalone checkpoint phase",
+    )
+
+
+@pytest.mark.parametrize(
+    "start_at_task,refused_at",
+    [
+        (None, "Require decommission confirmation before the standalone checkpoint phase"),
+        ("Enter the standalone decommission checkpoint phase", "Enter the standalone decommission checkpoint phase"),
+        ("Run the decommission role", "Require decommission confirmation unless dry_run"),
+    ],
+    ids=["playbook-start", "start-at-enter", "start-at-role"],
+)
+def test_an_unconfirmed_standalone_run_leaves_the_checkpoint_untouched(start_at_task, refused_at):
+    """Standalone needs the public confirmation even when the operation names decommission.
+
+    Started at the top, at the checkpoint enter, or at the role include, the run refuses
+    before the first API request and checkpoint write; the playbook's rescue re-raises the
+    refusal instead of recording a failed phase.
+    """
+    seeded = _standalone_identity("harness-standalone-primary-uid")
+    result = run_decommission_role(
+        standalone_playbook=True,
+        decommission_confirmed=False,
+        seeded_operation_identity=seeded,
+        extra_vars_overrides={
+            "acm_switchover_operation": complete_settings(
+                "acm_switchover_operation", {"old_hub_action": "decommission"}
+            )
+        },
+        start_at_task=start_at_task,
+    )
+
+    _assert_refused_without_mutation(result, "ACM517_DECOMMISSION_CONFIRMATION", refused_at)
+    assert result["requests"] == []
+    assert result["operation_identity"] == seeded
+    assert result["checkpoint"]["completed_phases"] == ["preflight"]
+    assert "Fail the standalone decommission checkpoint phase" not in {
+        task["name"] for task in result["tasks"] if not task["skipped"]
+    }
 
 
 def test_a_direct_role_include_cannot_satisfy_the_integrated_path_evidence():
@@ -4726,6 +4898,137 @@ def test_managed_cluster_unclassified_failure_aborts_family(tmp_path, fault):
     assert "survivor" not in combined or "unexpected" in combined
 
 
+_INJECTED_REFUSAL = "Deliberate policy refusal for rescue-contract test"
+#: Where a policy refusal is injected: the file, the task it is put in front of, its
+#: indentation, an optional condition, and the main.yml substep whose rescue it reaches
+#: (None: the #629 detached gate's own rescue).
+_REFUSAL_INJECTION_POINTS = {
+    "detached_gate": (
+        DECOMMISSION_MAIN,
+        "- name: Judge whether the ManagedClusters this decommission would delete are detached",
+        8,
+        None,
+        None,
+    ),
+    "managed_cluster_target": (
+        TEARDOWN_ONE_MANAGED_CLUSTER,
+        "- name: Define this ManagedCluster teardown identity",
+        4,
+        "_acm_mc_target_name == 'spoke-a'",
+        "ManagedCluster",
+    ),
+    "mch_delete": (DELETE_MCH, "- name: Delete the recorded MultiClusterHub", 4, None, "MultiClusterHub"),
+    "mch_drain": (DELETE_MCH, "- name: Classify one MultiClusterHub drain pass", 4, None, "MultiClusterHub"),
+    "observability": (
+        DELETE_OBSERVABILITY,
+        "- name: Delete the recorded MultiClusterObservability",
+        0,
+        None,
+        "Observability",
+    ),
+}
+
+
+def _collection_with_policy_refusal(tmp_path: pathlib.Path, where: str) -> pathlib.Path:
+    """A private collection copy whose ``where`` raises an action policy refusal (#517).
+
+    The refusal is raised by the checkpoint action, as a real guard raises it, inside the
+    block whose rescue must re-raise it. The shipped role is never modified.
+    """
+    task_file, marker, indent, condition, _ = _REFUSAL_INJECTION_POINTS[where]
+    collection = ROLES_DIR.parent
+    root = tmp_path / "collection-root"
+    collection_copy = root / "ansible_collections" / "tomazb" / "acm_switchover"
+    shutil.copytree(collection, collection_copy, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    path = collection_copy / task_file.relative_to(collection)
+    original = path.read_text(encoding="utf-8")
+    pad = " " * indent
+    marker_line = f"{pad}{marker}\n"
+    injected = (
+        f"{pad}- name: {_INJECTED_REFUSAL}\n"
+        f"{pad}  tomazb.acm_switchover.checkpoint_phase:\n"
+        f"{pad}    propagate_refusal:\n"
+        f"{pad}      code: ACM517_DECOMMISSION_CONFIRMATION\n"
+        f'{pad}      msg: "Refusing an injected teardown. [ACM517_DECOMMISSION_CONFIRMATION]"\n'
+        + (f"{pad}  when: {condition}\n" if condition else "")
+        + "\n"
+        + marker_line
+    )
+    assert original.count(marker_line) == 1
+    path.write_text(original.replace(marker_line, injected, 1), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("where", sorted(_REFUSAL_INJECTION_POINTS))
+def test_a_policy_refusal_inside_a_substep_is_re_raised_and_reports_no_outcome(tmp_path, where):
+    """Every rescue on the way re-raises the refusal before its own bookkeeping.
+
+    The leaf rescues (ManagedCluster target classification, MultiClusterHub delete and
+    drain) and the main.yml substep rescue each re-raise first, so no survivor, failed
+    outcome, drain result, decommission result or summary artifact is produced, and the
+    refusal keeps its code to the end of the play.
+    """
+    families: Dict[str, Dict[str, Any]] = {
+        "managed_cluster_target": {
+            "managed_clusters": ["spoke-a", "spoke-b"],
+            "observability_outcome": "precondition_noop",
+            "multiclusterhub_outcome": "precondition_noop",
+        },
+        "mch_delete": {"observability_outcome": "precondition_noop", "managed_clusters_outcome": "precondition_noop"},
+        "mch_drain": {"observability_outcome": "precondition_noop", "managed_clusters_outcome": "precondition_noop"},
+        "observability": {
+            "observability_outcome": "completed",
+            "managed_clusters_outcome": "precondition_noop",
+            "multiclusterhub_outcome": "precondition_noop",
+        },
+    }
+    family = families.get(where, {})
+    label = _REFUSAL_INJECTION_POINTS[where][4]
+    last = f"recording the {label} substep outcome" if label else "recording a detached refusal"
+    result = run_decommission_role(collection_root=_collection_with_policy_refusal(tmp_path, where), **family)
+
+    refusals = _policy_refusals(result)
+    assert refusals and refusals[0][0] == _INJECTED_REFUSAL, _failed_task_names(result)
+    assert {code for _, code in refusals} == {"ACM517_DECOMMISSION_CONFIRMATION"}
+    assert refusals[-1][0] == f"Re-raise a policy refusal before {last}"
+    assert result["returncode"] != 0
+    ran = {task["name"] for task in result["tasks"] if not task["skipped"]}
+    for bookkeeping in (
+        "Classify whether this ManagedCluster failure is expected operational",
+        "Record this ManagedCluster as a survivor",
+        "Preserve the MultiClusterHub change truth across the failed guarded delete",
+        "Propagate an unexpected MultiClusterHub drain failure",
+        "Record MultiClusterHub recovery_required after an unprovable drain pass",
+        "Record MultiClusterHub drained",
+        f"Record that the {label} decommission substep was rescued",
+        "Record the detached-ManagedCluster refusal",
+        "Fail before any decommission delete",
+        "Publish decommission result",
+        "Write decommission summary when requested",
+    ):
+        assert bookkeeping not in ran, bookkeeping
+    assert result["acm_switchover_decommission_result"] == {}
+    assert result["summary_artifact_written"] is False
+    records = result["checkpoint"]["operational_data"].get("decommission_teardown_records", {})
+    if where == "detached_gate":
+        assert result["delete_calls"] == [] and records == {}
+    elif where == "managed_cluster_target":
+        assert [call for call in result["delete_calls"] if "managedclusters/" in call["path"]] == []
+        assert not [request for request in result["requests"] if request["path"].endswith("/spoke-b")]
+        assert result["checkpoint"]["operational_data"] == result["checkpoint"]["before_operational_data"]
+    elif where == "mch_delete":
+        assert _mch_deletes(result) == []
+        assert {record["phase"] for key, record in records.items() if "MultiClusterHub" in key} == {"delete_started"}
+    elif where == "mch_drain":
+        phases = {record["phase"] for key, record in records.items() if "MultiClusterHub" in key}
+        assert phases and phases.isdisjoint({"drained", "completed"}), phases
+    else:
+        assert [call for call in result["delete_calls"] if "multiclusterobservabilities" in call["path"]] == []
+        assert {record["phase"] for key, record in records.items() if "MultiClusterObservability" in key} == {
+            "delete_started"
+        }
+
+
 def test_harness_refuses_collection_root_with_standalone_playbook(tmp_path):
     """The standalone playbook is not relocated, so combining them would mix two trees."""
     with pytest.raises(ValueError, match="collection_root"):
@@ -4868,15 +5171,16 @@ def test_only_the_standalone_playbook_declares_the_standalone_discriminator():
     """``acm_switchover_standalone_decommission`` switches the destination gate off.
 
     ``playbooks/decommission.yml`` is the sole declarer, while ``delete_observability.yml``
-    and ``decommission/tasks/main.yml`` are the only allowed readers (to keep the destination
-    gate active on integrated paths and keep standalone confirmation independent of embedded
-    confirmation). Any other role or playbook naming it, or any assignment inside the role,
-    could silently weaken standalone or integrated isolation.
+    is the only allowed reader (to keep the destination gate active on integrated paths).
+    Since #517 the confirmation is decided by the ``acm_decommission_confirm`` action from
+    the public confirmation and the real include chain, so ``decommission/tasks/main.yml``
+    no longer reads it. Any other role or playbook naming it, or any assignment inside the
+    role, could silently weaken standalone or integrated isolation.
 
     Kill condition: adding the variable to any task or file under ``roles/`` or ``playbooks/``
-    other than those three files, or assigning it inside the allowed readers.
+    other than those two files, or assigning it inside the allowed reader.
     """
-    allowed = {DECOMMISSION_PLAYBOOK, DELETE_OBSERVABILITY, DECOMMISSION_MAIN}
+    allowed = {DECOMMISSION_PLAYBOOK, DELETE_OBSERVABILITY}
     yaml_files = [
         path for root in (ROLES_DIR, PLAYBOOKS_DIR) for path in root.rglob("*") if path.suffix in {".yml", ".yaml"}
     ]
@@ -4889,13 +5193,11 @@ def test_only_the_standalone_playbook_declares_the_standalone_discriminator():
     assert yaml_files
     assert offenders == []
 
-    for reader_path in (DELETE_OBSERVABILITY, DECOMMISSION_MAIN):
-        tasks = _flatten_tasks(yaml.safe_load(reader_path.read_text()) or [])
-        for task in tasks:
-            task_vars = task.get("vars") or {}
-            assert "acm_switchover_standalone_decommission" not in task_vars, reader_path
-            set_fact = task.get("ansible.builtin.set_fact") or {}
-            assert "acm_switchover_standalone_decommission" not in set_fact, reader_path
+    for task in _flatten_tasks(yaml.safe_load(DELETE_OBSERVABILITY.read_text()) or []):
+        task_vars = task.get("vars") or {}
+        assert "acm_switchover_standalone_decommission" not in task_vars
+        set_fact = task.get("ansible.builtin.set_fact") or {}
+        assert "acm_switchover_standalone_decommission" not in set_fact
 
 
 # ---------------------------------------------------------------------------

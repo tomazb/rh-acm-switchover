@@ -63,6 +63,9 @@ READ_ONLY_ACTIONS = frozenset(
         "tomazb.acm_switchover.acm_k8s_auth_env_check",
         "tomazb.acm_switchover.acm_kubeconfig_inspect",
         "tomazb.acm_switchover.acm_managedcluster_status",
+        # #517: the controller-side decommission confirmation gate reads nothing and writes
+        # nothing; it decides from the task's own ancestry and public inputs.
+        "tomazb.acm_switchover.acm_decommission_confirm",
         "tomazb.acm_switchover.acm_migration_evidence",
         "tomazb.acm_switchover.acm_pod_owner_classify",
         "tomazb.acm_switchover.acm_rbac_bootstrap",
@@ -91,6 +94,7 @@ REFUSES_VALIDATE = frozenset(
     }
 )
 _REFUSAL_ASSERTION = "(acm_switchover_execution.mode | default('dry_run')) == 'execute'"
+_ADMIT = "lookup('tomazb.acm_switchover.admit_internal_inputs')"
 _REFUSAL_WHEN = [
     "not ansible_check_mode",
     "(acm_switchover_execution.mode | default('dry_run')) != 'dry_run'",
@@ -169,7 +173,8 @@ def _validate_refusal_error(tasks: list[dict], path: Path) -> str | None:
         if action in _TASK_INCLUDES and _read_only_include(path, args):
             continue
         if action == "ansible.builtin.assert" and _REFUSAL_ASSERTION in _as_list(args.get("that")):
-            if task.get("when") != _REFUSAL_WHEN:
+            # #517: an entry may evaluate admission first; it can only refuse.
+            if _as_list(task.get("when")) not in (_REFUSAL_WHEN, [_ADMIT, *_REFUSAL_WHEN]):
                 return "validate refusal must run outside native check mode and dry_run"
             if any(key in task for key in ("ignore_errors", "failed_when", "loop", "with_items")):
                 return "validate refusal must stop the task list"

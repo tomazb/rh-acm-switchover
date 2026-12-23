@@ -12,6 +12,12 @@
 # defaulting to "nothing to delete", and the delete is the UID-guarded module, so a
 # same-name replacement is refused rather than removed.
 
+# #517: this file can be entered directly with tasks_from, so it refuses an unauthorized
+# MultiClusterHub teardown before it reads or records anything.
+- name: Require decommission confirmation for the MultiClusterHub teardown
+  tomazb.acm_switchover.acm_decommission_confirm:
+    kind: MultiClusterHub
+
 - name: Define the MultiClusterHub teardown identity
   ansible.builtin.set_fact:
     _acm_mch_api_version: operator.open-cluster-management.io/v1
@@ -36,6 +42,7 @@
 # The action plugin validates every stored record on the read itself, so a malformed
 # record has already failed the task above. Nothing here re-validates it in Jinja.
 - name: Select the applicable MultiClusterHub durable records
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     _acm_mch_records: >-
       {{
@@ -50,9 +57,12 @@
     msg: >-
       More than one durable MultiClusterHub teardown record applies to this hub.
       Nothing was deleted.
-  when: (_acm_mch_records | length) > 1
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - (_acm_mch_records | length) > 1
 
 - name: Publish the durable MultiClusterHub record
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     acm_switchover_mch_record: >-
       {{ _acm_mch_records[0]['value'] if (_acm_mch_records | length) == 1 else '' }}
@@ -77,9 +87,12 @@
     msg: >-
       Cannot verify the source MultiClusterHub inventory. Nothing was deleted
       (read_status={{ acm_switchover_mch_read.read_status | default('n/a') }}).
-  when: acm_switchover_mch_read.read_status not in ['ok', 'kind_not_served']
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_mch_read.read_status not in ['ok', 'kind_not_served']
 
 - name: Select the live MultiClusterHub inventory
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     _acm_mch_live: >-
       {{ acm_switchover_mch_read.resources if acm_switchover_mch_read.read_status == 'ok' else [] }}
@@ -89,7 +102,9 @@
     msg: >-
       The source hub serves more than one MultiClusterHub. The ambiguous inventory was
       left intact.
-  when: (_acm_mch_live | length) > 1
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - (_acm_mch_live | length) > 1
 
 - name: Fail closed on a malformed MultiClusterHub inventory member
   ansible.builtin.fail:
@@ -97,6 +112,7 @@
       The source MultiClusterHub inventory member carries no usable name or UID.
       Nothing was deleted.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (_acm_mch_live | length) == 1
     - >-
       _acm_mch_live[0] is not mapping
@@ -112,7 +128,9 @@
     _acm_mch_key: "{{ _acm_mch_records[0]['key'] }}"
     _acm_mch_name: "{{ _acm_mch_records[0]['key'] | split('/') | last }}"
     _acm_mch_bound: true
-  when: acm_switchover_mch_record is mapping
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_mch_record is mapping
 
 - name: Refuse a MultiClusterHub inventory that contradicts the durable record
   ansible.builtin.fail:
@@ -120,6 +138,7 @@
       The live MultiClusterHub is not the object recorded for teardown. It was left
       intact.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_mch_record is mapping
     - (_acm_mch_live | length) == 1
     - _acm_mch_live[0].metadata.name != _acm_mch_name
@@ -130,6 +149,7 @@
     _acm_mch_name: "{{ _acm_mch_live[0].metadata.name }}"
     _acm_mch_bound: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_mch_record is not mapping
     - (_acm_mch_live | length) == 1
 
@@ -145,7 +165,9 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_mch_named_read
   no_log: true
-  when: _acm_mch_bound | bool
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_mch_bound | bool
 
 - name: Fail closed when the bound MultiClusterHub state is unverifiable
   ansible.builtin.fail:
@@ -154,13 +176,16 @@
       (read_status={{ _acm_mch_named_read.read_status | default('n/a') }},
       inventory_count={{ _acm_mch_live | length }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_bound | bool
     - _acm_mch_named_read.read_status not in ['ok', 'not_found', 'kind_not_served']
 
 - name: Publish the live MultiClusterHub classification
   ansible.builtin.set_fact:
     _acm_mch_present: "{{ _acm_mch_named_read.read_status == 'ok' }}"
-  when: _acm_mch_bound | bool
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_mch_bound | bool
 
 - name: Fail closed when the live MultiClusterHub identity is unreadable
   ansible.builtin.fail:
@@ -168,6 +193,7 @@
       Cannot establish the UID of the live MultiClusterHub. Nothing was deleted
       (read_status={{ _acm_mch_named_read.read_status | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_present | bool
     - (_acm_mch_named_read.resources[0].metadata.uid | default('', true) | string | trim | length) == 0
 
@@ -180,6 +206,7 @@
         else _acm_mch_named_read.resources[0].metadata.uid
       }}
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_bound | bool
     - (_acm_mch_present | bool) or (acm_switchover_mch_record is mapping)
 
@@ -189,6 +216,7 @@
       The live MultiClusterHub is not the object recorded for teardown. The replacement
       was left intact.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_present | bool
     - acm_switchover_mch_record is mapping
     - _acm_mch_named_read.resources[0].metadata.uid != _acm_mch_expected_uid
@@ -206,6 +234,7 @@
       The recorded MultiClusterHub is present after its recorded delete phase. It was
       left intact.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_present | bool
     - acm_switchover_mch_record is mapping
     - acm_switchover_mch_record.phase not in ['delete_started']
@@ -218,6 +247,7 @@
   ansible.builtin.set_fact:
     _acm_mch_clean_skip: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_mch_record is not mapping
     - not (_acm_mch_present | bool)
 
@@ -236,6 +266,7 @@
   register: _acm_mch_identity
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (_acm_mch_clean_skip | bool)
     - _acm_mch_present | bool
     - acm_switchover_mch_record is not mapping
@@ -246,6 +277,7 @@
       The MultiClusterHub operator identity could not be captured. Nothing was written
       and nothing was deleted.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (_acm_mch_clean_skip | bool)
     - _acm_mch_present | bool
     - acm_switchover_mch_record is not mapping
@@ -255,13 +287,17 @@
   ansible.builtin.set_fact:
     _acm_mch_operator_deployment: "{{ _acm_mch_identity.operator_deployment }}"
   no_log: true
-  when: (_acm_mch_identity.capture_status | default('')) == 'operator_deployment'
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - (_acm_mch_identity.capture_status | default('')) == 'operator_deployment'
 
 - name: Bind the captured MultiClusterHub unavailable identity
   ansible.builtin.set_fact:
     _acm_mch_operator_identity_unavailable: "{{ _acm_mch_identity.operator_identity_unavailable }}"
   no_log: true
-  when: (_acm_mch_identity.capture_status | default('')) == 'operator_identity_unavailable'
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - (_acm_mch_identity.capture_status | default('')) == 'operator_identity_unavailable'
 
 # Resume never recaptures: the identity the record was born with is the identity every
 # later phase write and every classification pass uses, even if a CSV or Deployment
@@ -271,6 +307,7 @@
     _acm_mch_operator_deployment: "{{ acm_switchover_mch_record.operator_deployment }}"
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_mch_record is mapping
     - acm_switchover_mch_record.operator_deployment is defined
 
@@ -279,6 +316,7 @@
     _acm_mch_operator_identity_unavailable: "{{ acm_switchover_mch_record.operator_identity_unavailable }}"
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_mch_record is mapping
     - acm_switchover_mch_record.operator_identity_unavailable is defined
 
@@ -292,6 +330,7 @@
       operator_deployment: "{{ _acm_mch_operator_deployment | default(omit, true) }}"
       operator_identity_unavailable: "{{ _acm_mch_operator_identity_unavailable | default(omit, true) }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - not (_acm_mch_clean_skip | bool)
@@ -322,6 +361,7 @@
         {{ ansible_check_mode or (acm_switchover_execution.mode | default('dry_run')) != 'execute' }}
       no_log: true
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - not (_acm_mch_clean_skip | bool)
         - _acm_mch_present | bool
         - acm_switchover_mch_record is not mapping or acm_switchover_mch_record.phase == 'delete_started'
@@ -331,14 +371,26 @@
         _acm_mch_changed: "{{ acm_switchover_mch_delete.changed | default(false) | bool }}"
         _acm_mch_would_change: "{{ acm_switchover_mch_delete.would_change | default(false) | bool }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_mch_delete is defined
         - acm_switchover_mch_delete is not skipped
   rescue:
+    - name: Re-raise a policy refusal before consuming the MultiClusterHub delete result
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     - name: Preserve the MultiClusterHub change truth across the failed guarded delete
+      when: lookup('tomazb.acm_switchover.admit_internal_inputs')
       ansible.builtin.set_fact:
         _acm_mch_changed: "{{ ansible_failed_result.changed | default(false) | bool }}"
 
     - name: Fail after the guarded MultiClusterHub delete failed
+      when: lookup('tomazb.acm_switchover.admit_internal_inputs')
       ansible.builtin.fail:
         msg: >-
           The guarded MultiClusterHub delete failed:
@@ -347,6 +399,7 @@
           {{ '(stage=' ~ ansible_failed_result.stage ~ ')' if ansible_failed_result.stage is defined else '' }}
 
 - name: Publish whether this run must prove the MultiClusterHub teardown
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     # Execute mode only: a preview writes nothing, deletes nothing and classifies
     # nothing, so it owes no proof either (section 8).
@@ -397,6 +450,7 @@
       operator_deployment: "{{ _acm_mch_operator_deployment | default(omit, true) }}"
       operator_identity_unavailable: "{{ _acm_mch_operator_identity_unavailable | default(omit, true) }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mch_prove | bool
@@ -412,6 +466,7 @@
       operator_deployment: "{{ _acm_mch_operator_deployment | default(omit, true) }}"
       operator_identity_unavailable: "{{ _acm_mch_operator_identity_unavailable | default(omit, true) }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mch_prove | bool
@@ -447,16 +502,29 @@
         or _acm_mch_drain.identity_status == 'operator_identity_inconsistent'
         or (_acm_mch_drain.blocking_count | int) == 0
       no_log: true
-      when: _acm_mch_drain_required | bool
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _acm_mch_drain_required | bool
   rescue:
+    - name: Re-raise a policy refusal before classifying the MultiClusterHub drain
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     - name: Propagate an unexpected MultiClusterHub drain failure
       ansible.builtin.fail:
         msg: >-
           Unexpected MultiClusterHub drain failure:
           {{ ansible_failed_result.msg | default('unknown error') }}
-      when: >-
-        _acm_mch_drain.read_status is not defined
-        or _acm_mch_drain.attempts is not defined
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - >-
+          _acm_mch_drain.read_status is not defined
+          or _acm_mch_drain.attempts is not defined
 
 - name: Record MultiClusterHub recovery_required after an unprovable drain pass
   tomazb.acm_switchover.checkpoint_phase:
@@ -473,6 +541,7 @@
   # obligation and nothing is written. Identity inconsistency is checked before the
   # blocking count, because zero Pods never overrides it.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mch_prove | bool
@@ -495,6 +564,7 @@
       read_error_stage={{ _acm_mch_drain.read_error_stage | default('n/a') }},
       attempts={{ _acm_mch_drain.attempts | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_prove | bool
     - _acm_mch_drain.read_status is defined
     - _acm_mch_drain.read_status == 'error'
@@ -508,6 +578,7 @@
       deployment_status={{ _acm_mch_drain.deployment_status | default('n/a') }},
       attempts={{ _acm_mch_drain.attempts | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_prove | bool
     - _acm_mch_drain.read_status is defined
     - _acm_mch_drain.read_status == 'ok'
@@ -522,6 +593,7 @@
       identity_status={{ _acm_mch_drain.identity_status | default('n/a') }},
       attempts={{ _acm_mch_drain.attempts | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_prove | bool
     - _acm_mch_drain.read_status is defined
     - _acm_mch_drain.read_status == 'ok'
@@ -537,6 +609,7 @@
       operator_deployment: "{{ _acm_mch_operator_deployment | default(omit, true) }}"
       operator_identity_unavailable: "{{ _acm_mch_operator_identity_unavailable | default(omit, true) }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mch_prove | bool
@@ -563,7 +636,9 @@
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_mch_final_read
   no_log: true
-  when: (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)
 
 - name: Fail closed when final MultiClusterHub absence is unproven
   ansible.builtin.fail:
@@ -571,6 +646,7 @@
       Final proof did not establish that the recorded MultiClusterHub is absent
       (read_status={{ _acm_mch_final_read.read_status | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)
     - _acm_mch_final_read.read_status not in ['not_found', 'kind_not_served']
 
@@ -584,7 +660,9 @@
     operator_identity_unavailable: "{{ _acm_mch_operator_identity_unavailable | default(omit, true) }}"
   register: _acm_mch_final
   no_log: true
-  when: (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)
 
 - name: Record MultiClusterHub recovery_required after an unprovable final pass
   tomazb.acm_switchover.checkpoint_phase:
@@ -599,6 +677,7 @@
   # excludes one, so a failing reproof fails the invocation instead of downgrading an
   # immutable record.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mch_prove | bool
@@ -619,6 +698,7 @@
       (read_status={{ _acm_mch_final.read_status | default('n/a') }},
       read_error_stage={{ _acm_mch_final.read_error_stage | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)
     - _acm_mch_final.read_status == 'error'
 
@@ -630,6 +710,7 @@
       (identity_status={{ _acm_mch_final.identity_status | default('n/a') }},
       deployment_status={{ _acm_mch_final.deployment_status | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)
     - _acm_mch_final.read_status == 'ok'
     - _acm_mch_final.identity_status == 'operator_identity_inconsistent'
@@ -642,6 +723,7 @@
       (blocking_count={{ _acm_mch_final.blocking_count | default('n/a') }},
       identity_status={{ _acm_mch_final.identity_status | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)
     - _acm_mch_final.read_status == 'ok'
     - (_acm_mch_final.blocking_count | int) > 0
@@ -655,6 +737,7 @@
       identity_status={{ _acm_mch_final.identity_status | default('n/a') }},
       deployment_status={{ _acm_mch_final.deployment_status | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)
     - _acm_mch_final.read_status == 'ok'
     - >-
@@ -681,7 +764,9 @@
       proof_type: >-
         {{ 'crd_absent' if _acm_mch_final_read.read_status == 'kind_not_served' else 'object_absent' }}
       resource_key: "{{ _acm_mch_key }}"
-  when: _acm_mch_prove | bool
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_mch_prove | bool
 
 # Completion mode 1: a positively absent ACM namespace entails both an empty Pod
 # inventory and the recorded Deployment's absence, so it carries no revision at all.
@@ -694,6 +779,7 @@
         proof_type: namespace_absent
         resource_key: v1/Namespace//open-cluster-management
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_prove | bool
     - _acm_mch_final.read_status == 'namespace_absent'
 
@@ -707,6 +793,7 @@
     _acm_mch_absence_proofs:
       target_cr: "{{ _acm_mch_target_absence_proof }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_prove | bool
     - _acm_mch_final.read_status == 'ok'
     - _acm_mch_operator_deployment is defined
@@ -721,6 +808,7 @@
     _acm_mch_absence_proofs:
       target_cr: "{{ _acm_mch_target_absence_proof }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_prove | bool
     - _acm_mch_final.read_status == 'ok'
     - _acm_mch_operator_identity_unavailable is defined
@@ -736,6 +824,7 @@
       evidence mode applies
       (read_status={{ _acm_mch_final.read_status | default('n/a') }}).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mch_prove | bool
     - _acm_mch_final.read_status == 'ok'
     - _acm_mch_operator_deployment is not defined
@@ -754,6 +843,7 @@
       operator_deployment: "{{ _acm_mch_operator_deployment | default(omit, true) }}"
       operator_identity_unavailable: "{{ _acm_mch_operator_identity_unavailable | default(omit, true) }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mch_prove | bool
@@ -776,5 +866,6 @@
   # `precondition_noop` only by the clean-skip classification. main.yml records outcomes
   # only in execute outside native check mode, as do the writers in this file.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_decommission_records_outcomes | bool
     - (_acm_mch_clean_skip | bool) or (_acm_mch_prove | bool) or (_acm_mch_reproof | bool)

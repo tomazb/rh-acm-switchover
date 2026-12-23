@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import sys
+import types
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock, call, mock_open, patch
@@ -3336,11 +3337,16 @@ _STANDALONE_HUBS = {
 }
 
 
-def _standalone_task_vars(mode="execute", hubs=None):
-    return {
+def _standalone_task_vars(mode="execute", hubs=None, confirmed=True):
+    # #517: a standalone transition needs the public confirmation outside dry_run, so the
+    # valid fixtures confirm explicitly; the refusal cells below pass confirmed=False.
+    task_vars = {
         "acm_switchover_execution": {"mode": mode},
         "acm_switchover_hubs": _STANDALONE_HUBS if hubs is None else hubs,
     }
+    if confirmed is not None:
+        task_vars["acm_switchover_decommission"] = {"confirmed": confirmed}
+    return task_vars
 
 
 @pytest.fixture
@@ -5584,7 +5590,13 @@ def _run_in_mode(tmp_path, operation, execution):
     """What the run returned, the checkpoint it left (timestamps dropped) and whether it wrote."""
     action = _mode_reader(tmp_path, operation)
     before = _dir_snapshot(tmp_path)
-    result = action.run(task_vars={"acm_switchover_execution": execution, "acm_switchover_hubs": _STANDALONE_HUBS})
+    result = action.run(
+        task_vars={
+            "acm_switchover_execution": execution,
+            "acm_switchover_hubs": _STANDALONE_HUBS,
+            "acm_switchover_decommission": {"confirmed": True},
+        }
+    )
 
     def timeless(value):
         times = ("created_at", "updated_at")
@@ -5823,3 +5835,161 @@ def test_propagate_refusal_raises_the_rescued_refusal_again():
 def test_propagate_refusal_always_fails_whatever_it_is_given(args):
     result = _make_checkpoint_action(args).run(task_vars={})
     assert result["failed"] is True and "propagate_refusal takes only" in result["msg"]
+
+
+# ---------------------------------------------------------------------------
+# #517 case 2: the checkpoint writers repeat the confirmation rule.
+#
+# A standalone transition needs the public confirmation outside dry_run, before any
+# state is read or written, even when start-at-task or tags select it directly. A
+# teardown-record write from this collection's decommission role needs the same
+# structural authorization as the delete of the record's kind.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ["enter", "pass", "fail", "reset"])
+@pytest.mark.parametrize("mode,check_mode", [("execute", False), ("execute", True), ("validate", False)])
+@pytest.mark.parametrize("confirmed", [None, False, "no"])
+def test_an_unconfirmed_standalone_transition_refuses_before_any_read_or_write(
+    tmp_path, standalone_args, status, mode, check_mode, confirmed
+):
+    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    before = path.read_bytes()
+    args = standalone_args(status=status)
+    args["checkpoint"]["path"] = str(path)
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = check_mode
+    action._execute_module = MagicMock(side_effect=AssertionError("no identity read after a refusal"))
+    with pytest.raises(AnsibleActionFail) as excinfo:
+        action.run(task_vars=_standalone_task_vars(mode=mode, confirmed=confirmed))
+    assert excinfo.value.result[REFUSAL_RESULT_KEY] == REFUSAL_CONFIRMATION
+    assert path.read_bytes() == before
+
+
+def test_a_dry_run_standalone_transition_needs_no_confirmation(standalone_args):
+    args = standalone_args()
+    result, execute_module = _run_standalone(args, task_vars=_standalone_task_vars(mode="dry_run", confirmed=None))
+    assert result.get("failed") is not True, result.get("msg")
+    execute_module.assert_not_called()
+    assert not pathlib.Path(args["checkpoint"]["path"]).exists()
+
+
+def test_a_confirmed_standalone_enter_establishes_its_identity(standalone_args):
+    args = standalone_args()
+    result, execute_module = _run_standalone(args, task_vars=_standalone_task_vars(confirmed=True))
+    assert result.get("failed") is not True, result.get("msg")
+    execute_module.assert_called_once()
+    saved = json.loads(pathlib.Path(args["checkpoint"]["path"]).read_text())
+    assert saved["operation_identity"]["primary_cluster_uid"] == "primary-uid"
+
+
+class _TeardownRole:
+    _role_collection = "tomazb.acm_switchover"
+
+    def __init__(self, name):
+        self._name = name
+        self._role_path = f"/collections/tomazb/acm_switchover/roles/{name}"
+
+    def get_name(self, include_role_fqcn=True):
+        return self._name
+
+
+def _teardown_include(parent_role_name, tasks_from=None):
+    from ansible.playbook.role_include import IncludeRole
+
+    include = IncludeRole(role=_TeardownRole(parent_role_name) if parent_role_name else None)
+    include._role_path = _TeardownRole("decommission")._role_path
+    if tasks_from:
+        include._from_files = {"tasks": tasks_from}
+    return include
+
+
+_MC_KEY = "cluster.open-cluster-management.io/v1/ManagedCluster//cluster-a"
+
+
+def _in_role_teardown_write(tmp_path, key, *, include, operation=None, confirmed=None, role="decommission"):
+    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    before = path.read_bytes()
+    action = _make_checkpoint_action(
+        {
+            "checkpoint": {"enabled": True, "backend": "file", "path": str(path)},
+            "teardown_record": {"key": key, "expected_uid": "uid-1", "phase": "delete_started"},
+        }
+    )
+    action._task._role = _TeardownRole(role) if role else None
+    action._task._parent = types.SimpleNamespace(_parent=include)
+    action._execute_module = MagicMock(side_effect=AssertionError("a teardown record runs no module"))
+    task_vars = _task_vars_with_operation_identity()
+    if operation is not None:
+        task_vars["acm_switchover_operation"] = {"old_hub_action": operation}
+    if confirmed is not None:
+        task_vars["acm_switchover_decommission"] = {"confirmed": confirmed}
+    return path, before, action, task_vars
+
+
+@pytest.mark.parametrize(
+    "key,include,operation",
+    [
+        (_MC_KEY, None, "decommission"),
+        (_MC_KEY, "local", "decommission"),
+        (_MC_KEY, "finalization-secondary-mco", "secondary"),
+        (_MCO_KEY, "finalization", "secondary"),
+    ],
+    ids=["direct-role", "play-level-include", "secondary-include-other-kind", "secondary-main-entry"],
+)
+def test_an_unauthorized_in_role_teardown_write_leaves_the_checkpoint_unchanged(tmp_path, key, include, operation):
+    chain = {
+        None: None,
+        "local": _teardown_include(None),
+        "finalization-secondary-mco": _teardown_include("finalization", "delete_observability.yml"),
+        "finalization": _teardown_include("finalization"),
+    }[include]
+    path, before, action, task_vars = _in_role_teardown_write(
+        tmp_path, key, include=chain, operation=operation, confirmed=False
+    )
+    with pytest.raises(AnsibleActionFail) as excinfo:
+        action.run(task_vars=task_vars)
+    assert excinfo.value.result[REFUSAL_RESULT_KEY] == REFUSAL_CONFIRMATION
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "key,include,operation,confirmed",
+    [
+        (_MC_KEY, "finalization", "decommission", False),
+        (_MCO_KEY, "finalization-secondary-mco", "secondary", None),
+        (_MC_KEY, None, None, True),
+    ],
+    ids=["integrated", "secondary-mco", "confirmed-direct-role"],
+)
+def test_an_authorized_in_role_teardown_write_is_recorded(tmp_path, key, include, operation, confirmed):
+    chain = {
+        None: None,
+        "finalization": _teardown_include("finalization"),
+        "finalization-secondary-mco": _teardown_include("finalization", "delete_observability"),
+    }[include]
+    path, _, action, task_vars = _in_role_teardown_write(
+        tmp_path, key, include=chain, operation=operation, confirmed=confirmed
+    )
+    result = action.run(task_vars=task_vars)
+    assert result.get("failed") is not True, result.get("msg")
+    assert result["changed"] is True
+    saved = json.loads(path.read_text())
+    assert saved["operational_data"]["decommission_teardown_records"][key]["phase"] == "delete_started"
+
+
+def test_a_teardown_write_outside_the_decommission_role_keeps_its_behaviour(tmp_path):
+    path, _, action, task_vars = _in_role_teardown_write(tmp_path, _MC_KEY, include=None, role=None)
+    result = action.run(task_vars=task_vars)
+    assert result.get("failed") is not True, result.get("msg")
+    assert json.loads(path.read_text())["operational_data"]["decommission_teardown_records"][_MC_KEY]
+
+
+@pytest.mark.parametrize("mode", ["dry_run", "validate"])
+def test_a_non_mutating_in_role_teardown_record_call_reads_without_confirmation(tmp_path, mode):
+    path, before, action, task_vars = _in_role_teardown_write(tmp_path, _MC_KEY, include=None, confirmed=False)
+    task_vars["acm_switchover_execution"]["mode"] = mode
+    result = action.run(task_vars=task_vars)
+    assert result.get("failed") is not True, result.get("msg")
+    assert result["changed"] is False
+    assert path.read_bytes() == before

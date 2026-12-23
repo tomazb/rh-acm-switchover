@@ -92,6 +92,13 @@
   # PR B issues no `reset` transition -- the action accepts one on the standalone
   # path, but nothing here may emit it.
   tasks:
+    # #517: refused here, before the checkpoint phase is entered and outside the
+    # failure-recording block, so an unconfirmed run leaves the checkpoint untouched. A
+    # standalone run is confirmed only by acm_switchover_decommission.confirmed, whatever
+    # the operation says; the checkpoint action repeats the check on every transition.
+    - name: Require decommission confirmation before the standalone checkpoint phase
+      tomazb.acm_switchover.acm_decommission_confirm: {}
+
     - name: Enter the standalone decommission checkpoint phase
       tomazb.acm_switchover.checkpoint_phase:
         phase: decommission
@@ -99,6 +106,7 @@
         status: enter
         standalone_decommission_identity: true
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - not ansible_check_mode
         - acm_switchover_execution.checkpoint.enabled | default(false) | bool
 
@@ -118,9 +126,19 @@
             status: pass
             standalone_decommission_identity: true
           when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
             - not ansible_check_mode
             - acm_switchover_execution.checkpoint.enabled | default(false) | bool
       rescue:
+        - name: Re-raise a policy refusal before failure bookkeeping
+          tomazb.acm_switchover.checkpoint_phase:
+            propagate_refusal:
+              code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+              msg: "{{ ansible_failed_result.msg }}"
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - ansible_failed_result.acm_switchover_policy_refusal is defined
+
         - name: Fail the standalone decommission checkpoint phase
           tomazb.acm_switchover.checkpoint_phase:
             phase: decommission
@@ -129,9 +147,11 @@
             error: "{{ ansible_failed_result.msg | default('unknown decommission failure') }}"
             standalone_decommission_identity: true
           when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
             - not ansible_check_mode
             - acm_switchover_execution.checkpoint.enabled | default(false) | bool
 
         - name: Re-raise the original decommission failure
+          when: lookup('tomazb.acm_switchover.admit_internal_inputs')
           ansible.builtin.fail:
             msg: "{{ ansible_failed_result.msg | default('Decommission failed') }}"
