@@ -314,8 +314,9 @@ Shared behavior:
   Python CLI's requests to the two hubs and, in the collection, for `acm_restore_guarded_mutation`.
   No redirect is followed: a 3xx reply is a failed read or an unconfirmed write. That holds for the
   Python CLI's requests to the two hubs and for the collection's own modules, but not for its tasks
-  that call `kubernetes.core` modules directly, nor for the klusterlet repair on a managed cluster in
-  either form factor. The existing time limits of that wait still
+  that call `kubernetes.core` modules directly, for the first API discovery of its modules that get
+  their client from there, or for the klusterlet repair on a managed cluster in either form factor.
+  The existing time limits of that wait still
   differ: Python waits up to 300 seconds on the promoted hub and 1800 seconds on the old hub, the
   collection makes an initial read plus up to 40 more, 3 seconds apart, on either. In the
   collection, a caller's `ignore_errors: true` does not reach the refusals of these two steps, and

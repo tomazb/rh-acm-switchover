@@ -788,8 +788,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is now an error for reads and writes: for the Python CLI's requests to the two hubs, and for the
   collection's own modules that read, create or delete there. If the `server` of a kubeconfig points
   to something that redirects, set it to the API server's own address. Not covered: the client for
-  the klusterlet repair on a managed cluster, and collection tasks that call `kubernetes.core`
-  modules directly. Refs [#611](https://github.com/tomazb/rh-acm-switchover/issues/611).
+  the klusterlet repair on a managed cluster, collection tasks that call `kubernetes.core` modules
+  directly, and the first API discovery of the collection modules that get their client from
+  `kubernetes.core`. Refs [#611](https://github.com/tomazb/rh-acm-switchover/issues/611).
 
 - **A resumed Python activation clears a `disable-auto-import` that came back on the destination
   hub (#623).** Once the step `clear_destination_disable_auto_import` was recorded complete, a

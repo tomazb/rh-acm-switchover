@@ -975,9 +975,9 @@ and is not repeated, also when the API server answered 429 or 503 with `Retry-Af
 failed read (`could not be read`, `Failed to verify deletion`), which includes a reply that names
 another Restore or namespace, carries another kind or apiVersion, has no usable UID or
 resourceVersion, lists one name more than once, or lists the deleted UID under another name. A
-redirect is never followed: it leaves a DELETE or create unconfirmed and a read failed. If you see
-one, check that the kubeconfig's `server` is the API server's own address. None of these counts as
-deleted. Resolve the cause, then rerun finalization: it starts from a fresh read.
+redirect of these requests is not followed: it leaves a DELETE or create unconfirmed and a read
+failed. If you see one, check that the kubeconfig's `server` is the API server's own address. None
+of these counts as deleted. Resolve the cause, then rerun finalization: it starts from a fresh read.
 
 ### BackupSchedule collision repair
 
