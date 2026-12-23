@@ -90,18 +90,25 @@ RESERVED_EXACT_NAMES = frozenset(
 REFUSAL_RESERVED_INPUT = "ACM517_RESERVED_EXTRA_VARS"
 REFUSAL_CONFIRMATION = "ACM517_DECOMMISSION_CONFIRMATION"
 REFUSAL_PROOF = "ACM517_INTERNAL_PROOF"
-REFUSAL_CODES = frozenset({REFUSAL_RESERVED_INPUT, REFUSAL_CONFIRMATION, REFUSAL_PROOF})
+REFUSAL_TEMPLATED_INPUT = "ACM515_TEMPLATED_EXTRA_VARS"
+REFUSAL_CODES = frozenset({REFUSAL_RESERVED_INPUT, REFUSAL_CONFIRMATION, REFUSAL_PROOF, REFUSAL_TEMPLATED_INPUT})
 
 #: Result key an action sets on a policy refusal, so a rescue can re-raise it instead of
 #: classifying it as an ordinary operational failure. A refusal carries no ``reason``.
 REFUSAL_RESULT_KEY = "acm_switchover_policy_refusal"
 
 _PRINTABLE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_PRINTABLE_SEGMENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_PRINTABLE_PATH = re.compile(r"[A-Za-z0-9_.\[\]<>-]{1,128}")
 _LISTED_NAMES = 20
+_MAX_PATH_LEN = 128
+
+_JINJA_START_MARKERS = ("{{", "{%", "{#")
+_JINJA_OVERRIDE_HEADER = "#jinja2:"
 
 
 class ProtectedInputRefusal(Exception):
-    """A policy refusal: a reserved extra var, a missing confirmation, or a missing internal proof."""
+    """A policy refusal: a reserved or templated extra var, a missing confirmation, or a missing internal proof."""
 
     def __init__(self, code: str, message: str):
         super().__init__(f"{message} [{code}]")
@@ -118,19 +125,90 @@ def reserved_names(keys: Iterable[Any]) -> list[str]:
     return sorted({key for key in keys if is_reserved_name(key)})
 
 
-def _listed(names: list[str]) -> str:
+def is_template_string(value: Any) -> bool:
+    """True when ``value`` is a string containing Jinja start delimiters or a ``#jinja2:`` header.
+
+    Never evaluates Jinja; matches ansible-core 2.16 and 2.21 template syntax detection alike.
+    """
+    return isinstance(value, str) and (
+        value.startswith(_JINJA_OVERRIDE_HEADER) or any(marker in value for marker in _JINJA_START_MARKERS)
+    )
+
+
+def _child_path(parent: str, suffix: str) -> str:
+    candidate = f"{parent}{suffix}"
+    if len(candidate) <= _MAX_PATH_LEN:
+        return candidate
+    nested = f"{parent}.<nested>"
+    return nested if len(nested) <= _MAX_PATH_LEN else parent
+
+
+def _templated_paths(value: Any, path: str) -> list[str]:
+    """Collect bounded, sanitized key paths for any template strings inside ``value``."""
+    if is_template_string(value):
+        return [path]
+    if isinstance(value, Mapping):
+        found: list[str] = []
+        for key, item in value.items():
+            if is_template_string(key):
+                key_path = _child_path(path, ".<key>")
+                found.append(key_path)
+                found.extend(_templated_paths(item, key_path))
+                continue
+            segment = key if (isinstance(key, str) and _PRINTABLE_SEGMENT.fullmatch(key)) else "<key>"
+            found.extend(_templated_paths(item, _child_path(path, f".{segment}")))
+        return found
+    if isinstance(value, (list, tuple)):
+        found = []
+        for index, item in enumerate(value):
+            found.extend(_templated_paths(item, _child_path(path, f"[{index}]")))
+        return found
+    return []
+
+
+def templated_extra_var_paths(extra_vars: Mapping[Any, Any]) -> list[str]:
+    """Sorted offending key paths for disallowed templated extra vars (#515).
+
+    Checks:
+    - ``acm_switchover_hubs`` (whole value and recursively any nested key or value);
+    - ``acm_switchover_execution``, ``acm_switchover_execution.checkpoint``, and
+      ``acm_switchover_execution.checkpoint.enabled`` (without flagging unrelated
+      templated execution fields such as ``mode``).
+    """
+    found: list[str] = []
+    if "acm_switchover_hubs" in extra_vars:
+        found.extend(_templated_paths(extra_vars["acm_switchover_hubs"], "acm_switchover_hubs"))
+    if "acm_switchover_execution" in extra_vars:
+        execution = extra_vars["acm_switchover_execution"]
+        if is_template_string(execution):
+            found.append("acm_switchover_execution")
+        elif isinstance(execution, Mapping) and "checkpoint" in execution:
+            checkpoint = execution["checkpoint"]
+            if is_template_string(checkpoint):
+                found.append("acm_switchover_execution.checkpoint")
+            elif isinstance(checkpoint, Mapping) and "enabled" in checkpoint:
+                found.extend(_templated_paths(checkpoint["enabled"], "acm_switchover_execution.checkpoint.enabled"))
+    return sorted(set(found))
+
+
+def _listed(names: list[str], *, pattern: re.Pattern[str] = _PRINTABLE_NAME) -> str:
     """The first names, bounded; a name that is not plain text is counted, never printed."""
-    shown = [name for name in names if _PRINTABLE_NAME.fullmatch(name)][:_LISTED_NAMES]
+    shown = [name for name in names if pattern.fullmatch(name)][:_LISTED_NAMES]
     rest = len(names) - len(shown)
     return ", ".join(shown + ([f"and {rest} more"] if rest else []))
 
 
-def parsed_extra_var_keys(loader: Any) -> list[Any]:
-    """The top-level keys of the extra vars as ansible-playbook parsed them.
+def parsed_extra_vars(
+    loader: Any,
+    *,
+    refusal_code: str = REFUSAL_RESERVED_INPUT,
+    purpose: str = "check them for reserved internal names",
+) -> Mapping[Any, Any]:
+    """The raw parsed extra vars mapping as ansible-playbook parsed them, never templated.
 
-    Uses the parser the variable manager itself calls, so every ``-e`` form counts. Only keys
-    are returned; values are neither templated nor kept. A map that cannot be obtained is a
-    refusal, with the engine's error text withheld because it can quote a supplied value.
+    Uses the parser the variable manager itself calls, so every ``-e`` form counts. A map that
+    cannot be obtained is a refusal, with the engine's error text withheld because it can quote
+    a supplied value.
     """
     try:
         from ansible.utils.vars import load_extra_vars
@@ -140,15 +218,19 @@ def parsed_extra_var_keys(loader: Any) -> list[Any]:
             raise TypeError("not a mapping")
     except Exception:  # pylint: disable=broad-except
         raise ProtectedInputRefusal(
-            REFUSAL_RESERVED_INPUT,
-            "Refusing to run: the extra vars could not be read to check them for reserved internal names.",
+            refusal_code,
+            f"Refusing to run: the extra vars could not be read to {purpose}.",
         ) from None
-    return list(parsed)
+    return parsed
 
 
-def refuse_reserved_extra_vars(loader: Any) -> None:
-    """Raise ProtectedInputRefusal when a reserved name was supplied as an extra var, whatever its value."""
-    offenders = reserved_names(parsed_extra_var_keys(loader))
+def parsed_extra_var_keys(loader: Any) -> list[Any]:
+    """The top-level keys of the extra vars as ansible-playbook parsed them."""
+    return list(parsed_extra_vars(loader))
+
+
+def _raise_if_reserved(parsed: Mapping[Any, Any]) -> None:
+    offenders = reserved_names(parsed)
     if offenders:
         raise ProtectedInputRefusal(
             REFUSAL_RESERVED_INPUT,
@@ -158,14 +240,53 @@ def refuse_reserved_extra_vars(loader: Any) -> None:
         )
 
 
+def _raise_if_templated(parsed: Mapping[Any, Any]) -> None:
+    offenders = templated_extra_var_paths(parsed)
+    if offenders:
+        raise ProtectedInputRefusal(
+            REFUSAL_TEMPLATED_INPUT,
+            f"Refusing templated extra vars at {_listed(offenders, pattern=_PRINTABLE_PATH)}. "
+            "Templated acm_switchover_hubs and acm_switchover_execution.checkpoint.enabled values are not accepted "
+            "through -e or extra_vars because extra vars are re-evaluated on each read; pass literal values or "
+            "define non-varying inventory/vars instead of templates in -e.",
+        )
+
+
+def refuse_reserved_extra_vars(loader: Any) -> None:
+    """Raise ProtectedInputRefusal when a reserved name was supplied as an extra var, whatever its value."""
+    _raise_if_reserved(parsed_extra_vars(loader))
+
+
+def refuse_templated_extra_vars(loader: Any) -> None:
+    """Raise ProtectedInputRefusal when hub settings or checkpoint.enabled carry templates in extra vars (#515)."""
+    _raise_if_templated(
+        parsed_extra_vars(
+            loader,
+            refusal_code=REFUSAL_TEMPLATED_INPUT,
+            purpose="check them for templated hub settings or checkpoint.enabled",
+        )
+    )
+
+
+def templated_extra_vars_refusal(loader: Any) -> ProtectedInputRefusal | None:
+    """The refusal for templated hub settings or checkpoint.enabled in extra vars, or None when admitted."""
+    try:
+        refuse_templated_extra_vars(loader)
+    except ProtectedInputRefusal as refusal:
+        return refusal
+    return None
+
+
 def admission_refusal(loader: Any) -> ProtectedInputRefusal | None:
-    """The refusal for reserved extra vars, or None when they are admitted.
+    """The refusal for reserved or disallowed templated extra vars, or None when they are admitted.
 
     Returned, not raised, so that an action fails outside the handler and the engine records no
     exception chain of the refusal in the task result.
     """
     try:
-        refuse_reserved_extra_vars(loader)
+        parsed = parsed_extra_vars(loader)
+        _raise_if_reserved(parsed)
+        _raise_if_templated(parsed)
     except ProtectedInputRefusal as refusal:
         return refusal
     return None

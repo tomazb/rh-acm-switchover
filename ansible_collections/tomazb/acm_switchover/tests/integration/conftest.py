@@ -396,12 +396,15 @@ def run_distinct_hub_playbook(tmp_path):
                 }
             )
             _seed_fixture_defaults(vars_payload)
+            inv_vars = dict(internal_vars or {})
             if mode_text is not None:  # after the defaults, which depend on the mode
                 vars_payload["run_mode"] = mode
                 vars_payload["acm_switchover_execution"]["mode"] = mode_text
-            if execution_text is not None:  # one template for the whole mapping
-                vars_payload["supplied_execution"] = vars_payload["acm_switchover_execution"]
-                vars_payload["acm_switchover_execution"] = execution_text
+            if execution_text is not None:  # one template for the whole mapping (in inventory; #515 refuses it in -e)
+                inv_vars["supplied_execution"] = vars_payload.pop("acm_switchover_execution")
+                inv_vars["acm_switchover_execution"] = execution_text
+                if "run_mode" in vars_payload:
+                    inv_vars["run_mode"] = vars_payload.pop("run_mode")
 
             if checkpoint_record is not None:
                 checkpoint_path.write_text(
@@ -433,7 +436,7 @@ def run_distinct_hub_playbook(tmp_path):
                 f"ansible_collections/tomazb/acm_switchover/playbooks/{playbook_name}",
                 "-i",
                 "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
-                *internal_inventory(tmp_path, internal_vars or {}),
+                *internal_inventory(tmp_path, inv_vars),
                 "-e",
                 f"@{vars_file}",
             ]

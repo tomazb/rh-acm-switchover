@@ -45,11 +45,24 @@ def _example() -> dict:
 
 
 def _run(
-    tmp_path: Path, playbook: Path, variables: dict | None, *, inventory: bool, extra_args: tuple[str, ...] = ()
+    tmp_path: Path,
+    playbook: Path,
+    variables: dict | None,
+    *,
+    inventory: bool,
+    inventory_vars: dict | None = None,
+    extra_args: tuple[str, ...] = (),
 ) -> str:
     command = ["ansible-playbook", str(playbook), *extra_args]
     if inventory:
         command += ["-i", str(INVENTORY)]
+    if inventory_vars is not None:
+        inv_file = tmp_path / "inventory-vars.yml"
+        inv_file.write_text(
+            yaml.safe_dump({"all": {"hosts": {"localhost": {"ansible_connection": "local", **inventory_vars}}}}),
+            encoding="utf-8",
+        )
+        command += ["-i", str(inv_file)]
     if variables is not None:
         vars_file = tmp_path / "vars.yml"
         vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
@@ -257,14 +270,23 @@ def test_a_dictionary_that_is_not_a_mapping_is_refused_by_name(tmp_path, name, v
 
 @pytest.mark.parametrize("playbook", ["switchover", "restore_only", "decommission", "argocd_resume"])
 def test_a_dictionary_that_does_not_render_is_not_taken_for_an_omitted_one(tmp_path, playbook):
-    """ansible-core 2.16 reads `acm_switchover_execution | default(omit)` as omitted here."""
-    variables = {
-        "acm_switchover_hubs": _hubs(tmp_path),
+    """ansible-core 2.16 reads `acm_switchover_execution | default(omit)` as omitted here.
+
+    Supplied through inventory because #515 refuses a templated acm_switchover_execution in -e.
+    """
+    variables = {"acm_switchover_hubs": _hubs(tmp_path)}
+    inventory_vars = {
         "supplied": _complete("acm_switchover_execution"),
         "acm_switchover_execution": "{{ supplied | combine({'mode': nowhere_defined}) }}",
     }
 
-    output = _run(tmp_path, COLLECTION / f"playbooks/{playbook}.yml", variables, inventory=False)
+    output = _run(
+        tmp_path,
+        COLLECTION / f"playbooks/{playbook}.yml",
+        variables,
+        inventory=False,
+        inventory_vars=inventory_vars,
+    )
 
     assert "'nowhere_defined' is undefined" in output, output
     assert _last_task(output) == NOT_A_MAPPING_TASK, output
@@ -285,7 +307,8 @@ def test_preflight_runs_the_shipped_example_as_shipped_through_input_validation(
 
 
 # "{{ flag }}" renders to a boolean or to the text "True", depending on the ansible-core release;
-# the playbook's bool filter reads both as enabled.
+# the playbook's bool filter reads both as enabled. The templated case uses inventory because #515
+# refuses templated checkpoint.enabled in -e.
 @pytest.mark.parametrize("enabled", [True, "yes", "{{ flag }}"], ids=["boolean", "text", "template"])
 @pytest.mark.parametrize(
     "path",
@@ -296,7 +319,14 @@ def test_preflight_runs_the_shipped_example_as_shipped_through_input_validation(
 def test_decommission_refuses_an_enabled_checkpoint_without_a_path(tmp_path, entry, path, enabled):
     execution = _complete("acm_switchover_execution")
     execution["checkpoint"].update(enabled=enabled, path=path)
-    variables = {"acm_switchover_hubs": _hubs(tmp_path), "acm_switchover_execution": execution, "flag": True}
+    variables: dict[str, object]
+    inventory_vars: dict[str, object] | None
+    if enabled == "{{ flag }}":
+        variables = {"acm_switchover_hubs": _hubs(tmp_path)}
+        inventory_vars = {"acm_switchover_execution": execution, "flag": True}
+    else:
+        variables = {"acm_switchover_hubs": _hubs(tmp_path), "acm_switchover_execution": execution, "flag": True}
+        inventory_vars = None
     playbook = COLLECTION / "playbooks/decommission.yml"
 
     output = _run(
@@ -304,6 +334,7 @@ def test_decommission_refuses_an_enabled_checkpoint_without_a_path(tmp_path, ent
         playbook if entry == "playbook" else _role_playbook(tmp_path, "decommission"),
         variables,
         inventory=False,
+        inventory_vars=inventory_vars,
     )
 
     assert _statuses(output, NO_PATH_TASK) == ["fatal"], output
