@@ -627,11 +627,14 @@ def _parent_application_message(
 
     unresolved = {}
     for instance, marks in _parent_claims(child.parent_marks).items():
-        claim = child.parent_marks[marks[0]]
+        named = [child.parent_marks[mark] for mark in marks]
+        # A shortened label can be the namespace alone, which is a plain name too.
+        plain = [name for namespace, name in named if namespace is None]
         # The child counts: an Application can manage itself.
-        found = any(_names(claim, application.identity) for application in applications)
-        if not found or (claim[0] is None and not whole_hub):
+        if not any(_names(named[0], application.identity) for application in applications):
             unresolved[instance.replace("_", "/", 1)] = marks
+        elif plain and not whole_hub:
+            unresolved[plain[0]] = marks
     if unresolved:
         many = len(unresolved) > 1
         claimed = f"its Argo CD tracking metadata names the parent{'s' if many else ''} {' and '.join(unresolved)}"
