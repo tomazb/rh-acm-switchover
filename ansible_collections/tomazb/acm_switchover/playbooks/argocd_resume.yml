@@ -51,8 +51,8 @@
       ansible.builtin.set_fact:
         _argocd_resume_checkpoint_lookup_required: >-
           {{
-            (((acm_switchover_argocd | default({})).get('run_id', '')) | length == 0)
-            and (((acm_switchover_execution | default({})).get('run_id', '') | length) == 0)
+            ((acm_switchover_argocd | default({})).get('run_id', '') is none or ((acm_switchover_argocd | default({})).get('run_id', '') | string) == '')
+            and ((acm_switchover_execution | default({})).get('run_id', '') is none or ((acm_switchover_execution | default({})).get('run_id', '') | string) == '')
             and ((acm_switchover_execution | default({})).get('checkpoint', {}).get('enabled', false))
             and ((((acm_switchover_execution | default({})).get('checkpoint', {}).get('path', '')) | length) > 0)
           }}
@@ -113,13 +113,15 @@
 
     - name: Seed Argo CD run_id from checkpoint
       ansible.builtin.set_fact:
-        _acm_effective_argocd:
-          run_id: "{{ (_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id') }}"
+        _acm_effective_argocd: >-
+          {%- set rec = (_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id') -%}
+          {{ {'run_id': '' if rec is none else (rec | string)} }}
       when:
         - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_resume_checkpoint_lookup_required | default(false)
         - _argocd_resume_checkpoint is defined
-        - ((_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id') | default('', true)) | length > 0
+        - (_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id') is not none
+        - ((_argocd_resume_checkpoint | default({})).get('operational_data', {}).get('argocd_run_id') | string) != ''
 
     - name: Fail when checkpoint Argo CD discovery namespaces are not a mapping
       ansible.builtin.fail:

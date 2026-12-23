@@ -206,6 +206,15 @@
       tomazb.acm_switchover.acm_k8s_auth_env_check: {}
       ignore_errors: false
 
+    - name: Re-raise a policy refusal before failure bookkeeping
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     - name: Record runtime preflight error details
       ansible.builtin.set_fact:
         _acm_preflight_rescue_error: "{{ ansible_failed_result.msg | default('unknown failure') }}"

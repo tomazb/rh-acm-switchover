@@ -30,7 +30,11 @@
   ansible.builtin.fail:
     msg: >-
       Cannot verify Argo CD resume obligations: run_id
-      '{{ ((acm_switchover_argocd | default({})).get('run_id') | default('', true)) or ((_acm_effective_argocd | default({})).get('run_id') | default('', true)) }}' indicates
+      '{%- set pub = (acm_switchover_argocd | default({})).get('run_id') -%}
+      {%- set pub_s = '' if pub is none else (pub | string) -%}
+      {%- set eff = (_acm_effective_argocd | default({})).get('run_id') -%}
+      {%- set eff_s = '' if eff is none else (eff | string) -%}
+      {{ pub_s if pub_s != '' else eff_s }}' indicates
       applications may have been paused, but Application discovery on this hub
       reported status
       '{{ (acm_switchover_argocd_discovery_status | default({})).get('status', 'unknown') }}'.
@@ -43,8 +47,10 @@
     - not (acm_switchover_argocd_installed | default(false))
     - acm_switchover_argocd_mock_apps is not defined
     - >-
-      (((acm_switchover_argocd | default({})).get('run_id') | default('', true))
-      or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))) | length > 0
+      ((acm_switchover_argocd | default({})).get('run_id') is not none
+       and ((acm_switchover_argocd | default({})).get('run_id') | string) != '')
+      or ((_acm_effective_argocd | default({})).get('run_id') is not none
+          and ((_acm_effective_argocd | default({})).get('run_id') | string) != '')
     # Per-hub scoping: when the checkpointed discovery-namespaces map carries
     # per-hub evidence, a hub absent from the map is skipped so the other hub
     # still gets resumed (standalone playbook resumes secondary first). A
@@ -70,11 +76,13 @@
   vars:
     # Determine the expected run_id for marker safety — only resume apps we paused.
     _argocd_expected_run_id: >-
-      {{
-        ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
-        or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
-        or (acm_switchover_execution.run_id | default('', true))
-      }}
+      {%- set pub = (acm_switchover_argocd | default({})).get('run_id') -%}
+      {%- set pub_s = '' if pub is none else (pub | string) -%}
+      {%- set eff = (_acm_effective_argocd | default({})).get('run_id') -%}
+      {%- set eff_s = '' if eff is none else (eff | string) -%}
+      {%- set exe = (acm_switchover_execution | default({})).get('run_id') -%}
+      {%- set exe_s = '' if exe is none else (exe | string) -%}
+      {{ (pub_s if pub_s != '' else (eff_s if eff_s != '' else exe_s)) | string }}
   block:
     - name: Require run_id for resume safety
       ansible.builtin.fail:
@@ -112,7 +120,7 @@
                 item.metadata.annotations['acm-switchover.argoproj.io/original-sync-policy']
                 | from_json
               }}
-      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list) }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | selectattr('metadata.annotations', 'defined') | list) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       when:
@@ -132,7 +140,7 @@
           Skipped {{ item.metadata.namespace }}/{{ item.metadata.name }} —
           paused by run_id '{{ item.metadata.annotations['acm-switchover.argoproj.io/paused-by'] }}'
           (expected '{{ _argocd_expected_run_id }}')
-      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list) }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | selectattr('metadata.annotations', 'defined') | list) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       when:
@@ -254,7 +262,7 @@
           'acm-switchover.argoproj.io/paused-by' marker. Ownership cannot be
           established; leaving the application untouched. Inspect and remove the
           orphaned annotation manually.
-      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list) }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | selectattr('metadata.annotations', 'defined') | list) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       when:
@@ -276,7 +284,7 @@
           was paused by the Python tool, resume it with:
           acm_switchover.py --argocd-resume-only. Never patching spec.syncPolicy
           without a recoverable policy (ADR-0001).
-      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | default([]) | selectattr('metadata.annotations', 'defined') | list) }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (acm_switchover_argocd_all_apps | selectattr('metadata.annotations', 'defined') | list) }}"
       loop_control:
         label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
       when:

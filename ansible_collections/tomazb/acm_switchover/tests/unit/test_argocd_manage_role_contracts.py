@@ -49,26 +49,26 @@ class TestArgoCDManageMain:
         assert "when" not in first_import
 
     def test_pause_is_conditional_on_pause_mode(self):
-        """Pause task must only run when mode is 'pause'."""
-        import_tasks = [t for t in self.tasks if "ansible.builtin.import_tasks" in t]
-        pause_imports = [t for t in import_tasks if t["ansible.builtin.import_tasks"] == "pause.yml"]
-        assert pause_imports, "main.yml must include pause.yml"
-        for task in pause_imports:
+        """Pause task must only run when mode is 'pause' and use dynamic include_tasks (#517)."""
+        include_tasks = [t for t in self.tasks if "ansible.builtin.include_tasks" in t]
+        pause_includes = [t for t in include_tasks if t["ansible.builtin.include_tasks"] == "pause.yml"]
+        assert pause_includes, "main.yml must dynamically include pause.yml"
+        for task in pause_includes:
             when = _when_text(task)
             assert "== 'pause'" in when, (
-                "pause.yml import must be gated on mode == 'pause' to prevent accidental pausing "
+                "pause.yml include must be gated on mode == 'pause' to prevent accidental pausing "
                 "when the playbook is invoked for resume"
             )
 
     def test_resume_is_conditional_on_resume_mode(self):
-        """Resume task must only run when mode is 'resume'."""
-        import_tasks = [t for t in self.tasks if "ansible.builtin.import_tasks" in t]
-        resume_imports = [t for t in import_tasks if t["ansible.builtin.import_tasks"] == "resume.yml"]
-        assert resume_imports, "main.yml must include resume.yml"
-        for task in resume_imports:
+        """Resume task must only run when mode is 'resume' and use dynamic include_tasks (#517)."""
+        include_tasks = [t for t in self.tasks if "ansible.builtin.include_tasks" in t]
+        resume_includes = [t for t in include_tasks if t["ansible.builtin.include_tasks"] == "resume.yml"]
+        assert resume_includes, "main.yml must dynamically include resume.yml"
+        for task in resume_includes:
             when = _when_text(task)
             assert "== 'resume'" in when, (
-                "resume.yml import must be gated on mode == 'resume' to prevent accidental resuming "
+                "resume.yml include must be gated on mode == 'resume' to prevent accidental resuming "
                 "when the playbook is invoked for pause"
             )
 

@@ -61,6 +61,7 @@ PROTECTED_TASK_SCOPES = {
         {
             "Record whether full preflight validation should run",
             "Run preflight phase",
+            "Re-raise a policy refusal before failure bookkeeping",
             "Persist report and summary facts",
             "Stop on critical preflight failures",
             "Mark checkpoint phase completion",

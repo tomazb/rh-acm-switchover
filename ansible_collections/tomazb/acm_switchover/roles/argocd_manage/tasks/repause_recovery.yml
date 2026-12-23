@@ -7,13 +7,33 @@
 # of primary preparation, and clears the marker only after every re-pause succeeded. A
 # failure keeps the marker, so the retry stays at the recorded phase and re-pauses again.
 #
-# Input: _checkpoint_enter, the checkpoint_phase enter result of the caller.
+# Input: _checkpoint_enter, the checkpoint_phase enter result of the caller. When entered
+# without _checkpoint_enter (e.g. direct tasks_from or --start-at-task) and checkpointing is
+# enabled, read the actual checkpoint on disk so a pending marker is never skipped.
+
+- name: Read checkpoint facts when repause_recovery is entered without _checkpoint_enter
+  tomazb.acm_switchover.checkpoint_phase:
+    read_facts: true
+    checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
+  register: _argocd_repause_checkpoint_read
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_execution.checkpoint.enabled | default(false) | bool
+    - _checkpoint_enter is not defined
 
 - name: Resolve the recorded Argo CD re-pause obligation
   when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
+    _argocd_repause_facts: >-
+      {{
+        ((_checkpoint_enter if _checkpoint_enter is defined else (_argocd_repause_checkpoint_read | default({})))
+          | default({})).get('facts') or {}
+      }}
     _argocd_repause_phase: >-
-      {{ ((_checkpoint_enter | default({})).get('facts') or {}).get('argocd_repause_required') or '' }}
+      {{
+        (((_checkpoint_enter if _checkpoint_enter is defined else (_argocd_repause_checkpoint_read | default({})))
+          | default({})).get('facts') or {}).get('argocd_repause_required') or ''
+      }}
     _argocd_repause_hubs: >-
       {{ ['secondary'] if ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false) | bool) else ['primary', 'secondary'] }}
 
@@ -39,33 +59,33 @@
         msg: >-
           Explicit acm_switchover_argocd.run_id '{{ (acm_switchover_argocd | default({})).get('run_id') }}'
           conflicts with checkpoint argocd_run_id
-          '{{ ((_checkpoint_enter | default({})).get('facts') or {}).get('argocd_run_id') }}'.
+          '{{ (_argocd_repause_facts | default({})).get('argocd_run_id') }}'.
           Omit acm_switchover_argocd.run_id or supply the recorded checkpoint run_id before retrying.
       when:
         - lookup('tomazb.acm_switchover.admit_internal_inputs')
-        - ((acm_switchover_argocd | default({})).get('run_id') | default('', true) | string) | length > 0
-        - (((_checkpoint_enter | default({})).get('facts') or {}).get('argocd_run_id') | default('', true) | string) | length > 0
+        - (acm_switchover_argocd | default({})).get('run_id') is not none
+        - ((acm_switchover_argocd | default({})).get('run_id') | string) != ''
+        - (_argocd_repause_facts | default({})).get('argocd_run_id') is not none
+        - ((_argocd_repause_facts | default({})).get('argocd_run_id') | string) != ''
         - >-
-          ((acm_switchover_argocd | default({})).get('run_id') | default('', true) | string)
-          != (((_checkpoint_enter | default({})).get('facts') or {}).get('argocd_run_id') | default('', true) | string)
+          ((acm_switchover_argocd | default({})).get('run_id') | string)
+          != ((_argocd_repause_facts | default({})).get('argocd_run_id') | string)
 
     - name: Rehydrate the Argo CD pause register from the checkpoint
       ansible.builtin.set_fact:
-        _acm_effective_argocd:
-          run_id: >-
-            {{
-              (_checkpoint_enter.facts.argocd_run_id | default(''))
-              if (
-                ((acm_switchover_argocd | default({})).get('run_id') | default('', true)) | length == 0
-                and (_checkpoint_enter.facts.argocd_run_id | default('')) | length > 0
-              )
-              else ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
-            }}
+        _acm_effective_argocd: >-
+          {%- set pub = (acm_switchover_argocd | default({})).get('run_id') -%}
+          {%- set pub_s = '' if pub is none else (pub | string) -%}
+          {%- set rec = (_argocd_repause_facts | default({})).get('argocd_run_id') -%}
+          {%- set rec_s = '' if rec is none else (rec | string) -%}
+          {%- set cur = (_acm_effective_argocd | default({})).get('run_id') -%}
+          {%- set cur_s = '' if cur is none else (cur | string) -%}
+          {{ {'run_id': rec_s if (pub_s == '' and rec_s != '') else cur_s} }}
         acm_switchover_argocd_discovery_namespaces: >-
           {{
-            _checkpoint_enter.facts.argocd_discovery_namespaces
-            if (_checkpoint_enter.facts.argocd_discovery_namespaces | default({})) is mapping
-            and (_checkpoint_enter.facts.argocd_discovery_namespaces | default({}) | length) > 0
+            _argocd_repause_facts.argocd_discovery_namespaces
+            if (_argocd_repause_facts.argocd_discovery_namespaces | default({})) is mapping
+            and (_argocd_repause_facts.argocd_discovery_namespaces | default({}) | length) > 0
             else acm_switchover_argocd_discovery_namespaces | default({})
           }}
 

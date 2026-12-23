@@ -5569,13 +5569,13 @@ def test_a_damaged_identity_is_refused_with_a_message(tmp_path, phase, identity)
 
 def _mode_reader(tmp_path, operation) -> ActionModule:
     """One action per place that reads the mode, each with something to save in execute mode."""
-    path = _write_phase_checkpoint(
-        tmp_path,
-        data={
-            "migration_backups": _first_journal(),
-            "argocd_repause_required": {"failed_phase": "activation", "recorded_at": "2026-10-01T00:00:00+00:00"},
-        },
-    )
+    data: dict[str, Any] = {"migration_backups": _first_journal()}
+    if operation == "repause":
+        data["argocd_repause_required"] = {
+            "failed_phase": "activation",
+            "recorded_at": "2026-10-01T00:00:00+00:00",
+        }
+    path = _write_phase_checkpoint(tmp_path, data=data)
     if operation == "standalone":
         path.unlink()
     arguments: dict[str, dict[str, Any]] = {

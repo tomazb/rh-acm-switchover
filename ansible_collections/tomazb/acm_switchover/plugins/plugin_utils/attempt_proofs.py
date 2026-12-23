@@ -351,13 +351,13 @@ def argocd_operation(task: Any, args: Mapping, *, mode: str, configured_hubs: An
             raise proof_refusal("the Argo CD discovery of this hub")
         syncing = [_identity(application) for application in applications if is_autosync_enabled(application)]
         return {"proof": seal(_ARGOCD_DISCOVERY, entry, hub=hub, status=status, syncing=syncing)}
-    parent = _recovery_parent(task) if operation == "attest" else None
-    if operation == "attest" and parent is None:
-        return {}
     discovery = require_sealed(args.get("discovery"), _ARGOCD_DISCOVERY, entry, "an Argo CD action on this hub")
     if discovery["hub"] != hub:
         raise proof_refusal("an Argo CD action on this hub")
     if operation == "require":
+        return {}
+    parent = _recovery_parent(task)
+    if parent is None:
         return {}
     replay = current_attempt(args.get("replay"), _REPLAY, entry_scope(task, invocation, parent))
     if replay is None or hub not in replay["hubs"] or hub in replay["outcomes"]:

@@ -23,6 +23,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
     CHECKPOINT_REPORT_KIND_JSON,
     CHECKPOINT_VALID_STATUSES,
     JOURNAL_RESCUE_PHASES,
+    KEY_ARGOCD_REPAUSE_REQUIRED,
     KEY_ARGOCD_RUN_ID,
     KEY_MIGRATION_BACKUPS,
     KNOWN_PHASES,
@@ -80,6 +81,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env
     k8s_auth_env_task_refusal,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import (
+    REFUSAL_PROOF,
     ProtectedInputRefusal,
     admission_refusal,
     confirmation_refusal,
@@ -1356,6 +1358,22 @@ class ActionModule(ActionBase):
                 os.path.abspath(path),
                 written=operational_data[KEY_ARGOCD_RUN_ID],
                 binding=cleared.get("argocd_run_id_binding") if isinstance(cleared, Mapping) else None,
+            )
+
+        if (
+            not is_non_mutating
+            and phase in JOURNAL_RESCUE_PHASES
+            and status in {"pass", "update"}
+            and isinstance(checkpoint_data.get("operational_data"), Mapping)
+            and KEY_ARGOCD_REPAUSE_REQUIRED in checkpoint_data["operational_data"]
+        ):
+            raise_action_refusal(
+                ProtectedInputRefusal(
+                    REFUSAL_PROOF,
+                    f"Refusing checkpoint phase '{phase}' {status}: a pending Argo CD re-pause marker "
+                    "must be discharged by repause_recovery before phase work or completion can be recorded. "
+                    "The checkpoint is unchanged.",
+                )
             )
 
         version_recorded = False

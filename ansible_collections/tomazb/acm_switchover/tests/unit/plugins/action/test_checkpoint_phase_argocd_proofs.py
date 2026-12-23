@@ -378,10 +378,10 @@ def test_a_restore_only_replay_does_not_clear_a_switchovers_obligation(tmp_path)
 # --- the phase write keeps the run ID of the obligation ------------------------------------------
 
 
-def _pass(path, run_id):
+def _pass(path, run_id, *, phase="activation"):
     return _make_checkpoint_action(
         {
-            "phase": "activation",
+            "phase": phase,
             "status": "pass",
             "checkpoint": _checkpoint(path),
             "operational_data": {"argocd_run_id": run_id},
@@ -389,17 +389,59 @@ def _pass(path, run_id):
     )
 
 
+def _fail(path, run_id, *, phase="activation"):
+    return _make_checkpoint_action(
+        {
+            "phase": phase,
+            "status": "fail",
+            "checkpoint": _checkpoint(path),
+            "error": "transient error",
+            "operational_data": {"argocd_run_id": run_id},
+        }
+    )
+
+
 def test_a_phase_write_cannot_replace_the_run_id_a_recorded_marker_binds(tmp_path):
     path = _marked(tmp_path, run_id="recorded")
-    assert "checkpoint is unchanged" in _kept(path, in_recovery_file(_pass(path, "other")))
+    assert "checkpoint is unchanged" in _kept(path, in_recovery_file(_fail(path, "other")))
 
 
 @pytest.mark.parametrize("written", ["recorded", ""])
-def test_a_phase_write_of_the_bound_or_no_run_id_proceeds(tmp_path, written):
+def test_a_phase_fail_write_of_the_bound_or_no_run_id_proceeds(tmp_path, written):
     path = _marked(tmp_path, run_id="recorded")
-    result = in_recovery_file(_pass(path, written)).run(task_vars=_vars())
+    result = in_recovery_file(_fail(path, written)).run(task_vars=_vars())
     assert result.get("failed") is not True, result
     assert _stored(path)["operational_data"]["argocd_run_id"] == "recorded"
+
+
+@pytest.mark.parametrize("phase", ["activation", "post_activation", "finalization"])
+def test_a_pending_repause_marker_refuses_pass_and_update_until_cleared(tmp_path, phase):
+    path = _marked(tmp_path, run_id="recorded")
+    msg = _kept(path, in_recovery_file(_pass(path, "recorded", phase=phase)))
+    assert "pending Argo CD re-pause marker" in msg
+
+    update_action = _make_checkpoint_action(
+        {
+            "phase": phase,
+            "status": "update",
+            "checkpoint": _checkpoint(path),
+            "operational_data": {"migration_backups": {"run_id": "r1"}},
+        }
+    )
+    msg_update = _kept(path, in_recovery_file(update_action))
+    assert "pending Argo CD re-pause marker" in msg_update
+
+    # Non-mutating modes and status: enter remain allowed over a pending marker.
+    dry_result = in_recovery_file(_pass(path, "recorded", phase=phase)).run(task_vars=_vars(mode="dry_run"))
+    assert dry_result.get("failed") is not True, dry_result
+    enter_action = _make_checkpoint_action({"phase": phase, "status": "enter", "checkpoint": _checkpoint(path)})
+    enter_result = in_recovery_file(enter_action).run(task_vars=_vars())
+    assert enter_result.get("failed") is not True, enter_result
+
+
+def test_attest_outside_repause_recovery_still_requires_discovery_proof(tmp_path):
+    action = _attest(begun_replay(_marked(tmp_path)), {}, where={"parent": ArgoCDRole("caller")})
+    _refused(action)
 
 
 @pytest.mark.parametrize("recorded, bound", [(None, "minted"), ("recorded", "recorded")])

@@ -89,15 +89,17 @@
   block:
     - name: Rehydrate Argo CD run_id from checkpoint before pause
       ansible.builtin.set_fact:
-        _acm_effective_argocd:
-          run_id: "{{ ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id') }}"
+        _acm_effective_argocd: >-
+          {%- set rec = ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id') -%}
+          {{ {'run_id': '' if rec is none else (rec | string)} }}
       when:
         - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_features.argocd.manage | default(false)
         - acm_switchover_execution.checkpoint.enabled | default(false)
-        - ((acm_switchover_argocd | default({})).get('run_id') | default('', true)) | length == 0
-        - ((_acm_effective_argocd | default({})).get('run_id') | default('', true)) | length == 0
-        - (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id', '') | length) > 0
+        - (acm_switchover_argocd | default({})).get('run_id') is none or ((acm_switchover_argocd | default({})).get('run_id') | string) == ''
+        - (_acm_effective_argocd | default({})).get('run_id') is none or ((_acm_effective_argocd | default({})).get('run_id') | string) == ''
+        - ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id') is not none
+        - ((((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id')) | string) != ''
 
     - name: Validate rehydrated Argo CD discovery namespaces from checkpoint
       ansible.builtin.assert:
@@ -278,10 +280,11 @@
         error: "{{ ansible_failed_result.msg | default('unknown failure') }}"
         operational_data:
           argocd_run_id: >-
-            {{
-              ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
-              or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
-            }}
+            {%- set pub = (acm_switchover_argocd | default({})).get('run_id') -%}
+            {%- set pub_s = '' if pub is none else (pub | string) -%}
+            {%- set eff = (_acm_effective_argocd | default({})).get('run_id') -%}
+            {%- set eff_s = '' if eff is none else (eff | string) -%}
+            {{ (pub_s if pub_s != '' else eff_s) | string }}
           # An empty map means this run neither loaded nor discovered one (a refusal ahead of the
           # rehydration, for example); '' is dropped by checkpoint_phase, so the recorded map stays.
           argocd_discovery_namespaces: >-
@@ -309,10 +312,11 @@
     primary_prep_pause: "{{ _acm_primary_prep_pause.proof | default({}) }}"
     operational_data:
       argocd_run_id: >-
-        {{
-          ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
-          or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
-        }}
+        {%- set pub = (acm_switchover_argocd | default({})).get('run_id') -%}
+        {%- set pub_s = '' if pub is none else (pub | string) -%}
+        {%- set eff = (_acm_effective_argocd | default({})).get('run_id') -%}
+        {%- set eff_s = '' if eff is none else (eff | string) -%}
+        {{ (pub_s if pub_s != '' else eff_s) | string }}
       # Same rule as the failure write: never replace a recorded map with an empty one.
       argocd_discovery_namespaces: >-
         {{ acm_switchover_argocd_discovery_namespaces
