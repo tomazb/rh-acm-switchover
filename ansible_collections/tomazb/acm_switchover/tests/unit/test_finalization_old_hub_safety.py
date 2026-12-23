@@ -40,6 +40,46 @@ def test_no_finalization_task_deletes_a_multiclusterobservability_by_name():
     assert offenders == []
 
 
+def test_no_finalization_task_writes_a_restore_by_name():
+    """#611: kubernetes.core.k8s deletes by name only, and state: present changes what it finds."""
+    offenders = []
+    guarded = []
+    for path in _finalization_task_files():
+        for task in _walk_tasks(yaml.safe_load(path.read_text()) or []):
+            args = task.get("kubernetes.core.k8s") or {}
+            if "Restore" in (args.get("kind"), (args.get("definition") or {}).get("kind")):
+                offenders.append(f"{path.name}: {task.get('name')}")
+            write = task.get("tomazb.acm_switchover.acm_restore_guarded_mutation") or {}
+            if write.get("kind") == "Restore":
+                guarded.append((path.name, write["action"]))
+                assert task["no_log"] is True, path.name
+
+    assert offenders == []
+    assert sorted(guarded) == [
+        ("cleanup_journaled_restore_attempt.yml", "delete"),
+        ("delete_judged_restore_attempt.yml", "delete"),
+        ("handle_old_hub.yml", "create"),
+    ]
+
+
+def test_the_deleted_restores_are_waited_for_within_the_existing_limit():
+    """40 reads, 3 seconds apart, as before #611; both steps share the one wait."""
+    wait = next(
+        task
+        for task in _walk_tasks(_load_yaml("wait_deleted_restores_absent.yml"))
+        if "tomazb.acm_switchover.acm_k8s_read_outcome" in task
+    )
+
+    assert (wait["retries"], wait["delay"]) == (40, 3)
+    includes = [
+        path.name
+        for path in _finalization_task_files()
+        for task in _walk_tasks(yaml.safe_load(path.read_text()) or [])
+        if task.get("ansible.builtin.include_tasks") == "wait_deleted_restores_absent.yml"
+    ]
+    assert includes == ["cleanup_restores.yml", "handle_old_hub.yml"]
+
+
 def test_no_finalization_task_absorbs_a_failure_with_failed_when_false():
     """`failed_when: false` on an old-hub read turns an unverifiable hub into a pass."""
     offenders = []

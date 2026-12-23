@@ -49,8 +49,11 @@ def test_cleanup_restores_deletes_only_classified_candidates():
     text = (FINALIZATION_TASKS / "cleanup_restores.yml").read_text()
 
     assert "_acm_secondary_cleanup_candidate_restores | default([])" in text
-    assert "_acm_secondary_cleanup_candidate_restore_names | default([])" in text
-    assert "select('in', _acm_secondary_cleanup_candidate_restore_names | default([]))" in text
+    # #611: each candidate is deleted by identity, and only an accepted DELETE's UID is waited for.
+    assert "include_tasks: delete_judged_restore.yml" in text
+    assert "include_tasks: wait_deleted_restores_absent.yml" in text
+    wait = (FINALIZATION_TASKS / "wait_deleted_restores_absent.yml").read_text()
+    assert "_acm_deleted_restores[name]" in wait
 
 
 def test_main_repairs_backup_schedule_collision_before_continuity_checks():

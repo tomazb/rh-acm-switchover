@@ -65,10 +65,10 @@ and the shared contract is in [`docs/coexistence.md`](docs/coexistence.md).
 The selection rules below match the Python CLI; the differences are named. They apply to Restores
 in `open-cluster-management-backup` and go by name, spec and creation time, never by who created
 the Restore. Preflight does not look for a Restore that would stop finalization, so list the
-Restores on both hubs before you run. Of the Restore DELETE requests, the UID/resourceVersion
-guard named above covers only the activation delete and the journaled Restore cleanup; the
-generic finalization cleanup and the old-hub delete below go by name, with no UID or resourceVersion
-precondition.
+Restores on both hubs before you run. Every Restore DELETE carries the UID and resourceVersion of
+the object the role read. If another client replaced the Restore in between, the replacement is
+kept and the phase fails with `was replaced after it was read`: inspect it, then rerun finalization,
+which starts from a fresh read and applies the same rules to it.
 
 - **Activation** (`method: full`, `restore_only`, and `method: passive` with
   `activation_method: restore`) refuses when its target read finds a Restore at its own target
@@ -87,21 +87,20 @@ precondition.
   that follows. Otherwise it classifies the Restores it listed: if any listed Restore is not named
   `restore-acm-passive-sync`, `restore-acm-full` or `restore-acm-activate` and lacks
   `spec.syncRestoreWithNewBackups: true`, the pass stops before this cleanup sends any DELETE;
-  otherwise it sends a DELETE for each listed name. That DELETE goes by name with no UID or
-  resourceVersion precondition, so a Restore created at a listed name after the list is deleted
-  without being classified (#611). A pass that stops here has not reached the BackupSchedule step
+  otherwise it deletes each listed Restore under its UID and resourceVersion. A Restore that only
+  changed (for example its status) is read again, judged by the same rule and retried, at most 4
+  attempts. A pass that stops here has not reached the BackupSchedule step
   or the old-hub disposition, but that is not the schedule's live state: check it with
   `oc get backupschedule -n open-cluster-management-backup`. The role repeats this cleanup on
   every finalization pass until the phase completes, so a retry can stop here after an earlier
   pass enabled the BackupSchedule and ran the old-hub disposition.
-- **`old_hub_action: secondary`** works on the old hub's `restore-acm-passive-sync` by name, with
-  no UID or resourceVersion precondition (#611). The role decides whether to send a DELETE from a
-  read taken early in the finalization pass (the Python CLI reads at the disposition); after a
-  DELETE it waits until the name is absent, then writes the standard passive spec with
-  `state: present`. That task updates an object it finds at the name in place by merge, keeping
-  fields outside the standard body, and if its create gets HTTP 409 for an object that appeared
-  after its read, `kubernetes.core` 6.5.0 warns and continues, so the run can report success with
-  another object at the name. Each finalization pass repeats this step until the phase completes.
+- **`old_hub_action: secondary`** replaces the old hub's `restore-acm-passive-sync`. The role reads
+  it immediately before the decision, deletes what it read under its UID and resourceVersion, waits
+  until that UID is gone, creates the standard passive spec with one request and proves it with one
+  read-back (the created UID and every requested spec field). A Restore that another client created
+  at the name in between is neither adopted nor changed; the phase fails and names the reason, and
+  a rerun starts from a fresh read. Each finalization pass repeats this step until the phase
+  completes.
   After every run, whatever its result, check on the old hub that `restore-acm-passive-sync`
   exists, has `spec.syncRestoreWithNewBackups: true`, and which phase it reports:
   `oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync -n open-cluster-management-backup -o yaml`.

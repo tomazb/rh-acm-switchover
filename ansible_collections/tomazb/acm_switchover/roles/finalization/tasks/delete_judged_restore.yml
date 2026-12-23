@@ -1,0 +1,51 @@
+---
+# #611: delete exactly the Restore the caller judged, never another one at its name. The
+# collection mirror of Finalization._delete_judged_restore, for generic cleanup on the promoted
+# hub and for the old hub's passive sync Restore. Each DELETE carries the UID and resourceVersion
+# of the judged object, and a conflict is settled by a fresh strict read, within the shared
+# cleanup bound (acm_migration_evidence cleanup_schedule).
+#
+# Inputs: _acm_judged_input (the Restore as read), _acm_judged_hub (primary or secondary) and
+# _acm_judged_still_deletable, the caller's own rule over _acm_rule_restore; it is templated again
+# for every re-read. The caller resets _acm_deleted_restores and _acm_judged_failures.
+# An accepted DELETE adds {name: uid} to _acm_deleted_restores, the UID the caller waits for. A
+# failure is added to _acm_judged_failures and does not stop the caller's other Restores; the
+# caller fails on it. A native check-mode run sends nothing and records neither.
+
+- name: Start from the Restore as the caller read it
+  ansible.builtin.set_fact:
+    _acm_judged_restore: "{{ _acm_judged_input }}"
+    _acm_judged_outcome: pending
+
+- name: Delete the judged Restore or record why it was not deleted
+  block:
+    - name: Load the shared bound of the guarded DELETE attempts
+      tomazb.acm_switchover.acm_migration_evidence:
+        operation: cleanup_schedule
+        inputs: {}
+      register: _acm_judged_schedule
+
+    - name: Attempt the guarded DELETE of the judged Restore
+      ansible.builtin.include_tasks: delete_judged_restore_attempt.yml
+      loop: "{{ range(_acm_judged_schedule.attempts | int) | list }}"
+      loop_control:
+        loop_var: _acm_judged_attempt
+
+    - name: Refuse a Restore that changed before every attempt
+      ansible.builtin.fail:
+        msg: >-
+          Restore {{ _acm_judged_restore.metadata.name }} changed before each of
+          {{ _acm_judged_schedule.attempts }} guarded DELETE attempts, so it was not deleted.
+          Find out what keeps changing it, then rerun finalization.
+      when: _acm_judged_outcome == 'pending'
+
+    - name: Record the UID whose disappearance the caller waits for
+      ansible.builtin.set_fact:
+        _acm_deleted_restores: >-
+          {{ _acm_deleted_restores | combine({_acm_judged_restore.metadata.name: _acm_judged_restore.metadata.uid}) }}
+      when: _acm_judged_outcome == 'deleted'
+  rescue:
+    - name: Record why the judged Restore was not deleted
+      ansible.builtin.set_fact:
+        _acm_judged_failures: >-
+          {{ _acm_judged_failures + [ansible_failed_result.msg | default('the guarded DELETE failed')] }}

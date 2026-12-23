@@ -2,7 +2,8 @@
 # Generic cleanup of the other switchover Restores. The journaled Restore locator is reserved
 # for its own transaction (cleanup_journaled_restore.yml): an executing run classifies the
 # strictly complete Restore list only once that cleanup is terminal, and an object at the
-# journaled locator blocks instead of being deleted here.
+# journaled locator blocks instead of being deleted here. Each DELETE is bound to the object
+# that list showed (#611): a Restore that replaced it is kept and fails the cleanup.
 
 - name: Read Restore resources on the secondary hub strictly
   ansible.builtin.include_tasks: "{{ role_path }}/../activation/tasks/strict_read.yml"
@@ -48,102 +49,110 @@
         else (acm_finalization_restores_info | default({'resources': []})).get('resources', [])
       }}
 
-- name: Initialize Restore cleanup classification
-  ansible.builtin.set_fact:
-    _acm_secondary_cleanup_candidate_restores: []
-    _acm_secondary_cleanup_candidate_restore_names: []
-    _acm_secondary_unexpected_restore_names: []
-
-- name: Classify secondary Restore resources for cleanup
-  ansible.builtin.set_fact:
-    _acm_secondary_cleanup_candidate_restores: >-
-      {{
-        _acm_secondary_cleanup_candidate_restores + [item]
-        if _acm_restore_cleanup_candidate
-        else _acm_secondary_cleanup_candidate_restores
-      }}
-    _acm_secondary_cleanup_candidate_restore_names: >-
-      {{
-        _acm_secondary_cleanup_candidate_restore_names + [_acm_restore_name]
-        if _acm_restore_cleanup_candidate
-        else _acm_secondary_cleanup_candidate_restore_names
-      }}
-    _acm_secondary_unexpected_restore_names: >-
-      {{
-        _acm_secondary_unexpected_restore_names + [_acm_restore_name]
-        if not _acm_restore_cleanup_candidate
-        else _acm_secondary_unexpected_restore_names
-      }}
+- name: Delete the switchover Restores and nothing else
   vars:
-    _acm_restore_name: "{{ (((item.metadata | default({})) or {}).get('name', 'unknown')) }}"
-    _acm_restore_cleanup_candidate: >-
+    # The one cleanup rule, over _acm_rule_restore: it classifies the inventory, and judges a
+    # Restore again when it changed before its DELETE.
+    _acm_restore_is_switchover: >-
       {{
-        _acm_restore_name in ['restore-acm-passive-sync', 'restore-acm-full', 'restore-acm-activate']
-        or (((item.spec | default({})) or {}).get('syncRestoreWithNewBackups') is sameas true)
+        (((_acm_rule_restore.metadata | default({})) or {}).get('name', 'unknown'))
+        in ['restore-acm-passive-sync', 'restore-acm-full', 'restore-acm-activate']
+        or (((_acm_rule_restore.spec | default({})) or {}).get('syncRestoreWithNewBackups') is sameas true)
       }}
-  loop: "{{ _acm_secondary_restores_to_cleanup.resources | default([]) }}"
-  loop_control:
-    label: "{{ (((item.metadata | default({})) or {}).get('name', 'unknown')) }}"
+  block:
+    - name: Initialize Restore cleanup classification
+      ansible.builtin.set_fact:
+        _acm_secondary_cleanup_candidate_restores: []
+        _acm_secondary_cleanup_candidate_restore_names: []
+        _acm_secondary_unexpected_restore_names: []
+        _acm_deleted_restores: {}
+        _acm_judged_failures: []
 
-- name: Refuse to delete unexpected Restore resources
-  ansible.builtin.fail:
-    msg: >-
-      Found unexpected Restore resource(s) blocking BackupSchedule enablement:
-      {{ _acm_secondary_unexpected_restore_names | join(', ') }}.
-      Refusing to delete non-switchover Restore resources automatically.
-  when:
-    - (_acm_secondary_unexpected_restore_names | default([]) | length) > 0
+    - name: Classify secondary Restore resources for cleanup
+      ansible.builtin.set_fact:
+        _acm_secondary_cleanup_candidate_restores: >-
+          {{
+            _acm_secondary_cleanup_candidate_restores + [item]
+            if (_acm_restore_is_switchover | bool)
+            else _acm_secondary_cleanup_candidate_restores
+          }}
+        _acm_secondary_cleanup_candidate_restore_names: >-
+          {{
+            _acm_secondary_cleanup_candidate_restore_names + [_acm_restore_name]
+            if (_acm_restore_is_switchover | bool)
+            else _acm_secondary_cleanup_candidate_restore_names
+          }}
+        _acm_secondary_unexpected_restore_names: >-
+          {{
+            _acm_secondary_unexpected_restore_names + [_acm_restore_name]
+            if not (_acm_restore_is_switchover | bool)
+            else _acm_secondary_unexpected_restore_names
+          }}
+      vars:
+        _acm_restore_name: "{{ (((item.metadata | default({})) or {}).get('name', 'unknown')) }}"
+        _acm_rule_restore: "{{ item }}"
+      loop: "{{ _acm_secondary_restores_to_cleanup.resources | default([]) }}"
+      loop_control:
+        label: "{{ (((item.metadata | default({})) or {}).get('name', 'unknown')) }}"
 
-- name: Delete Restore resources before enabling backups
-  kubernetes.core.k8s:
-    api_version: cluster.open-cluster-management.io/v1beta1
-    kind: Restore
-    name: "{{ item.metadata.name }}"
-    namespace: "{{ item.metadata.namespace | default('open-cluster-management-backup') }}"
-    kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
-    context: "{{ acm_switchover_hubs.secondary.context }}"
-    state: absent
-  loop: "{{ _acm_secondary_cleanup_candidate_restores | default([]) }}"
-  loop_control:
-    label: "{{ item.metadata.name }}"
-  register: _acm_secondary_restore_cleanup_results
-  when:
-    - (_acm_secondary_cleanup_candidate_restores | default([]) | length) > 0
-    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    - name: Refuse to delete unexpected Restore resources
+      ansible.builtin.fail:
+        msg: >-
+          Found unexpected Restore resource(s) blocking BackupSchedule enablement:
+          {{ _acm_secondary_unexpected_restore_names | join(', ') }}.
+          Refusing to delete non-switchover Restore resources automatically.
+      when:
+        - (_acm_secondary_unexpected_restore_names | default([]) | length) > 0
 
-- name: Wait for secondary Restore cleanup to finish
-  kubernetes.core.k8s_info:
-    api_version: cluster.open-cluster-management.io/v1beta1
-    kind: Restore
-    namespace: open-cluster-management-backup
-    kubeconfig: "{{ acm_switchover_hubs.secondary.kubeconfig }}"
-    context: "{{ acm_switchover_hubs.secondary.context }}"
-  register: _acm_secondary_restore_cleanup_wait
-  retries: 40
-  delay: 3
-  until: >-
-    (
-      (_acm_secondary_restore_cleanup_wait.resources | default([])
-      | map(attribute='metadata')
-      | map('default', {})
-      | map('default', {}, true)
-      | map(attribute='name')
-      | select('in', _acm_secondary_cleanup_candidate_restore_names | default([]))
-      | list
-      | length)
-    ) == 0
-  when:
-    - (_acm_secondary_cleanup_candidate_restores | default([]) | length) > 0
-    - acm_switchover_execution.mode | default('dry_run') == 'execute'
+    # Judged for the whole inventory first, so nothing is deleted when one of them is unusable.
+    - name: Refuse Restores that a DELETE could not be bound to
+      ansible.builtin.fail:
+        msg: >-
+          Restore {{ item.metadata.name }} was read without a usable metadata.uid or
+          metadata.resourceVersion, so a DELETE could not be bound to it. It was not deleted.
+      loop: "{{ _acm_secondary_cleanup_candidate_restores | default([]) }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+      when:
+        - not (_acm_preview | bool)
+        - >-
+          [item.metadata.uid | default(none), item.metadata.resourceVersion | default(none)]
+          | select('string') | map('trim') | reject('equalto', '') | list
+          != [item.metadata.uid | default(none), item.metadata.resourceVersion | default(none)]
+
+    - name: Delete Restore resources before enabling backups
+      ansible.builtin.include_tasks: delete_judged_restore.yml
+      vars:
+        _acm_judged_input: "{{ _acm_cleanup_restore }}"
+        _acm_judged_hub: secondary
+        _acm_judged_still_deletable: "{{ _acm_restore_is_switchover }}"
+      loop: "{{ _acm_secondary_cleanup_candidate_restores | default([]) }}"
+      loop_control:
+        loop_var: _acm_cleanup_restore
+        label: "{{ _acm_cleanup_restore.metadata.name }}"
+      when: acm_switchover_execution.mode | default('dry_run') == 'execute'
+
+    - name: Refuse to continue after a Restore that was not deleted
+      ansible.builtin.fail:
+        msg: >-
+          Failed to delete restore resource(s) before enabling BackupSchedule:
+          {{ _acm_judged_failures | join('; ') }}
+      when: (_acm_judged_failures | length) > 0
+
+    - name: Wait for secondary Restore cleanup to finish
+      ansible.builtin.include_tasks: wait_deleted_restores_absent.yml
+      vars:
+        _acm_judged_hub: secondary
+      when: (_acm_deleted_restores | length) > 0
 
 - name: Publish restore cleanup result
   ansible.builtin.set_fact:
     acm_switchover_cleanup_restores_result:
       changed: >-
         {{
-          (_acm_secondary_restore_cleanup_results.changed | default(false))
+          (_acm_deleted_restores | length) > 0
           or (
-            acm_switchover_execution.mode | default('dry_run') != 'execute'
+            (_acm_preview | bool)
             and (_acm_secondary_cleanup_candidate_restores | default([]) | length) > 0
           )
         }}

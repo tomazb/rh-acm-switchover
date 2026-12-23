@@ -739,6 +739,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unaffected. See `docs/operations/usage.md` (Migration Evidence). Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 
+- **Finalization deletes and replaces only the Restore it read (#611).** The cleanup before
+  BackupSchedule enablement and the old hub's `restore-acm-passive-sync` replacement read first and
+  then wrote by name, so a Restore that another client put at the name in between was deleted
+  without being judged, or was adopted or changed on create. Both form factors now send each DELETE
+  with the UID and resourceVersion of the object they read. A Restore that only changed is read
+  again, judged by the same rule and retried, at most 4 attempts. A replacement is kept, also while
+  finalization waits for the deleted Restore to go; finalization stops with
+  `was replaced after it was read`, and a rerun starts from a fresh read. The old hub's Restore is
+  read immediately before the decision, so the collection no longer decides from a read taken
+  earlier in the pass (#608). It is created with one request: a Restore already at the name is a
+  failure and stays unchanged. The step succeeds only when one read-back shows the created UID and
+  every requested spec field. A DELETE or create without a definite answer, and a failed read, are
+  failures. A failed read while waiting for the deletion is no longer retried within the wait. In
+  the collection's `--check` mode these steps send no write request. See "Deletes bound to the
+  Restore that was read" in `docs/operations/usage.md`. Refs
+  [#611](https://github.com/tomazb/rh-acm-switchover/issues/611),
+  [#608](https://github.com/tomazb/rh-acm-switchover/issues/608).
+
 - **A resumed Python activation clears a `disable-auto-import` that came back on the destination
   hub (#623).** Once the step `clear_destination_disable_auto_import` was recorded complete, a
   resume skipped it. If the annotation returned before the resume, for example because GitOps
