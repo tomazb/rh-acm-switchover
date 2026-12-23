@@ -307,7 +307,8 @@ Shared behavior:
   at the name ends it at once. The name, namespace and UID of the target never change after the
   first read; a later read refreshes the resourceVersion only. An unconfirmed DELETE and a failed
   read are failures, never a deletion, and so is a reply that names another Restore or namespace,
-  carries another kind or apiVersion, has no usable UID or resourceVersion, or lists one name twice.
+  carries another kind or apiVersion (the object, a list row or the list itself), has no usable name,
+  UID or resourceVersion, or lists one name twice.
   The collection waits on a list, so there the deleted UID under another name is a failed read too;
   Python waits on named reads. The HTTP client repeats only GET and HEAD: a DELETE or create whose
   reply is lost, or that is answered 429 or 503 with `Retry-After`, was sent once. That holds for the

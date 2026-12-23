@@ -171,7 +171,11 @@ def _judge(case, hub, run):
     assert ".kubeconfig" not in run.output
 
 
-@pytest.mark.parametrize("case", cases.GENERIC_CASES + cases.INVENTORY_CASES, ids=lambda case: case.id)
+_GENERIC_CASES = cases.GENERIC_CASES + cases.INVENTORY_CASES + cases.WAIT_LIST_CASES
+_OLD_HUB_CASES = cases.OLD_HUB_CASES + cases.WAIT_LIST_CASES
+
+
+@pytest.mark.parametrize("case", _GENERIC_CASES, ids=lambda case: case.id)
 def test_generic_cleanup_deletes_only_the_restore_it_judged(case, hub_for, run_step):
     hub = hub_for(case)
 
@@ -183,7 +187,7 @@ def test_generic_cleanup_deletes_only_the_restore_it_judged(case, hub_for, run_s
         assert _cleanup_result(run) == {"changed": True, "restore_count": len(names), "restore_names": names}
 
 
-@pytest.mark.parametrize("case", cases.OLD_HUB_CASES, ids=lambda case: case.id)
+@pytest.mark.parametrize("case", _OLD_HUB_CASES, ids=lambda case: case.id)
 def test_the_old_hub_restore_is_replaced_by_identity_and_proven(case, hub_for, run_step):
     hub = hub_for(case)
 
@@ -320,7 +324,7 @@ def test_a_preview_sends_no_write_and_keeps_its_results(step, preview, present, 
 
 _REFUSED = [
     (step, case)
-    for step, table in ((GENERIC, cases.GENERIC_CASES + cases.INVENTORY_CASES), (OLD_HUB, cases.OLD_HUB_CASES))
+    for step, table in ((GENERIC, _GENERIC_CASES), (OLD_HUB, _OLD_HUB_CASES))
     for case in table
     if case.fails
 ]

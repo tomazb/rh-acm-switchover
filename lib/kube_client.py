@@ -1540,11 +1540,13 @@ class KubeClient:
         plural: str,
         namespace: Optional[str] = None,
         label_selector: Optional[str] = None,
+        kind: Optional[str] = None,
     ) -> StrictReadOutcome:
         """Strictly list one custom-resource kind, or fail closed.
 
         Returns ITEMS only for a positively complete inventory. No partial
         prefix is ever returned, and no failure is ever reported as empty.
+        With ``kind``, a page that is not a list of that kind is a failure too.
         """
         self._validate_resource_inputs(namespace=namespace)
 
@@ -1552,7 +1554,9 @@ class KubeClient:
         if served.status is not StrictReadStatus.ITEMS:
             return served
 
-        return self._list_discovered_custom_resources(group, version, plural, namespace, label_selector)
+        return self._list_discovered_custom_resources(
+            group, version, plural, namespace, label_selector, expected_kind=kind
+        )
 
     def list_optional_namespaced_resources_strict(
         self, group: str, version: str, plural: str, *, kind: str
