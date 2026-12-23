@@ -471,8 +471,10 @@ def test_execute_check_mode_uses_fresh_uids_without_mutation(
 
     # One preflight read per hub; a qualifying run also reaches the independent
     # read-only entry barriers of primary_prep, activation, post_activation (#681) and
-    # finalization. Equality refuses at preflight.
-    expected_reads = 1 if expect_refusal else 5
+    # finalization. The fake hubs serve no BackupSchedules, so that run then fails in
+    # finalization and its rescue proves the identity once more. Equality refuses at preflight.
+    expected_reads = 1 if expect_refusal else 6
+    assert ("BackupSchedule inventory on the secondary hub could not be read" in output) is not expect_refusal
     assert len(_identity_gets(run.primary_requests)) == expected_reads, output
     assert len(_identity_gets(run.secondary_requests)) == expected_reads
     assert (EQUAL_UID_REFUSAL in output) is expect_refusal
@@ -774,11 +776,44 @@ def _assert_only_the_pause_run_id_was_persisted(run) -> None:
     expected = json.loads(run.checkpoint_before)
     expected["operational_data"].update(
         argocd_run_id="controlled-recovery-run",
-        # A restore-only run discovers the secondary alone.
-        argocd_discovery_namespaces={"secondary": ["argocd"]},
+        # The run names its Argo CD namespace, so discovery has none of its own to record.
+        argocd_discovery_namespaces={},
     )
     after = json.loads(run.checkpoint_after)
     assert {**after, "updated_at": None} == {**expected, "updated_at": None}
+
+
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_a_standalone_resume_finds_what_a_run_with_a_named_argocd_namespace_paused(
+    run_distinct_hub_playbook, restore_only
+):
+    """Such a run saves an empty namespace map. The resume reads its run ID from the checkpoint and
+    the same named namespace from its own variables."""
+    record = _recovery_checkpoint(restore_only=restore_only)
+    record["operational_data"].update(argocd_run_id="controlled-recovery-run", argocd_discovery_namespaces={})
+    paused = {
+        hub: [application("argocd", f"{hub}-owned", automated=False, run_id="controlled-recovery-run")]
+        for hub in ("primary", "secondary")
+    }
+    run = run_distinct_hub_playbook(
+        playbook="argocd_resume.yml",
+        restore_only=restore_only,
+        checkpoint_record=record,
+        primary_applications=[] if restore_only else paused["primary"],
+        secondary_applications=paused["secondary"],
+        variables={
+            "acm_switchover_argocd": {"namespace": "argocd"},
+            # The fixture's own run ID would replace the recorded one.
+            "acm_switchover_execution": {"run_id": ""},
+        },
+    )
+    output = _visible_output(run)
+
+    assert run.completed.returncode == 0, output
+    assert [patch["name"] for patch in run.secondary_patches] == ["secondary-owned"], output
+    assert [patch["name"] for patch in run.primary_patches] == ([] if restore_only else ["primary-owned"])
+    lists = [request["path"] for request in run.secondary_requests if request["path"].endswith("/applications")]
+    assert lists and set(lists) == {"/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"}
 
 
 @pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
