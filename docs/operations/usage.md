@@ -2000,9 +2000,11 @@ Every pause, first or retried, reads the Applications of the whole hub, and so
 does the resume of the collection; only an explicit
 `acm_switchover_argocd.namespace` limits them. The persisted namespaces are
 written only for older versions, which limit a retry or a resume to them. The
-collection still uses the hub names in that record: a hub that is not in it had
-no Argo CD at the pause, so a resume does not fail when that hub does not serve
-the Application API.
+collection still uses the hub names in that record: a resume does not fail when
+a hub outside the record does not serve the Application API. After a re-pause
+the record can miss a hub. If Argo CD appeared on a hub after the first pause
+and a re-pause followed, check the Applications of that hub for the
+`acm-switchover.argoproj.io/paused-by` annotation yourself.
 With an explicit namespace, that namespace must return exactly one positively
 successful discovery result before any Application is filtered or patched. A
 failed, skipped, unreachable, or malformed result stops the discovery.
@@ -2025,11 +2027,11 @@ After such a stop, fix the reported cause and retry the switchover, or give up a
 
 Auto-sync counts as off when `spec.syncPolicy.automated` is absent or null, or when `automated.enabled` is the boolean `false`. Any other value of `enabled` counts as on. An Application with auto-sync off is not paused and does not block, except for the ApplicationSet case above.
 
-An Application may be the parent of a child when its `status.resources` lists the child (group `argoproj.io`, kind `Application`, same name and namespace), or when one of these marks on the child names it: the `argocd.argoproj.io/tracking-id` annotation, if it was written for the child itself, the `argocd.argoproj.io/instance` label, or the generic `app.kubernetes.io/instance` label. Helm and others set the generic label too, so it blocks only when an Application with that name has auto-sync on. The annotation and the `argocd.argoproj.io/instance` label can name different parents, for example after a change of the tracking method; then both parents must be found. The label is not a second name when it is only the annotation's name as Argo CD shortens it, to at most 63 characters. A list or a mark never proves that the relation is real, so an Application that only looks like the parent can block too.
+An Application may be the parent of a child when its `status.resources` lists the child (group `argoproj.io`, kind `Application`, same name and namespace), or when one of these marks on the child names it: the `argocd.argoproj.io/tracking-id` annotation, if it was written for the child itself, the `argocd.argoproj.io/instance` label, or the generic `app.kubernetes.io/instance` label. Helm and others set the generic label too, so it blocks only when an Application with that name has auto-sync on. The annotation and the `argocd.argoproj.io/instance` label can name different parents, for example after a change of the tracking method; then both parents must be found. The label is not a second name when it is only the annotation's name as Argo CD shortens it, to at most 63 characters. But when only the namespace is left of it, it is also a name without a namespace, so discovery limited to one namespace is not enough. A list or a mark never proves that the relation is real, so an Application that only looks like the parent can block too.
 
 What these checks cannot see:
 - The tool judges an Application by the resource list Argo CD last reported. Argo CD has no field that says whether that list is still current, so an Application that started to manage ACM resources after its last report is not recognised.
-- A parent in an Argo CD on another cluster is not in the inventory; its child is refused only when no Application on this hub has the parent's name. A custom instance label key is not recognised. When `acm_switchover_argocd.namespace` is set, a parent in another namespace is missed if the child has no mark or only the generic label, and a child that names its parent without a namespace is refused even if that parent has auto-sync off.
+- A parent in an Argo CD on another cluster is not in the inventory; its child is refused only when no Application on this hub has the parent's name. A custom instance label key is not recognised. When `acm_switchover_argocd.namespace` is set, a parent in another namespace is missed when neither the tracking ID nor the `argocd.argoproj.io/instance` label of the child names it, and a child that names its parent without a namespace is refused even if that parent has auto-sync off.
 - Only the direct parent is checked, not the parent's own parent. After turning off a parent's auto-sync, make sure nothing turns it back on.
 - An `ignoreDifferences` rule on the parent does not lift the block, because the tool cannot see its effect.
 

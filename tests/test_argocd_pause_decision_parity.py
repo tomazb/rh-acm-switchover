@@ -518,3 +518,36 @@ def test_doing_what_the_message_says_lifts_the_block(case, first_check_whole_hub
                 whole_hub = whole_hub or "unset acm_switchover_argocd.namespace" in message
         found = on_hub if whole_hub else _in_one_namespace(on_hub)
         assert blockers_of(_inventory(marks, found), whole_hub=whole_hub) == []
+
+
+@FORM_FACTORS
+@pytest.mark.parametrize("parent_syncs", [None, False, True], ids=["no-namesake", "namesake-off", "namesake-syncs"])
+@pytest.mark.parametrize("length", [61, 62, 63])
+def test_a_label_that_is_the_namespace_of_the_tracking_id_is_also_a_plain_name(blockers_of, length, parent_syncs):
+    """Argo CD cuts <namespace>_<name> to 63 characters, which can leave the namespace: the name of another parent."""
+    namespace = "n" * length
+    child = _app(
+        "child",
+        ACM_RESOURCE,
+        namespace=namespace,
+        tracking_id=f"{namespace}_old:argoproj.io/Application:{namespace}/child",
+        labels={"argocd.argoproj.io/instance": namespace},
+    )
+    visible = [child, _app("old", OTHER_RESOURCE, namespace=namespace, **OFF)]
+    on_hub = list(visible)
+    if parent_syncs is not None:
+        on_hub.append(_app(namespace, OTHER_RESOURCE, namespace="gitops", automated=parent_syncs or None))
+
+    [(identity, reason, message)] = blockers_of(visible, whole_hub=False)
+    assert (identity, reason) == (f"{namespace}/child", PARENT)
+    assert f"names the parent {namespace}, which discovery limited to one namespace cannot identify" in message
+    assert "unset acm_switchover_argocd.namespace" in message
+
+    messages = [message for _identity, _reason, message in blockers_of(on_hub, whole_hub=True)]
+    if parent_syncs:
+        assert f"auto-syncing Application gitops/{namespace} (named by the child's" in messages[0]
+    elif parent_syncs is None and length == 61:
+        # Not the shortened tracking ID, which is <namespace>_o here, so it is a second claim.
+        assert f"names the parent {namespace}, which was not found on this hub" in messages[0]
+    else:
+        assert messages == []
