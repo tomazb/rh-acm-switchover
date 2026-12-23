@@ -63,7 +63,7 @@ def mock_k8s_apis():
         "lib.kube_client.client.AppsV1Api"
     ) as mock_apps_cls:
         # The pre-37 client shape: no `param_serialize`, so requests take the legacy `call_api` path.
-        api_client = MagicMock(name="api_client", spec=["call_api", "configuration"])
+        api_client = MagicMock(name="api_client", spec=["call_api", "configuration", "rest_client"])
         api_client.configuration = MagicMock(name="api_client_configuration")
         mock_new_client.return_value = api_client
 

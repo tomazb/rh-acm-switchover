@@ -497,7 +497,8 @@ _OUTCOME_ROUTES = [
 class TestSdkLogsAreDroppedDuringOwnedCalls:
     @pytest.mark.parametrize("route", _OUTCOME_ROUTES)
     def test_outcome_routes_log_no_transport_text(self, caplog, route):
-        failure = lambda: ssl.SSLError("synthetic certificate failure " + CANARY)  # noqa: E731
+        # A refused connect: the one transport failure urllib3 repeats, and so logs, for every method.
+        failure = lambda: urllib3.exceptions.NewConnectionError(None, "synthetic " + CANARY)  # noqa: E731
         client, _ = _configured_client(failure)
         caplog.clear()
         with caplog.at_level(logging.DEBUG):
@@ -2235,6 +2236,10 @@ class _BoundaryProbe:
             headers={"Content-Type": "application/json"},
             preload_content=False,
         )
+
+    def urlopen(self, method, url, **_kwargs):
+        """The method KubeClient binds its retry policy to; the SDK itself calls `request`."""
+        raise AssertionError(f"{method} {url} went past the probed `request`")
 
     def outside(self):
         """Every request and body read that happened with the boundary flag unset."""

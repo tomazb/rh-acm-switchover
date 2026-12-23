@@ -4334,6 +4334,7 @@ class TestFinalizationMchHealthAndRestoreWait:
         api_client = SimpleNamespace(
             configuration=SimpleNamespace(retries=0, timeout=30),
             call_api=call_api,
+            rest_client=Mock(),
         )
         custom_api = Mock()
         custom_api.list_namespaced_custom_object.return_value = {
