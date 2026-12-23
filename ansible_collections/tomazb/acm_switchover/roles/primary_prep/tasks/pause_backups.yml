@@ -1,56 +1,43 @@
 ---
-- name: Select effective primary_prep discovery inputs
-  ansible.builtin.set_fact:
-    _acm_pause_mch_info: >-
-      {{
-        _acm_primary_prep_mch_live_info
-        if (
-          _acm_primary_prep_mch_live_info is defined
-          and not (_acm_primary_prep_mch_live_info.skipped | default(false))
-        )
-        else (acm_primary_prep_mch_info | default({}))
-      }}
-    _acm_pause_backup_schedules_info: >-
-      {{
-        _acm_primary_prep_backup_schedules_live_info
-        if (
-          _acm_primary_prep_backup_schedules_live_info is defined
-          and not (_acm_primary_prep_backup_schedules_live_info.skipped | default(false))
-        )
-        else (acm_primary_prep_backup_schedules_info | default({}))
-      }}
+# #517: the planner, the saved body and the PATCH use only the discovery this attempt attested.
+# This file entered alone, or with what an earlier entry or play left behind, has no current
+# proof and is refused before it can plan, patch or report.
+- name: Verify the primary_prep discovery of this attempt before planning
+  tomazb.acm_switchover.checkpoint_phase:
+    primary_prep_proof: inputs
+    attempt: "{{ _acm_primary_prep_attempt.proof | default({}) }}"
+    discovery: "{{ _acm_primary_prep_discovery.proof | default({}) }}"
+  register: _acm_primary_prep_inputs
 
 - name: Derive primary ACM version safely
   ansible.builtin.set_fact:
     _acm_primary_version: >-
       {{
         (
-          (_acm_pause_mch_info.resources | default([]) | first | default({}))
+          (_acm_primary_prep_inputs.mch.resources | first | default({}))
           .get('status', {})
           .get('currentVersion', '')
         )
       }}
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
 
 - name: Plan BackupSchedule pause operation
   tomazb.acm_switchover.acm_backup_schedule:
     acm_version: "{{ _acm_primary_version }}"
     intent: pause
-    schedules: "{{ _acm_pause_backup_schedules_info.resources | default([]) }}"
+    schedules: "{{ _acm_primary_prep_inputs.backup_schedules.resources }}"
   register: acm_backup_schedule_operation
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
 
 - name: Persist reusable BackupSchedule body before pause
   ansible.builtin.set_fact:
-    acm_switchover_saved_backup_schedule:
-      apiVersion: cluster.open-cluster-management.io/v1beta1
-      kind: BackupSchedule
-      metadata:
-        name: "{{ ((_acm_pause_backup_schedules_info.resources | default([]) | first | default({})).get('metadata', {})).get('name', '') }}"
-        namespace: "{{ ((_acm_pause_backup_schedules_info.resources | default([]) | first | default({})).get('metadata', {})).get('namespace', 'open-cluster-management-backup') }}"
-        labels: "{{ ((_acm_pause_backup_schedules_info.resources | default([]) | first | default({})).get('metadata', {})).get('labels', {}) }}"
-        annotations: "{{ ((_acm_pause_backup_schedules_info.resources | default([]) | first | default({})).get('metadata', {})).get('annotations', {}) }}"
-      spec: "{{ (_acm_pause_backup_schedules_info.resources | default([]) | first | default({})).get('spec', {}) }}"
-  when: (_acm_pause_backup_schedules_info.resources | default([]) | length) > 0
+    acm_switchover_saved_backup_schedule: "{{ _acm_primary_prep_inputs.saved_backup_schedule }}"
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_primary_prep_inputs.saved_backup_schedule is mapping
 
+# The loop takes the attested list as it is: an empty list is a real "nothing to patch", and a
+# missing one is an error, never an empty default.
 - name: Patch BackupSchedule to paused state
   kubernetes.core.k8s:
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
@@ -61,11 +48,12 @@
     name: "{{ item.metadata.name }}"
     namespace: "{{ item.metadata.namespace | default('open-cluster-management-backup') }}"
     definition: "{{ acm_backup_schedule_operation.operation.patch }}"
-  loop: "{{ _acm_pause_backup_schedules_info.resources | default([]) }}"
+  loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and _acm_primary_prep_inputs.backup_schedules.resources }}"
   loop_control:
     label: "{{ item.metadata.name }}"
   register: _backup_patch_results
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_backup_schedule_operation.operation.action == 'patch'
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
 
@@ -79,7 +67,9 @@
               and acm_backup_schedule_operation.operation.action != 'none')
         }}
       operation: "{{ acm_backup_schedule_operation.operation }}"
-  when: acm_switchover_execution.mode | default('dry_run') == 'execute'
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_execution.mode | default('dry_run') == 'execute'
 
 # `changed` keeps its documented would-change meaning; `applied` says nothing was written.
 - name: Publish backup schedule preview result
@@ -89,4 +79,18 @@
       applied: false
       operation: "{{ acm_backup_schedule_operation.operation }}"
       reason: "{{ acm_switchover_execution.mode | default('dry_run') }}"
-  when: acm_switchover_execution.mode | default('dry_run') != 'execute'
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_execution.mode | default('dry_run') != 'execute'
+
+# Reached only after the planner and any PATCH succeeded: an already paused or genuinely absent
+# BackupSchedule is attested too, and so is a marked preview.
+- name: Attest the BackupSchedule pause decision of this attempt
+  tomazb.acm_switchover.checkpoint_phase:
+    primary_prep_proof: paused
+    attempt: "{{ _acm_primary_prep_attempt.proof | default({}) }}"
+    discovery: "{{ _acm_primary_prep_discovery.proof | default({}) }}"
+    operation: "{{ acm_backup_schedule_operation | default({}) }}"
+    patch_results: "{{ _backup_patch_results | default({}) }}"
+    result: "{{ acm_switchover_pause_backups_result | default({}) }}"
+  register: _acm_primary_prep_pause

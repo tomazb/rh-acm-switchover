@@ -248,6 +248,7 @@ PREFLIGHT_LATE_START = "Record whether full preflight validation should run"
 def _late_role_run(tmp_path: Path, hubs, role_section: str, environ: dict) -> tuple[_Output, Path, bytes]:
     """Start a caller's play past the role's entry check, over an earlier report or summary."""
     variables = _variables(tmp_path, hubs)
+    play: dict = {}
     if role_section == "decommission":
         report = tmp_path / "work/artifacts/decommission-summary.json"
         variables["summary_path"] = str(report)
@@ -255,8 +256,11 @@ def _late_role_run(tmp_path: Path, hubs, role_section: str, environ: dict) -> tu
         start = DECOMMISSION_LATE_START
     else:
         report = tmp_path / "work/artifacts/preflight-report.json"
-        variables["acm_switchover_preflight_summary"] = {"passed": True, "critical_failures": 0, "warning_failures": 0}
-        variables["acm_switchover_validation_results"] = []
+        # #517: the caller's play supplies the verdict of the barrier it skipped; extra vars may not.
+        play["vars"] = {
+            "acm_switchover_preflight_summary": {"passed": True, "critical_failures": 0, "warning_failures": 0},
+            "acm_switchover_validation_results": [],
+        }
         task = {
             "ansible.builtin.import_role": {"name": "tomazb.acm_switchover.preflight", "tasks_from": "post_identity"}
         }
@@ -267,7 +271,7 @@ def _late_role_run(tmp_path: Path, hubs, role_section: str, environ: dict) -> tu
     output = _run(
         tmp_path,
         hubs,
-        _playbook(tmp_path, {"tasks": [task]}),
+        _playbook(tmp_path, {**play, "tasks": [task]}),
         environ,
         extra_args=("--start-at-task", start),
         variables=variables,

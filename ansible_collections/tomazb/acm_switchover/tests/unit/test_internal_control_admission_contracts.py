@@ -30,7 +30,35 @@ PROTECTED_TASK_FILES = (
     "roles/decommission/tasks/destination_observability_gate.yml",
     "roles/decommission/tasks/main.yml",
     "roles/decommission/tasks/teardown_one_managed_cluster.yml",
+    "roles/common/tasks/observability_skip_legacy_note.yml",
+    "roles/common/tasks/observability_skip_refusal.yml",
+    "roles/preflight/tasks/validate_inputs.yml",
+    "roles/primary_prep/tasks/discover_resources.yml",
+    "roles/primary_prep/tasks/main.yml",
+    "roles/primary_prep/tasks/pause_backups.yml",
 )
+
+#: Files #517 protects only in part, by task or block name. A listed block's own condition must
+#: admit first; the tasks inside it are checked only where they are listed too.
+PROTECTED_TASK_SCOPES = {
+    "roles/preflight/tasks/identity_barrier.yml": frozenset(
+        {
+            "Persist report and summary facts for invalid controller-side input",
+            "Stop on invalid controller-side input",
+            "Enter checkpointed phase",
+            "Require the checkpoint that stores the migration journal before any phase work",
+        }
+    ),
+    "roles/preflight/tasks/post_identity.yml": frozenset(
+        {
+            "Record whether full preflight validation should run",
+            "Run preflight phase",
+            "Persist report and summary facts",
+            "Stop on critical preflight failures",
+            "Mark checkpoint phase completion",
+        }
+    ),
+}
 
 #: Actions that run admission themselves before they use any argument.
 ADMITTING_ACTIONS = frozenset(
@@ -43,6 +71,10 @@ ADMITTING_ACTIONS = frozenset(
 #: Conditional tasks in a protected file that read no reserved name and need no admission.
 UNPROTECTED_CONDITIONS = {
     ("playbooks/decommission.yml", "Declare the standalone decommission entry point"),
+    (
+        "roles/primary_prep/tasks/discover_resources.yml",
+        "Read primary hub Thanos compactor StatefulSet when not pre-seeded by tests",
+    ),
 }
 _TASK_KEYS = frozenset(
     {"name", "when", "loop", "loop_control", "register", "vars", "tags", "check_mode", "changed_when", "failed_when"}
@@ -95,20 +127,23 @@ def _protected_tasks(relative) -> list:
     ]
 
 
-def _unadmitted_decisions(relative, tasks, inherited=()):
+def _unadmitted_decisions(relative, tasks, inherited=(), scope=None):
     """Every protected decision of ``tasks`` whose first evaluated part is not admission.
 
-    Ancestor block conditions are evaluated before a task's own, so they count.
+    Ancestor block conditions are evaluated before a task's own, so they count. ``scope`` limits
+    the check to the tasks and blocks it names.
     """
     for task in tasks or []:
         own = _conditions(task.get("when"))
         chain = [*inherited, *own]
         name = task.get("name", "<unnamed>")
         if "block" in task:
+            if scope is not None and name in scope and own and not _admits_first(own):
+                yield name, "block"
             for section in ("block", "rescue", "always"):
-                yield from _unadmitted_decisions(relative, task.get(section), chain)
+                yield from _unadmitted_decisions(relative, task.get(section), chain, scope)
             continue
-        if (relative, name) in UNPROTECTED_CONDITIONS:
+        if (relative, name) in UNPROTECTED_CONDITIONS or (scope is not None and name not in scope):
             continue
         module = next((key for key in task if key not in _TASK_KEYS), None)
         assertion = (task.get("ansible.builtin.assert") or {}).get("that")
@@ -133,6 +168,20 @@ def test_admission_is_evaluated_first_in_every_protected_decision(relative):
     Arguments of an action that admits by itself need nothing more.
     """
     assert list(_unadmitted_decisions(relative, _protected_tasks(relative))) == []
+
+
+def _names(tasks):
+    for task in tasks or []:
+        yield task.get("name")
+        for section in ("block", "rescue", "always"):
+            yield from _names(task.get(section))
+
+
+@pytest.mark.parametrize("relative", sorted(PROTECTED_TASK_SCOPES))
+def test_admission_is_evaluated_first_in_the_protected_part_of_a_file(relative):
+    tasks, scope = _protected_tasks(relative), PROTECTED_TASK_SCOPES[relative]
+    assert scope <= set(_names(tasks)), "a protected task was renamed or removed"
+    assert list(_unadmitted_decisions(relative, tasks, scope=scope)) == []
 
 
 def test_the_exempted_conditions_exist_and_read_no_reserved_name():
@@ -176,3 +225,18 @@ def test_the_admission_order_check_finds_a_missing_admission():
         ("inner", "decision"),
         ("rescued", "decision"),
     ]
+
+
+def test_the_partial_check_reports_only_the_named_tasks_and_blocks():
+    debug = "ansible.builtin.debug"
+    tasks = [
+        {
+            "name": "listed block",
+            "when": "_acm_x",
+            "block": [{"name": "inner", debug: {"msg": "x"}, "when": "_acm_y"}],
+            "rescue": [{"name": "listed inner", debug: {"msg": "x"}, "when": "_acm_y"}],
+        },
+        {"name": "unlisted", debug: {"msg": "{{ _acm_x }}"}},
+    ]
+    found = list(_unadmitted_decisions("synthetic.yml", tasks, scope={"listed block", "listed inner"}))
+    assert found == [("listed block", "block"), ("listed inner", "decision")]

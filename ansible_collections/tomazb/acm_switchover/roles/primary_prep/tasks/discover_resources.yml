@@ -7,14 +7,17 @@
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_primary_prep_mch_live_info
-  when: >-
-    (acm_switchover_execution.mode | default('dry_run') == 'execute')
-    or (acm_primary_prep_mch_info is not defined)
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - >-
+      (acm_switchover_execution.mode | default('dry_run') == 'execute')
+      or (acm_primary_prep_mch_info is not defined)
 
 - name: Publish live primary MultiClusterHub resources for primary_prep
   ansible.builtin.set_fact:
     acm_primary_prep_mch_info: "{{ _acm_primary_prep_mch_live_info }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_primary_prep_mch_live_info is defined
     - not (_acm_primary_prep_mch_live_info.skipped | default(false))
 
@@ -26,14 +29,17 @@
     kubeconfig: "{{ acm_switchover_hubs.primary.kubeconfig }}"
     context: "{{ acm_switchover_hubs.primary.context }}"
   register: _acm_primary_prep_backup_schedules_live_info
-  when: >-
-    (acm_switchover_execution.mode | default('dry_run') == 'execute')
-    or (acm_primary_prep_backup_schedules_info is not defined)
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - >-
+      (acm_switchover_execution.mode | default('dry_run') == 'execute')
+      or (acm_primary_prep_backup_schedules_info is not defined)
 
 - name: Publish live primary BackupSchedule resources for primary_prep
   ansible.builtin.set_fact:
     acm_primary_prep_backup_schedules_info: "{{ _acm_primary_prep_backup_schedules_live_info }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_primary_prep_backup_schedules_live_info is defined
     - not (_acm_primary_prep_backup_schedules_live_info.skipped | default(false))
 
@@ -50,3 +56,16 @@
   when:
     - acm_primary_compactor_info is not defined
     - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
+
+# #517: attest the reads of this attempt for the pause planner and PATCH. In execute, native
+# check mode included, only this entry's live reads qualify; a preview may use the documented
+# preseeded fixtures. This file entered alone is read-only and attests nothing.
+- name: Attest the primary_prep discovery of this attempt
+  tomazb.acm_switchover.checkpoint_phase:
+    primary_prep_proof: discovered
+    attempt: "{{ _acm_primary_prep_attempt.proof | default({}) }}"
+    mch_live: "{{ _acm_primary_prep_mch_live_info | default({}) }}"
+    mch_fixture: "{{ acm_primary_prep_mch_info | default({}) }}"
+    backup_schedules_live: "{{ _acm_primary_prep_backup_schedules_live_info | default({}) }}"
+    backup_schedules_fixture: "{{ acm_primary_prep_backup_schedules_info | default({}) }}"
+  register: _acm_primary_prep_discovery

@@ -17,6 +17,7 @@
   vars:
     _acm_obs_facts: "{{ (_checkpoint_enter | default({})).get('facts') or {} }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (acm_switchover_execution.mode | default('dry_run')) != 'validate'
     - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
     - acm_switchover_primary_has_observability is not defined

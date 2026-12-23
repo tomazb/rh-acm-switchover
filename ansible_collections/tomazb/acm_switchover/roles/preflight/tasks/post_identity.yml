@@ -55,9 +55,11 @@
   ansible.builtin.set_fact:
     _acm_preflight_run_validations: "{{ acm_switchover_preflight_summary.passed | bool }}"
     _acm_preflight_rbac_validation_completed: false
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
 
 - name: Run preflight phase
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_preflight_run_validations | default(false) | bool
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
   block:
@@ -276,7 +278,9 @@
 
 - name: Persist report and summary facts
   ansible.builtin.include_tasks: write_report.yml
-  when: not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
 
 - name: Stop on critical preflight failures
   ansible.builtin.fail:
@@ -284,6 +288,7 @@
       Preflight failed with {{ acm_switchover_preflight_summary.critical_failures }} critical finding(s).
       See the structured preflight report artifact for details.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
     - not acm_switchover_preflight_summary.passed
 
@@ -333,6 +338,7 @@
       primary_observability_detected: "{{ _acm_primary_observability_detected | default(false) | bool }}"
       secondary_observability_detected: "{{ _acm_secondary_observability_detected | default(false) | bool }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_execution.checkpoint.enabled | default(false)
     - acm_switchover_preflight_summary.passed
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))

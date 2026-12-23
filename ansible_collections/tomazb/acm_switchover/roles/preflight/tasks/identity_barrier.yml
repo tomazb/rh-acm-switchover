@@ -27,14 +27,18 @@
 
 - name: Persist report and summary facts for invalid controller-side input
   ansible.builtin.include_tasks: write_report.yml
-  when: not acm_switchover_preflight_summary.passed
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not acm_switchover_preflight_summary.passed
 
 - name: Stop on invalid controller-side input
   ansible.builtin.fail:
     msg: >-
       Preflight failed with {{ acm_switchover_preflight_summary.critical_failures }} critical finding(s).
       See the structured preflight report artifact for details.
-  when: not acm_switchover_preflight_summary.passed
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not acm_switchover_preflight_summary.passed
 
 - name: Enter checkpointed phase
   tomazb.acm_switchover.checkpoint_phase:
@@ -63,6 +67,7 @@
       Activation records its migration evidence in the checkpoint before any Restore mutation;
       set acm_switchover_execution.checkpoint.enabled: true to execute it.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_identity_barrier_requires_checkpoint | default(false) | bool
     - (acm_switchover_execution.mode | default('execute')) == 'execute'
     - not ansible_check_mode

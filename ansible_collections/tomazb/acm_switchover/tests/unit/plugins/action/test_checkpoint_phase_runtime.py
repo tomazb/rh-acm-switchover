@@ -5781,6 +5781,7 @@ _ADMISSION_CALLS: dict[str, dict[str, Any]] = {
     "proof_hubs": {**_IDENTITY_CALL, "phase": "activation", "proof_hubs": ["secondary"]},
     "standalone": {"phase": "decommission", "status": "enter", "standalone_decommission_identity": True},
     "propagate_refusal": {"propagate_refusal": {"code": REFUSAL_CONFIRMATION, "msg": "x"}},
+    "primary_prep_proof": {"primary_prep_proof": "begin"},
     "disabled": {**_PHASE_CALL, "checkpoint": {"enabled": False}},
     "malformed-proof-hubs": {**_PHASE_CALL, "proof_hubs": None},
     "malformed-identity-barrier": {**_PHASE_CALL, "identity_barrier": "maybe"},

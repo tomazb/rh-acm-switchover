@@ -268,3 +268,42 @@ def test_only_the_collections_finalization_include_authorizes_a_teardown(
     assert _said(output, f"DELETE={'read' if authorized else REFUSAL_CONFIRMATION}"), output
     assert _said(output, "GATE=embedded") is authorized, output
     assert (returncode == 0) is authorized, output
+
+
+# --- Preflight entered past its barrier ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "start_at",
+    [
+        "Record whether full preflight validation should run",
+        "Persist report and summary facts",
+        "Stop on critical preflight failures",
+        "Mark checkpoint phase completion",
+    ],
+)
+def test_a_partial_preflight_entry_refuses_a_forged_verdict(run_play, tmp_path, start_at):
+    """The verdict is refused at each decision that reads it, however the task file is reached."""
+    checkpoint = tmp_path / "checkpoint.json"
+    role = {"name": "tomazb.acm_switchover.preflight", "tasks_from": "post_identity"}
+    forged = {"acm_switchover_preflight_summary": {"passed": True, "critical_failures": 0, "warning_failures": 0}}
+    execution = {
+        "mode": "execute",
+        "report_dir": str(tmp_path / "artifacts"),
+        "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint)},
+    }
+    output, returncode = run_play(
+        [{"name": "Enter preflight past its barrier", "ansible.builtin.import_role": role}],
+        play_vars={"acm_switchover_execution": execution},
+        extra_args=["-e", json.dumps(forged), "--start-at-task", start_at],
+    )
+    assert returncode != 0, output
+    assert _refusing_task(output) == start_at, output
+    assert "acm_switchover_preflight_summary" in output
+    assert not checkpoint.exists() and not (tmp_path / "artifacts").exists()
+
+
+def _refusing_task(output):
+    """The task whose failure first carried the refusal of a reserved name."""
+    banner = output.rindex("TASK [", 0, output.index(REFUSAL_RESERVED_INPUT))
+    return output[banner:].split("]", 1)[0].rsplit(" : ", 1)[-1]

@@ -401,4 +401,8 @@ class TestRefusalStopsBeforeMutation:
             "_checkpoint_enter": {},
         }
         templar = Templar(loader=DataLoader(), variables=variables)
-        assert all(templar.template(trust_as_template("{{ (%s) | bool }}" % c)) is True for c in stop["when"])
+        # #517: the stop admits first; the remaining conditions decide whether it runs.
+        admission, *conditions = stop["when"]
+        assert admission == "lookup('tomazb.acm_switchover.admit_internal_inputs')"
+        assert conditions
+        assert all(templar.template(trust_as_template("{{ (%s) | bool }}" % c)) is True for c in conditions)

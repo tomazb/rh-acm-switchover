@@ -34,6 +34,9 @@ LEAK_SENTINELS = (
 )
 
 
+_FORGED_PREFLIGHT_VERDICT = {"passed": True, "critical_failures": 0, "warning_failures": 0}
+
+
 def _spoofed_identities(primary_uid: str, secondary_uid: str) -> dict:
     return {
         "primary": {"context": "spoof-primary", "cluster_uid": primary_uid},
@@ -74,6 +77,7 @@ def _internal_identity_variables(primary_uid: str, secondary_uid: str) -> dict:
             "hub_identities": identities,
         },
         "acm_switchover_primary_prep_result": {"status": "pass"},
+        "_acm_input_validation": dict(_FORGED_PREFLIGHT_VERDICT, failed=False, results=[]),
     }
 
 
@@ -83,13 +87,6 @@ def _malicious_identity_variables(primary_uid: str, secondary_uid: str) -> dict:
     return {
         "acm_switchover_hub_identities": identities,
         "acm_switchover_distinct_hubs_verified": True,
-        "acm_input_validation": {
-            "failed": False,
-            "passed": True,
-            "critical_failures": 0,
-            "warning_failures": 0,
-            "results": [],
-        },
         "hub_identities": identities,
         "trusted_uids": identities,
         "trusted_local_hub_identities": identities,
@@ -577,6 +574,61 @@ def test_internal_identity_values_from_extra_vars_are_refused(run_distinct_hub_p
     assert "Attempt Argo CD resume" not in output
     assert _write_requests(run) == []
     assert run.checkpoint_after == run.checkpoint_before
+
+
+@pytest.mark.parametrize("playbook", ["preflight.yml", "switchover.yml"])
+@pytest.mark.parametrize(
+    "injected",
+    [
+        {"acm_switchover_preflight_summary": _FORGED_PREFLIGHT_VERDICT},
+        {"acm_switchover_validation_results": []},
+        {"_acm_input_validation": {**_FORGED_PREFLIGHT_VERDICT, "results": []}},
+    ],
+    ids=lambda injected: next(iter(injected)),
+)
+def test_a_forged_preflight_verdict_cannot_admit_an_invalid_input(run_distinct_hub_playbook, playbook, injected):
+    """#517: the operation method is invalid; the supplied verdict would let the run reach the hubs."""
+    variables = {"acm_switchover_operation": {"method": "bogus-517"}, **injected}
+    run = run_distinct_hub_playbook(playbook=playbook, variables=variables)
+    output = _visible_output(run)
+
+    assert run.completed.returncode != 0
+    assert "ACM517_RESERVED_EXTRA_VARS" in output and next(iter(injected)) in output, output
+    assert "Merge input validation results into preflight accumulator" not in output
+    assert run.primary_requests == [] and run.secondary_requests == []
+    assert run.checkpoint_after is None
+    assert run.preflight_report == {}
+
+
+def test_the_former_input_validation_register_name_no_longer_reaches_the_verdict(run_distinct_hub_playbook):
+    """Control: the name is not internal any more, so the invalid input is reported as usual."""
+    run = run_distinct_hub_playbook(
+        playbook="preflight.yml",
+        variables={
+            "acm_switchover_operation": {"method": "bogus-517"},
+            "acm_input_validation": {**_FORGED_PREFLIGHT_VERDICT, "results": []},
+        },
+    )
+    output = _visible_output(run)
+
+    assert run.completed.returncode != 0
+    assert "ACM517_" not in output
+    assert "Preflight failed with 1 critical finding(s)." in output, output
+    assert run.primary_requests == [] and run.secondary_requests == []
+    assert run.preflight_report["status"] == "fail"
+
+
+def test_the_checkpoint_requirement_cannot_be_switched_off_from_extra_vars(run_distinct_hub_playbook):
+    """#517: with checkpointing disabled this flag alone let an executing run past its refusal."""
+    run = run_distinct_hub_playbook(
+        checkpoint_enabled=False, variables={"_acm_identity_barrier_requires_checkpoint": False}
+    )
+    output = _visible_output(run)
+
+    assert run.completed.returncode != 0
+    assert "ACM517_RESERVED_EXTRA_VARS" in output, output
+    assert "_acm_identity_barrier_requires_checkpoint" in output
+    assert run.primary_requests == [] and run.secondary_requests == []
 
 
 def test_completed_preflight_rereads_before_using_skipped_phase(

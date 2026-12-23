@@ -36,6 +36,9 @@ RESERVED_EXACT_NAMES = frozenset(
         "acm_switchover_pause_backups_result",
         "acm_switchover_primary_prep_result",
         "acm_switchover_saved_backup_schedule",
+        # Preflight verdict
+        "acm_switchover_preflight_summary",
+        "acm_switchover_validation_results",
         # Confirmation and teardown evidence
         "_clusterdeployment_delete_safety",
         "_clusterdeployment_delete_safety_json",
@@ -86,7 +89,8 @@ RESERVED_EXACT_NAMES = frozenset(
 #: Stable codes, carried in the refusal message and in the action result discriminator.
 REFUSAL_RESERVED_INPUT = "ACM517_RESERVED_EXTRA_VARS"
 REFUSAL_CONFIRMATION = "ACM517_DECOMMISSION_CONFIRMATION"
-REFUSAL_CODES = frozenset({REFUSAL_RESERVED_INPUT, REFUSAL_CONFIRMATION})
+REFUSAL_PROOF = "ACM517_INTERNAL_PROOF"
+REFUSAL_CODES = frozenset({REFUSAL_RESERVED_INPUT, REFUSAL_CONFIRMATION, REFUSAL_PROOF})
 
 #: Result key an action sets on a policy refusal, so a rescue can re-raise it instead of
 #: classifying it as an ordinary operational failure. A refusal carries no ``reason``.
@@ -97,7 +101,7 @@ _LISTED_NAMES = 20
 
 
 class ProtectedInputRefusal(Exception):
-    """A policy refusal: a reserved name supplied as an extra var, or a missing confirmation."""
+    """A policy refusal: a reserved extra var, a missing confirmation, or a missing internal proof."""
 
     def __init__(self, code: str, message: str):
         super().__init__(f"{message} [{code}]")

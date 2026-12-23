@@ -56,6 +56,13 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation i
     validate_context_name,
     validate_report_artifact_path,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.attempt_proofs import (
+    PRIMARY_PREP_OPERATIONS,
+    PRIMARY_PREP_ROLE,
+    primary_prep_operation,
+    primary_prep_transition_attempt,
+    proof_refusal,
+)
 from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.execution_mode import (
     known_execution_mode,
     rendered_execution_mode,
@@ -67,6 +74,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env
     k8s_auth_env_task_refusal,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import (
+    ProtectedInputRefusal,
     admission_refusal,
     confirmation_refusal,
     decommission_authorization,
@@ -80,6 +88,8 @@ from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_in
 REWIND_FENCE_FACT = "_acm_switchover_rewind_consumed"
 # The fact that keeps the first resumed phase of the invocation as the recorded start.
 RESUME_RECORDED_FACT = "_acm_switchover_resume_recorded"
+# What the primary_prep role passes its own enter and pass, to bind them to its current attempt (#517).
+PRIMARY_PREP_BINDING_ARGS = ("primary_prep_attempt", "primary_prep_entry", "primary_prep_pause")
 
 
 def _process_start(pid: int) -> str:
@@ -244,6 +254,8 @@ class ActionModule(ActionBase):
         args = self._task.args
         if "propagate_refusal" in args:
             return self._run_propagate_refusal()
+        if "primary_prep_proof" in args:
+            return self._run_primary_prep_proof(task_vars=task_vars)
         # #681 round 8: checked before any dispatch, so a task that names proof_hubs either runs the
         # read-only comparison or is refused, whatever else it asks for.
         if "proof_hubs" in args and (
@@ -332,7 +344,8 @@ class ActionModule(ActionBase):
                     f"{', '.join(JOURNAL_RESCUE_PHASES)}."
                 ),
             }
-        return self._run_checkpoint_transition(
+        primary_prep_attempt = self._primary_prep_attempt(phase=phase, status=status, execution_mode=execution_mode)
+        result = self._run_checkpoint_transition(
             phase=phase,
             checkpoint_config=self._task.args.get("checkpoint", {}),
             status=status,
@@ -346,6 +359,52 @@ class ActionModule(ActionBase):
             hub_identities=None,
             argocd_repause=argocd_repause,
         )
+        if primary_prep_attempt is not None and status == "enter":
+            # The role acts on this skip-or-run decision only while it belongs to its own attempt.
+            result["primary_prep_attempt"] = primary_prep_attempt
+        return result
+
+    @staticmethod
+    def _proved(proof, /, *args, **kwargs):
+        """Run a proof operation; its refusal fails the task outside the handler, without a chain."""
+        try:
+            try:
+                invocation = invocation_id()
+            except RuntimeError:
+                raise proof_refusal("an internal proof") from None
+            return proof(*args, invocation=invocation, **kwargs)
+        except ProtectedInputRefusal as raised:
+            refusal = raised
+        raise_action_refusal(refusal)
+
+    def _primary_prep_attempt(self, *, phase: str, status: str, execution_mode: str) -> str | None:
+        """The current attempt an enter or pass of the primary_prep role belongs to (#517 case 1).
+
+        None for every other transition; a checkpoint task outside the role keeps its behaviour.
+        """
+        args = self._task.args
+        own = phase == PRIMARY_PREP_ROLE and task_in_collection_role(self._task, PRIMARY_PREP_ROLE)
+        if own and status in ("enter", "pass"):
+            return self._proved(primary_prep_transition_attempt, self._task, args, status=status, mode=execution_mode)
+        supplied = [name for name in PRIMARY_PREP_BINDING_ARGS if name in args]
+        if supplied:
+            raise AnsibleActionFail(
+                f"{', '.join(supplied)}: only the primary_prep role's own enter and pass take these arguments."
+            )
+        return None
+
+    def _run_primary_prep_proof(self, *, task_vars: dict) -> dict:
+        """The primary_prep role's internal evidence operations; they never reach a checkpoint."""
+        args = self._task.args
+        operation = args["primary_prep_proof"]
+        accepted = PRIMARY_PREP_OPERATIONS.get(operation) if isinstance(operation, str) else None
+        if accepted is None or set(args) - accepted - {"primary_prep_proof"}:
+            return {
+                "failed": True,
+                "msg": "primary_prep_proof takes one of the role's own operations and its arguments.",
+            }
+        mode = rendered_execution_mode(task_vars, self._templar)
+        return {"changed": False, **self._proved(primary_prep_operation, self._task, args, mode=mode)}
 
     def _run_propagate_refusal(self) -> dict:
         """Re-raise a policy refusal a rescue caught, keeping its result discriminator (#517).

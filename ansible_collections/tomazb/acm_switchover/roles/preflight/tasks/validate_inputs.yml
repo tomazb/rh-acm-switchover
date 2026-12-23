@@ -6,16 +6,18 @@
     execution: "{{ acm_switchover_execution }}"
     features: "{{ acm_switchover_features }}"
     decommission: "{{ acm_switchover_decommission | default({}) }}"
-  register: acm_input_validation
+  register: _acm_input_validation
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
 
 - name: Merge input validation results into preflight accumulator
   ansible.builtin.set_fact:
     acm_switchover_validation_results: >-
       {{
         (acm_switchover_validation_results | default([]))
-        + acm_input_validation.results
+        + _acm_input_validation.results
       }}
     acm_switchover_preflight_summary:
-      passed: "{{ acm_input_validation.passed }}"
-      critical_failures: "{{ acm_input_validation.critical_failures }}"
+      passed: "{{ _acm_input_validation.passed }}"
+      critical_failures: "{{ _acm_input_validation.critical_failures }}"
       warning_failures: 0
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
