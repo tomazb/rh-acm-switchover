@@ -1261,6 +1261,12 @@ again.
   the entry checks and is unsupported in 2.0: such a run can change the checkpoint and replace an
   earlier report even though a module refuses. The Python CLI does not use `kubernetes.core` and is unaffected. See
   [Kubernetes connection environment](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#kubernetes-connection-environment-k8s_auth_).
+- **No inherited `ignore_errors: true`.** The same entries refuse a run whose caller sets it on the
+  play, a block, a `roles:` entry, `import_role` or the `apply` of `include_role`, before the first
+  Kubernetes request and in check mode too (#742): Ansible would ignore the roles' safety refusals
+  and run the writes they stop. To handle a failed run, call the role in a block that has a
+  `rescue`. See
+  [Inherited `ignore_errors`](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#inherited-ignore_errors).
 - **Execute mode needs the checkpoint.** The journal lives only in the checkpoint, so an
   executing `activation` refuses before any Restore mutation unless
   `acm_switchover_execution.checkpoint.enabled: true`, and finalization has no journal-free

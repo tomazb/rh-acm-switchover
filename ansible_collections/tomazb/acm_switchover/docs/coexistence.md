@@ -22,6 +22,13 @@ kubeconfig without `kubernetes.core` and has no such override, so this guard is
 collection-only and changes no shared behavior. See
 [Kubernetes connection environment](variable-reference.md#kubernetes-connection-environment-k8s_auth_).
 
+The same entry check refuses a run whose caller hands the role `ignore_errors: true` from the play,
+a block, a `roles:` entry, `import_role` or the `apply` of `include_role` (#742): Ansible would
+ignore the role's refusals and run the writes they stop. A run refused there sends no Kubernetes
+request and writes no checkpoint and no report. The Python CLI is not run by a playbook and has no
+such keyword, so this guard is collection-only too and changes no shared behavior. See
+[Inherited `ignore_errors`](variable-reference.md#inherited-ignore_errors).
+
 ## Dual-Bug-Fix Policy
 
 Safety and correctness defects in dual-supported features must be evaluated for both implementations.
