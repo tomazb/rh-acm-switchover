@@ -70,7 +70,11 @@ class RestoreIdentityHub(FakeMigrationHub):
         self.finalizer_reads: dict[str, int] = {}
         # While set, a DELETE is never answered: "applied" performs it first, "lost" does not.
         self.unanswered_delete: str | None = None
+        # With this set, only the first DELETE stays unanswered: a second one would be answered.
+        self.unanswered_delete_once = False
         self.unanswered_create: str | None = None
+        # Called with every Restore read's name (None for a LIST) and its reply, which it may distort.
+        self.reply: Callable[["RestoreIdentityHub", str | None, dict], object] | None = None
         self.trace: list[dict] = []
         super().__init__(cluster_uid=cluster_uid, restores=restores or [])
 
@@ -104,6 +108,9 @@ class RestoreIdentityHub(FakeMigrationHub):
 
     def deletes(self) -> list[dict]:
         return [t for t in self.trace if t["method"] == "DELETE"]
+
+    def deleted(self) -> bool:
+        return any(t["status"] == 200 for t in self.deletes())
 
     def explain(self) -> str:
         return "\n".join(str(entry) for entry in self.trace)
@@ -200,7 +207,11 @@ class RestoreIdentityHub(FakeMigrationHub):
                         payload, status = hub._answer(method, name, body)
                         if parse_qs(entry["query"]).get("dryRun") == ["All"]:
                             hub.acm = stored
+                    if method == "GET" and payload is not None and hub.reply is not None:
+                        hub.reply(hub, name, payload)
                     if unanswered:
+                        if method == "DELETE" and hub.unanswered_delete_once:
+                            hub.unanswered_delete = None
                         # No reply at all: the client cannot know what happened to its request.
                         self.close_connection = True
                         self.connection.shutdown(socket.SHUT_RDWR)
@@ -311,9 +322,10 @@ def _change_before_every_delete(name: str):
     return arrange
 
 
-def _unanswered(kind: str):
+def _unanswered(kind: str, *, once: bool = False):
     def arrange(hub: RestoreIdentityHub) -> None:
         hub.unanswered_delete = kind
+        hub.unanswered_delete_once = once
 
     return arrange
 
@@ -324,6 +336,33 @@ def _turn_sync_off(hub: RestoreIdentityHub) -> None:
     snapshot(hub, CUSTOM)
 
 
+def _misreport(when: Callable[[RestoreIdentityHub], object], *arrangements, **metadata):
+    """While `when` holds, every read reports its Restores with these metadata values instead."""
+
+    def arrange(hub: RestoreIdentityHub) -> None:
+        for other in arrangements:
+            other(hub)
+
+        def reply(_hub, name, payload):
+            if when(_hub):
+                for item in [payload] if name else payload["items"]:
+                    item["metadata"].update(metadata)
+
+        hub.reply = reply
+
+    return arrange
+
+
+def _conflicted(hub: RestoreIdentityHub) -> bool:
+    return any(t["status"] == 409 for t in hub.deletes())
+
+
+# A reply that names another object, or none: never the Restore that was asked for.
+_WRONG_IDENTITY: tuple[tuple[str, dict], ...] = (
+    ("another-name", {"name": "another-restore"}),
+    ("another-namespace", {"namespace": "default"}),
+)
+_UNREADABLE = "unreadable is never absent"
 _REPLACED = "was replaced after it was read"
 _RERUN = "rerun finalization"
 
@@ -366,24 +405,46 @@ def delete_cases(name: str) -> tuple[Case, ...]:
             left={name: other},
             untouched=(name,),
         ),
-        Case(
-            "delete-unanswered-applied",
-            7,
-            (read,),
-            _unanswered("applied"),
-            fails=True,
-            says=(name, "was not confirmed", _RERUN),
-            writes=(("DELETE", name, None),),
+        *(
+            Case(
+                f"delete-unanswered-{kind}{'-once' if once else ''}",
+                7,
+                (read,),
+                _unanswered(kind, once=once),
+                fails=True,
+                says=(name, "was not confirmed", _RERUN),
+                writes=(("DELETE", name, None),),
+                left={} if kind == "applied" else {name: same},
+            )
+            for kind in ("applied", "lost")
+            for once in (False, True)
         ),
-        Case(
-            "delete-unanswered-lost",
-            7,
-            (read,),
-            _unanswered("lost"),
-            fails=True,
-            says=(name, "was not confirmed", _RERUN),
-            writes=(("DELETE", name, None),),
-            left={name: same},
+        *(
+            Case(
+                f"read-after-conflict-reports-{what}",
+                4,
+                (read,),
+                _misreport(_conflicted, on("DELETE", name, lambda hub: hub.touch_status(name)), **metadata),
+                fails=True,
+                says=(name, "could not be read", _UNREADABLE),
+                writes=(("DELETE", name, 409),),
+                left={name: same},
+            )
+            for what, metadata in _WRONG_IDENTITY
+        ),
+        *(
+            # The Restore is still terminating when a wait read reports it without its identity.
+            Case(
+                f"wait-read-without-{key}",
+                6,
+                (read,),
+                _misreport(RestoreIdentityHub.deleted, _linger(name, reads=2), **{key: None}),
+                fails=True,
+                says=(name, _UNREADABLE),
+                writes=(("DELETE", name, 200),),
+                left={name: same},
+            )
+            for key in ("name", "uid", "resourceVersion")
         ),
     )
 
@@ -454,6 +515,41 @@ IDENTITY_CASES: tuple[Case, ...] = tuple(
         left={CUSTOM: f"uid-read-{CUSTOM}", PASSIVE: f"uid-read-{PASSIVE}" if key != "uid" else ""},
     )
     for key in ("uid", "resourceVersion")
+)
+
+
+def _list_twice(hub: RestoreIdentityHub) -> None:
+    """The inventory holds one name twice, under two UIDs; only the last one is really there."""
+
+    def reply(_hub, name, payload):
+        if name is None:
+            twin = copy.deepcopy(payload["items"][-1])
+            twin["metadata"]["uid"] = "uid-twin"
+            payload["items"].insert(0, twin)
+
+    hub.reply = reply
+
+
+INVENTORY_CASES: tuple[Case, ...] = (
+    *IDENTITY_CASES,
+    Case(
+        "one-name-listed-twice",
+        0,
+        (restore(CUSTOM), restore(PASSIVE)),
+        _list_twice,
+        fails=True,
+        says=(PASSIVE, "more than once", _RERUN),
+        left={CUSTOM: f"uid-read-{CUSTOM}", PASSIVE: f"uid-read-{PASSIVE}"},
+    ),
+    Case(
+        "listed-in-another-namespace",
+        0,
+        (restore(PASSIVE),),
+        _misreport(lambda hub: True, namespace="default"),
+        fails=True,
+        says=(PASSIVE, "metadata.namespace"),
+        left={PASSIVE: f"uid-read-{PASSIVE}"},
+    ),
 )
 
 
@@ -596,11 +692,37 @@ OLD_HUB_CASES: tuple[Case, ...] = (
         for key, value in (
             ("veleroManagedClustersBackupName", "latest"),
             ("syncRestoreWithNewBackups", False),
+            ("syncRestoreWithNewBackups", 1),
             ("cleanupBeforeRestore", None),
             ("restoreSyncInterval", "20m"),
             ("restoreSyncInterval", 10),
             ("restoreSyncInterval", None),
         )
+    ),
+    *(
+        Case(
+            f"read-reports-{what}",
+            8,
+            (restore(PASSIVE),),
+            _misreport(lambda hub: True, **metadata),
+            fails=True,
+            says=(PASSIVE, "could not be read", _UNREADABLE),
+            left={PASSIVE: f"uid-read-{PASSIVE}"},
+        )
+        for what, metadata in _WRONG_IDENTITY
+    ),
+    *(
+        Case(
+            f"read-back-reports-{what}",
+            10,
+            (),
+            _misreport(lambda hub: PASSIVE in hub.acm, **metadata),
+            fails=True,
+            says=(PASSIVE, "could not be read", _UNREADABLE),
+            writes=(_CREATED,),
+            left={PASSIVE: FRESH},
+        )
+        for what, metadata in _WRONG_IDENTITY
     ),
     Case("absent-then-created", 11, (), writes=(_CREATED,), left={PASSIVE: FRESH}),
     Case(
@@ -627,11 +749,8 @@ def check(case: Case, hub: RestoreIdentityHub, *, failed: bool, output: str) -> 
     """Judge one finished run of `case`; the request trace is the failure message."""
     context = f"{hub.explain()}\n---\n{output[-6000:]}"
     assert failed is case.fails, context
-    writes = hub.restore_writes()
-    if any(status is None for _method, _name, status in case.writes):
-        # A client's transport may resend a DELETE that was never answered; each is bound the same.
-        writes = list(dict.fromkeys(writes))
-    assert tuple(writes) == case.writes, context
+    # Every request on the wire counts: a write that the client's transport repeats is a second write.
+    assert tuple(hub.restore_writes()) == case.writes, context
     for delete in hub.deletes():
         # The property itself: no DELETE is ever sent by name only.
         assert set((delete["body"] or {}).get("preconditions") or {}) == {"uid", "resourceVersion"}, context

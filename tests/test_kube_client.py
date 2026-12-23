@@ -1325,7 +1325,6 @@ class TestKubeClientInitialization:
 
         KubeClient(context="ctx-a", request_timeout=45, disable_hostname_verification=True)
 
-        assert api_client.configuration.retries == 0
         assert api_client.configuration.timeout == 45
         assert api_client.configuration.assert_hostname is False
         mock_core_cls.assert_called_once_with(api_client)

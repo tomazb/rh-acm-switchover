@@ -119,7 +119,7 @@ def _run(step, finalization, caplog):
     return False, caplog.text
 
 
-@pytest.mark.parametrize("case", cases.GENERIC_CASES + cases.IDENTITY_CASES, ids=lambda case: case.id)
+@pytest.mark.parametrize("case", cases.GENERIC_CASES + cases.INVENTORY_CASES, ids=lambda case: case.id)
 def test_generic_cleanup_deletes_only_the_restore_it_judged(case, hub_for, finalization_for, clock, caplog):
     hub = hub_for(case)
 

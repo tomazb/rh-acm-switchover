@@ -4,6 +4,22 @@
 # strictly complete Restore list only once that cleanup is terminal, and an object at the
 # journaled locator blocks instead of being deleted here. Each DELETE is bound to the object
 # that list showed (#611): a Restore that replaced it is kept and fails the cleanup.
+# A caller's ignore_errors must not turn a refusal into a DELETE or a success. The refusals below
+# set ignore_errors: false; should one be ignored all the same, every step still needs the facts
+# that only a proven earlier step sets.
+
+- name: Start Restore cleanup without any proof or result
+  ansible.builtin.set_fact:
+    acm_switchover_cleanup_restores_result: {}
+    _acm_secondary_restores_to_cleanup:
+      resources: []
+    _acm_secondary_cleanup_candidate_restores: []
+    _acm_secondary_cleanup_candidate_restore_names: []
+    _acm_secondary_unexpected_restore_names: []
+    _acm_restore_inventory_clean: false
+    _acm_restores_absent: false
+    _acm_deleted_restores: {}
+    _acm_judged_failures: []
 
 - name: Read Restore resources on the secondary hub strictly
   ansible.builtin.include_tasks: "{{ role_path }}/../activation/tasks/strict_read.yml"
@@ -25,6 +41,7 @@
       journal: "{{ _acm_journal if (_acm_has_journal | bool) else omit }}"
       restores_read: "{{ _acm_generic_restores_read }}"
   register: _acm_generic_restores
+  ignore_errors: false
   when: not (_acm_preview | bool)
 
 # A preview predicts the journaled Restore's own transaction separately.
@@ -50,6 +67,7 @@
       }}
 
 - name: Delete the switchover Restores and nothing else
+  ignore_errors: false
   vars:
     # The one cleanup rule, over _acm_rule_restore: it classifies the inventory, and judges a
     # Restore again when it changed before its DELETE.
@@ -60,14 +78,6 @@
         or (((_acm_rule_restore.spec | default({})) or {}).get('syncRestoreWithNewBackups') is sameas true)
       }}
   block:
-    - name: Initialize Restore cleanup classification
-      ansible.builtin.set_fact:
-        _acm_secondary_cleanup_candidate_restores: []
-        _acm_secondary_cleanup_candidate_restore_names: []
-        _acm_secondary_unexpected_restore_names: []
-        _acm_deleted_restores: {}
-        _acm_judged_failures: []
-
     - name: Classify secondary Restore resources for cleanup
       ansible.builtin.set_fact:
         _acm_secondary_cleanup_candidate_restores: >-
@@ -95,6 +105,20 @@
       loop_control:
         label: "{{ (((item.metadata | default({})) or {}).get('name', 'unknown')) }}"
 
+    # Judged for the whole inventory first, so nothing is deleted when one of them is unusable.
+    # Every listed Restore must have been classified: one that was not is no candidate either.
+    - name: Record whether the inventory allows a DELETE
+      ansible.builtin.set_fact:
+        _acm_restore_inventory_clean: >-
+          {{
+            (_acm_restore_row_problems | length) == 0
+            and (_acm_secondary_unexpected_restore_names | length) == 0
+            and (_acm_secondary_cleanup_candidate_restores | length) == (_acm_restore_rows | length)
+          }}
+      vars:
+        _acm_restore_rows: "{{ _acm_generic_restores.restores }}"
+      when: not (_acm_preview | bool)
+
     - name: Refuse to delete unexpected Restore resources
       ansible.builtin.fail:
         msg: >-
@@ -104,27 +128,24 @@
       when:
         - (_acm_secondary_unexpected_restore_names | default([]) | length) > 0
 
-    # Judged for the whole inventory first, so nothing is deleted when one of them is unusable.
     - name: Refuse Restores that a DELETE could not be bound to
       ansible.builtin.fail:
         msg: >-
-          Restore {{ item.metadata.name }} was read without a usable metadata.uid or
-          metadata.resourceVersion, so a DELETE could not be bound to it. It was not deleted.
-      loop: "{{ _acm_secondary_cleanup_candidate_restores | default([]) }}"
-      loop_control:
-        label: "{{ item.metadata.name }}"
+          {{ _acm_restore_row_problems | join('; ') }}, so a DELETE could not be bound to one object.
+          Nothing was deleted. Inspect the hub, then rerun finalization.
+      vars:
+        _acm_restore_rows: "{{ _acm_generic_restores.restores }}"
       when:
         - not (_acm_preview | bool)
-        - >-
-          [item.metadata.uid | default(none), item.metadata.resourceVersion | default(none)]
-          | select('string') | map('trim') | reject('equalto', '') | list
-          != [item.metadata.uid | default(none), item.metadata.resourceVersion | default(none)]
+        - (_acm_restore_row_problems | length) > 0
 
     - name: Delete Restore resources before enabling backups
       ansible.builtin.include_tasks: delete_judged_restore.yml
       vars:
+        _acm_judged_name: "{{ _acm_cleanup_restore.metadata.name }}"
         _acm_judged_input: "{{ _acm_cleanup_restore }}"
         _acm_judged_hub: secondary
+        _acm_judged_permitted: "{{ (_acm_preview | bool) or (_acm_restore_inventory_clean | bool) }}"
         _acm_judged_still_deletable: "{{ _acm_restore_is_switchover }}"
       loop: "{{ _acm_secondary_cleanup_candidate_restores | default([]) }}"
       loop_control:
@@ -158,3 +179,10 @@
         }}
       restore_count: "{{ _acm_secondary_cleanup_candidate_restores | default([]) | length }}"
       restore_names: "{{ _acm_secondary_cleanup_candidate_restore_names | default([]) }}"
+  when: >-
+    (_acm_preview | bool)
+    or (
+      (_acm_restore_inventory_clean | bool)
+      and (_acm_judged_failures | length) == 0
+      and ((_acm_deleted_restores | length) == 0 or (_acm_restores_absent | bool))
+    )

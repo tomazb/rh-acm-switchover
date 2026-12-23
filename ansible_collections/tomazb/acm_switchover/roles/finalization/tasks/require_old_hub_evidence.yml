@@ -7,6 +7,7 @@
 # Each old-hub adapter includes this itself, in execute mode outside check mode, so a direct
 # `tasks_from` entry is gated too; without the context finalization main.yml publishes (the
 # validated journal and this pass's Restore-cleanup result) it refuses before any request.
+# _acm_old_hub_evidence_proven records the outcome for a caller whose refusals are ignored (#611).
 
 - name: Refuse an old-hub action without the finalization migration context
   ansible.builtin.fail:
@@ -37,3 +38,8 @@
     inputs:
       journal: "{{ _acm_journal if (_acm_has_journal | bool) else omit }}"
       live_read: "{{ _acm_old_hub_locator_read | default({'read_status': 'not_found', 'resources': []}) }}"
+  register: _acm_old_hub_evidence
+
+- name: Record whether the migration evidence is proven
+  ansible.builtin.set_fact:
+    _acm_old_hub_evidence_proven: "{{ not (_acm_old_hub_evidence.failed | default(true)) }}"

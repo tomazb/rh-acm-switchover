@@ -296,10 +296,17 @@ Shared behavior:
   was read. On a conflict both form factors read again: the same UID is judged again by the same
   rule and retried, within the `cleanup_schedule` bound of the journaled cleanup (4 attempts);
   another UID is kept and fails the step. The wait looks for the deleted UID only, so another UID
-  at the name ends it at once. An unconfirmed DELETE, a failed read and an object without a UID or
-  resourceVersion are failures, never a deletion. The existing time limits of that wait still
+  at the name ends it at once. The name, namespace and UID of the target never change after the
+  first read; a later read refreshes the resourceVersion only. An unconfirmed DELETE and a failed
+  read are failures, never a deletion, and so is a reply that names another Restore or namespace,
+  has no usable UID or resourceVersion, or lists one name twice. The HTTP client repeats only GET
+  and HEAD: a DELETE or create whose reply is lost, or that is answered 429 or 503 with
+  `Retry-After`, was sent once. That holds for every request of the Python CLI and, in the
+  collection, for `acm_restore_guarded_mutation`. The existing time limits of that wait still
   differ: Python waits up to 300 seconds on the promoted hub and 1800 seconds on the old hub, the
-  collection reads 40 times, 3 seconds apart, on either. Differences: Python records the Restores the
+  collection makes an initial read plus up to 40 more, 3 seconds apart, on either. In the
+  collection, a caller's `ignore_errors: true` does not reach the refusals of these two steps, and
+  their DELETE and create need the facts that only a proven earlier step sets. Differences: Python records the Restores the
   generic cleanup selects for deletion in its state file (`archived_restores`), the collection
   reports only their names and count in its finalization result (`cleanup_restores`); Python step
   markers keep a resume from repeating the generic cleanup or the old-hub step once recorded

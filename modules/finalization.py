@@ -9,7 +9,7 @@ import time
 import uuid
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NoReturn, Optional, Sequence
 
 from kubernetes.client.rest import ApiException
 
@@ -97,16 +97,31 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _restore_identity(restore: Dict) -> Tuple[str, str]:
-    """The (UID, resourceVersion) that binds a DELETE to this object, or SwitchoverError without them."""
-    metadata = restore.get("metadata") or {}
-    identity = (metadata.get("uid"), metadata.get("resourceVersion"))
-    if not all(isinstance(value, str) and value and value == value.strip() for value in identity):
-        raise SwitchoverError(
-            f"Restore {metadata.get('name', 'unknown')} was read without a usable metadata.uid or "
-            "metadata.resourceVersion, so a DELETE could not be bound to it. It was not deleted."
-        )
-    return identity
+def _identifies_restore(restore: Any, name: str) -> bool:
+    """Whether this reply is the backup namespace's Restore ``name``, with a UID and resourceVersion to bind to."""
+    metadata = restore.get("metadata") if isinstance(restore, dict) else None
+    if not isinstance(metadata, dict):
+        return False
+    return (metadata.get("name"), metadata.get("namespace")) == (name, BACKUP_NAMESPACE) and all(
+        isinstance(value, str) and value and value == value.strip()
+        for value in (metadata.get("uid"), metadata.get("resourceVersion"))
+    )
+
+
+def _require_bindable_restores(restores: Sequence[Dict]) -> None:
+    """Refuse the whole inventory, before any DELETE, when one of its Restores could not be bound to."""
+    names = [restore["metadata"]["name"] for restore in restores]
+    for name, restore in zip(names, restores):
+        if not _identifies_restore(restore, name):
+            raise SwitchoverError(
+                f"Restore {name} was listed without metadata.namespace {BACKUP_NAMESPACE} or without a usable "
+                "metadata.uid or metadata.resourceVersion, so a DELETE could not be bound to it. Nothing was deleted."
+            )
+        if names.count(name) > 1:
+            raise SwitchoverError(
+                f"Restore {name} was listed more than once, so a DELETE could not be bound to one object. "
+                "Nothing was deleted. Inspect the hub, then rerun finalization."
+            )
 
 
 def _replaced_restore_message(name: str, read_uid: str, found_uid: str) -> str:
@@ -155,17 +170,21 @@ def _old_hub_restore_mismatch(live: Optional[Dict], requested_spec: Dict[str, An
         return "it is absent"
     metadata = live.get("metadata") or {}
     if metadata.get("uid") != created_uid:
-        return f"found UID {metadata.get('uid') or 'unknown'}, created UID {created_uid}"
+        return f"found UID {metadata.get('uid')}, created UID {created_uid}"
     if metadata.get("deletionTimestamp"):
         return "it is being deleted"
     live_spec = live.get("spec")
     if not isinstance(live_spec, dict):
         return "it has no spec"
-    different = sorted(
-        key
-        for key, value in requested_spec.items()
-        if live_spec.get(key) not in (_SYNC_INTERVAL_READ_BACK if key == "restoreSyncInterval" else (value,))
-    )
+
+    def as_requested(key: str, value: Any) -> bool:
+        live_value = live_spec.get(key)
+        # The type counts too: 1 == True in Python, and the API's booleans are not numbers.
+        return type(live_value) is type(value) and live_value in (
+            _SYNC_INTERVAL_READ_BACK if key == "restoreSyncInterval" else (value,)
+        )
+
+    different = sorted(key for key, value in requested_spec.items() if not as_requested(key, value))
     return f"these spec fields differ from the request: {', '.join(different)}" if different else None
 
 
@@ -749,8 +768,7 @@ class Finalization:
         if unexpected_restores:
             raise SwitchoverError(_unexpected_restores_message(unexpected_restores))
         if not self.dry_run:
-            for restore in all_restores:
-                _restore_identity(restore)
+            _require_bindable_restores(all_restores)
 
         logger.info("Found %s switchover restore resource(s) to clean up", len(all_restores))
 
@@ -774,7 +792,7 @@ class Finalization:
                     logger.info("Deleted restore resource: %s", restore_name)
                     continue
                 deleted_uid = self._delete_judged_restore(
-                    self.secondary, restore, still_deletable=self._is_cleanup_candidate_restore
+                    self.secondary, restore_name, restore, still_deletable=self._is_cleanup_candidate_restore
                 )
                 if deleted_uid is None:
                     logger.info("Restore resource already absent: %s", restore_name)
@@ -799,39 +817,47 @@ class Finalization:
             self._wait_for_restores_deleted(deleted_uids)
 
     @staticmethod
-    def _read_restore_strict(client: KubeClient, name: str) -> Optional[Dict]:
-        """One strict GET of a Restore: the object, None for a proven 404, or SwitchoverError."""
+    def _read_restore_strict(client: KubeClient, name: str, request_timeout: Optional[int] = None) -> Optional[Dict]:
+        """One strict GET of a Restore: the object, None for a proven 404, or SwitchoverError.
+
+        A reply that does not name exactly this Restore, or carries no usable UID and
+        resourceVersion, is a failed read: never absence, and never another object to act on.
+        """
         outcome = client.get_custom_resource_strict(
             group=CLUSTER_BACKUP_API_GROUP,
             version=CLUSTER_BACKUP_API_VERSION,
             plural=RESTORE_PLURAL,
             name=name,
             namespace=BACKUP_NAMESPACE,
+            **({} if request_timeout is None else {"request_timeout": request_timeout}),
         )
         if outcome.status is StrictReadStatus.OBJECT_ABSENT:
             return None
-        if not outcome.is_success:
-            raise SwitchoverError(
-                f"Restore {name} could not be read ({outcome.status.value}: {outcome.reason}); unreadable is never "
-                "absent. Rerun finalization after resolving the read failure."
-            )
-        return outcome.resource
+        failure = f"{outcome.status.value}: {outcome.reason}"
+        if outcome.is_success:
+            if _identifies_restore(outcome.resource, name):
+                return outcome.resource
+            failure = "the reply does not identify it by name, namespace, UID and resourceVersion"
+        raise SwitchoverError(
+            f"Restore {name} could not be read ({failure}); unreadable is never absent. "
+            "Rerun finalization after resolving the read failure."
+        )
 
     def _delete_judged_restore(
-        self, client: KubeClient, judged: Dict, *, still_deletable: Callable[[Dict], bool]
+        self, client: KubeClient, name: str, judged: Dict, *, still_deletable: Callable[[Dict], bool]
     ) -> Optional[str]:
         """Delete exactly the Restore the caller judged, never another one at its name (#611).
 
-        The DELETE carries the UID and resourceVersion of the judged object. When it conflicts,
-        a fresh strict read decides: the same UID is judged again by ``still_deletable`` and
-        retried at its new resourceVersion, within the shared cleanup bound; another UID is kept.
+        ``name`` is the caller's and, like the judged UID, stays the target of every attempt; only
+        the resourceVersion is refreshed. When a DELETE conflicts, a fresh strict read decides:
+        the same UID is judged again by ``still_deletable`` and retried at its new
+        resourceVersion, within the shared cleanup bound; another UID is kept.
         Only an accepted DELETE or a proven absence counts as success, so an unanswered or
         refused one fails and a rerun starts from a fresh read.
 
         Returns the UID whose disappearance the caller waits for, or None when it is already gone.
         """
-        name = judged["metadata"]["name"]
-        uid, resource_version = _restore_identity(judged)
+        uid, resource_version = judged["metadata"]["uid"], judged["metadata"]["resourceVersion"]
         attempts = cleanup_schedule()["attempts"]
         for _attempt in range(attempts):
             result = client.delete_restore_guarded(
@@ -853,11 +879,11 @@ class Finalization:
             current = self._read_restore_strict(client, name)
             if current is None:
                 return None
-            current_uid, resource_version = _restore_identity(current)
-            if current_uid != uid:
-                raise SwitchoverError(_replaced_restore_message(name, uid, current_uid))
+            if current["metadata"]["uid"] != uid:
+                raise SwitchoverError(_replaced_restore_message(name, uid, current["metadata"]["uid"]))
             if not still_deletable(current):
                 raise SwitchoverError(_unexpected_restores_message([name]))
+            resource_version = current["metadata"]["resourceVersion"]
         raise SwitchoverError(
             f"Restore {name} changed before each of {attempts} guarded DELETE attempts, so it was not deleted. "
             "Find out what keeps changing it, then rerun finalization."
@@ -884,29 +910,21 @@ class Finalization:
                     f"after {timeout}s: {', '.join(still_present or last_present)}"
                 )
 
-            outcome = self.secondary.get_custom_resource_strict(
-                group=CLUSTER_BACKUP_API_GROUP,
-                version=CLUSTER_BACKUP_API_VERSION,
-                plural=RESTORE_PLURAL,
-                name=restore_name,
-                namespace=BACKUP_NAMESPACE,
-                request_timeout=request_timeout,
-            )
-            if outcome.status is StrictReadStatus.OBJECT_ABSENT:
-                continue
-            if not outcome.is_success:
+            try:
+                current = self._read_restore_strict(self.secondary, restore_name, request_timeout)
+            except SwitchoverError as exc:
                 if time.monotonic() >= deadline:
                     raise SwitchoverError(
                         "Timeout waiting for restore resource(s) to be deleted before enabling BackupSchedule "
                         f"after {timeout}s: {', '.join(still_present or last_present)}"
-                    )
+                    ) from exc
                 raise SwitchoverError(
-                    f"Failed to verify deletion of restore '{restore_name}' before enabling BackupSchedule "
-                    f"({outcome.status.value}: {outcome.reason})"
-                )
-            current_uid, _resource_version = _restore_identity(outcome.resource)
-            if current_uid != deleted_uid:
-                raise SwitchoverError(_replaced_restore_message(restore_name, deleted_uid, current_uid))
+                    f"Failed to verify deletion of restore '{restore_name}' before enabling BackupSchedule: {exc}"
+                ) from exc
+            if current is None:
+                continue
+            if current["metadata"]["uid"] != deleted_uid:
+                raise SwitchoverError(_replaced_restore_message(restore_name, deleted_uid, current["metadata"]["uid"]))
             still_present.append(restore_name)
         return still_present
 
@@ -1491,7 +1509,7 @@ class Finalization:
             )
             try:
                 deleted_uid = self._delete_judged_restore(
-                    self.primary, existing_restore, still_deletable=lambda _restore: True
+                    self.primary, RESTORE_PASSIVE_SYNC_NAME, existing_restore, still_deletable=lambda _restore: True
                 )
             except SwitchoverError as e:
                 raise SwitchoverError(f"Failed to delete stale passive sync restore on old primary hub: {e}") from e
@@ -1540,9 +1558,8 @@ class Finalization:
             restore = self._read_restore_strict(self.primary, restore_name)
             if restore is None:
                 return WaitConditionResult.complete("deleted")
-            current_uid, _resource_version = _restore_identity(restore)
-            if current_uid != deleted_uid:
-                raise SwitchoverError(_replaced_restore_message(restore_name, deleted_uid, current_uid))
+            if restore["metadata"]["uid"] != deleted_uid:
+                raise SwitchoverError(_replaced_restore_message(restore_name, deleted_uid, restore["metadata"]["uid"]))
             status = restore.get("status")
             phase = status.get("phase", "unknown") if isinstance(status, dict) else "unknown"
             return WaitConditionResult.pending(f"still present (phase={phase})")

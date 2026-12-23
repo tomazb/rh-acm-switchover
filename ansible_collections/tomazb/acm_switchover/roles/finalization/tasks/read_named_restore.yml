@@ -1,0 +1,49 @@
+---
+# #611: one strict read of the Restore _acm_named_restore on the _acm_named_hub hub, published in
+# _acm_named_restore_read as {status, restore, problem}: `ok` with the object, `not_found`, or
+# `error` with what to tell the operator. A reply that does not name exactly this Restore, or
+# carries no usable UID and resourceVersion, is a failed read: never absence, and never another
+# object to act on. The collection mirror of Finalization._read_restore_strict.
+
+- name: Forget what an earlier read of a Restore found
+  ansible.builtin.set_fact:
+    _acm_named_restore_reply: {}
+    _acm_named_restore_read:
+      status: error
+      restore: {}
+      problem: "Restore {{ _acm_named_restore }} was not read. Rerun finalization."
+
+- name: Read the Restore strictly
+  ansible.builtin.include_tasks: "{{ role_path }}/../activation/tasks/strict_read.yml"
+  vars:
+    _acm_read:
+      key: "restore/{{ _acm_named_hub }}/{{ _acm_named_restore }}"
+      hub: "{{ _acm_named_hub }}"
+      read_mode: get
+      api_version: cluster.open-cluster-management.io/v1beta1
+      kind: Restore
+      resource_name: restores
+      namespace: open-cluster-management-backup
+      name: "{{ _acm_named_restore }}"
+    _acm_read_fact: _acm_named_restore_reply
+
+- name: Judge the reply for exactly this Restore
+  ansible.builtin.set_fact:
+    _acm_named_restore_read:
+      status: "{{ _acm_named_status }}"
+      restore: "{{ (_acm_restore_rows | first) if _acm_named_status == 'ok' else {} }}"
+      problem: >-
+        Restore {{ _acm_named_restore }} could not be read
+        ({{
+          'the reply does not identify it by name, namespace, UID and resourceVersion'
+          if _acm_named_read_status == 'ok' else _acm_named_read_status
+        }}); unreadable is never absent. Rerun finalization after resolving the read failure.
+  vars:
+    _acm_restore_rows: "{{ _acm_named_restore_reply.resources | default([]) }}"
+    _acm_named_read_status: "{{ _acm_named_restore_reply.read_status | default('error') }}"
+    _acm_named_status: >-
+      {%- if _acm_named_read_status == 'not_found' -%}not_found
+      {%- elif _acm_named_read_status == 'ok' and (_acm_restore_row_problems | length) == 0
+          and (_acm_restore_rows | map(attribute='metadata.name') | list) == [_acm_named_restore] -%}ok
+      {%- else -%}error
+      {%- endif -%}

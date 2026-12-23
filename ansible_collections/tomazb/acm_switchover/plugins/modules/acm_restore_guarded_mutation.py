@@ -206,6 +206,7 @@ generation_reported:
 """
 
 
+import functools  # noqa: E402
 import json  # noqa: E402
 
 from ansible.module_utils.basic import AnsibleModule  # noqa: E402
@@ -419,9 +420,22 @@ def _record_create_response(result: dict, body, name: str) -> None:
         result.update(generation=metadata["generation"], generation_reported=True)
 
 
+def _repeat_only_reads(api_client) -> None:
+    """Keep urllib3's three retries for GET and HEAD; the guarded request is never repeated (#611).
+
+    Mirrored from lib/kube_client.py, which explains the policy and why each request carries it.
+    """
+    from urllib3.util import Retry
+
+    pool_manager = api_client.rest_client.pool_manager
+    policy = Retry(total=3, other=0, allowed_methods=frozenset({"GET", "HEAD"}))
+    pool_manager.urlopen = functools.partial(pool_manager.urlopen, retries=policy)
+
+
 def _resolve_restore_resource(kubeconfig: str, context: str, request_timeout, kind: str = RESTORE_KIND):
     """The explicitly routed client, resolved to the target kind's resource by live discovery."""
     client = build_dynamic_client(kubeconfig, context, request_timeout)
+    _repeat_only_reads(client.client)
     return client.resources.get(api_version=RESTORE_API_VERSION, kind=kind, name=_RESOURCE_NAMES[kind])
 
 

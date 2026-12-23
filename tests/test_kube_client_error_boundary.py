@@ -219,8 +219,8 @@ def _configured_client(connect_failure=None):
     """A KubeClient built by `__init__` over the SDK's own pool; only `connect()` is replaced, and
     only when `connect_failure` is given.
 
-    The SDK builds its pool before KubeClient sets `configuration.retries = 0`, so this pool keeps
-    urllib3's own retries: what it does on a connect failure is the production transport.
+    What this pool does on a connect failure is the production transport: KubeClient's policy
+    over urllib3's own (tests/test_kube_client_transport.py holds the policy itself).
     """
     configuration = Configuration()
     configuration.host = "http://fake.invalid"
@@ -375,15 +375,15 @@ class TestServerTextNeverLeavesKubeClient:
         assert is_retryable_error(raised) is False
         _assert_no_canary(caplog.text, *_rendered(raised))
 
-    def test_tls_through_the_sdk_built_pool_keeps_its_transport_attempts(self, caplog):
-        """The SDK's own pool retries a connect three times (four connects) and raises
-        MaxRetryError(SSLError); KubeClient retries that five times. Both stay, diagnosed as TLS."""
+    def test_tls_through_the_sdk_built_pool_keeps_its_family_and_kubeclient_attempts(self, caplog):
+        """The pool raises MaxRetryError(SSLError) after one connect, because #611 leaves urllib3 no
+        retry of a TLS failure; KubeClient still retries that five times, diagnosed as TLS."""
         failure = lambda: ssl.SSLError("synthetic certificate failure " + CANARY)  # noqa: E731
         client, connects = _configured_client(failure)
         with caplog.at_level(logging.DEBUG):
             raw = _raise(lambda c: c.core_v1.read_namespace("ns1"), client)
-        assert isinstance(raw, urllib3.exceptions.MaxRetryError) and len(connects) == 4
-        assert CANARY in caplog.text, "precondition: urllib3 logs the connect failure while retrying"
+        assert isinstance(raw, urllib3.exceptions.MaxRetryError) and len(connects) == 1
+        assert CANARY in str(raw), "precondition: the raw failure carries the text"
 
         client, connects = _configured_client(failure)
         caplog.clear()
@@ -392,7 +392,7 @@ class TestServerTextNeverLeavesKubeClient:
 
         assert isinstance(raised, urllib3.exceptions.HTTPError)
         assert is_retryable_error(raised) is True
-        assert len(connects) == 20, "5 KubeClient attempts x 4 connects, as before"
+        assert len(connects) == 5, "5 KubeClient attempts x 1 connect"
         assert "TLS" in str(raised)
         _assert_no_canary(caplog.text, *_rendered(raised))
 
@@ -1973,7 +1973,7 @@ class TestBoundaryGuardrail:
             "    def __init__(self, request_timeout):\n"
             "        api_client = config.new_client_from_config(context=None, persist_config=False)\n"
             "        configuration = api_client.configuration\n"
-            "        configuration.retries = 0\n"
+            "        _repeat_only_reads(api_client)\n"
             "        if hasattr(configuration, 'assert_hostname'):\n"
             "            configuration.assert_hostname = False\n"
             "        self.core_v1 = client.CoreV1Api(api_client)\n"

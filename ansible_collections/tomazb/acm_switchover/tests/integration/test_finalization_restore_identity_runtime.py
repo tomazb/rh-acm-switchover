@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -65,7 +66,9 @@ def run_step(tmp_path):
     """Run one finalization step; the hub under test is the one that step writes to."""
     idle = cases.RestoreIdentityHub([])
 
-    def _run(step, hub, *, mode="execute", check=False, published=None, extra=None):
+    def _run(
+        step, hub, *, mode="execute", check=False, published=None, extra=None, ignoring=None, root=REPO, play=None
+    ):
         hubs = {"secondary": hub, "primary": idle} if step == GENERIC else {"secondary": idle, "primary": hub}
         variables = {
             "acm_switchover_hubs": {},
@@ -93,10 +96,13 @@ def run_step(tmp_path):
                     **(published or {}),
                 },
             },
-            {
-                "name": f"Run {step}",
-                "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.finalization", "tasks_from": step},
-            },
+            _ignoring(
+                ignoring,
+                {
+                    "name": f"Run {step}",
+                    "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.finalization", "tasks_from": step},
+                },
+            ),
             {
                 "name": "Report the published results",
                 "ansible.builtin.debug": {
@@ -108,7 +114,16 @@ def run_step(tmp_path):
         playbook = tmp_path / "step.yml"
         playbook.write_text(
             yaml.safe_dump(
-                [{"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}],
+                [
+                    {
+                        "hosts": "localhost",
+                        "connection": "local",
+                        "gather_facts": False,
+                        **({"ignore_errors": True} if ignoring == "play" else {}),
+                        **(play or {}),
+                        "tasks": tasks,
+                    }
+                ],
                 sort_keys=False,
             ),
             encoding="utf-8",
@@ -122,13 +137,26 @@ def run_step(tmp_path):
             capture_output=True,
             text=True,
             check=False,
-            env=_ansible_env(REPO, tmp_path),
+            env={**_ansible_env(root, tmp_path), "ANSIBLE_CONNECTION_PLUGINS": str(tmp_path)},
             timeout=240,
         )
         return Run(completed)
 
     yield _run
     idle.close()
+
+
+def _ignoring(level, include):
+    """The include under test, with the caller's `ignore_errors: true` at one level below the play.
+
+    The keyword on the include task itself is not inherited by the tasks it loads; `apply` is.
+    """
+    if level == "block":
+        return {"name": "A caller that ignores errors", "ignore_errors": True, "block": [include]}
+    if level == "apply":
+        role = {**include["ansible.builtin.include_role"], "apply": {"ignore_errors": True}}
+        return {**include, "ansible.builtin.include_role": role}
+    return include
 
 
 def _cleanup_result(run):
@@ -143,7 +171,7 @@ def _judge(case, hub, run):
     assert ".kubeconfig" not in run.output
 
 
-@pytest.mark.parametrize("case", cases.GENERIC_CASES + cases.IDENTITY_CASES, ids=lambda case: case.id)
+@pytest.mark.parametrize("case", cases.GENERIC_CASES + cases.INVENTORY_CASES, ids=lambda case: case.id)
 def test_generic_cleanup_deletes_only_the_restore_it_judged(case, hub_for, run_step):
     hub = hub_for(case)
 
@@ -288,3 +316,139 @@ def test_a_preview_sends_no_write_and_keeps_its_results(step, preview, present, 
     if not check:
         # dry_run and validate read nothing from the hub in these steps.
         assert hub.requests == []
+
+
+_REFUSED = [
+    pytest.param(step, case, id=f"{step}-{case.id}")
+    for step, table in ((GENERIC, cases.GENERIC_CASES + cases.INVENTORY_CASES), (OLD_HUB, cases.OLD_HUB_CASES))
+    for case in table
+    if case.fails
+]
+_REPRESENTATIVE = {
+    "replaced-before-delete",
+    "delete-unanswered-applied-once",
+    "wait-read-without-name",
+    "one-name-listed-twice",
+    "one-unexpected-restore-refuses-before-any-delete",
+    "taken-before-create",
+    "read-back-another-uid",
+}
+
+
+def _claims_nothing(run):
+    """No published result says that the step did its work."""
+    assert run.results is None or (
+        not run.results["cleanup"] and "configured as secondary" not in str(run.results["old_hub"])
+    ), run.results
+
+
+@pytest.mark.parametrize("level", ["play", "block", "apply"])
+@pytest.mark.parametrize(("step", "case"), [param for param in _REFUSED if param.values[1].id in _REPRESENTATIVE])
+def test_a_caller_that_ignores_errors_cannot_ignore_a_refusal(step, case, level, hub_for, run_step):
+    """Holds whether the step refuses where it would without `ignore_errors`, or already at its entry."""
+    hub = hub_for(case)
+
+    run = run_step(step, hub, ignoring=level)
+
+    assert run.failed, run.output
+    writes = hub.restore_writes()
+    # What the step sends without `ignore_errors`, or less: never a second DELETE or a later POST.
+    assert tuple(writes) in (case.writes, ()), hub.explain()
+    for name, uid in case.left.items():
+        if uid.startswith("uid-other-"):
+            assert not writes or hub.acm[name] == hub.snapshots[name], hub.explain()
+            assert all(delete["body"]["preconditions"]["uid"] != uid for delete in hub.deletes()), hub.explain()
+    _claims_nothing(run)
+
+
+@pytest.fixture(scope="module")
+def ignorable_collection(tmp_path_factory):
+    """The collection with every `ignore_errors: false` of finalization removed.
+
+    They stop a refused run, so nothing else would show that no write follows an ignored refusal.
+    """
+    root = tmp_path_factory.mktemp("ignorable")
+    package = Path("ansible_collections", "tomazb", "acm_switchover")
+    shutil.copytree(REPO / package, root / package, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    removed = 0
+    for path in (root / package / "roles" / "finalization" / "tasks").glob("*.yml"):
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = [line for line in lines if line.strip() != "ignore_errors: false"]
+        removed += len(lines) - len(kept)
+        path.write_text("".join(kept), encoding="utf-8")
+    assert removed
+    return root
+
+
+@pytest.mark.parametrize(("step", "case"), _REFUSED)
+def test_an_ignored_refusal_leads_to_no_write_and_no_success(step, case, hub_for, run_step, ignorable_collection):
+    hub = hub_for(case)
+
+    run = run_step(step, hub, ignoring="play", root=ignorable_collection)
+
+    # The refusals were ignored, so the play itself ends well; the hub must look as after a stop.
+    assert not run.failed, run.output
+    cases.check(case, hub, failed=case.fails, output=run.output)
+    assert run.results is not None
+    _claims_nothing(run)
+
+
+def _unproven_journal():
+    journal = copy.deepcopy(JOURNAL)
+    journal["cleanup"]["state"] = "delete_requested"
+    return {"_acm_journal": journal}
+
+
+@pytest.mark.parametrize("ignored", [False, True], ids=["shipped", "ignored"])
+@pytest.mark.parametrize("cause", ["unreadable", "unproven-journal"])
+@pytest.mark.parametrize("step", [GENERIC, OLD_HUB])
+def test_an_ignored_failure_before_the_first_write_leads_to_none(
+    step, cause, ignored, hub_for, run_step, ignorable_collection
+):
+    hub = hub_for(cases.Case(cause, 0, (cases.restore(cases.PASSIVE),)))
+    if cause == "unreadable":
+        hub.failures[("GET", cases._RESTORES_PATH)] = 403
+
+    run = run_step(
+        step,
+        hub,
+        ignoring="play",
+        published=_unproven_journal() if cause == "unproven-journal" else None,
+        root=ignorable_collection if ignored else REPO,
+    )
+
+    assert run.failed is not ignored, run.output
+    assert hub.restore_writes() == [], hub.explain()
+    _claims_nothing(run)
+
+
+_LOSES_ITS_HOST = """
+from ansible.errors import AnsibleConnectionFailure
+from ansible.plugins.connection.local import Connection as Local
+
+DOCUMENTATION = "name: loses_its_host\\nshort_description: local, unreachable after the write module ran"
+
+
+class Connection(Local):
+    transport = "loses_its_host"
+
+    def exec_command(self, cmd, in_data=None, sudoable=True):
+        answer = super().exec_command(cmd, in_data=in_data, sudoable=sudoable)
+        if "AnsiballZ_acm_restore_guarded_mutation" in cmd and "chmod" not in cmd:
+            raise AnsibleConnectionFailure("the execution host is gone")
+        return answer
+"""
+
+
+@pytest.mark.parametrize("step", [GENERIC, OLD_HUB])
+def test_an_ignored_unreachable_host_after_the_delete_leads_to_no_further_write(step, hub_for, run_step, tmp_path):
+    """`ignore_unreachable` continues without a rescue and without the module's result."""
+    hub = hub_for(cases.Case("unreachable", 0, (cases.restore(cases.PASSIVE),)))
+    (tmp_path / "loses_its_host.py").write_text(_LOSES_ITS_HOST, encoding="utf-8")
+
+    run = run_step(step, hub, play={"connection": "loses_its_host", "ignore_unreachable": True})
+
+    assert "UNREACHABLE" in run.output, run.output
+    assert run.failed, run.output
+    assert hub.restore_writes() == [("DELETE", cases.PASSIVE, 200)], hub.explain()
+    _claims_nothing(run)

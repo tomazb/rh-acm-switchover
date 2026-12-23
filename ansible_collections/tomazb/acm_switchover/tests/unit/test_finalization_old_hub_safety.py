@@ -69,7 +69,7 @@ def test_no_finalization_task_writes_a_restore_by_name():
 
 
 def test_the_deleted_restores_are_waited_for_within_the_existing_limit():
-    """40 reads, 3 seconds apart, as before #611; both steps share the one wait."""
+    """A first read and up to 40 more, 3 seconds apart, as before #611; both steps share the one wait."""
     wait = next(
         task
         for task in _walk_tasks(_load_yaml("wait_deleted_restores_absent.yml"))

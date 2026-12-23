@@ -136,7 +136,7 @@ def test_old_hub_disposition_uses_safe_defaults_and_real_decommission_changed_st
     text = (FINALIZATION_TASKS / "handle_old_hub.yml").read_text()
 
     assert "register: _old_hub_decommission_role_result" in text
-    assert "((_old_hub_restore_applied | default({})).changed | default(false))" in text
+    assert "((_acm_old_hub_restore_created | default({})).changed | default(false))" in text
     assert "((_old_hub_decommission_role_result | default({})).changed | default(false))" in text
     assert "acm_switchover_decommission_result.status | default('')) == 'pass'" not in text
 

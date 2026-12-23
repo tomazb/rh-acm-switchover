@@ -970,9 +970,12 @@ puts at the same name is not deleted. What you see when the Restore changed in b
 | is already gone | continues | nothing |
 | was replaced: another UID holds the name, before the DELETE or while finalization waits for the deleted one | stops at once with `was replaced after it was read` and keeps the replacement | inspect the replacement and find out who created it. A rerun reads the hub afresh and applies the same rules to it: it is deleted if it matches point 2, and always in point 3. If you want to keep it, move it before you rerun |
 
-A DELETE without a definite answer (`was not confirmed`), a failed read, and a Restore that is read
-without a UID or resourceVersion also stop finalization. None of them counts as deleted. Resolve the
-cause, then rerun finalization: it starts from a fresh read.
+A DELETE without a definite answer (`was not confirmed`) also stops finalization. It was sent once
+and is not repeated, also when the API server answered 429 or 503 with `Retry-After`. So does a
+failed read (`could not be read`, `Failed to verify deletion`), which includes a reply that names
+another Restore or namespace, has no usable UID or resourceVersion, or lists one name more than
+once. None of these counts as deleted. Resolve the cause, then rerun finalization: it starts from a
+fresh read.
 
 ### BackupSchedule collision repair
 

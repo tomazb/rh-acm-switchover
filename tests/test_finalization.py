@@ -50,7 +50,13 @@ def _healthy_mch_pod_reader(namespace=None, **_kwargs):
 
 def _live_restore(name="restore-acm-passive-sync", *, uid=None, rv="7", **fields):
     """A Restore as the API returns it: a DELETE is bound to its UID and resourceVersion (#611)."""
-    return {"metadata": {"name": name, "uid": uid or f"uid-{name}", "resourceVersion": rv}, "spec": {}, **fields}
+    metadata = {
+        "name": name,
+        "namespace": "open-cluster-management-backup",
+        "uid": uid or f"uid-{name}",
+        "resourceVersion": rv,
+    }
+    return {"metadata": metadata, "spec": {}, **fields}
 
 
 def _guarded(reason="ok", **fields):

@@ -751,11 +751,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier in the pass (#608). It is created with one request: a Restore already at the name is a
   failure and stays unchanged. The step succeeds only when one read-back shows the created UID and
   every requested spec field. A DELETE or create without a definite answer, and a failed read, are
-  failures. A failed read while waiting for the deletion is no longer retried within the wait. In
+  failures. A reply that names another Restore or namespace, has no usable UID or resourceVersion,
+  or lists one name twice counts as a failed read, not as absence. A caller's `ignore_errors: true`
+  no longer lets the collection's two steps go on to a write after a refusal. A failed read while waiting for the deletion is no longer retried within the wait. In
   the collection's `--check` mode these steps send no write request. See "Deletes bound to the
   Restore that was read" in `docs/operations/usage.md`. Refs
   [#611](https://github.com/tomazb/rh-acm-switchover/issues/611),
   [#608](https://github.com/tomazb/rh-acm-switchover/issues/608).
+- **The HTTP client no longer repeats a write (#611).** The Kubernetes client's transport sent a
+  DELETE or PUT up to four times when its reply was lost, or when the API server answered 429 or 503
+  with `Retry-After`. A repeated DELETE could then report `not found` for an object that the first
+  one had deleted, or delete although the first answer was unknown. In the Python CLI, and in the
+  collection's `acm_restore_guarded_mutation` module, only GET and HEAD are now repeated there.
+  What you may notice: a Restore DELETE that is answered 429 or 503 stops finalization as
+  `was not confirmed` instead of being repeated; rerun finalization. The Python CLI's own five
+  attempts, for the calls that have them, are unchanged. A TLS failure is no longer retried three
+  more times within each of those attempts, so it is reported sooner. Refs
+  [#611](https://github.com/tomazb/rh-acm-switchover/issues/611).
 
 - **A resumed Python activation clears a `disable-auto-import` that came back on the destination
   hub (#623).** Once the step `clear_destination_disable_auto_import` was recorded complete, a
