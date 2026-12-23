@@ -899,14 +899,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated `tests/e2e/e2e_analyzer.py` to load `summary.json` (with `summary_report.txt` fallback), stream `metrics/metrics.jsonl` snapshots/alerts, separate per-cycle `metrics/metrics_<cycle_id>.json` files, deduplicate alerts, support both current `ResourceSnapshot.to_dict()` and legacy flat trend schemas, reconcile zero-phase failed cycles from `summary.json`, and synthesize cycle results if `cycle_results.csv` is missing.
   - Fixed `tests/e2e/failure_injection.py` and `tests/e2e/orchestrator.py` so scenarios route to the right hub (`pause-backup` on primary; `delay-restore` and `kill-observability-pod` on secondary), `delay-restore` targets `BACKUP_NAMESPACE` (`open-cluster-management-backup`) and fails closed when Velero is already scaled to `<= 0` replicas, `pause-backup` selects an active unpaused schedule (failing closed when none are unpaused), preserves the old primary's paused schedule whenever `pause_backup_schedule` was checkpointed or `primary_prep`/`activation` succeeded, preserves completed activation phase history when a later fault fails, and fails closed on injection or cleanup failures.
 
-- **`primary_prep` now forces fresh MultiClusterHub and BackupSchedule discovery in execute mode (Collection).**
-  `roles/primary_prep/tasks/discover_resources.yml` previously skipped querying primary `MultiClusterHub`
-  and `BackupSchedule` resources whenever `acm_primary_prep_mch_info` or
-  `acm_primary_prep_backup_schedules_info` was already defined, allowing pre-defined or `-e`-supplied
-  facts to bypass live discovery during execution. Execute mode now always queries live resources,
-  and `roles/primary_prep/tasks/pause_backups.yml` prefers those live results ahead of any caller-defined
-  fact overrides while keeping pre-seeded fixtures restricted to preview modes. Refs
-  [#454](https://github.com/tomazb/rh-acm-switchover/issues/454).
+- **Primary preparation reads MultiClusterHub and BackupSchedule resources live in execute mode (Collection,
+  #454 and #517).** BackupSchedule pause uses the live primary-hub results for planning and the patch target.
+  Preseeded preview fixtures remain available in dry-run and validate mode. A partial task entry must establish
+  current discovery and a pause result before it can record primary preparation as passed. The supported pause
+  operation patches `spec.paused` when needed. Refs
+  [#454](https://github.com/tomazb/rh-acm-switchover/issues/454) and
+  [#517](https://github.com/tomazb/rh-acm-switchover/issues/517).
 
 - **Direct `activation`, `primary_prep` and `post_activation` role entries now prove the hub
   identity the checkpoint is bound to (Collection only).** A direct role invocation
@@ -943,12 +942,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes and, with Argo CD management on, the reported failure gives the same guidance. This holds
   under any `--tags`/`--skip-tags` selection, and a static value of a public input cannot override it, because the decision is the rescue's own live read (previews keep
   their `non_live_hub_identities` test override); it also covers a hub that changes during an
-  ordinary phase failure. The proof runs only when checkpointing is enabled. A supplied
-  internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`) can still reroute a recovery writer
-  to a hub the proof did not cover, for example `-e _argocd_discover_hub=primary` in
-  `restore_only.yml`; this predates the change and is tracked in #517 and #515. A time-varying
-  templated value, `--start-at-task` and a user-written `tasks_from` entry can skip these
-  checks; they are tracked in #515. An unreadable hub or
+  ordinary phase failure. The proof runs only when checkpointing is enabled. Reserved internal
+  variables (`_acm_*`, `_argocd_*`, `_checkpoint_*` and the listed internal results, including
+  `-e _argocd_discover_hub=primary` in `restore_only.yml`) supplied as extra vars are now refused
+  before any recovery write (#517). A time-varying templated public value, `--start-at-task`
+  outside the three `#517` cases, and a user-written `tasks_from` entry outside those cases can
+  still skip these checks and remain tracked in #515. An unreadable hub or
   checkpoint at that point now refuses every recovery write as well. An externally supplied
   `_acm_role_entry_identity_refused` is rejected. `checkpoint.enabled` must be a real boolean at these entries (a padded or quoted
   value, which the checkpoint action and Ansible's `bool` filter read differently, is refused
@@ -1025,7 +1024,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed live-hub release-validation defects across `tests/release/` (#477): baseline discovery now queries `BackupSchedule`, `Restore`, and `BackupStorageLocation` in `open-cluster-management-backup`; spoke name assertions compare order-independently while rejecting duplicates/malformed entries; `BashAdapter` emits per-script CLI flags (`--method` for preflight, `--contexts` for discovery, `--new-hub-context`/`--old-hub-context` for postflight) and always constructs `KUBECONFIG`; `PythonCliAdapter` supplies `--method` and `--old-hub-action none` for `decommission`; `orchestrator.py` evaluates initial fingerprint discovery once and derives `mandatory_argocd` directly from evaluated Argo CD readiness checks; and `lab_controller/gitops.py` accepts cluster-scoped Argo CD tracking IDs with an empty namespace segment.
 
-- **Integrated finalization decommission honors embedded confirmation even when `acm_switchover_decommission` is passed via `-e` (#457, Collection).** `handle_old_hub.yml` now passes embedded confirmation via internal role parameter `_acm_embedded_decommission_confirmed` instead of overriding `acm_switchover_decommission`, so operator `-e acm_switchover_decommission` extra-vars (such as `acknowledge_observability_not_migrated: true` without `confirmed: true` or with `confirmed: false`) no longer shadow integrated finalization confirmation, while `roles/decommission/tasks/main.yml` restricts `_acm_embedded_decommission_confirmed` strictly to invocations from `tomazb.acm_switchover.finalization` with `old_hub_action: decommission` (so standalone `playbooks/decommission.yml` and direct role calls ignore it).
+- **Breaking (Collection): Protected primary preparation, decommission, Argo CD recovery and preflight verdict decisions refuse reserved extra vars (#517).** Three protected workflows plus the preflight verdict stops now act only on evidence the current run produced: primary preparation's BackupSchedule pause and phase result, the embedded decommission confirmation and its teardown records, the Argo CD re-pause that a retry owes after a rescued failure, and the preflight invalid-input and critical-finding stops. Reserved internal names (the `_acm_`, `_argocd_` and `_checkpoint_` prefixes and the listed internal results in `plugins/plugin_utils/protected_inputs.py`, including `acm_switchover_preflight_summary` and `acm_switchover_validation_results`) supplied as extra vars (`-e`) are refused at each of these decisions and inside the `checkpoint_phase`, `acm_uid_guarded_delete` and `acm_decommission_confirm` actions, before any checkpoint or hub write. A partial task entry (tags, `--start-at-task`, `tasks_from`) that cannot establish its own prerequisites refuses without work or a success record — including entering `roles/argocd_manage/tasks/pause.yml` or `resume.yml` alone in `execute` mode. The re-pause marker is cleared only after each required hub's live discovery and post-pause re-read are attested in the current retry, and the Argo CD run ID recorded with the marker cannot be replaced while it is pending. `acm_switchover_argocd_mock_apps` is refused in `execute` mode, including native check mode, regardless of variable source. A direct `argocd_manage` resume takes `_argocd_discover_hub` only from the `include_role` task's `vars:`; supplied as an extra var it is refused. This closes the `-e` internal-variable rerouting and advisory-rescue gaps previously tracked alongside #515 (gaps 1, 3 in its internal form, 4, and 6 in its `-e` form); public templated inputs, `--start-at-task` outside these three cases, and the one-hub resume warning remain tracked in #515. Refs [#517](https://github.com/tomazb/rh-acm-switchover/issues/517).
+
+- **Integrated and direct decommission confirmation (Collection, #457 and #517).** The controller recognizes the collection finalization role's actual inclusion of the decommission role when the operation selects `old_hub_action: decommission`. That request authorizes integrated decommission even when the supplied decommission mapping omits `confirmed` or sets it to false. The Observability-only teardown for `old_hub_action: secondary` retains its existing integrated authorization. Standalone and direct decommission require `acm_switchover_decommission.confirmed: true` outside dry-run. Existing UID, checkpoint, and destination-evidence gates still apply.
 
 - **Collection `post_activation` null-safety and fail-fast on ManagedCluster verification failure
   (#464, #465).**

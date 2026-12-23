@@ -171,11 +171,12 @@ playbooks' failure rescue repeats the comparison, for the hubs the playbook's ow
 its recovery writers to, before any Argo CD resume, checkpoint rewind or journal rescue, and
 makes none of them when it is refused. Under any tag selection and any static value of a public
 input it decides from its own live reads rather than a play variable. It runs only when
-checkpointing is enabled. A supplied internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`)
-can reroute a recovery writer to a hub the proof did not cover, for example
-`-e _argocd_discover_hub=primary` in `restore_only.yml`; that predates #681 and is tracked in
-#517 and #515. A time-varying templated value, `--start-at-task` and a user-written
-`tasks_from` entry can skip these checks and are tracked in #515. When it is
+checkpointing is enabled. Reserved internal variables (`_acm_*`, `_argocd_*`, `_checkpoint_*`
+and the listed internal results, including `-e _argocd_discover_hub=primary` in
+`restore_only.yml` and `-e _argocd_resume_effective_hubs`) supplied as extra vars are now
+refused at the protected decisions and rescues before any recovery write (#517). A
+time-varying templated public value, `--start-at-task` outside the three `#517` cases, and a
+user-written `tasks_from` entry outside those cases remain tracked in #515. When it is
 refused it keeps the original error and the Applications stay paused; after a refused role entry it
 makes none of those writes even when its own comparison passes. A retry needs that pause and
 does not always restore it, so the refusal tells the operator to verify or restore it before a
@@ -715,14 +716,16 @@ in the collection. It is managed by the `argocd_manage` role:
   it loads a checkpoint for the pause `run_id`, live hub identity validation
   completes before any Application resume patch runs
 
-When pause or resume uses an explicit namespace or checkpoint-persisted
-namespace scope, the collection requires exactly one positively successful
-`k8s_info` result for every normalized requested namespace before it aggregates
-Applications. Any failed, skipped, unreachable, malformed,
-cardinality-mismatched, or mixed present/absent result invalidates the complete
-discovery. No partial result reaches filtering or mutation. An all-absent
-result is recognized only when every namespace positively reports the API
-absent with no contradictory resources.
+Pause and resume read Applications across the whole hub unless
+`acm_switchover_argocd.namespace` is set explicitly (#638; the checkpointed
+`argocd_discovery_namespaces` map is written only for older versions and used on
+resume only for per-hub absence checks). When an explicit namespace is set, the
+collection requires exactly one positively successful `k8s_info` result for that
+normalized requested namespace before it aggregates Applications. Any failed,
+skipped, unreachable, malformed, cardinality-mismatched, or mixed present/absent
+result invalidates the complete discovery. No partial result reaches filtering
+or mutation. An all-absent result is recognized only when the namespace
+positively reports the API absent with no contradictory resources.
 
 Python and collection resume share the same marker-ownership boundary: the
 `paused-by` annotation must exactly equal the expected run ID before either
@@ -807,3 +810,27 @@ zero, lists and mappings. The whole read fails closed without partial resources 
 resource version, and the token is not included in diagnostics. These rules also apply to
 read-only previews and native Ansible check mode. Consumers must not complete a checkpoint
 from a failed read. The legacy non-strict readers retain their existing behavior.
+
+## Reserved internal inputs (#517)
+
+The collection keeps preflight verdict stops, primary preparation, the embedded decommission
+confirmation and its teardown records, and the Argo CD re-pause recovery on control state that
+the current run produced. Ansible merges extra vars above every play and role variable, so the
+collection admits its reserved names (the `_acm_`, `_argocd_` and `_checkpoint_` prefixes and
+the listed internal results in `plugins/plugin_utils/protected_inputs.py`, including
+`acm_switchover_preflight_summary` and `acm_switchover_validation_results`) only from its own
+tasks: supplied as extra vars (`-e`), they are refused at each of these decisions and inside the
+`checkpoint_phase`, `acm_uid_guarded_delete` and `acm_decommission_confirm` actions, before any
+checkpoint or hub write. A partial task entry that cannot establish its own earlier steps
+refuses instead of reporting success (including entering `roles/argocd_manage/tasks/pause.yml`
+or `resume.yml` alone in `execute` mode), `acm_switchover_argocd_mock_apps` is refused in
+`execute` mode from any variable source, and a pending re-pause marker is cleared only after
+each required hub attested its live discovery and post-pause re-read in the current retry while
+preserving the recorded `argocd_run_id`.
+
+The Python CLI takes explicit argparse inputs and keeps independent persisted state; it has no
+merged extra-vars channel, so it has nothing to refuse. Both form factors keep the same
+operational outcomes: preflight stops on critical findings, a live BackupSchedule pause runs
+before primary preparation passes, decommission runs only on a real confirmation, and every
+recorded hub is re-paused before the failed phase continues. The capabilities stay
+`dual-supported`.

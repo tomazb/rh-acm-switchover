@@ -146,10 +146,14 @@ decommission, RBAC/bootstrap, checkpoint, and report artifacts.
 
 Resume treats already-resumed apps (pause marker missing) as idempotent no-op, and fails if an app is still paused by a different run or cannot be restored for other actionable reasons.
 
-In a direct Collection `argocd_manage` resume, set `_argocd_discover_hub` to
-`primary` or `secondary`. Direct pause and discovery default to `primary`.
-For every cluster request, supply both `kubeconfig` and `context` under the
-selected entry in `acm_switchover_hubs`.
+In a direct Collection `argocd_manage` resume, set public
+`acm_switchover_argocd.mode` to `resume` and pass `_argocd_discover_hub` as
+`primary` or `secondary` in the `vars:` of the `include_role` task; supplied as
+an extra var it is refused (#517). Direct pause and discovery default to
+`primary`. In `execute` mode, entering `roles/argocd_manage/tasks/pause.yml` or
+`resume.yml` alone via `tasks_from` without that role entry's own discovery is
+refused (#517). For every cluster request, supply both `kubeconfig` and
+`context` under the selected entry in `acm_switchover_hubs`.
 
 For the Ansible collection, `playbooks/argocd_resume.yml` can reload the pause
 `run_id` from the configured checkpoint. When it does, the playbook validates
@@ -1747,7 +1751,7 @@ detached-ManagedCluster refusal and each ManagedCluster delete is decided by a
 module on its own read of the hub, and that module fails its own task; the role
 does not re-derive either from a variable. The role's other working variables,
 such as the inventory reads that choose which ManagedClusters to tear down, carry the
-reserved `_acm_` prefix. Refusing those names as `-e` input comes with #517.
+reserved `_acm_` prefix and are refused when supplied as `-e` input (#517).
 
 A refusal is published as `acm_switchover_decommission_result.status: fail` with
 `refusal.reason`, `refusal.message` and `refusal.clusters`, and it fails the play.

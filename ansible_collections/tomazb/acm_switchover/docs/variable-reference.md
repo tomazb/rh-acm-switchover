@@ -16,7 +16,19 @@
 - The collection public API is grouped variables, not a flat CLI flag layer.
 - Result facts, discovery facts and internal `_acm_*` variables are outputs, not inputs. Ansible
   gives extra vars precedence over every play variable, so setting one of them can override a
-  validation; doing so is unsupported. The strict-read test seam
+  validation; doing so is unsupported. The collection reserves the `_acm_`, `_argocd_` and
+  `_checkpoint_` prefixes and a listed set of internal result names in
+  `plugins/plugin_utils/protected_inputs.py` (including `acm_switchover_preflight_summary` and
+  `acm_switchover_validation_results`). Supplied as extra vars (`-e`), they are refused at the
+  protected preflight verdict, primary-preparation, decommission and Argo CD recovery decisions
+  and inside the `checkpoint_phase`, `acm_uid_guarded_delete` and `acm_decommission_confirm`
+  actions, before any checkpoint or hub write (breaking refusal, #517). A partial entry into
+  those roles, through tags, `--start-at-task` or `tasks_from`, that cannot establish its own
+  earlier steps refuses instead of reporting success — including entering
+  `roles/argocd_manage/tasks/pause.yml` or `resume.yml` alone in `execute` mode. Documented
+  public inputs, the preview fixtures (`acm_primary_prep_mch_info` and
+  `acm_primary_prep_backup_schedules_info`) and `acm_switchover_primary_has_observability` keep
+  their documented precedence. The strict-read test seam
   (`acm_switchover_test_overrides.migration_reads`) is honoured only in `dry_run`/`validate`.
   The legacy `acm_primary_*_info` and `acm_secondary_*_info` preflight fixtures
   are also test-only and apply in explicit `dry_run` or `validate`. Preflight
@@ -299,16 +311,17 @@ reported failure says so and gives the same guidance.
 The refusal comes from the rescue's own live reads, not from a play variable, so a static value of a public input (an
 `acm_switchover_*` extra var, an inventory or vars-file value) cannot re-enable those writes,
 and the playbooks reject a supplied `_acm_role_entry_identity_refused` (in `dry_run` and
-`validate`, `non_live_hub_identities` stands in for the live reads here as well; internal
-preview variables are tracked in #517). The proof is untagged like the writers, so no `--tags`
+`validate`, `non_live_hub_identities` stands in for the live reads here as well;
+`acm_switchover_argocd_mock_apps` is refused in `execute` mode from any variable source, #517).
+The proof is untagged like the writers, so no `--tags`
 or `--skip-tags` selection, `ANSIBLE_RUN_TAGS` and `ANSIBLE_SKIP_TAGS` included, runs a writer
-without it. A proof that passes does not keep the writers on the proven hubs: a supplied
-internal variable (`_acm_*`, `_argocd_*`, `_checkpoint_*`) can reroute a recovery writer to a
-hub the proof did not cover, for example `-e _argocd_discover_hub=primary` in
-`restore_only.yml`. That predates #681 and is tracked in #517 and #515. Three more entry points
-can skip these checks and are tracked in #515: a supplied value that is a Jinja template whose
-result changes during the run, `--start-at-task`, and a user-written `tasks_from` entry into
-these roles. Writes made before the refusal, while the hub still answered as the bound cluster,
+without it. Reserved internal variables (`_acm_*`, `_argocd_*`, `_checkpoint_*` and the listed
+internal results, including `-e _argocd_discover_hub=primary` in `restore_only.yml` and
+`-e _argocd_resume_effective_hubs`, whether literal or templated) supplied as extra vars are
+refused before any recovery write or protected decision (#517). Outside those `#517` boundaries,
+three entry points can still skip these checks and remain tracked in #515: a supplied public
+value that is a Jinja template whose result changes during the run, `--start-at-task` outside
+the three `#517` cases, and a user-written `tasks_from` entry outside those cases. Writes made before the refusal, while the hub still answered as the bound cluster,
 are not undone: `restore_only.yml`, for example, records the Argo CD pause `run_id` in the
 checkpoint before activation. The comparison runs only when checkpointing is enabled: with the
 checkpoint disabled there is no recorded identity and no comparison, at a role entry or in the
@@ -406,12 +419,31 @@ requires only the secondary UID. Neither `checkpoint.reset` nor
 
 ### Argo CD management safety
 
-A direct `argocd_manage` resume must set `_argocd_discover_hub` to `primary`
-or `secondary`. Direct pause and discovery default to `primary`. Before any
-cluster request, the selected hub must have a non-empty `kubeconfig` and
-`context` in `acm_switchover_hubs`, including when preview still reads from
-the cluster. The standalone resume playbook supplies the hub selector for
-each role invocation.
+For direct `argocd_manage` resume, set public `acm_switchover_argocd.mode` to
+`resume` and pass `_argocd_discover_hub: primary` or `secondary` in the `vars:`
+on the `include_role` task. The selector is role-scoped. Supplying it as an
+extra variable is refused (#517). Direct pause and discovery still default to
+`primary`. The selected hub requires a named kubeconfig and context in
+`acm_switchover_hubs`, including when preview still reads from the cluster. The
+standalone resume playbook supplies its own selector for each role invocation.
+
+```yaml
+- name: Resume Argo CD auto-sync on the secondary hub
+  ansible.builtin.include_role:
+    name: tomazb.acm_switchover.argocd_manage
+  vars:
+    acm_switchover_argocd:
+      mode: resume
+      run_id: "{{ recorded_argocd_run_id }}"
+    _argocd_discover_hub: secondary
+```
+
+Entering `roles/argocd_manage/tasks/pause.yml` or `resume.yml` directly via
+`tasks_from` in `execute` mode without that role entry's own discovery is
+refused (#517). The mock Application list `acm_switchover_argocd_mock_apps` is a
+preview fixture: it is honored only from play or role variables in `dry_run` or
+`validate`, and any `execute` run, native check mode included, refuses it
+regardless of variable source (#517).
 
 When `acm_switchover_features.argocd.manage` is `true`, the collection refuses to patch unsafe Applications. The switchover checks the Applications of both hubs for the blockers below before the first pause, and a run refused by that first check pauses none. Two refusals can come later, when the pause of a hub starts, and on the secondary hub they leave the primary hub's Applications paused: a blocker that appeared since the first check, because each hub is discovered again before its pause, and the refusal to overwrite the saved sync policy of another run. Remove the blocker or clean up the earlier pause and retry, or resume with `playbooks/argocd_resume.yml`. Applications owned by an ApplicationSet block the run when they touch ACM resources, also when their auto-sync is off, because the parent controller can revert child changes. Remediate by pausing or updating the parent ApplicationSet, generator, or template before retrying.
 

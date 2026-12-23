@@ -380,8 +380,11 @@ re-pause marker of PR C decisions amendment section 2.2. It sits beside the jour
 inside it, and is recorded only by a `status: fail` of `activation`, `post_activation`, or
 `finalization` carrying `argocd_repause: true` on a checkpoint that holds a journal key; the
 result reports `argocd_repause_recorded`. The retry's `repause_recovery.yml` clears it with
-`clear_argocd_repause: true` only after every re-pause succeeded. A malformed marker blocks
-rather than reading as cleared.
+`clear_argocd_repause: true` only after every hub the operation re-pauses attested, in this
+retry and against this marker, its live discovery and post-pause re-read (#517); the proof is
+controller memory and is never persisted. While the marker is pending, a phase write of
+`argocd_run_id` must keep the recorded value. A malformed marker blocks rather than reading as
+cleared.
 
 During execute-mode resume, the action plugin records
 `operational_data.resume_summary.resume_start_phase` the first time it enters a

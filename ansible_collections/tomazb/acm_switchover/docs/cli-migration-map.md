@@ -53,6 +53,17 @@ one is refused (see
 | `--token-duration` | `acm_switchover_rbac_bootstrap.token_duration` |
 | `--output-dir` | `acm_switchover_rbac_bootstrap.output_dir` |
 
+The collection's internal control state has no CLI flag and is not an input. Names the
+collection reserves (the `_acm_`, `_argocd_` and `_checkpoint_` prefixes and its listed
+internal results in `plugins/plugin_utils/protected_inputs.py`, including
+`acm_switchover_preflight_summary` and `acm_switchover_validation_results`) are refused when
+supplied as extra vars (`-e`) at protected preflight verdict, primary preparation, decommission
+and Argo CD recovery decisions and inside `checkpoint_phase`, `acm_uid_guarded_delete` and
+`acm_decommission_confirm` (#517); the Python CLI has no such channel. A direct `argocd_manage`
+resume selects its hub with `_argocd_discover_hub` in the `include_role` task's `vars:`, the
+role-scoped counterpart of `--argocd-resume-only`'s per-hub resume in
+`playbooks/argocd_resume.yml`.
+
 `--min-managed-clusters` semantics match the Python CLI: leave
 `acm_switchover_operation.min_managed_clusters` unset or null to derive the
 expected non-local ManagedCluster names/count from preflight. Restore-only activation defaults to a minimum of one. Restore-only records no expected name in either phase, as the Python CLI does; `acm_switchover_managed_clusters` never supplies expected names or a count. To permit an empty destination through both activation and post-activation, explicitly set `min_managed_clusters: 0` and have no expected names. `allow_zero_managed_clusters` affects only post-activation resolution when the minimum is omitted and no names are expected. An explicit

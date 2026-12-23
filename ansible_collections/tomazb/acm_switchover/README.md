@@ -22,6 +22,19 @@ execution-environment posture, and the local validation commands.
 - checkpoint action plugin support and custom modules used by the workflow
 - Argo CD management and decommission automation roles included in this collection
 
+## Protected internal inputs
+
+Internal `_acm_*`, `_argocd_*` and `_checkpoint_*` variables and the collection's listed internal
+results (including `acm_switchover_preflight_summary` and `acm_switchover_validation_results`) are
+control state, not inputs. Supplied as extra vars (`-e`), they are refused at the protected
+preflight verdict, primary preparation, decommission and Argo CD recovery decisions and inside the
+`checkpoint_phase`, `acm_uid_guarded_delete` and `acm_decommission_confirm` actions, before any
+checkpoint or hub write (#517). A partial entry into those roles (tags, `--start-at-task`,
+`tasks_from`) that cannot establish its own earlier steps refuses instead of reporting success,
+including entering `roles/argocd_manage/tasks/pause.yml` or `resume.yml` alone in `execute` mode.
+See [`docs/variable-reference.md`](docs/variable-reference.md) for the reserved set and the direct
+Argo CD resume hub selector.
+
 ## Argo CD Safety Boundary
 
 Unscoped discovery reports Argo CD as absent when fresh Kubernetes API discovery confirms that
