@@ -142,6 +142,37 @@ def test_a_policy_refusal_reaches_no_recovery_writer(
     assert "argocd_repause_required" not in run.checkpoint["operational_data"]
 
 
+@pytest.mark.parametrize("restore_only", [False, True], ids=["switchover", "restore-only"])
+def test_a_failed_secondary_resume_ends_neither_the_rescue_nor_the_original_failure(
+    run_distinct_hub_playbook, tmp_path, restore_only
+):
+    """#744: an ordinary resume failure is best effort. The primary is still resumed, the checkpoint
+    is still rewound, and the run ends with the failure that started the rescue."""
+    record = (_restore_only_checkpoint if restore_only else _checkpoint)()
+    record["completed_phases"] = ["preflight", "primary_prep"]
+    run = run_distinct_hub_playbook(
+        restore_only=restore_only,
+        primary_applications=[] if restore_only else [_paused("primary-owned")],
+        secondary_applications=[_paused("secondary-owned")],
+        secondary_patch_failure_status=500,
+        checkpoint_record=record,
+        variables=_variables(),
+        playbook=_playbook_failing_in_activation(
+            tmp_path, "restore_only.yml" if restore_only else "switchover.yml", _FAILURES["ordinary"]
+        ),
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert any(request["method"] == "PATCH" for request in run.secondary_requests), output
+    assert _names(run.secondary_patches) == []
+    assert _names(run.primary_patches) == ([] if restore_only else ["primary-owned"]), output
+    if not restore_only:
+        assert "primary_prep" not in run.checkpoint["completed_phases"]
+    last_failure = output.rsplit("TASK [Re-raise original", 1)
+    assert len(last_failure) == 2 and "an ordinary activation failure" in last_failure[1], output
+
+
 # --- the restore-only rescue keeps to its own hub --------------------------------------------------
 
 _ROUTINGS: dict[str, dict[str, Any]] = {
