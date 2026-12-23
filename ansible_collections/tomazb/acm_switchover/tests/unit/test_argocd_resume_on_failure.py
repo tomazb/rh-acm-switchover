@@ -186,7 +186,7 @@ def test_switchover_rescue_reset_preserves_argocd_run_id_for_retry():
 
 
 def test_switchover_rescue_reset_preserves_argocd_discovery_namespaces_for_retry():
-    """Failed resume-on-failure retries must keep trusted namespace hints for scoped rediscovery."""
+    """The reset after a failed run must keep the saved namespaces, which older versions read on a retry."""
     playbook = _load_playbook("switchover.yml")
     _outer, recovery_block = _get_switchover_recovery_blocks(playbook)
     reset_tasks = [

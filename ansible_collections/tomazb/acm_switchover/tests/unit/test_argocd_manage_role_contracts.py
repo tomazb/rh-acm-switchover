@@ -144,7 +144,7 @@ class TestArgoCDDiscover:
             )
 
     def test_discover_keeps_cluster_wide_path_without_trusted_namespaces(self):
-        """Default discovery must remain cluster-wide when no trusted namespace list exists."""
+        """Discovery must remain cluster-wide unless a namespace is configured."""
         action = "tomazb.acm_switchover.acm_k8s_read_outcome"
         lists = [task[action] for task in self.flat_tasks if action in task]
         assert len(lists) == 1
@@ -155,14 +155,14 @@ class TestArgoCDDiscover:
         assert params["resource_name"] == "applications"
         assert params["allow_absent_api_version"] is True
 
-    def test_discover_uses_scoped_list_when_trusted_namespaces_present(self):
-        """Trusted namespace hints must trigger per-namespace Application listing."""
+    def test_discover_uses_scoped_list_for_an_explicit_namespace(self):
+        """An explicit namespace must trigger the namespaced Application listing."""
         scoped_tasks = [
             t
             for t in self.flat_tasks
             if t.get("name") == "List Applications in trusted namespaces" and "kubernetes.core.k8s_info" in t
         ]
-        assert scoped_tasks, "discover.yml must list Applications per trusted namespace when hints exist"
+        assert scoped_tasks, "discover.yml must list the Applications of an explicit namespace"
         assert "loop" in scoped_tasks[0]
         assert "_argocd_trusted_discovery_namespaces" in str(scoped_tasks[0]["loop"])
 

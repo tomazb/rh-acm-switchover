@@ -197,6 +197,27 @@ def _applicationset_message(namespace: str, name: str, parent: str) -> str:
     )
 
 
+def _parent_claims(marks: dict[str, tuple[Optional[str], str]]) -> dict[str, list[str]]:
+    """Return each parent the child claims to have, as Argo CD writes it, with the marks that name it.
+
+    The tracking ID and the Argo CD label can name different parents, for example after a change of the
+    tracking method, and Argo CD follows the one that its tracking method reads. So each is a claim.
+    The label is a copy only when it is the instance of the tracking ID, which Argo CD cuts to 63
+    characters and then to the last letter or digit (v2.14.10, v3.2.0: SetAppInstance in
+    util/argo/resource_tracking.go). The generic label is no claim: Helm sets it too.
+    """
+    instances = {key: "_".join(part for part in parent if part is not None) for key, parent in marks.items()}
+    tracked_by = instances.get(ARGOCD_TRACKING_ID_ANNOTATION)
+    label = instances.get(ARGOCD_INSTANCE_LABEL)
+    if tracked_by is not None and len(tracked_by) > 63 and label == tracked_by[:63].rstrip("-_."):
+        label = tracked_by
+    claims: dict[str, list[str]] = {}
+    for key, instance in ((ARGOCD_TRACKING_ID_ANNOTATION, tracked_by), (ARGOCD_INSTANCE_LABEL, label)):
+        if instance is not None:
+            claims.setdefault(instance, []).append(key)
+    return claims
+
+
 def _names(parent: tuple[Optional[str], str], identity: tuple[str, str]) -> bool:
     """Return True if a mark can mean the Application with this identity: a plain name means every namesake."""
     return parent[1] == identity[1] and parent[0] in (None, identity[0])
@@ -239,27 +260,28 @@ def _parent_application_message(
             "turn off auto-sync on each auto-syncing Application named here (an ignoreDifferences rule is not enough)"
         )
 
-    # The generic label is no claim. With a valid tracking ID the Argo CD label is a copy of it,
-    # cut to 63 characters.
-    claim = child.parent_marks.get(ARGOCD_TRACKING_ID_ANNOTATION) or child.parent_marks.get(ARGOCD_INSTANCE_LABEL)
-    if claim is not None:
-        parent = "/".join(part for part in claim if part is not None)
+    unresolved = {}
+    for instance, marks in _parent_claims(child.parent_marks).items():
+        claim = child.parent_marks[marks[0]]
         # The child counts: an Application can manage itself.
         found = any(_names(claim, application.identity) for application in applications)
-        if not whole_hub and (claim[0] is None or not found):
-            problems.append(
-                f"its Argo CD tracking metadata names the parent {parent}, which discovery limited to one namespace "
-                "cannot identify"
-            )
+        if not found or (claim[0] is None and not whole_hub):
+            unresolved[instance.replace("_", "/", 1)] = marks
+    if unresolved:
+        many = len(unresolved) > 1
+        claimed = f"its Argo CD tracking metadata names the parent{'s' if many else ''} {' and '.join(unresolved)}"
+        if not whole_hub:
+            problems.append(f"{claimed}, which discovery limited to one namespace cannot identify")
             remedies.append(
                 "unset acm_switchover_argocd.namespace, so that the next check covers the whole hub, "
                 "or turn off the child's auto-sync at its source"
             )
-        elif not found:
-            problems.append(f"its Argo CD tracking metadata names the parent {parent}, which was not found on this hub")
+        else:
+            problems.append(f"{claimed}, which {'were' if many else 'was'} not found on this hub")
             remedies.append(
-                "turn off the child's auto-sync at its source, or, if that parent no longer manages the child, remove "
-                f"both {ARGOCD_TRACKING_ID_ANNOTATION} and {ARGOCD_INSTANCE_LABEL} from it"
+                "turn off the child's auto-sync at its source, or, if "
+                f"{'those parents no longer manage' if many else 'that parent no longer manages'} the child, remove "
+                f"{' and '.join(key for marks in unresolved.values() for key in marks)} from it"
             )
     if not problems:
         return None

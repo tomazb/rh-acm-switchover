@@ -2007,20 +2007,22 @@ For retries and standalone resume in both runtimes, explicit and
 persisted namespace scopes are validated raw as Kubernetes DNS-1123 labels
 before any API request: malformed mappings, explicit `null`, non-list values,
 or invalid/whitespace-padded namespace entries fail closed before discovery.
-Every pause, first or retried, reads the Applications of the whole hub; only an
-explicit `acm_switchover_argocd.namespace` limits it. The persisted namespaces
-limit the resume of the collection.
-When the collection reads by namespace, every validated namespace must
-return exactly one positively successful discovery result before any
-Application is aggregated, filtered, or patched. A failed, skipped,
-unreachable, malformed, incomplete, or mixed present/absent namespace result
-invalidates the entire discovery; partial Applications are never mutated.
+Every pause, first or retried, reads the Applications of the whole hub, and so
+does the resume of the collection; only an explicit
+`acm_switchover_argocd.namespace` limits them. The persisted namespaces are
+written only for older versions, which limit a retry or a resume to them. The
+collection still uses the hub names in that record: a hub that is not in it had
+no Argo CD at the pause, so a resume does not fail when that hub does not serve
+the Application API.
+With an explicit namespace, that namespace must return exactly one positively
+successful discovery result before any Application is filtered or patched. A
+failed, skipped, unreachable, or malformed result stops the discovery.
 
 **Managed pause safety checks.** The Applications of both hubs are checked for these blockers before the first pause patch. A run refused by that first check pauses nothing:
 - ApplicationSet-managed child Applications that touch ACM resources are not patched and stop the run, also when their auto-sync is off. The ApplicationSet controller can revert child edits, so pause or update the parent ApplicationSet, generator, or template, then retry.
 - A child Application whose parent is another Application (app-of-apps) is not patched while the parent can restore its auto-sync. This applies to an auto-sync Application that touches ACM resources. The run is refused when:
   - an Application on the same hub that may be its parent has auto-sync on. The message names each such Application and says why. Turn off auto-sync on all of them, then retry. The run is refused even if it would pause that parent too: the parent can sync between the two patches.
-  - the child names a parent that was not found on that hub, so its auto-sync state is unknown. Turn off the child's auto-sync at its source. Or, if that parent no longer manages the child, remove both the `argocd.argoproj.io/tracking-id` annotation and the `argocd.argoproj.io/instance` label. Then retry.
+  - the child names a parent that was not found on that hub, so its auto-sync state is unknown. Turn off the child's auto-sync at its source. Or, if that parent no longer manages the child, remove the marks that the message lists: the `argocd.argoproj.io/tracking-id` annotation, the `argocd.argoproj.io/instance` label, or both. Then retry.
   - `acm_switchover_argocd.namespace` limits discovery to one namespace, and the child names a parent outside it or a parent without a namespace. A name without a namespace does not say which Argo CD instance wrote it, so it means every Application with that name on the hub. Unset the variable, so that the next check covers the whole hub, then retry.
 - Auto-sync Applications whose `status.resources` is missing, empty, or malformed (an entry without a usable kind or namespace) block the workflow because ACM impact cannot be ruled out. Refresh/sync the Application until Argo CD reports its resources, or inspect and pause it manually.
 
@@ -2034,7 +2036,7 @@ After such a stop, fix the reported cause and retry the switchover, or give up a
 
 Auto-sync counts as off when `spec.syncPolicy.automated` is absent or null, or when `automated.enabled` is the boolean `false`. Any other value of `enabled` counts as on. An Application with auto-sync off is not paused and does not block, except for the ApplicationSet case above.
 
-An Application may be the parent of a child when its `status.resources` lists the child (group `argoproj.io`, kind `Application`, same name and namespace), or when one of these marks on the child names it: the `argocd.argoproj.io/tracking-id` annotation, if it was written for the child itself, the `argocd.argoproj.io/instance` label, or the generic `app.kubernetes.io/instance` label. Helm and others set the generic label too, so it blocks only when an Application with that name has auto-sync on. A list or a mark never proves that the relation is real, so an Application that only looks like the parent can block too.
+An Application may be the parent of a child when its `status.resources` lists the child (group `argoproj.io`, kind `Application`, same name and namespace), or when one of these marks on the child names it: the `argocd.argoproj.io/tracking-id` annotation, if it was written for the child itself, the `argocd.argoproj.io/instance` label, or the generic `app.kubernetes.io/instance` label. Helm and others set the generic label too, so it blocks only when an Application with that name has auto-sync on. The annotation and the `argocd.argoproj.io/instance` label can name different parents, for example after a change of the tracking method; then both parents must be found. The label is not a second name when it is only the annotation's name as Argo CD shortens it, to at most 63 characters. A list or a mark never proves that the relation is real, so an Application that only looks like the parent can block too.
 
 What these checks cannot see:
 - The tool judges an Application by the resource list Argo CD last reported. Argo CD has no field that says whether that list is still current, so an Application that started to manage ACM resources after its last report is not recognised.

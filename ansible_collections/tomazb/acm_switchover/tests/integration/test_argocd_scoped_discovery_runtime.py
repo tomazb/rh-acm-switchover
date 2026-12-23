@@ -452,20 +452,22 @@ def test_scoped_result_contract_fails_closed(
     assert "protected failure" not in output
 
 
-def test_mixed_live_namespace_result_never_reaches_resume_and_stays_sanitized(tmp_path):
+@pytest.mark.parametrize("namespace", [None, "argocd"], ids=["whole-hub", "explicit-namespace"])
+def test_failed_application_list_never_reaches_resume_and_stays_sanitized(tmp_path, namespace):
     """Resume with a known run_id must fail closed when discovery cannot see Applications (ADR-0001).
 
     A paused app with a matching marker exists, so exiting 0 would silently drop an unresolved
-    resume obligation. Resume is the only mode that reads the saved namespaces.
+    resume obligation.
     """
     protected_detail = "seeded-secret-token /sensitive/kubeconfig"
     run_id = "expected-run"
     primary = FakeArgoCDHub(
         cluster_uid="primary-uid",
         applications=[
-            application("argocd", "partial-result-app", automated=False, run_id=run_id),
+            application("argocd", "paused-app", automated=False, run_id=run_id),
         ],
-        namespace_list_failures={"team-gitops": protected_detail},
+        namespace_list_failures={"argocd": protected_detail},
+        cluster_application_list_response=(500, {"kind": "Status", "code": 500, "message": protected_detail}),
     )
     secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
     try:
@@ -479,11 +481,10 @@ def test_mixed_live_namespace_result_never_reaches_resume_and_stays_sanitized(tm
                 "acm_switchover_argocd": {
                     "mode": "resume",
                     "run_id": run_id,
+                    **({"namespace": namespace} if namespace else {}),
                 },
                 "acm_switchover_argocd_advisory": True,
-                "acm_switchover_argocd_discovery_namespaces": {
-                    "primary": ["argocd", "team-gitops"],
-                },
+                "acm_switchover_argocd_discovery_namespaces": {"primary": ["argocd"]},
             },
         )
         output = completed.stdout + completed.stderr
@@ -1015,6 +1016,31 @@ def test_a_child_in_one_argocd_instance_pauses_once_its_parent_is_off(tmp_path, 
         secondary.close()
 
 
+def test_a_tracking_id_does_not_hide_the_parent_that_the_label_names(tmp_path):
+    """#638: the child moved from blue/old to an Application of another Argo CD, which tracks by label."""
+    child = application("blue", "child", automated=True)
+    child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = "blue_old:argoproj.io/Application:blue/child"
+    child["metadata"]["labels"] = {"argocd.argoproj.io/instance": "active"}
+    primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("blue", "owned", automated=True)])
+    secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid",
+        applications=[
+            child,
+            application("blue", "old", automated=False, acm_touching=False),
+            application("openshift-gitops", "active", automated=True, acm_touching=False),
+        ],
+    )
+    try:
+        completed, output = _run_two_hub_primary_prep(tmp_path, primary, secondary, namespace="blue")
+
+        assert completed.returncode == 2, output
+        assert "names the parent active, which discovery limited to one namespace cannot identify" in output
+        assert primary.patches == [] and secondary.patches == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
 def test_a_blocker_that_appears_after_the_first_check_leaves_the_primary_paused(tmp_path):
     """The documented limit of the first check: the secondary's own pause discovers it again (#638)."""
     primary = FakeArgoCDHub(cluster_uid="primary-uid", applications=[application("argocd", "owned", automated=True)])
@@ -1234,6 +1260,47 @@ def test_standalone_resume_discovers_both_hubs_and_reports_each_changed_patch_on
         secondary.close()
 
 
+@pytest.mark.parametrize("api_served", [True, False], ids=["api-served", "api-not-served"])
+def test_standalone_resume_attempts_a_hub_that_was_saved_without_namespaces(tmp_path, api_served):
+    """#638: the saved map says which hubs had Argo CD, also when a hub had no Application then."""
+    run_id = "expected-run"
+    primary = FakeArgoCDHub(
+        cluster_uid="primary-uid",
+        applications=[application("new-team", "late", automated=False, run_id=run_id)],
+        application_api_available=api_served,
+    )
+    secondary = FakeArgoCDHub(
+        cluster_uid="secondary-uid",
+        applications=[application("team-gitops", "secondary-owned", automated=False, run_id=run_id)],
+    )
+    try:
+        hubs = _write_hub_inputs(tmp_path, primary, secondary)
+        record = _checkpoint(run_id, hubs)
+        record["operational_data"]["argocd_discovery_namespaces"]["primary"] = []
+        checkpoint_path = tmp_path / "empty-list-checkpoint.json"
+        checkpoint_path.write_text(json.dumps(record), encoding="utf-8")
+        completed = _run_playbook(
+            tmp_path,
+            "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
+            {
+                "acm_switchover_hubs": hubs,
+                "acm_switchover_operation": _RESUME_OPERATION,
+                "acm_switchover_execution": {
+                    "mode": "execute",
+                    "checkpoint": {"enabled": True, "backend": "file", "path": str(checkpoint_path)},
+                },
+            },
+        )
+        output = completed.stdout + completed.stderr
+        assert completed.returncode == (0 if api_served else 2), output
+        assert ("Cannot verify Argo CD resume obligations" in output) is not api_served
+        assert [entry["name"] for entry in primary.patches] == (["late"] if api_served else [])
+        assert [entry["name"] for entry in secondary.patches] == ["secondary-owned"]
+    finally:
+        primary.close()
+        secondary.close()
+
+
 def test_standalone_resume_swapped_hubs_honors_remap_under_extra_vars(tmp_path):
     """Extra vars (-e) for acm_switchover_hubs must not defeat swapped-hub routing in argocd_resume.yml (#449)."""
     run_id = "swapped-resume-run"
@@ -1300,18 +1367,8 @@ def test_standalone_resume_swapped_hubs_honors_remap_under_extra_vars(tmp_path):
             "automated"
             in orig_secondary.get_application("ns-orig-secondary", "orig-secondary-app")["spec"]["syncPolicy"]
         )
-        orig_primary_list_req = {
-            "method": "GET",
-            "path": "/apis/argoproj.io/v1alpha1/namespaces/ns-orig-primary/applications",
-        }
-        orig_secondary_list_req = {
-            "method": "GET",
-            "path": "/apis/argoproj.io/v1alpha1/namespaces/ns-orig-secondary/applications",
-        }
-        assert orig_primary_list_req in orig_primary.requests
-        assert orig_secondary_list_req not in orig_primary.requests
-        assert orig_secondary_list_req in orig_secondary.requests
-        assert orig_primary_list_req not in orig_secondary.requests
+        assert _application_reads(orig_primary.requests) == {_APPLICATION_LIST["path"]}
+        assert _application_reads(orig_secondary.requests) == {_APPLICATION_LIST["path"]}
     finally:
         orig_primary.close()
         orig_secondary.close()
@@ -1641,9 +1698,7 @@ def test_digit_leading_namespace_pause_retry_and_standalone_resume(tmp_path):
         assert [(entry["namespace"], entry["name"]) for entry in primary.patches[patches_before_resume:]] == [
             ("9-team", "acm-digit")
         ]
-        assert "/apis/argoproj.io/v1alpha1/namespaces/9-team/applications" in _application_reads(
-            primary.requests[requests_before_resume:]
-        )
+        assert _application_reads(primary.requests[requests_before_resume:]) == {_APPLICATION_LIST["path"]}
         assert "automated" in primary.get_application("9-team", "acm-digit")["spec"]["syncPolicy"]
     finally:
         primary.close()

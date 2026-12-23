@@ -224,6 +224,9 @@ def _parent_blocks(case: ArgocdParentChildCase, whole_hub: bool) -> bool:
     if case.parent_discovered and case.parent_autosync_enabled:
         if case.listed or case.evidence in {"tracking-id", "label", "generic-label"}:
             return True
+    # The label is a claim of its own, and no Application has that name.
+    if case.label_names_another:
+        return True
     if case.evidence not in {"tracking-id", "label"}:
         return False
     # A plain name can also mean the child itself.

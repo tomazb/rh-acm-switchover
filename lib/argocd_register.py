@@ -224,7 +224,7 @@ class ArgocdPauseRegister:
         run_id = argocd_lib.run_id_or_new(existing_run_id)
         if not self.dry_run:
             self.state._set_config(STATE_KEY_ARGOCD_RUN_ID, run_id)
-        # This version always reads the whole hub. Older versions read these namespaces on a retry.
+        # Written for older versions only, which read these namespaces on a retry. This version reads the whole hub.
         self._store._persist_discovery_namespaces_by_hub(discovery_namespaces_by_hub)
         summary = PauseSummary(run_id=run_id, dry_run=self.dry_run)
         paused_apps: List[Dict[str, Any]] = self._load_entries()

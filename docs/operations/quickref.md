@@ -256,7 +256,7 @@ python acm_switchover.py --argocd-resume-only --primary-context <p> --secondary-
 
 Bash: `./scripts/argocd-manage.sh` was removed. Use the Python CLI or Ansible collection instead.
 
-Safety: Managed pause blocks ApplicationSet-managed child Applications, child Applications whose parent, or an Application that may be their parent, has auto-sync on, or whose parent could not be identified on that hub, auto-sync Applications with missing, empty, or malformed `status.resources`, and any Application that still has auto-sync after the pause patch is re-read. Remediate ApplicationSet cases by pausing/updating the parent ApplicationSet, generator, or template, and app-of-apps cases by turning off auto-sync on the parent Application, not the child Application. Applications are judged by the resource list Argo CD last reported.
+Safety: Managed pause blocks ApplicationSet-managed child Applications, child Applications whose parent, or an Application that may be their parent, has auto-sync on, or whose parent could not be identified on that hub, auto-sync Applications with missing, empty, or malformed `status.resources`, and any Application that still has auto-sync after the pause patch is re-read. Follow the remedy in the message: it differs by cause, and turning off auto-sync on the parent is not always enough. The causes and remedies are listed under [Managed pause safety checks](usage.md#argo-cd-detection-and-management). Applications are judged by the resource list Argo CD last reported.
 
 Note: Resume patches only Applications whose `paused-by` marker exactly matches
 the persisted run ID. A missing marker is an idempotent no-op. A different run
