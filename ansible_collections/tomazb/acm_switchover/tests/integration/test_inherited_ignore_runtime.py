@@ -278,21 +278,54 @@ def test_every_playbook_with_ignore_errors_added_to_its_play_is_refused(tmp_path
     _assert_refused(output, tmp_path, hubs)
 
 
-# --- The shipped playbooks: their own ignore_errors never reaches a role. ---
+# --- Together with a reserved extra var (#517). ---
+
+
+@pytest.mark.parametrize("entry", ["finalization", "switchover"])
+@pytest.mark.parametrize("ignored", [True, False], ids=["ignored", "not-ignored"])
+def test_the_ignore_keyword_is_refused_first_and_then_the_reserved_name(tmp_path, hubs, entry, ignored):
+    """Under ``ignore_errors: true`` the refusal of a reserved name would be ignored as well, so the entry
+    check decides first. Without the keyword the reserved name is refused, still before any request."""
+    if entry == "switchover":
+        document = yaml.safe_load((COLLECTION / "playbooks/switchover.yml").read_text(encoding="utf-8"))
+        document[0].update({"ignore_errors": True} if ignored else {})
+        playbook = tmp_path / "switchover.yml"
+        _write_yaml(playbook, document)
+    else:
+        playbook = _role_playbook(tmp_path, entry, play_extra={"ignore_errors": True} if ignored else {})
+
+    output = _run(tmp_path, hubs, playbook, {}, extra_args=("-e", "_acm_forged=1"))
+
+    if ignored:
+        _assert_refused(output, tmp_path, hubs)
+        assert "ACM517_" not in output, output
+        return
+    assert output.rc != 0, output
+    assert _statuses(output, CHECK_TASK)[0] == "ok", output
+    assert REFUSAL not in output, output
+    assert "Refusing reserved internal names supplied as extra vars: _acm_forged." in output, output
+    assert "ignored=0" in output, output
+    assert hubs["routed"].requests == [] and hubs["override"].requests == []
+
+
+# --- The shipped playbooks: their own best-effort recovery gets past the check. ---
 
 
 @pytest.mark.parametrize(
     ("playbook", "hub"), [("switchover", "secondary"), ("switchover", "primary"), ("restore_only", "secondary")]
 )
 def test_the_shipped_recovery_includes_get_past_the_check(tmp_path, hubs, playbook, hub):
-    task = _shipped_task(f"playbooks/{playbook}.yml", f"Attempt Argo CD resume on {hub} hub after failure")
-    assert task["ignore_errors"] is True
+    """The recovery goes on by a rescue, never by an ignore keyword (#517)."""
+    name = f"Resume Argo CD on the {hub} hub after failure as best effort"
+    task = _shipped_task(f"playbooks/{playbook}.yml", name, block=True)
+    assert task["rescue"] and "ignore_errors" not in str(task)
     block = {"block": [{"name": "Fail the phase", "ansible.builtin.fail": {"msg": "failed"}}], "rescue": [task]}
     variables = _variables(tmp_path, hubs)
     variables["acm_switchover_features"]["argocd"].update(manage=True, resume_on_failure=True)
-    variables.update(_acm_rescue_under_journal=False, acm_switchover_argocd={"mode": "resume", "run_id": "run-742"})
+    variables.update(acm_switchover_argocd={"mode": "resume", "run_id": "run-742"})
+    internal = {"_acm_rescue_under_journal": False, "_acm_switchover_failure": "failed"}
     path = tmp_path / "recovery.yml"
-    _write_yaml(path, [{"hosts": "localhost", "gather_facts": False, "tasks": [block]}])
+    _write_yaml(path, [{"hosts": "localhost", "gather_facts": False, "vars": internal, "tasks": [block]}])
 
     output = _run(tmp_path, hubs, path, {}, variables=variables)
 

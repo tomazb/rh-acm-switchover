@@ -925,3 +925,77 @@ def test_the_adapter_refuses_reserved_teardown_evidence_supplied_as_extra_vars(r
     assert result["requests"] == []
     assert _mco_deletes(result) == []
     assert result["checkpoint"]["operational_data"] == result["checkpoint"]["before_operational_data"]
+
+
+# --------------------------------------------------------------------------------
+# #517: the parent finalization condition that selects the adapter above.
+# The shipped finalization main.yml is entered at that include with --start-at-task,
+# so the decision under test is the real condition, not a copy of it. An include
+# result is not reported as "ok" by the engine, so reaching the adapter is proved by
+# its first task, and reaching the next finalization step by its first task.
+# --------------------------------------------------------------------------------
+
+_SECONDARY_DISPOSITION = "Disable observability on the old hub for secondary disposition"
+_ADAPTER_GATE = "Require decommission confirmation for the MultiClusterObservability teardown"
+_NEXT_STEP_FIRST_TASK = "Start Restore cleanup without any proof or result"
+
+
+def _finalization_branch(**kwargs) -> dict:
+    kwargs.setdefault("destination_mco", "present")
+    kwargs.setdefault("destination_namespace", "present")
+    return run_decommission_role(finalization_main_secondary=True, **kwargs)
+
+
+def _recorded(result: dict, name: str) -> list:
+    return [task for task in result["tasks"] if task["name"] == name]
+
+
+def test_the_finalization_secondary_disposition_selects_the_observability_teardown():
+    """Positive control: ordinary inputs enter the adapter and tear the MCO down, with the
+    teardown authorized by the real finalization include rather than a confirmation."""
+    result = _finalization_branch(decommission_confirmed=False)
+
+    assert not [task for task in _recorded(result, _SECONDARY_DISPOSITION) if task["skipped"] or task["failed"]]
+    (gate,) = _recorded(result, _ADAPTER_GATE)
+    assert gate["result"]["authorization"] == "embedded"
+    assert len(_mco_deletes(result)) == 1
+    assert _policy_refusals(result) == []
+
+
+def test_a_reserved_operation_override_refuses_instead_of_skipping_the_teardown():
+    """`_acm_effective_operation` as an extra var would select the decommission branch and
+    silently skip the secondary Observability teardown; admission refuses it at the include."""
+    reserved = {
+        "_acm_effective_operation": {
+            "restore_only": False,
+            "method": "passive",
+            "old_hub_action": "decommission",
+            "activation_method": "patch",
+        }
+    }
+    result = _finalization_branch(extra_vars_overrides=reserved)
+
+    assert (_SECONDARY_DISPOSITION, "ACM517_RESERVED_EXTRA_VARS") in _policy_refusals(result)
+    assert not [task for task in _recorded(result, _SECONDARY_DISPOSITION) if task["skipped"]]
+    assert _recorded(result, _ADAPTER_GATE) == []
+    assert _recorded(result, _NEXT_STEP_FIRST_TASK) == []
+    assert _mco_requests(result) == []
+    assert result["returncode"] != 0
+    # The finalization phase rescue re-raises the refusal before its failure write.
+    checkpoint = result["checkpoint"]
+    assert checkpoint["operational_data"] == checkpoint["before_operational_data"]
+    assert [phase for phase in checkpoint["phases"] if phase.get("task_args", {}).get("status") == "fail"] == []
+
+
+def test_the_public_observability_bypass_still_skips_the_teardown():
+    """The documented `skip_observability_checks` bypass is preserved: the include is
+    skipped, nothing is refused, and finalization carries on to its next step."""
+    features = {"skip_rbac_validation": True, "skip_gitops_check": False, "skip_observability_checks": True}
+    result = _finalization_branch(extra_vars_overrides={"acm_switchover_features": features})
+
+    (include,) = _recorded(result, _SECONDARY_DISPOSITION)
+    assert include["skipped"]
+    assert _policy_refusals(result) == []
+    assert _recorded(result, _ADAPTER_GATE) == []
+    assert _mco_requests(result) == []
+    assert _recorded(result, _NEXT_STEP_FIRST_TASK)

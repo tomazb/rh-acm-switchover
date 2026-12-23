@@ -236,12 +236,10 @@ def test_each_phase_role_repauses_and_guards_its_entry_before_any_work(role):
 def test_each_fail_transition_carries_the_marker_request_and_keeps_the_original_failure(role):
     tasks = _load(ROLES / role / "tasks" / "main.yml")
     rescue = next(task for task in tasks if task.get("name") == f"Run {role} phase")["rescue"]
-    # #517: a policy refusal leaves the checkpoint and the re-pause marker untouched. The
-    # finalization role takes this step with its own #517 change.
-    if role != "finalization":
-        assert rescue[0]["name"] == "Re-raise a policy refusal before failure bookkeeping"
-        assert _is_refusal_reraise(rescue[0])
-        rescue = rescue[1:]
+    # #517: a policy refusal leaves the checkpoint and the re-pause marker untouched.
+    assert rescue[0]["name"] == "Re-raise a policy refusal before failure bookkeeping"
+    assert _is_refusal_reraise(rescue[0])
+    rescue = rescue[1:]
     assert [task["name"] for task in rescue] == [
         f"Record the original {role} failure",
         "Mark checkpoint failure",
@@ -259,10 +257,8 @@ def test_each_fail_transition_carries_the_marker_request_and_keeps_the_original_
     assert args["status"] == "fail" and args["phase"] == role
     assert args["error"] == "{{ _acm_phase_failure }}"
     assert "argocd.manage" in args["argocd_repause"] and "resume_on_failure" in args["argocd_repause"]
-    *reraise, report = mark["rescue"]
-    assert [task[CHECKPOINT]["propagate_refusal"]["msg"] for task in reraise] == (
-        [] if role == "finalization" else ["{{ _acm_phase_failure }} {{ ansible_failed_result.msg }}"]
-    )
+    reraise, report = mark["rescue"]
+    assert reraise[CHECKPOINT]["propagate_refusal"]["msg"] == "{{ _acm_phase_failure }} {{ ansible_failed_result.msg }}"
     assert report["ansible.builtin.fail"]["msg"].startswith("{{ _acm_phase_failure }}")
     assert rescue[2]["ansible.builtin.fail"]["msg"] == "{{ _acm_phase_failure }}"
     assert not [task for task in _walk(rescue) if "ignore_errors" in task]

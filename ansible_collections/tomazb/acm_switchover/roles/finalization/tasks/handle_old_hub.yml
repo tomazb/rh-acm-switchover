@@ -19,7 +19,9 @@
 
 - name: Set up old hub as secondary
   ignore_errors: false
-  when: ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
   vars:
     _acm_old_hub_restore_body:
       apiVersion: cluster.open-cluster-management.io/v1beta1
@@ -224,6 +226,7 @@
     context: "{{ acm_switchover_hubs.primary.context | default('') }}"
   register: _acm_old_hub_detachment_wait
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - not ansible_check_mode
@@ -240,39 +243,33 @@
       (waited: {{ _acm_old_hub_detachment_wait.waited | default(false) | bool }}, bound
       {{ _acm_old_hub_detachment_wait.wait_bound_seconds | default(0) }} s).
       This decides nothing; the decommission's detached check reads again and decides.
-  when: _acm_old_hub_detachment_wait is defined and _acm_old_hub_detachment_wait is not skipped
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_old_hub_detachment_wait is defined and _acm_old_hub_detachment_wait is not skipped
 
 # R4-04 (July design section 4): re-proven freshly before the integrated decommission, after
 # the read-only wait above.
 - name: Require the migration evidence before the integrated old hub decommission
   ansible.builtin.include_tasks: require_old_hub_evidence.yml
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - not ansible_check_mode
 
-- name: Build embedded decommission settings
-  ansible.builtin.set_fact:
-    _acm_switchover_embedded_decommission: >-
-      {{
-        (acm_switchover_decommission | default({}, true))
-        | combine({'confirmed': true}, recursive=True)
-      }}
-  when:
-    - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
-    - acm_switchover_execution.mode | default('dry_run') == 'execute'
-
+# #517: no confirmation is passed. The decommission role's controller gate recognizes this
+# include by its real ancestry when the operation selects decommission.
 - name: Decommission old hub
   ansible.builtin.include_role:
     name: tomazb.acm_switchover.decommission
-  vars:
-    _acm_embedded_decommission_confirmed: "{{ _acm_switchover_embedded_decommission.confirmed | default(false) | bool }}"
   register: _old_hub_decommission_role_result
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'decommission'
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
 
 - name: Determine old hub decommission completion
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     _old_hub_decommission_completed: >-
       {{
@@ -282,6 +279,7 @@
       }}
 
 - name: Determine old hub disposition
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     acm_switchover_old_hub_disposition:
       action: "{{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary') }}"

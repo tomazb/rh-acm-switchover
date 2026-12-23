@@ -39,6 +39,7 @@ PROTECTED_TASK_FILES = (
     "roles/decommission/tasks/teardown_one_managed_cluster.yml",
     "roles/common/tasks/observability_skip_legacy_note.yml",
     "roles/common/tasks/observability_skip_refusal.yml",
+    "roles/finalization/tasks/disable_old_hub_observability.yml",
     "roles/preflight/tasks/validate_inputs.yml",
     "roles/primary_prep/tasks/discover_resources.yml",
     "roles/primary_prep/tasks/main.yml",
@@ -101,6 +102,24 @@ UNPROTECTED_TASKS = {
         "Persist the post-activation name evidence",
         "Report the post-activation evidence a preview would record",
         "Persist the post-activation completion evidence",
+    },
+    # The old hub's passive Restore is outside #517.
+    "roles/finalization/tasks/handle_old_hub.yml": {
+        "Refuse to replace a passive sync Restore that could not be read",
+        "Delete existing restore so a fresh resource is created",
+        "Refuse to continue when the existing Restore was not deleted",
+        "Wait for deleted restore to disappear",
+        "Record that the deleted Restore freed the name",
+        "Refuse a passive sync Restore create that was not accepted",
+        "Refuse a passive sync Restore that could not be read back",
+        "Refuse an unproven passive sync Restore",
+    },
+    "roles/finalization/tasks/main.yml": {
+        "Refuse an invalid recorded migration journal",
+        "Restore saved BackupSchedule from checkpoint",
+        "Restore deferred auto-import reset flag from checkpoint",
+        "Handle old hub disposition",
+        "Verify old hub state after disposition",
     },
     "roles/preflight/tasks/validate_gitops.yml": {
         "Record generic GitOps drift warning",

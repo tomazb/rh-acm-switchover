@@ -45,12 +45,12 @@ def hubs():
         yield servers
 
 
-def _shipped_task(relative: str, name: str) -> dict:
-    """The shipped task called ``name`` in ``relative``, searched through blocks, rescues and always."""
+def _shipped_task(relative: str, name: str, *, block: bool = False) -> dict:
+    """The shipped task (or ``block``) called ``name`` in ``relative``, searched through blocks, rescues and always."""
 
     def walk(tasks):
         for task in tasks or []:
-            if task.get("name") == name and "block" not in task:
+            if task.get("name") == name and ("block" in task) is block:
                 yield task
             for section in ("block", "rescue", "always"):
                 yield from walk(task.get(section))

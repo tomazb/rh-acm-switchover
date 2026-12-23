@@ -171,6 +171,7 @@ def test_the_phase_result_reports_the_journaled_cleanup():
 _OLD_HUB_GATE = "require_old_hub_evidence.yml"
 
 
+_ADMIT = "lookup('tomazb.acm_switchover.admit_internal_inputs')"
 _EXECUTE_GATE = ["(acm_switchover_execution.mode | default('dry_run')) == 'execute'", "not ansible_check_mode"]
 
 
@@ -187,7 +188,7 @@ def test_each_old_hub_adapter_gates_itself_before_its_first_old_hub_request():
     assert _OLD_HUB_GATE not in _phase_includes()
     observability = _load("disable_old_hub_observability.yml")
     gate = _gate_position(observability, "Initialize the shared teardown's outcome recording")
-    assert gate["when"] == _EXECUTE_GATE
+    assert gate["when"] == [_ADMIT, *_EXECUTE_GATE]
     names = [task.get("name") for task in observability]
     assert names.index("Require durable checkpoint state before the old hub observability teardown") < names.index(
         gate["name"]
@@ -196,8 +197,9 @@ def test_each_old_hub_adapter_gates_itself_before_its_first_old_hub_request():
     secondary = next(task for task in handle if task.get("name") == "Set up old hub as secondary")["block"]
     assert secondary[0].get(_INCLUDE) == _OLD_HUB_GATE
     assert secondary[0]["when"] == _EXECUTE_GATE
-    decommission = _gate_position(handle, "Build embedded decommission settings")
+    decommission = _gate_position(handle, "Decommission old hub")
     assert decommission["when"] == [
+        _ADMIT,
         (
             "((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action"
             " | default('secondary')) == 'decommission'"

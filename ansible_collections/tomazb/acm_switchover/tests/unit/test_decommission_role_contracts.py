@@ -2699,6 +2699,7 @@ def run_decommission_role(
     standalone_playbook: bool = False,
     integrated_finalization: bool = False,
     integrated_finalization_secondary: bool = False,
+    finalization_main_secondary: bool = False,
     destination_mco: Optional[str] = None,
     destination_namespace: Optional[str] = None,
     acknowledge_observability_not_migrated: bool = False,
@@ -2754,7 +2755,14 @@ def run_decommission_role(
 
     if not allow_unknown_execution_mode and execution_mode not in ("execute", "validate", "dry_run"):
         raise ValueError(f"execution_mode={execution_mode!r} is not one of ('execute', 'validate', 'dry_run')")
-    entry_points = [standalone_playbook, integrated_finalization, integrated_finalization_secondary]
+    entry_points = [
+        standalone_playbook,
+        integrated_finalization,
+        integrated_finalization_secondary,
+        finalization_main_secondary,
+    ]
+    if finalization_main_secondary and start_at_task is None:
+        start_at_task = "Disable observability on the old hub for secondary disposition"
     if destination_restore_at_locator and not integrated_finalization:
         raise ValueError("destination_restore_at_locator only means something on the integrated decommission path")
     if destination_restore_appears_on_managed_cluster_list is not None:
@@ -2776,8 +2784,8 @@ def run_decommission_role(
         raise ValueError("earlier_invocation_facts applies only to the plain role entry point")
     if sum(1 for flag in entry_points if flag) > 1:
         raise ValueError(
-            "standalone_playbook, integrated_finalization and integrated_finalization_secondary "
-            "are different entry points; pick one"
+            "standalone_playbook, integrated_finalization, integrated_finalization_secondary and "
+            "finalization_main_secondary are different entry points; pick one"
         )
     _DESTINATION_STATES = ("present", "absent", "absent_crd", "unverifiable")
     for label, state in (("destination_mco", destination_mco), ("destination_namespace", destination_namespace)):
@@ -2793,6 +2801,7 @@ def run_decommission_role(
         destination_mco is not None
         or destination_namespace is not None
         or integrated_finalization_secondary
+        or finalization_main_secondary
         or integrated_finalization
     )
     if collection_root is not None and standalone_playbook:
@@ -3165,7 +3174,7 @@ def run_decommission_role(
                 "context": "secondary-hub",
                 "kubeconfig": str(secondary_kubeconfig),
             }
-        if integrated_finalization_secondary:
+        if integrated_finalization_secondary or finalization_main_secondary:
             vars_payload["acm_switchover_operation"] = complete_settings(
                 "acm_switchover_operation",
                 {
@@ -3196,19 +3205,20 @@ def run_decommission_role(
         # What finalization/tasks/main.yml publishes before any old-hub adapter: the validated
         # journal of a completed Restore cleanup and that cleanup's result (plan Task 11). Without
         # it an adapter entered directly must refuse before any mutation.
+        migration_facts = {
+            "_acm_journal": _completed_migration_journal(),
+            "_acm_has_journal": True,
+            "acm_switchover_journaled_restore_cleanup_result": {
+                "changed": False,
+                "step": "terminal",
+                "state": "completed",
+            },
+        }
         migration_context = (
             [
                 {
                     "name": f"{_HARNESS_TASK_PREFIX}publish the finalization migration context",
-                    "ansible.builtin.set_fact": {
-                        "_acm_journal": _completed_migration_journal(),
-                        "_acm_has_journal": True,
-                        "acm_switchover_journaled_restore_cleanup_result": {
-                            "changed": False,
-                            "step": "terminal",
-                            "state": "completed",
-                        },
-                    },
+                    "ansible.builtin.set_fact": migration_facts,
                 }
             ]
             if old_hub_evidence
@@ -3232,6 +3242,30 @@ def run_decommission_role(
                                         "name": "tomazb.acm_switchover.finalization",
                                         "tasks_from": "disable_old_hub_observability.yml",
                                     },
+                                },
+                            ],
+                        }
+                    ],
+                    sort_keys=False,
+                ),
+                encoding="utf-8",
+            )
+        elif finalization_main_secondary:
+            # #517: the REAL finalization main.yml, imported so that --start-at-task can begin at
+            # its secondary-disposition include. What the passed-over tasks would have published
+            # comes from play vars, which admission accepts like a fact of the role.
+            playbook_path.write_text(
+                yaml.safe_dump(
+                    [
+                        {
+                            "hosts": "localhost",
+                            "connection": "local",
+                            "gather_facts": False,
+                            "vars": {"acm_switchover_backup_completed_assessed": False, **migration_facts},
+                            "tasks": [
+                                {
+                                    "name": f"{_HARNESS_TASK_PREFIX}run the real finalization role",
+                                    "ansible.builtin.import_role": {"name": "tomazb.acm_switchover.finalization"},
                                 },
                             ],
                         }
@@ -4529,6 +4563,27 @@ def test_a_failed_standalone_substep_records_fail_and_leaves_the_phase_incomplet
     assert "decommission" not in checkpoint["completed_phases"]
     statuses = [entry["result"].get("checkpoint", {}).get("phase_status") for entry in checkpoint["phases"]]
     assert statuses == [None, "fail"], "the rescue must record a fail, and no pass"
+
+
+@pytest.mark.parametrize(
+    "forged",
+    [
+        {"acm_switchover_decommission_result": {"status": "pass", "changed": False}},
+        {"_old_hub_decommission_completed": True},
+        {"_acm_old_hub_evidence_proven": True},
+    ],
+    ids=["role-result", "completion", "migration-evidence"],
+)
+def test_the_integrated_path_refuses_a_forged_decommission_outcome(forged):
+    """#517: a supplied result would report the old hub as decommissioned, whatever the role did."""
+    result = run_decommission_role(integrated_finalization=True, extra_vars_overrides=forged)
+
+    refusals = _policy_refusals(result)
+    assert {code for _, code in refusals} == {"ACM517_RESERVED_EXTRA_VARS"}, _failed_task_names(result)
+    assert result["returncode"] != 0
+    assert result["requests"] == [] and result["delete_calls"] == []
+    assert "acm_switchover_old_hub_disposition" not in result["facts"]
+    assert result["checkpoint"]["operational_data"] == result["checkpoint"]["before_operational_data"]
 
 
 def test_actual_change_is_never_derived_from_check_mode():
