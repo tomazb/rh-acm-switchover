@@ -384,6 +384,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--start-at-task` starts past the entry checks and is unsupported in 2.0 (#515); such
   a run can change the checkpoint and replace an earlier report even though a module refuses. The
   Python CLI is unaffected.
+- **Breaking (Collection):** the Ansible Collection refuses a run whose caller hands a role
+  `ignore_errors: true` or `ignore_unreachable: true` from the play, a block, a `roles:` entry,
+  `import_role` or the `apply` of `include_role` (#742). Under `ignore_errors` Ansible ignored the
+  refusals that protect the collection's writes and ran no `rescue`, so a role could delete what it
+  had just refused to delete and end with exit code 0. Under `ignore_unreachable` a read that did
+  not reach its host looked like one that found nothing, and the entry check itself could be passed
+  over. The entry check that refuses `K8S_AUTH_*` now refuses both, before the first Kubernetes
+  request, in check mode as well, with no checkpoint and no report written. A template must
+  resolve to false to pass. Remove the keyword; to handle a failed run,
+  call the role with `include_role` in a block that has a `rescue`. `ignore_errors: true` on
+  `include_role` itself is not inherited by the role and is not refused, so the shipped playbooks
+  are unaffected. The Python CLI is unaffected.
 
 - **Collection execute mode requires the checkpoint (R4-04).** An executing `activation` refuses
   without `acm_switchover_execution.checkpoint.enabled: true`, because the journal lives there.
