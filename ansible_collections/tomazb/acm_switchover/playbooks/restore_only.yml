@@ -500,8 +500,11 @@
           tomazb.acm_switchover.acm_k8s_auth_env_check: {}
           ignore_errors: false
 
+        # A policy refusal (#517) is not an outcome: it publishes no report artifact.
         - name: Build restore-only report contract
-          when: lookup('tomazb.acm_switchover.admit_internal_inputs')
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - (ansible_failed_result | default({})).acm_switchover_policy_refusal is not defined
           ansible.builtin.set_fact:
             acm_switchover_report:
               schema_version: "1.0"
@@ -545,6 +548,9 @@
                 path: "{{ (acm_switchover_execution.report_dir | default('./artifacts')) ~ '/restore-only-report.json' }}"
                 report: "{{ acm_switchover_report }}"
                 checkpoint: "{{ (acm_switchover_execution | default({})).checkpoint | default({}, true) }}"
+              when:
+                - lookup('tomazb.acm_switchover.admit_internal_inputs')
+                - (ansible_failed_result | default({})).acm_switchover_policy_refusal is not defined
           rescue:
             - name: Fail on the unwritten restore-only report artifact without hiding the run's own failure
               when: lookup('tomazb.acm_switchover.admit_internal_inputs')

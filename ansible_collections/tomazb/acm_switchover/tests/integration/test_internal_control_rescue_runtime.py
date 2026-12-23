@@ -537,7 +537,7 @@ def test_a_replay_that_skips_a_hub_keeps_the_marker(run_replay):
         (
             {"supplied": {"_argocd_repause_hubs": ["secondary"]}},
             RESERVED,
-            "Resolve the recorded Argo CD re-pause obligation",
+            "Read checkpoint facts when repause_recovery is entered without _checkpoint_enter",
         ),
     ],
     ids=["another-obligation", "mock-list", "supplied-hubs"],

@@ -126,16 +126,23 @@ def _run_playbook_cli(
 # --- Finding 1: post_identity.yml rescue must propagate ACM517_* policy refusals ----------------
 
 
-@pytest.mark.parametrize("playbook_name", ["preflight.yml", "switchover.yml"])
+@pytest.mark.parametrize(
+    "playbook_name, restore_only",
+    [
+        ("preflight.yml", False),
+        ("switchover.yml", False),
+        ("restore_only.yml", True),
+    ],
+    ids=["preflight", "switchover", "restore_only"],
+)
 def test_preflight_rescue_propagates_execute_mock_apps_refusal_without_artifacts_or_fail_checkpoint(
-    run_distinct_hub_playbook, tmp_path, playbook_name
+    run_distinct_hub_playbook, tmp_path, playbook_name, restore_only
 ):
-    report_dir = tmp_path / "reports"
-    report_dir.mkdir()
+    actual_report_dir = tmp_path / "identity-barrier-artifacts"
     run = run_distinct_hub_playbook(
         playbook=playbook_name,
+        restore_only=restore_only,
         variables={
-            "acm_switchover_execution": {"report_dir": str(report_dir)},
             "acm_switchover_features": {
                 "skip_gitops_check": False,
                 "skip_rbac_validation": True,
@@ -150,12 +157,24 @@ def test_preflight_rescue_propagates_execute_mock_apps_refusal_without_artifacts
     assert run.completed.returncode != 0, output
     assert PROOF in output, output
     assert run.preflight_report == {}, run.preflight_report
-    assert not (report_dir / "preflight-report.json").exists(), "preflight-report.json must not be written on refusal"
+    assert run.report == {}, run.report
+    assert not (
+        actual_report_dir / "preflight-report.json"
+    ).exists(), "preflight-report.json must not be written on refusal"
+    assert not (
+        actual_report_dir / "switchover-report.json"
+    ).exists(), "switchover-report.json must not be written on refusal"
+    assert not (
+        actual_report_dir / "restore-only-report.json"
+    ).exists(), "restore-only-report.json must not be written on refusal"
     # Checkpoint was entered at identity_barrier, but must NOT have a failure transition recorded by post_identity.
     assert run.checkpoint.get("phase_status") != "fail", run.checkpoint
     assert run.checkpoint.get("errors") == [], run.checkpoint
     if playbook_name == "switchover.yml":
         assert "Re-raise a policy refusal before the switchover failure rescue" in output
+        assert "Prove the hub identity again before any failure-rescue write" not in output
+    elif playbook_name == "restore_only.yml":
+        assert "Re-raise a policy refusal before the restore-only failure rescue" in output
         assert "Prove the hub identity again before any failure-rescue write" not in output
 
 
@@ -460,12 +479,52 @@ def test_start_at_task_post_activation_pass_refused_over_pending_repause_marker(
             server.close()
 
 
-# --- Finding 3b: inner pause.yml / resume.yml tasks are not statically addressable --------------
+# --- Finding 3b: inner discover.yml / pause.yml / resume.yml tasks are not statically addressable -
 
 
 @pytest.mark.parametrize(
     "mode, start_task, extra_play_vars",
     [
+        (
+            "pause",
+            "Prove this role entry's Argo CD discovery of the hub",
+            {
+                "_argocd_published_discovery": {"status": "installed"},
+                "_argocd_live_filtered": {
+                    "acm_apps": [{**_running("primary-owned"), "autosync_enabled": True}],
+                    "all_apps": [{**_running("primary-owned"), "autosync_enabled": True}],
+                    "blocked_apps": [],
+                },
+                "acm_switchover_argocd_installed": True,
+                "acm_switchover_argocd_acm_apps": [{**_running("primary-owned"), "autosync_enabled": True}],
+            },
+        ),
+        (
+            "pause",
+            "Record discovered ACM apps",
+            {
+                "_argocd_live_filtered": {
+                    "acm_apps": [{**_running("primary-owned"), "autosync_enabled": True}],
+                    "all_apps": [{**_running("primary-owned"), "autosync_enabled": True}],
+                    "blocked_apps": [],
+                },
+                "_argocd_published_discovery": {"status": "installed"},
+            },
+        ),
+        (
+            "pause",
+            "Generate run_id if not provided",
+            {
+                "_argocd_published_discovery": {"status": "installed"},
+                "_argocd_live_filtered": {
+                    "acm_apps": [{**_running("primary-owned"), "autosync_enabled": True}],
+                    "all_apps": [{**_running("primary-owned"), "autosync_enabled": True}],
+                    "blocked_apps": [],
+                },
+                "acm_switchover_argocd_installed": True,
+                "acm_switchover_argocd_acm_apps": [{**_running("primary-owned"), "autosync_enabled": True}],
+            },
+        ),
         (
             "pause",
             "Remove automated sync policy and annotate with run-id",
@@ -485,6 +544,9 @@ def test_start_at_task_post_activation_pass_refused_over_pending_repause_marker(
         ("pause", "Attest this hub's Argo CD re-pause", {}),
     ],
     ids=[
+        "discover-prove-with-play-vars",
+        "discover-record-acm-apps-with-play-vars",
+        "discover-generate-run-id-with-play-vars",
         "pause-patch-with-play-vars",
         "resume-patch",
         "resume-summary",
@@ -492,7 +554,7 @@ def test_start_at_task_post_activation_pass_refused_over_pending_repause_marker(
         "pause-attest",
     ],
 )
-def test_start_at_task_inside_argocd_manage_pause_or_resume_cannot_bypass_discovery(
+def test_start_at_task_inside_argocd_manage_subtasks_cannot_bypass_discovery(
     tmp_path, mode, start_task, extra_play_vars
 ):
     primary = FakeArgoCDHub(cluster_uid="LIVE-PRIMARY", applications=[_running("primary-owned")])
@@ -536,13 +598,69 @@ def test_start_at_task_inside_argocd_manage_pause_or_resume_cannot_bypass_discov
             extra_args=["--start-at-task", start_task],
         )
         output = completed.stdout + completed.stderr
-        # Dynamic include_tasks prevents inner pause.yml/resume.yml tasks from being statically
+        # Dynamic include_tasks prevents inner discover/pause/resume tasks from being statically
         # addressable via --start-at-task: Ansible reports no matching task and runs zero tasks.
         assert "No matching task" in output or completed.returncode != 0, output
         assert f"TASK [tomazb.acm_switchover.argocd_manage : {start_task}]" not in output, output
         assert "ok=" not in output, output
         assert primary.patches == []
         assert secondary.patches == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
+def test_argocd_manage_dynamic_includes_preserve_tagged_pause_and_resume(tmp_path):
+    """Dynamic include_tasks in argocd_manage/tasks/main.yml preserves tag selection on pause and resume."""
+    primary = FakeArgoCDHub(cluster_uid="LIVE-PRIMARY", applications=[_running("primary-owned")])
+    secondary = FakeArgoCDHub(cluster_uid="LIVE-SECONDARY", applications=[_running("secondary-owned")])
+    try:
+        hubs = _write_hub_inputs(tmp_path, primary, secondary)
+        play = tmp_path / "tagged-argocd.yml"
+        play.write_text(
+            yaml.safe_dump(
+                [
+                    {
+                        "name": "Tagged include_role of argocd_manage",
+                        "hosts": "localhost",
+                        "connection": "local",
+                        "gather_facts": False,
+                        "tasks": [
+                            {
+                                "name": "Run argocd_manage with tag",
+                                "ansible.builtin.include_role": {
+                                    "name": "tomazb.acm_switchover.argocd_manage",
+                                    "apply": {"tags": ["argocd_only"]},
+                                },
+                                "vars": {"_argocd_discover_hub": "primary"},
+                                "tags": ["argocd_only"],
+                            }
+                        ],
+                    }
+                ],
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        for mode in ("pause", "resume"):
+            completed = _run_playbook_cli(
+                tmp_path,
+                play,
+                {
+                    "acm_switchover_hubs": hubs,
+                    "acm_switchover_argocd": {"mode": mode, "run_id": "run-tagged"},
+                    "acm_switchover_execution": _full_execution(tmp_path, checkpoint_enabled=False),
+                },
+                extra_args=["--tags", "argocd_only"],
+            )
+            output = completed.stdout + completed.stderr
+            assert completed.returncode == 0, (mode, output)
+        assert len(primary.patches) == 2
+        assert (
+            primary.patches[0]["body"]["metadata"]["annotations"]["acm-switchover.argoproj.io/paused-by"]
+            == "run-tagged"
+        )
+        assert primary.patches[1]["body"]["metadata"]["annotations"]["acm-switchover.argoproj.io/paused-by"] is None
     finally:
         primary.close()
         secondary.close()

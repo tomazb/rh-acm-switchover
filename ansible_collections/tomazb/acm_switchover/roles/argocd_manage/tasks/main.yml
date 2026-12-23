@@ -34,7 +34,7 @@
     - (acm_switchover_argocd_mode_override | default(acm_switchover_argocd.mode | default('pause'))) == 'resume'
 
 - name: Discover Argo CD Applications
-  ansible.builtin.import_tasks: discover.yml
+  ansible.builtin.include_tasks: discover.yml
 
 - name: Pause autosync
   ansible.builtin.include_tasks: pause.yml

@@ -1,7 +1,7 @@
 """YAML contract tests for the argocd_manage role task files.
 
 These tests verify the structural safety contracts of the argocd_manage role:
-- Discover always runs first via import_tasks (not include_tasks).
+- Discover always runs first via dynamic include_tasks (#517), after entry guards.
 - Pause and resume are gated on explicit mode selection.
 - Mock path is cleanly separated from the live cluster path.
 - Live discovery has a rescue block that handles missing CRD gracefully
@@ -31,7 +31,7 @@ class TestArgoCDManageMain:
     def setup_method(self):
         self.tasks = yaml.safe_load(ARGOCD_MAIN.read_text()) or []
 
-    def test_discovery_is_the_first_import_and_follows_execution_mode_validation(self):
+    def test_discovery_is_the_first_include_and_follows_execution_mode_validation(self):
         # Only the read-only K8S_AUTH_* check (#669) and settings check (#630) precede it.
         assert self.tasks[0] == {
             "name": "Refuse K8S_AUTH_* connection overrides before any Kubernetes call",
@@ -44,9 +44,15 @@ class TestArgoCDManageMain:
             "(acm_switchover_execution.mode | default('dry_run')) in ['execute', 'dry_run', 'validate']"
         ]
         assert "when" not in entry
-        first_import = next(task for task in self.tasks if "ansible.builtin.import_tasks" in task)
-        assert first_import["ansible.builtin.import_tasks"] == "discover.yml"
-        assert "when" not in first_import
+        assert not [task for task in self.tasks if "ansible.builtin.import_tasks" in task]
+        discover_includes = [
+            task for task in self.tasks[3:] if task.get("ansible.builtin.include_tasks") == "discover.yml"
+        ]
+        assert len(discover_includes) == 1
+        assert "when" not in discover_includes[0]
+        assert self.tasks.index(discover_includes[0]) < next(
+            i for i, task in enumerate(self.tasks) if task.get("ansible.builtin.include_tasks") == "pause.yml"
+        )
 
     def test_pause_is_conditional_on_pause_mode(self):
         """Pause task must only run when mode is 'pause' and use dynamic include_tasks (#517)."""
