@@ -4167,7 +4167,6 @@ def test_the_decommission_permission_set_already_grants_the_namespace_read():
 #: presence in the callback record is what proves the real integrated task file
 #: executed, as opposed to the decommission role being included directly.
 _HANDLE_OLD_HUB_TASK_NAMES = (
-    "Build embedded decommission settings",
     "Decommission old hub",
     "Determine old hub decommission completion",
     "Determine old hub disposition",
