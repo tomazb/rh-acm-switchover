@@ -223,7 +223,11 @@ To close this extra-vars vector, the collection refuses a run that supplies a Ji
 
 Unrelated templated fields inside `acm_switchover_execution` (for example
 `acm_switchover_execution.mode: "{{ target_mode }}"` when `checkpoint.enabled` is a literal
-boolean or absent) remain accepted, and static literal values in `-e` continue to work.
+boolean, in a complete `acm_switchover_execution` dictionary) remain accepted, and static literal
+values in `-e` continue to work. The complete-dictionary rule (#630; see
+[Supplying a settings dictionary](#supplying-a-settings-dictionary)) still applies whenever
+`acm_switchover_execution` is supplied — omit the entire `acm_switchover_execution` dictionary to
+keep role defaults.
 
 The refusal runs at every Kubernetes-reaching playbook and role entry (all except the local-only
 `discovery`), strictly after the `K8S_AUTH_*` (#669) and inherited
@@ -232,9 +236,12 @@ The refusal runs at every Kubernetes-reaching playbook and role entry (all excep
 start of every report-writing `always` or `rescue` section. It applies in every execution mode
 (`execute`, `dry_run`, `validate`) and native `--check`, before any Kubernetes request,
 checkpoint mutation, or report write, and propagates as a policy refusal without writing a
-failure checkpoint or report. The check never evaluates Jinja and never prints supplied values
-or untrusted keys; it reports only bounded offending key paths and actionable remediation (pass
-literal values in `-e`, or define non-varying values in inventory/vars).
+failure checkpoint or report. The check never evaluates Jinja and never prints template bodies or supplied scalar values. It
+reports only bounded, printable offending key paths (plain key names matching
+`[A-Za-z0-9_-]{1,64}`, capped at 20 paths and 128 characters per path; templated or non-printable
+keys are replaced with `<key>` and extra paths beyond 20 are counted rather than printed) and
+actionable remediation (pass literal values in `-e`, or define non-varying values in
+inventory/vars). Keep sensitive material out of mapping key names.
 
 Remaining #515 gaps — **unsupported in 2.0 (enforcement deferred to 2.1)**:
 

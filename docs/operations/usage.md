@@ -1304,7 +1304,9 @@ again.
   templated `acm_switchover_execution` or `checkpoint` mappings) supplied via `-e` / `extra_vars`
   (`ACM515_TEMPLATED_EXTRA_VARS`, breaking in 2.0, #515). Pass literal values in `-e` or define
   non-varying inventory/vars instead; unrelated templated fields such as
-  `acm_switchover_execution.mode` remain allowed when `checkpoint.enabled` is literal or absent.
+  `acm_switchover_execution.mode` remain allowed when `checkpoint.enabled` is a literal boolean
+  (the `#630` complete-dictionary requirement still applies whenever `acm_switchover_execution`
+  is supplied; omitting the entire dictionary keeps role defaults).
   `--start-at-task`, undocumented `tasks_from` entries, and inventory/play/vars templates whose
   value changes during a run (including task-dependent `environment` templates) are unsupported
   in 2.0 (enforcement deferred to 2.1). The Python CLI has no Ansible extra-vars templating and

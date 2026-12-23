@@ -850,7 +850,9 @@ inherited `ignore_errors`/`ignore_unreachable` (#742) guards, and inside `admit_
 and the protected controller actions (`checkpoint_phase`, `acm_decommission_confirm`,
 `acm_uid_guarded_delete`), before any Kubernetes request, checkpoint write, or report write.
 Unrelated templated fields such as `acm_switchover_execution.mode` remain accepted when
-`checkpoint.enabled` is literal or absent. Remaining `#515` gaps — `--start-at-task`,
+`checkpoint.enabled` is a literal boolean (the `#630` complete-dictionary requirement still
+applies whenever `acm_switchover_execution` is supplied; omitting the entire dictionary keeps
+role defaults). Remaining `#515` gaps — `--start-at-task`,
 undocumented `tasks_from` entries, and inventory/play/vars templates whose value changes during
 a run (including task-dependent `environment` templates) — are unsupported in 2.0, with
 enforcement deferred to 2.1. The Python CLI takes literal argparse flags and has no extra-vars
