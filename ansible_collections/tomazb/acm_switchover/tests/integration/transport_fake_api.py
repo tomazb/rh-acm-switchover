@@ -13,6 +13,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import urllib3
+from kubernetes.client.exceptions import ApiException
+from kubernetes.dynamic import DynamicClient
 
 READS = ("GET", "HEAD")
 WRITES = ("DELETE", "PUT", "POST", "PATCH")
@@ -68,13 +70,25 @@ class CountingApi:
         self._server.server_close()
 
 
-def send(api_client, method: str, url: str) -> Exception | None:
-    """One request through the SDK's own REST client, and the failure it ended in."""
+def send(api_client, method: str, url: str) -> None:
+    """One request through the SDK's own REST client."""
     kwargs = {} if method in READS else {"body": {}, "headers": {"Content-Type": "application/json"}}
     try:
         api_client.rest_client.request(method, url, **kwargs)
-    except Exception as exc:  # noqa: BLE001 -- the caller judges it, and what reached the server
-        return exc
+    except Exception:  # noqa: BLE001 -- only what reached the server counts
+        pass
+
+
+def refused_status(api_client, method: str) -> int | None:
+    """The status one request is refused with, or None if its reply was accepted.
+
+    kubernetes 37 judges the status above its REST client, so this sends through the dynamic client.
+    """
+    dynamic = DynamicClient(api_client, discoverer=lambda *_args: None)
+    try:
+        dynamic.request(method, "/restores", body=None if method in READS else {})
+    except ApiException as exc:
+        return exc.status
     return None
 
 
@@ -105,6 +119,5 @@ def assert_only_reads_are_repeated(api_client_for) -> None:
     # An API server redirects no resource request, so a redirect is an error and is not followed.
     for method in SENDS:
         with CountingApi("redirect") as api:
-            failure = send(api_client_for(api.url), method, api.url + "/restores")
+            assert refused_status(api_client_for(api.url), method) == 307, method
             assert api.requests == [(method, "/restores")], method
-            assert getattr(failure, "status", None) == 307, (method, failure)
