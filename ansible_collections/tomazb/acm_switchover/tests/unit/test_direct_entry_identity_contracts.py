@@ -88,6 +88,7 @@ def test_finalization_uses_the_same_proof_before_its_entry():
     assert names.index("Guard the finalization role entry") < barrier < names.index("Enter checkpointed phase")
     assert barrier < names.index("Re-pause Argo CD recorded by a failure rescue")
     assert tasks[barrier]["when"] == [
+        ADMIT,
         "not (acm_switchover_backup_lifecycle_inputs.finalization_completed | default(false) | bool)",
         "(acm_switchover_execution.mode | default('dry_run')) == 'execute'",
     ]

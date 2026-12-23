@@ -101,7 +101,8 @@ def test_every_collision_recreation_is_gated_on_a_proven_empty_locator():
     # deleted nothing fails before the restoration.
     guarded = cycle["block"][0]["block"][0]["tomazb.acm_switchover.acm_uid_guarded_delete"]
     assert guarded["expected_uid"] == "{{ _backup_schedule_collision_repair_uid }}"
-    assert cycle["rescue"][0]["when"] == "_backup_schedule_delete_refused | default(false) | bool"
+    assert cycle["rescue"][0]["name"] == "Re-raise a policy refusal before restoring the BackupSchedule"
+    assert cycle["rescue"][1]["when"] == "_backup_schedule_delete_refused | default(false) | bool"
     steps = [task.get("name") for task in restoration]
     restore_write = restoration[steps.index("Restore BackupSchedule from saved body after failed collision repair")]
     assert restore_write[_INCLUDE] == "write_backup_schedule_proven.yml"
