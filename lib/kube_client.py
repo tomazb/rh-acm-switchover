@@ -674,19 +674,30 @@ def api_call(
 
 
 def _repeat_only_reads(api_client: Any) -> None:
-    """Keep urllib3's three retries for GET and HEAD, and never let it repeat another request (#611).
+    """Leave GET and HEAD to urllib3's own retries, and never let it repeat another request (#611).
 
     urllib3 on its own also repeats a DELETE or PUT whose reply was lost, or that was answered 429
     or 503 with Retry-After: the second one then acts on, or reports, a hub the first already
-    changed. A failed connect may still be retried, because nothing was sent. ``other=0`` covers
-    TLS failures, which urllib3 would retry whatever the method.
+    changed. A failed connect may still be retried, because nothing was sent. A TLS failure may
+    not, because it can also come after the request was sent. Reads keep all of these retries:
+    strict reads have no other retry layer.
 
     The policy is given with each request because the SDK copies ``configuration.retries`` into its
     pool before a caller can set it, and urllib3 1.26 forgets a pool's own policy after a redirect.
     """
     pool_manager = api_client.rest_client.pool_manager
-    policy = Retry(total=3, other=0, allowed_methods=frozenset({"GET", "HEAD"}))
-    pool_manager.urlopen = functools.partial(pool_manager.urlopen, retries=policy)
+    urlopen = pool_manager.urlopen
+    # Only connects are left: this list excludes the methods it is used for (an empty one would
+    # allow them all), and TLS failures count as `other`, where urllib3 ignores the method.
+    write_policy = Retry(total=3, other=0, allowed_methods=frozenset({"GET", "HEAD"}))
+
+    def urlopen_by_method(method, url, **kwargs):
+        if method.upper() not in ("GET", "HEAD"):
+            # urllib3 follows a redirect through here with the retries that are left; they win.
+            kwargs.setdefault("retries", write_policy)
+        return urlopen(method, url, **kwargs)
+
+    pool_manager.urlopen = urlopen_by_method
 
 
 class KubeClient:
@@ -729,8 +740,9 @@ class KubeClient:
 
         # Configure only this per-context ApiClient instance.
         configuration = api_client.configuration
-        # Two retry layers: the HTTP client repeats reads only, and @retry_api_call (Tenacity)
-        # repeats whatever it wraps. A write without that decorator is therefore sent once.
+        # Two retry layers: the HTTP client repeats reads as urllib3 does by default, and
+        # @retry_api_call (Tenacity) repeats whatever it wraps. A write without that decorator is
+        # therefore sent once.
         _repeat_only_reads(api_client)
         configuration.timeout = request_timeout
         # The API server URL this context resolved to, for operator messages only (#629):

@@ -1,6 +1,5 @@
 """#611: the HTTP client under KubeClient repeats reads, and never a request that may have changed the hub."""
 
-import ssl
 from unittest.mock import patch
 
 import pytest
@@ -13,6 +12,7 @@ from ansible_collections.tomazb.acm_switchover.tests.integration.transport_fake_
     CountingApi,
     assert_only_reads_are_repeated,
     send,
+    tls_connects,
 )
 from lib.kube_client import KubeClient
 
@@ -55,21 +55,9 @@ def test_a_refused_connection_is_still_retried_because_nothing_was_sent(method):
 
 
 @pytest.mark.parametrize("method", SENDS)
-def test_a_tls_failure_is_not_retried_by_the_transport(method):
-    """urllib3 raises one also after a request was sent, and its counter for it ignores the method."""
-    api_client = _api_client("http://fake.invalid")
-    pool = api_client.rest_client.pool_manager.connection_from_url("http://fake.invalid")
-    connects = []
-
-    class Failing(urllib3.connection.HTTPConnection):
-        def connect(self):
-            connects.append(1)
-            raise ssl.SSLError("synthetic")
-
-    pool.ConnectionCls = Failing
-    send(api_client, method, "http://fake.invalid/restores")
-
-    assert len(connects) == 1
+def test_only_a_read_is_retried_after_a_tls_failure(method):
+    """A strict read has no retry layer of its own, and several waits end at the first failed read."""
+    assert tls_connects(_api_client("http://fake.invalid"), method) == SENDS[method]
 
 
 def test_callers_with_a_retry_layer_keep_its_attempts():

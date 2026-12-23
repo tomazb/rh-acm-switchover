@@ -8,12 +8,15 @@ taken here, below the client.
 from __future__ import annotations
 
 import socket
+import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import urllib3
+
 READS = ("GET", "HEAD")
 WRITES = ("DELETE", "PUT", "POST", "PATCH")
-# How often a request that is never answered, or answered "try again", reaches the server.
+# How often a request that is never answered, answered "try again" or broken by TLS is sent.
 SENDS = {**dict.fromkeys(READS, 4), **dict.fromkeys(WRITES, 1)}
 
 
@@ -72,6 +75,20 @@ def send(api_client, method: str, url: str) -> None:
         pass
 
 
+def tls_connects(api_client, method: str) -> int:
+    """How often one request connects when every TLS handshake fails, as while an API server restarts."""
+    connects = []
+
+    class Failing(urllib3.connection.HTTPConnection):
+        def connect(self):
+            connects.append(1)
+            raise ssl.SSLEOFError("synthetic")
+
+    api_client.rest_client.pool_manager.connection_from_url("http://fake.invalid").ConnectionCls = Failing
+    send(api_client, method, "http://fake.invalid/restores")
+    return len(connects)
+
+
 def assert_only_reads_are_repeated(api_client_for) -> None:
     """`api_client_for(url)` builds the client under test for a server."""
     for mode in ("drop", 429, 503):
@@ -79,8 +96,13 @@ def assert_only_reads_are_repeated(api_client_for) -> None:
             with CountingApi(mode) as api:
                 send(api_client_for(api.url), method, api.url + "/restores")
                 assert api.requests == [(method, "/restores")] * sends, (mode, method)
+    # urllib3 counts a TLS failure apart from the other ones, and ignores the method there.
+    for method, sends in SENDS.items():
+        assert tls_connects(api_client_for("http://fake.invalid"), method) == sends, ("tls", method)
     # A redirect is followed once, and the policy still holds at its target.
-    for method in WRITES:
+    # For a read it takes one of the three retries.
+    for method in SENDS:
         with CountingApi("redirect") as api:
             send(api_client_for(api.url), method, api.url + "/restores")
-            assert api.requests == [(method, "/restores"), (method, "/moved")], method
+            at_target = 3 if method in READS else 1
+            assert api.requests == [(method, "/restores")] + [(method, "/moved")] * at_target, method

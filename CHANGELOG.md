@@ -766,8 +766,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now repeated there. The client for the klusterlet repair on a managed cluster is unchanged.
   What you may notice: a Restore DELETE that is answered 429 or 503 stops finalization as
   `was not confirmed` instead of being repeated; rerun finalization. The Python CLI's own five
-  attempts, for the calls that have them, are unchanged. A TLS failure is no longer retried three
-  more times within each of those attempts, so it is reported sooner. Refs
+  attempts, for the calls that have them, are unchanged. A write that fails in TLS is not repeated by
+  the transport either; reads keep all the retries they had. Refs
   [#611](https://github.com/tomazb/rh-acm-switchover/issues/611).
 
 - **A resumed Python activation clears a `disable-auto-import` that came back on the destination

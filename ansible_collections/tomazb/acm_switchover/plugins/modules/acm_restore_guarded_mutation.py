@@ -206,7 +206,6 @@ generation_reported:
 """
 
 
-import functools  # noqa: E402
 import json  # noqa: E402
 
 from ansible.module_utils.basic import AnsibleModule  # noqa: E402
@@ -421,15 +420,25 @@ def _record_create_response(result: dict, body, name: str) -> None:
 
 
 def _repeat_only_reads(api_client) -> None:
-    """Keep urllib3's three retries for GET and HEAD; the guarded request is never repeated (#611).
+    """Leave GET and HEAD to urllib3's own retries; the guarded request is never repeated (#611).
 
     Mirrored from lib/kube_client.py, which explains the policy and why each request carries it.
     """
     from urllib3.util import Retry
 
     pool_manager = api_client.rest_client.pool_manager
-    policy = Retry(total=3, other=0, allowed_methods=frozenset({"GET", "HEAD"}))
-    pool_manager.urlopen = functools.partial(pool_manager.urlopen, retries=policy)
+    urlopen = pool_manager.urlopen
+    # Only connects are left: this list excludes the methods it is used for (an empty one would
+    # allow them all), and TLS failures count as `other`, where urllib3 ignores the method.
+    write_policy = Retry(total=3, other=0, allowed_methods=frozenset({"GET", "HEAD"}))
+
+    def urlopen_by_method(method, url, **kwargs):
+        if method.upper() not in ("GET", "HEAD"):
+            # urllib3 follows a redirect through here with the retries that are left; they win.
+            kwargs.setdefault("retries", write_policy)
+        return urlopen(method, url, **kwargs)
+
+    pool_manager.urlopen = urlopen_by_method
 
 
 def _resolve_restore_resource(kubeconfig: str, context: str, request_timeout, kind: str = RESTORE_KIND):
