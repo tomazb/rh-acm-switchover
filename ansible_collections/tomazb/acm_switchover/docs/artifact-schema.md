@@ -73,9 +73,12 @@ raw write result. The Python CLI refuses the same alias case for `--report-dir` 
 ### Refusals before a report
 
 Every entry that reaches Kubernetes first refuses any `K8S_AUTH_*` environment variable
-([Kubernetes connection environment](variable-reference.md#kubernetes-connection-environment-k8s_auth_))
-and an `ignore_errors: true` or `ignore_unreachable: true` inherited from the caller
+([Kubernetes connection environment](variable-reference.md#kubernetes-connection-environment-k8s_auth_)),
+an `ignore_errors: true` or `ignore_unreachable: true` inherited from the caller
 ([Inherited `ignore_errors` and `ignore_unreachable`](variable-reference.md#inherited-ignore_errors-and-ignore_unreachable)),
+and templated `acm_switchover_hubs` or `acm_switchover_execution.checkpoint.enabled` supplied via
+`-e` / `extra_vars` (`ACM515_TEMPLATED_EXTRA_VARS`,
+[Templated hub and checkpoint extra vars](variable-reference.md#templated-hub-and-checkpoint-extra-vars)),
 then checks that the supplied settings dictionaries are mappings and carry every documented key
 ([Supplying a settings dictionary](variable-reference.md#supplying-a-settings-dictionary)).
 A run refused by any of these checks writes no report, no summary and no checkpoint: the refusal
@@ -86,25 +89,28 @@ is in the Ansible output only. For the settings check that is because `report_di
 (such as `switchover-report.json`, which has no `generated_at` field) check the file timestamp or
 run context before relying on it.
 
-A run started past the entry check with `--start-at-task` is unsupported in 2.0 (#515), and it can
-change both reports and the checkpoint:
+A run started past the entry check with `--start-at-task` is unsupported in 2.0 (#515;
+enforcement deferred to 2.1), and it can change both reports and the checkpoint:
 
 - The `always` and `rescue` sections that write the switchover and restore-only reports, the
   decommission summary and the preflight failure report start with the same entry check
-  (`K8S_AUTH_*` and an inherited `ignore_errors` or `ignore_unreachable`).
+  (`K8S_AUTH_*`, inherited `ignore_errors` or `ignore_unreachable`, and templated hub or
+  `checkpoint.enabled` extra vars).
   Where that check runs and refuses, the report stays as it was. A late start can pass over these
   checks, or reach a report written elsewhere, such as the preflight report on invalid input, and
-  replace an earlier report. A user-written `tasks_from` entry into a report task file has the
-  same limit. Do not assume that existing files predate such a run.
+  replace an earlier report. An undocumented user-written `tasks_from` entry into a report task
+  file has the same limit (also unsupported in 2.0, enforcement deferred to 2.1). Do not assume
+  that existing files predate such a run.
 - Every `checkpoint_phase` call refuses `K8S_AUTH_*` set in the controller environment or the
   `environment` keyword. Names that only the module interpreter or a remote host adds are found by
   the entry checks and before each live identity read. After a late start the checkpoint can
   therefore record that a phase was entered, and, once a collection module has refused, that the
   phase failed.
 
-These guarantees assume an `environment` keyword that resolves to the same variable names for
-every task of the run, as the
-[variable reference](variable-reference.md#kubernetes-connection-environment-k8s_auth_) requires.
+These guarantees assume non-varying inventory/vars templates and an `environment` keyword that
+resolves to the same variable names for every task of the run (templates whose value changes
+during a run are unsupported in 2.0, enforcement deferred to 2.1; see the
+[variable reference](variable-reference.md#templated-hub-and-checkpoint-extra-vars)).
 The report guarantees below start once all these checks have passed. The `discovery` summary is outside
 this rule: discovery sends no Kubernetes request and carries no `K8S_AUTH_*` check, so a configured
 `summary_path` is written either way.

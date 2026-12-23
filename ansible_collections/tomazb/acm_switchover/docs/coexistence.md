@@ -174,9 +174,13 @@ input it decides from its own live reads rather than a play variable. It runs on
 checkpointing is enabled. Reserved internal variables (`_acm_*`, `_argocd_*`, `_checkpoint_*`
 and the listed internal results, including `-e _argocd_discover_hub=primary` in
 `restore_only.yml` and `-e _argocd_resume_effective_hubs`) supplied as extra vars are now
-refused at the protected decisions and rescues before any recovery write (#517). A
-time-varying templated public value, `--start-at-task` outside the three `#517` cases, and a
-user-written `tasks_from` entry outside those cases remain tracked in #515. When it is
+refused at the protected decisions and rescues before any recovery write (#517), and templated
+`acm_switchover_hubs` or `acm_switchover_execution.checkpoint.enabled` (including templated
+`acm_switchover_execution` or `checkpoint` mappings) supplied via `-e` are refused before any hub
+request, checkpoint mutation, or report write (#515). Inventory, play, or vars-file templates
+whose value changes during a run (including task-dependent `environment` templates),
+`--start-at-task` outside the `#517` cases, and undocumented user-written `tasks_from` entries
+outside those cases are unsupported in 2.0 (enforcement deferred to 2.1, #515). When it is
 refused it keeps the original error and the Applications stay paused; after a refused role entry it
 makes none of those writes even when its own comparison passes. A retry needs that pause and
 does not always restore it, so the refusal tells the operator to verify or restore it before a
@@ -834,3 +838,21 @@ operational outcomes: preflight stops on critical findings, a live BackupSchedul
 before primary preparation passes, decommission runs only on a real confirmation, and every
 recorded hub is re-paused before the failed phase continues. The capabilities stay
 `dual-supported`.
+
+## Templated hub and checkpoint extra vars (#515)
+
+Because Ansible re-evaluates extra vars on every task read, the collection refuses templated
+`acm_switchover_hubs` (the whole value or any nested key or value) and templated
+`acm_switchover_execution.checkpoint.enabled` (including templated `acm_switchover_execution` or
+`checkpoint` mappings) supplied via `-e` / `extra_vars` (`ACM515_TEMPLATED_EXTRA_VARS`). The
+check runs at every Kubernetes-reaching entry strictly after the `K8S_AUTH_*` (#669) and
+inherited `ignore_errors`/`ignore_unreachable` (#742) guards, and inside `admit_internal_inputs`
+and the protected controller actions (`checkpoint_phase`, `acm_decommission_confirm`,
+`acm_uid_guarded_delete`), before any Kubernetes request, checkpoint write, or report write.
+Unrelated templated fields such as `acm_switchover_execution.mode` remain accepted when
+`checkpoint.enabled` is literal or absent. Remaining `#515` gaps — `--start-at-task`,
+undocumented `tasks_from` entries, and inventory/play/vars templates whose value changes during
+a run (including task-dependent `environment` templates) — are unsupported in 2.0, with
+enforcement deferred to 2.1. The Python CLI takes literal argparse flags and has no extra-vars
+templating, so no shared behavior changes; see
+[Templated hub and checkpoint extra vars](variable-reference.md#templated-hub-and-checkpoint-extra-vars).

@@ -103,7 +103,7 @@ whatever its value, an empty value included, before its first Kubernetes request
 The `environment` keyword must resolve to the same variable names for every task of the run.
 The entry check sees it once, at entry: a template whose result differs between tasks, for
 example one that depends on `item`, can be clean at the entry and still set `K8S_AUTH_*` for a
-later task. Such keywords are not supported in 2.0 (#515 records this class of changing values).
+later task. Such keywords are not supported in 2.0 (#515; enforcement is deferred to 2.1).
 
 Check mode refuses too. The refusal names the variables, sorted, and never their values. An
 `environment` keyword error that reaches the collection's check is refused with a fixed message
@@ -142,8 +142,9 @@ anything a callback plugin or log capture records, are outside it: do not put cr
 
 Known limits:
 
-- `--start-at-task` is unsupported in 2.0 (#515): it starts past the entry checks, and so does
-  a user-written `tasks_from` entry into a task file other than those above. A collection module
+- `--start-at-task` is unsupported in 2.0 (#515; enforcement is deferred to 2.1): it starts past
+  the entry checks, and so does a user-written `tasks_from` entry into a task file other than
+  those above. A collection module
   that builds a client and the report-writing `always` and `rescue` sections still refuse, and
   `checkpoint_phase` still refuses names in the controller environment and the keyword. But a
   task that calls `kubernetes.core` directly can then run with the override, and such a run can
@@ -200,7 +201,47 @@ play stops for that host.
 
 The check does not cover the `discovery` role, which changes nothing on a cluster, or a run that
 starts past the entry checks (`--start-at-task`, or a user-written `tasks_from` entry into a task
-file other than the documented ones), which is unsupported in 2.0.
+file other than the documented ones), which is unsupported in 2.0 (enforcement deferred to 2.1).
+
+## Templated hub and checkpoint extra vars
+
+Values passed through Ansible extra vars (`-e` / `extra_vars`) are re-evaluated on every task
+read. A Jinja template whose result changes during a run can therefore pass an entry or rescue
+identity proof on one hub (or with checkpointing enabled) and redirect a later write to another
+hub (or skip a rescue comparison).
+
+To close this extra-vars vector, the collection refuses a run that supplies a Jinja template
+(`{{`, `{%`, `{#`, or a `#jinja2:` override header) through `-e` / `extra_vars` (any `-e` form:
+`key=value`, JSON, `@file.yml`, or `@file.json`) for either of these inputs (breaking refusal,
+`ACM515_TEMPLATED_EXTRA_VARS`, #515):
+
+- **`acm_switchover_hubs`**: the whole value or any nested key or value (covering `primary`,
+  `secondary`, `kubeconfig`, `context`, and any nested mapping or list entry).
+- **`acm_switchover_execution.checkpoint.enabled`**: a templated `acm_switchover_execution`
+  mapping, a templated `acm_switchover_execution.checkpoint` mapping, or a templated
+  `acm_switchover_execution.checkpoint.enabled` value.
+
+Unrelated templated fields inside `acm_switchover_execution` (for example
+`acm_switchover_execution.mode: "{{ target_mode }}"` when `checkpoint.enabled` is a literal
+boolean or absent) remain accepted, and static literal values in `-e` continue to work.
+
+The refusal runs at every Kubernetes-reaching playbook and role entry (all except the local-only
+`discovery`), strictly after the `K8S_AUTH_*` (#669) and inherited
+`ignore_errors`/`ignore_unreachable` (#742) checks, inside `admit_internal_inputs` and the
+`checkpoint_phase`, `acm_decommission_confirm`, and `acm_uid_guarded_delete` actions, and at the
+start of every report-writing `always` or `rescue` section. It applies in every execution mode
+(`execute`, `dry_run`, `validate`) and native `--check`, before any Kubernetes request,
+checkpoint mutation, or report write, and propagates as a policy refusal without writing a
+failure checkpoint or report. The check never evaluates Jinja and never prints supplied values
+or untrusted keys; it reports only bounded offending key paths and actionable remediation (pass
+literal values in `-e`, or define non-varying values in inventory/vars).
+
+Remaining #515 gaps — **unsupported in 2.0 (enforcement deferred to 2.1)**:
+
+- `--start-at-task`, which starts past play/role entry guards outside the `#517` protected cases;
+- undocumented `tasks_from` entries into task files outside the documented entry points;
+- inventory, play, or vars-file templates whose value changes during a run (including
+  task-dependent `environment` templates whose variable names vary per loop item).
 
 ## Core Input Variables
 
@@ -318,10 +359,15 @@ or `--skip-tags` selection, `ANSIBLE_RUN_TAGS` and `ANSIBLE_SKIP_TAGS` included,
 without it. Reserved internal variables (`_acm_*`, `_argocd_*`, `_checkpoint_*` and the listed
 internal results, including `-e _argocd_discover_hub=primary` in `restore_only.yml` and
 `-e _argocd_resume_effective_hubs`, whether literal or templated) supplied as extra vars are
-refused before any recovery write or protected decision (#517). Outside those `#517` boundaries,
-three entry points can still skip these checks and remain tracked in #515: a supplied public
-value that is a Jinja template whose result changes during the run, `--start-at-task` outside
-the three `#517` cases, and a user-written `tasks_from` entry outside those cases. Writes made before the refusal, while the hub still answered as the bound cluster,
+refused before any recovery write or protected decision (#517). Templated `acm_switchover_hubs`
+and templated `acm_switchover_execution.checkpoint.enabled` (including templated
+`acm_switchover_execution` or `checkpoint` mappings) supplied via `-e` are also refused before
+any hub request, checkpoint mutation, or report write (#515; see
+[Templated hub and checkpoint extra vars](#templated-hub-and-checkpoint-extra-vars)). Outside
+those boundaries, three entry patterns are unsupported in 2.0 with enforcement deferred to 2.1
+(#515): inventory, play, or vars-file templates whose result changes during the run (including
+task-dependent `environment` templates), `--start-at-task` outside the `#517` cases, and
+undocumented user-written `tasks_from` entries outside those cases. Writes made before the refusal, while the hub still answered as the bound cluster,
 are not undone: `restore_only.yml`, for example, records the Argo CD pause `run_id` in the
 checkpoint before activation. The comparison runs only when checkpointing is enabled: with the
 checkpoint disabled there is no recorded identity and no comparison, at a role entry or in the
