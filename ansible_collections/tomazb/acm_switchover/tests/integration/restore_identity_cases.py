@@ -383,6 +383,32 @@ def _misreport(when: Callable[[RestoreIdentityHub], object], *arrangements, **ch
     return arrange
 
 
+def _list_of_another_type(when, *arrangements, second_page: bool = False, empty: bool = False, **types):
+    """While `when` holds, the list calls itself a list of another kind or apiVersion.
+
+    With `second_page` only its last page does, which has no rows; `empty` leaves out the rows of every page.
+    """
+
+    def arrange(hub: RestoreIdentityHub) -> None:
+        for other in arrangements:
+            other(hub)
+
+        def reply(_hub, name, payload):
+            if name is not None or not when(_hub):
+                return
+            last = not second_page or "continue" in parse_qs(_hub.trace[-1]["query"])
+            if empty or (second_page and last):
+                payload["items"] = []
+            if second_page:
+                payload["metadata"] = {"resourceVersion": "7", **({} if last else {"continue": "next"})}
+            if last:
+                payload.update(types)
+
+        hub.reply = reply
+
+    return arrange
+
+
 def _conflicted(hub: RestoreIdentityHub) -> bool:
     return any(t["status"] == 409 for t in hub.deletes())
 
@@ -393,6 +419,12 @@ _WRONG_IDENTITY: tuple[tuple[str, dict], ...] = (
     ("another-namespace", {"namespace": "default"}),
     ("another-kind", {"kind": "BackupSchedule"}),
     ("another-apiVersion", {"apiVersion": "velero.io/v1"}),
+)
+# The same for the list that the rows came in, on its first page and on a later one.
+_WRONG_LIST: tuple[tuple[str, dict], ...] = (
+    ("of-another-kind", {"kind": "BackupScheduleList"}),
+    ("of-another-apiVersion", {"apiVersion": "velero.io/v1"}),
+    ("with-a-second-page-of-another-kind", {"kind": "BackupScheduleList", "second_page": True}),
 )
 _UNREADABLE = "unreadable is never absent"
 _REPLACED = "was replaced after it was read"
@@ -540,6 +572,23 @@ def delete_cases(name: str) -> tuple[Case, ...]:
     )
 
 
+# Collection only: it waits on lists, Python on named reads. The Restore is still terminating
+# when a list without rows, which is not a list of Restores, seems to show that it is gone.
+WAIT_LIST_CASES: tuple[Case, ...] = tuple(
+    Case(
+        f"wait-list-{what}",
+        6,
+        (restore(PASSIVE),),
+        _list_of_another_type(RestoreIdentityHub.deleted, _linger(PASSIVE, reads=5), empty=True, **page),
+        fails=True,
+        says=(PASSIVE, _UNREADABLE),
+        writes=(("DELETE", PASSIVE, 200),),
+        left={PASSIVE: f"uid-read-{PASSIVE}"},
+    )
+    for what, page in _WRONG_LIST
+)
+
+
 GENERIC_CASES: tuple[Case, ...] = (
     *delete_cases(PASSIVE),
     Case(
@@ -665,6 +714,29 @@ INVENTORY_CASES: tuple[Case, ...] = (
         if set(changes) & {"kind", "apiVersion"}
     ),
     Case("listed-without-kind-and-apiVersion", 0, (restore(PASSIVE),), _drop_types, writes=(("DELETE", PASSIVE, 200),)),
+    *(
+        Case(
+            f"inventory-{what}",
+            0,
+            (restore(PASSIVE),),
+            _list_of_another_type(lambda hub: True, **page),
+            fails=True,
+            left={PASSIVE: f"uid-read-{PASSIVE}"},
+        )
+        for what, page in _WRONG_LIST
+    ),
+    # The first Restore could be deleted; the second one's name shows that the list cannot be trusted.
+    *(
+        Case(
+            f"listed-with-a-{what}-name",
+            0,
+            (restore(PASSIVE), restore(name, uid="uid-odd-name")),
+            fails=True,
+            says=("without a usable metadata.name",),
+            left={PASSIVE: f"uid-read-{PASSIVE}", name: "uid-odd-name"},
+        )
+        for what, name in (("blank", "   "), ("padded", f" {CUSTOM}"))
+    ),
     Case(
         "inventory-redirected",
         0,

@@ -455,7 +455,15 @@ def strict_read(
             params["label_selector"] = ",".join(label_selectors)
 
     if read_mode == "list":
-        resources, status, revision = _drain_list(partial(api_client.get, resource), params)
+        expected = {"kind": f"{kind}List", "apiVersion": api_version}
+
+        def get_page(**page_params):
+            page = api_client.get(resource, **page_params)
+            named = _to_mapping(page) or {}
+            # Another type is a list of something else, so its rows and its emptiness prove nothing (#611).
+            return page if all(named.get(key, value) == value for key, value in expected.items()) else None
+
+        resources, status, revision = _drain_list(get_page, params)
         if status != "ok":
             return "error", [], None
         return "ok", list(resources or []), revision

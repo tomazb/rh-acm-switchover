@@ -763,9 +763,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier in the pass (#608). It is created with one request: a Restore already at the name is a
   failure and stays unchanged. The step succeeds only when one read-back shows the created UID and
   every requested spec field. A DELETE or create without a definite answer, and a failed read, are
-  failures. A reply that names another Restore or namespace, carries another kind or apiVersion, has
-  no usable UID or resourceVersion, lists one name twice, or lists the deleted UID under another name
-  counts as a failed read, not as absence. A refusal that a caller ignores no longer lets the
+  failures. A reply that names another Restore or namespace, carries another kind or apiVersion (the
+  object, a list row or the list itself), has no usable name, UID or resourceVersion, lists one name
+  twice, or lists the deleted UID under another name counts as a failed read, not as absence. A refusal that a caller ignores no longer lets the
   collection's two steps go on to a write. A failed read while waiting for the deletion is no longer
   retried within the wait. In the collection's `--check` mode these steps send no write request. See
   "Deletes bound to the Restore that was read" in `docs/operations/usage.md`. Refs

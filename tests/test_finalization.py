@@ -2413,6 +2413,7 @@ class TestFinalization:
             version="v1beta1",
             plural="restores",
             namespace=finalization_module.BACKUP_NAMESPACE,
+            kind="Restore",
         )
 
         # Verify archive was saved to state
@@ -4338,6 +4339,8 @@ class TestFinalizationMchHealthAndRestoreWait:
         )
         custom_api = Mock()
         custom_api.list_namespaced_custom_object.return_value = {
+            "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+            "kind": "RestoreList",
             "metadata": {"resourceVersion": "1"},
             "items": restores,
         }

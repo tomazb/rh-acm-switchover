@@ -43,6 +43,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.endpoint_ide
     prove_target_identity,
     redact,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import refuse_redirects
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.kubeconfig_file import (
     KUBECONFIG_SIZE_LIMIT,
     KubeconfigFileError,
@@ -125,6 +126,7 @@ def build_core_v1_client(
     if context:
         kwargs["context"] = context
     api_client = config.new_client_from_config(**kwargs)
+    refuse_redirects(api_client)
     api_client.configuration.timeout = normalize_timeout(request_timeout, "request_timeout")
     return client.CoreV1Api(api_client=api_client)
 
@@ -177,6 +179,7 @@ def build_managed_cluster_reader(
     if context:
         kwargs["context"] = context
     api_client = config.new_client_from_config(**kwargs)
+    refuse_redirects(api_client)
     custom = client.CustomObjectsApi(api_client=api_client)
     timeout = normalize_timeout(request_timeout, "request_timeout")
 

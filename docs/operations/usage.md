@@ -973,11 +973,12 @@ puts at the same name is not deleted. What you see when the Restore changed in b
 A DELETE without a definite answer (`was not confirmed`) also stops finalization. It was sent once
 and is not repeated, also when the API server answered 429 or 503 with `Retry-After`. So does a
 failed read (`could not be read`, `Failed to verify deletion`), which includes a reply that names
-another Restore or namespace, carries another kind or apiVersion, has no usable UID or
-resourceVersion, lists one name more than once, or lists the deleted UID under another name. A
-redirect of these requests is not followed: it leaves a DELETE or create unconfirmed and a read
-failed. If you see one, check that the kubeconfig's `server` is the API server's own address. None
-of these counts as deleted. Resolve the cause, then rerun finalization: it starts from a fresh read.
+another Restore or namespace, carries another kind or apiVersion (the object, a list row or the list
+itself), has no usable name, UID or resourceVersion, lists one name more than once, or lists the
+deleted UID under another name. A redirect of these requests is not followed: it leaves a DELETE or
+create unconfirmed and a read failed. If you see one, check that the kubeconfig's `server` is the
+API server's own address. None of these counts as deleted. Resolve the cause, then rerun
+finalization: it starts from a fresh read.
 
 ### BackupSchedule collision repair
 

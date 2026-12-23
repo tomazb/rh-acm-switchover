@@ -246,8 +246,8 @@ def _client_modules() -> set[str]:
     return {path.stem for path in sorted(MODULES_DIR.glob("*.py")) if _builds_a_client(path)}
 
 
-# The klusterlet repair talks to a managed cluster; its clients are unchanged by decision (#611).
-_MANAGED_CLUSTER_CLIENTS = {"klusterlet.py", "kubeconfig_snapshot.py"}
+# Builds the client for a managed cluster from its snapshot; unchanged by decision (#611).
+_MANAGED_CLUSTER_CLIENTS = {"kubeconfig_snapshot.py"}
 
 
 def test_every_client_for_a_hub_refuses_redirects():
@@ -263,7 +263,7 @@ def test_every_client_for_a_hub_refuses_redirects():
         built.add(path.name)
         if len(refusing.findall(text)) != clients:
             unrefused[path.name] = clients
-    assert "acm_k8s_read_outcome.py" in built and "uid_guarded_delete.py" in built
+    assert {"acm_k8s_read_outcome.py", "klusterlet.py", "uid_guarded_delete.py"} <= built
     assert not unrefused
 
 

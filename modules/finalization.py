@@ -98,7 +98,7 @@ def _now_iso() -> str:
 
 
 def _identifies_restore(restore: Any, name: str) -> bool:
-    """Whether this reply is the backup namespace's Restore ``name``, with a UID and resourceVersion to bind to.
+    """Whether this reply is the backup namespace's Restore ``name``, with a usable name, UID and resourceVersion.
 
     A list row may leave out its kind and apiVersion, but may not carry others.
     """
@@ -112,7 +112,7 @@ def _identifies_restore(restore: Any, name: str) -> bool:
         return False
     return (metadata.get("name"), metadata.get("namespace")) == (name, BACKUP_NAMESPACE) and all(
         isinstance(value, str) and value and value == value.strip()
-        for value in (metadata.get("uid"), metadata.get("resourceVersion"))
+        for value in (name, metadata.get("uid"), metadata.get("resourceVersion"))
     )
 
 
@@ -123,8 +123,8 @@ def _require_bindable_restores(restores: Sequence[Dict]) -> None:
         if not _identifies_restore(restore, name):
             raise SwitchoverError(
                 f"Restore {name} was listed with another kind or apiVersion, without metadata.namespace "
-                f"{BACKUP_NAMESPACE}, or without a usable metadata.uid or metadata.resourceVersion, so a DELETE "
-                "could not be bound to it. Nothing was deleted."
+                f"{BACKUP_NAMESPACE}, or without a usable metadata.name, metadata.uid or metadata.resourceVersion, "
+                "so a DELETE could not be bound to it. Nothing was deleted."
             )
         if names.count(name) > 1:
             raise SwitchoverError(
@@ -748,6 +748,7 @@ class Finalization:
             version=CLUSTER_BACKUP_API_VERSION,
             plural=RESTORE_PLURAL,
             namespace=BACKUP_NAMESPACE,
+            kind="Restore",
         )
         if not outcome.is_success:
             raise SwitchoverError(
