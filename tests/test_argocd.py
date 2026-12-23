@@ -220,35 +220,13 @@ class TestFindArgocdPauseBlockers:
             }
         ]
 
-        blockers = argocd_lib.find_argocd_pause_blockers(apps)
+        blockers = argocd_lib.find_argocd_pause_blockers(apps, whole_hub=True)
 
         assert len(blockers) == 1
         assert blockers[0].namespace == "argocd"
         assert blockers[0].name == "unknown-impact"
         assert blockers[0].reason == argocd_lib.PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT
         assert "cannot determine whether it touches ACM" in blockers[0].message
-
-    def test_blocks_autosync_app_with_stale_resources(self):
-        apps = [
-            {
-                "metadata": {
-                    "namespace": "argocd",
-                    "name": "stale-impact",
-                    "generation": 5,
-                },
-                "spec": {"syncPolicy": {"automated": {"prune": True}}},
-                "status": {
-                    "observedGeneration": 4,
-                    "resources": [{"kind": "Deployment", "namespace": "default"}],
-                },
-            }
-        ]
-
-        blockers = argocd_lib.find_argocd_pause_blockers(apps)
-
-        assert len(blockers) == 1
-        assert blockers[0].reason == argocd_lib.PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT
-        assert "status.resources is empty or stale" in blockers[0].message
 
     def test_blocks_applicationset_owned_acm_app(self):
         apps = [
@@ -270,7 +248,7 @@ class TestFindArgocdPauseBlockers:
             }
         ]
 
-        blockers = argocd_lib.find_argocd_pause_blockers(apps)
+        blockers = argocd_lib.find_argocd_pause_blockers(apps, whole_hub=True)
 
         assert len(blockers) == 1
         assert blockers[0].reason == argocd_lib.PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED
@@ -300,7 +278,7 @@ class TestFindArgocdPauseBlockers:
             }
         ]
 
-        blockers = argocd_lib.find_argocd_pause_blockers(apps)
+        blockers = argocd_lib.find_argocd_pause_blockers(apps, whole_hub=True)
 
         assert len(blockers) == 1
         assert blockers[0].namespace == "argocd"
@@ -330,7 +308,7 @@ class TestFindArgocdPauseBlockers:
             }
         ]
 
-        blockers = argocd_lib.find_argocd_pause_blockers(apps)
+        blockers = argocd_lib.find_argocd_pause_blockers(apps, whole_hub=True)
 
         assert len(blockers) == 1
         assert blockers[0].reason == argocd_lib.PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED
@@ -345,7 +323,7 @@ class TestFindArgocdPauseBlockers:
             }
         ]
 
-        assert argocd_lib.find_argocd_pause_blockers(apps) == []
+        assert argocd_lib.find_argocd_pause_blockers(apps, whole_hub=True) == []
 
     def test_does_not_block_null_automated_autosync(self):
         apps = [
@@ -357,7 +335,7 @@ class TestFindArgocdPauseBlockers:
         ]
 
         assert argocd_lib.is_autosync_enabled(apps[0]) is False
-        assert argocd_lib.find_argocd_pause_blockers(apps) == []
+        assert argocd_lib.find_argocd_pause_blockers(apps, whole_hub=True) == []
 
 
 @pytest.mark.unit
@@ -1105,81 +1083,8 @@ class TestDetectArgocdInstallation:
 
 
 @pytest.mark.unit
-class TestListArgocdApplications:
-    def test_namespaced_404_log_omits_scope_and_exception_detail(self, caplog):
-        import logging
-
-        client = MagicMock()
-        client.list_custom_resources.side_effect = ApiException(status=404, reason="secret namespace detail")
-
-        with caplog.at_level(logging.DEBUG, logger="acm_switchover"):
-            assert argocd_lib.list_argocd_applications(client, namespaces=["private-gitops"]) == []
-
-        assert "private-gitops" not in caplog.text
-        assert "secret namespace detail" not in caplog.text
-
-    def test_namespaced_api_error_log_omits_scope(self, caplog):
-        import logging
-
-        client = MagicMock()
-        client.list_custom_resources.side_effect = ApiException(status=403, reason="Forbidden")
-
-        with caplog.at_level(logging.WARNING, logger="acm_switchover"):
-            with pytest.raises(ApiException):
-                argocd_lib.list_argocd_applications(client, namespaces=["private-gitops"])
-
-        assert "private-gitops" not in caplog.text
-        assert "status=403" in caplog.text
-
-    def test_unexpected_listing_error_log_omits_scope_and_exception_detail(self, caplog):
-        import logging
-
-        client = MagicMock()
-        client.list_custom_resources.side_effect = RuntimeError("token secret detail")
-
-        with caplog.at_level(logging.WARNING, logger="acm_switchover"):
-            with pytest.raises(RuntimeError):
-                argocd_lib.list_argocd_applications(client, namespaces=["private-gitops"])
-
-        assert "private-gitops" not in caplog.text
-        assert "token secret detail" not in caplog.text
-        assert "RuntimeError" in caplog.text
-
-    def test_namespaced_listing_aggregates_results(self):
-        client = MagicMock()
-        client.list_custom_resources.side_effect = [
-            [{"metadata": {"namespace": "argocd", "name": "app-1"}}],
-            [{"metadata": {"namespace": "openshift-gitops", "name": "app-2"}}],
-        ]
-
-        apps = argocd_lib.list_argocd_applications(client, namespaces=["argocd", "openshift-gitops"])
-
-        assert [app["metadata"]["name"] for app in apps] == ["app-1", "app-2"]
-
-    @pytest.mark.parametrize(
-        "namespaces",
-        [
-            [""],
-            ["argocd", ""],
-            ["9-team", "bad.ns"],
-            ["9-team\n"],
-        ],
-    )
-    def test_namespaced_listing_rejects_malformed_scope_before_any_call(self, namespaces):
-        """Malformed scoped namespace lists must fail closed before listing any namespace."""
-        from lib.exceptions import ValidationError
-
-        client = MagicMock()
-
-        with pytest.raises(ValidationError):
-            argocd_lib.list_argocd_applications(client, namespaces=namespaces)
-
-        client.list_custom_resources.assert_not_called()
-
-
-@pytest.mark.unit
 class TestApplicationNamespaceDiscovery:
-    """Namespace-set helpers for scoped Argo CD discovery reuse."""
+    """Namespace-set helpers for the saved Argo CD discovery namespaces."""
 
     def test_application_namespaces_from_discovery_deduplicates_and_sorts(self):
         apps = [

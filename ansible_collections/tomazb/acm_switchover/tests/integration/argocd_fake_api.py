@@ -25,6 +25,7 @@ def application(
     automated: bool,
     run_id: str | None = None,
     acm_touching: bool = True,
+    children: tuple[str, ...] = (),
     resource_version: str = "1",
 ) -> dict:
     annotations = {}
@@ -53,7 +54,12 @@ def application(
                     "kind": "BackupSchedule" if acm_touching else "ConfigMap",
                     "namespace": touched_namespace,
                     "name": f"{name}-resource",
-                }
+                },
+                # An app-of-apps parent reports its child Applications like any other resource.
+                *(
+                    {"group": "argoproj.io", "kind": "Application", "namespace": namespace, "name": child}
+                    for child in children
+                ),
             ]
         },
     }

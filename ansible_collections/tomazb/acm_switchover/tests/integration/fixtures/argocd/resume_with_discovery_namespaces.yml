@@ -1,5 +1,5 @@
 ---
-# Resume with trusted namespace hints rehydrated from checkpoint/runtime data.
+# Resume with the saved namespaces rehydrated from checkpoint/runtime data.
 acm_switchover_argocd:
   run_id: test-run-002
 

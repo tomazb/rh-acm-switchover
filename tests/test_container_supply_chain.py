@@ -1,5 +1,6 @@
 """Static guardrails for the container bootstrap supply chain."""
 
+import json
 import os
 import re
 import shlex
@@ -145,11 +146,9 @@ def test_container_build_workflow_tag_resolution_and_sarif_permissions():
     """container-build.yml must generate valid OCI tags, align release/scan refs, and allow SARIF uploads (#451)."""
     workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
     build_job = workflow["jobs"]["build-and-push"]
-    test_job = workflow["jobs"]["test-container"]
     release_job = workflow["jobs"]["publish-release"]
 
     assert build_job["permissions"]["security-events"] == "write"
-    assert test_job["permissions"]["security-events"] == "write"
     assert build_job["outputs"]["primary_tag"] == "${{ steps.resolve-primary-ref.outputs.primary_tag }}"
     assert build_job["outputs"]["primary_image_ref"] == "${{ steps.resolve-primary-ref.outputs.primary_image_ref }}"
 
@@ -256,11 +255,12 @@ def test_container_build_resolve_primary_ref_script_outputs_exact_tag(
     assert parsed["primary_image_ref"] == expected_ref
 
 
-def test_container_build_registry_targets_lowercases_mixed_case_owner(tmp_path):
-    """registry-targets must lowercase mixed-case owners to align with docker/metadata-action."""
+def _run_registry_targets(tmp_path, ref_type, username, password):
+    """Execute the registry-targets script; return the process and what it wrote to GITHUB_OUTPUT."""
     workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
     steps = {step.get("id", step.get("name")): step for step in workflow["jobs"]["build-and-push"]["steps"]}
-    script = steps["registry-targets"]["run"]
+    step = steps["registry-targets"]
+    assert step["env"].get("REF_TYPE") == "${{ github.ref_type }}"
 
     gh_output = tmp_path / "github_output.txt"
     gh_output.write_text("", encoding="utf-8")
@@ -272,14 +272,46 @@ def test_container_build_registry_targets_lowercases_mixed_case_owner(tmp_path):
         GHCR_IMAGE_NAME="ExampleOwner/acm-switchover",
         QUAY_REGISTRY="quay.io",
         QUAY_IMAGE_NAME="TomazBorstnar/acm-switchover",
-        QUAY_USERNAME="",
-        QUAY_PASSWORD="",
+        QUAY_USERNAME=username,
+        QUAY_PASSWORD=password,
+        REF_TYPE=ref_type,
     )
-    proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+    proc = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    return proc, gh_output.read_text(encoding="utf-8")
+
+
+def test_container_build_registry_targets_lowercases_mixed_case_owner(tmp_path):
+    """registry-targets must lowercase mixed-case owners to align with docker/metadata-action."""
+    proc, output = _run_registry_targets(tmp_path, "branch", "", "")
     assert proc.returncode == 0, proc.stderr
-    output = gh_output.read_text(encoding="utf-8")
     assert "primary_image=ghcr.io/exampleowner/acm-switchover\n" in output
     assert "ghcr.io/exampleowner/acm-switchover\n" in output
+
+
+@pytest.mark.parametrize(("username", "password"), [("", ""), ("user", ""), ("", "token")])
+def test_release_tag_without_quay_credentials_fails(tmp_path, username, password):
+    """A tag run without both Quay secrets must stop and give no registry to publish to (#573)."""
+    proc, output = _run_registry_targets(tmp_path, "tag", username, password)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "::error::QUAY_USERNAME/QUAY_PASSWORD are not set" in proc.stdout
+    assert output == ""
+
+
+@pytest.mark.parametrize(
+    ("ref_type", "username", "password", "images"),
+    [
+        ("branch", "", "", ["ghcr.io/exampleowner/acm-switchover"]),
+        ("branch", "user", "token", ["quay.io/tomazborstnar/acm-switchover", "ghcr.io/exampleowner/acm-switchover"]),
+        ("tag", "user", "token", ["quay.io/tomazborstnar/acm-switchover", "ghcr.io/exampleowner/acm-switchover"]),
+    ],
+    ids=["branch-ghcr-only", "branch-both", "tag-both"],
+)
+def test_registry_targets_with_usable_credentials(tmp_path, ref_type, username, password, images):
+    """A branch run may go to GHCR alone; with both secrets every run publishes to both registries (#573)."""
+    proc, output = _run_registry_targets(tmp_path, ref_type, username, password)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert output.split("images<<EOF\n")[1].splitlines() == [*images, "EOF"]
+    assert f"primary_image={images[0]}\n" in output
 
 
 def test_containerfile_copies_rbac_manifests_and_helper_scripts():
@@ -618,3 +650,299 @@ def test_container_release_notes_usage_passes_cli_parser(monkeypatch: pytest.Mon
     monkeypatch.setattr(sys, "argv", ["acm_switchover.py", *cli_args])
     parsed = acm_switchover.parse_args()
     InputValidator.validate_all_cli_args(parsed)
+
+
+_INDEX_DIGEST = "sha256:" + "c" * 64
+_PLATFORM_DIGESTS = {"linux/amd64": "sha256:" + "a" * 64, "linux/arm64": "sha256:" + "b" * 64}
+_ATTESTATION = {"digest": "sha256:" + "d" * 64, "platform": {"os": "unknown", "architecture": "unknown"}}
+_RESOLVE_STEP = "Resolve the published image for each architecture"
+# Records its arguments, answers `buildx imagetools inspect`, and fails a run on FAIL_PLATFORM.
+_STUB_DOCKER = r"""#!/bin/bash
+{ printf '%s\x1f' "$@"; printf '\x1e'; } >> "${DOCKER_LOG}"
+if [[ "$1" == "buildx" ]]; then
+  cat "${INDEX_FILE}"
+  exit 0
+fi
+[[ " $* " != *" --platform ${FAIL_PLATFORM} "* ]]
+"""
+
+
+def _image_index(*platforms: str) -> dict:
+    """An OCI index with the given platforms and one attestation, as buildx pushes it."""
+    manifests = [
+        {"digest": _PLATFORM_DIGESTS[platform], "platform": dict(zip(("os", "architecture"), platform.split("/")))}
+        for platform in platforms
+    ]
+    return {"manifests": [*manifests, _ATTESTATION]}
+
+
+class _ImageTestJob:
+    """Runs the scripts of the test-container job on the host, with a stub `docker`."""
+
+    def __init__(self, workflow: dict, directory: Path, index: dict, **job_env: str):
+        self.steps = workflow["jobs"]["test-container"]["steps"]
+        self.log = directory / "docker.log"
+        self.github_env = directory / "github_env"
+        self.github_env.write_text("", encoding="utf-8")
+        (directory / "index.json").write_text(json.dumps(index), encoding="utf-8")
+        docker = directory / "docker"
+        docker.write_text(_STUB_DOCKER, encoding="utf-8")
+        docker.chmod(0o755)
+        self.env = {
+            "PATH": f"{directory}:{os.environ['PATH']}",
+            "DOCKER_LOG": str(self.log),
+            "INDEX_FILE": str(directory / "index.json"),
+            "GITHUB_ENV": str(self.github_env),
+            **{name: str(value) for name, value in workflow["env"].items()},
+            "GHCR_IMAGE_NAME": "ExampleOwner/acm-switchover",
+            "IMAGE_DIGEST": _INDEX_DIGEST,
+            "PUBLISH_QUAY": "true",
+            **job_env,
+        }
+
+    def run(self, step: dict, fail_platform: str = "none") -> tuple[int, list[list[str]]]:
+        """Return the step's exit code, under GitHub's default shell options, and the docker calls it made."""
+        self.log.write_text("", encoding="utf-8")
+        env = {**self.env, "FAIL_PLATFORM": fail_platform}
+        proc = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+        calls = [call.split("\x1f")[:-1] for call in self.log.read_text(encoding="utf-8").split("\x1e")[:-1]]
+        return proc.returncode, calls
+
+    def resolve(self) -> tuple[int, list[list[str]]]:
+        """Run the resolve step and hand its GITHUB_ENV value to the later steps, as the runner does."""
+        result = self.run(next(step for step in self.steps if step.get("name") == _RESOLVE_STEP))
+        lines = self.github_env.read_text(encoding="utf-8").splitlines()
+        if lines:
+            assert (lines[0], lines[-1]) == ("IMAGES<<EOF", "EOF"), lines
+            self.env["IMAGES"] = "\n".join(lines[1:-1])
+        return result
+
+
+def _job_graph_problems(workflow: dict) -> list[str]:
+    """How the jobs, conditions, permissions and digest hand-over differ from "test what is published" (#664)."""
+    jobs = workflow["jobs"]
+    build, test, release = jobs["build-and-push"], jobs["test-container"], jobs["publish-release"]
+    digest = "${{ needs.build-and-push.outputs.image_digest }}"
+    build_steps = build["steps"]
+    pushes = [step for step in build_steps if str(step.get("uses")).startswith("docker/build-push-action@")]
+    release_steps = {step.get("id"): step for step in release["steps"]}
+    test_env = test.get("env") or {}
+    problems = []
+
+    def expect(what: str, actual: object, expected: object) -> None:
+        if actual != expected:
+            problems.append(f"{what} is {actual!r}, expected {expected!r}")
+
+    expect("the image push steps", [step.get("id") for step in pushes], ["build-and-push"])
+    expect("image_digest", build["outputs"].get("image_digest"), "${{ steps.build-and-push.outputs.digest }}")
+    # #578 finds the job by this exact name; a matrix would add a suffix to it.
+    expect("the test job's name", test["name"], "Test Container Image")
+    expect("the test job's strategy", test.get("strategy"), None)
+    expect("the test job's needs", test["needs"], "build-and-push")
+    expect(
+        "the test job's if",
+        test["if"],
+        "github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')"
+        " || github.event_name == 'workflow_dispatch'",
+    )
+    expect("the test job's permissions", test.get("permissions"), {})
+    expect("the test job's IMAGE_DIGEST", test_env.get("IMAGE_DIGEST"), digest)
+    expect(
+        "the test job's PUBLISH_QUAY", test_env.get("PUBLISH_QUAY"), "${{ needs.build-and-push.outputs.publish_quay }}"
+    )
+    expect("the release job's needs", release["needs"], ["build-and-push", "test-container"])
+    # Without a status function such as always(), a failed or skipped need skips the job.
+    expect("the release job's if", release["if"], "startsWith(github.ref, 'refs/tags/v')")
+    expect("the release notes' IMAGE_DIGEST", release_steps["release-notes"]["env"].get("IMAGE_DIGEST"), digest)
+    for name, job in (("test", test), ("release", release)):
+        for part in (job, *job["steps"]):
+            expect(f"{name} job: continue-on-error of {part.get('name')!r}", part.get("continue-on-error"), None)
+    for step in test["steps"]:
+        expect(f"the if of {step['name']!r}", step.get("if"), None)
+        if "||" in step.get("run", ""):
+            problems.append(f"{step['name']!r} holds `||`, which can hide a failure")
+
+    # A tag run without Quay credentials stops here, so nothing that can publish may come first (#573).
+    ids = [step.get("id") for step in build_steps]
+    check = build_steps[ids.index("registry-targets")]
+    expect("the if of the Quay credential check", check.get("if"), None)
+    expect("continue-on-error of the Quay credential check", check.get("continue-on-error"), None)
+    for step in build_steps[: ids.index("registry-targets")]:
+        if str(step.get("uses")).startswith(("docker/login-action@", "docker/build-push-action@")):
+            problems.append(f"{step['name']!r} runs before the Quay credential check")
+    return problems
+
+
+def _image_test_problems(workflow: dict, directory: Path) -> list[str]:
+    """What the test job's scripts do wrong when they run: the image, the platforms, or a failure they hide."""
+    job = _ImageTestJob(workflow, directory, _image_index(*_PLATFORM_DIGESTS))
+    image = "quay.io/tomazborstnar/acm-switchover"
+    code, calls = job.resolve()
+    if (code, calls) != (0, [["buildx", "imagetools", "inspect", "--raw", f"{image}@{_INDEX_DIGEST}"]]):
+        return [f"the resolve step exits {code} after {calls}"]
+    expected = [(platform, f"{image}@{digest}") for platform, digest in _PLATFORM_DIGESTS.items()]
+    checks = [step for step in job.steps if "run" in step and step["name"] != _RESOLVE_STEP]
+    problems = [] if checks else ["there is no image test"]
+    for step in checks:
+        code, calls = job.run(step)
+        tested = []
+        for call in calls:
+            position = next((i for i, word in enumerate(call) if "acm-switchover" in word), None)
+            if call[0] != "run" or position is None or "--platform" not in call:
+                problems.append(f"{step['name']!r} calls docker {call}")
+                continue
+            tested.append((call[call.index("--platform") + 1], call[position]))
+            if "--entrypoint" not in call and call[position + 1 :] != ["--help"]:
+                problems.append(f"{step['name']!r} passes {call[position + 1:]} to the CLI, not --help")
+        if (code, tested) != (0, expected):
+            problems.append(f"{step['name']!r} exits {code} and tests {tested}, not {expected}")
+        for platform in _PLATFORM_DIGESTS:
+            if job.run(step, fail_platform=platform)[0] == 0:
+                problems.append(f"{step['name']!r} passes although it fails on {platform}")
+    return problems
+
+
+def test_release_tests_the_published_image(tmp_path):
+    """A release needs a passed test of the pushed digest on both architectures (#664 item 1)."""
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    problems = _job_graph_problems(workflow)
+    assert not problems, "\n".join(problems)
+    problems = _image_test_problems(workflow, tmp_path)
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        # (text in container-build.yml, its replacement, the problem the guard must report)
+        pytest.param(
+            "needs: [build-and-push, test-container]", "needs: [build-and-push]", "release job's needs", id="need"
+        ),
+        pytest.param(
+            "    if: startsWith(github.ref, 'refs/tags/v')\n    permissions:\n      contents: write",
+            "    if: always() && startsWith(github.ref, 'refs/tags/v')\n    permissions:\n      contents: write",
+            "release job's if",
+            id="release-after-a-failed-test",
+        ),
+        pytest.param(
+            " || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'\n",
+            "\n",
+            "test job's if",
+            id="tests-main-only",
+        ),
+        pytest.param(
+            " || github.event_name == 'workflow_dispatch'\n",
+            "\n",
+            "test job's if",
+            id="manual-run-skips-the-test",
+        ),
+        pytest.param(
+            "    name: Test Container Image\n",
+            "    name: Test Container Image\n    continue-on-error: true\n",
+            "continue-on-error of 'Test Container Image'",
+            id="job-may-fail",
+        ),
+        pytest.param(
+            "    name: Test Container Image\n",
+            "    name: Test Container Image\n    strategy:\n      matrix:\n        arch: [amd64, arm64]\n",
+            "test job's strategy",
+            id="matrix-renames-the-job",
+        ),
+        pytest.param(
+            "    permissions: {}\n", "    permissions: write-all\n", "test job's permissions", id="permissions"
+        ),
+        pytest.param(
+            "      - name: Test - Help command\n",
+            "      - name: Test - Help command\n        continue-on-error: true\n",
+            "continue-on-error of 'Test - Help command'",
+            id="step-may-fail",
+        ),
+        pytest.param(
+            "      - name: Test - Help command\n",
+            "      - name: Test - Help command\n        if: github.ref == 'refs/heads/main'\n",
+            "the if of 'Test - Help command'",
+            id="step-skipped-for-tags",
+        ),
+        pytest.param('"${image}" --help\n', '"${image}" --help || true\n', "holds `||`", id="or-true"),
+        pytest.param('"${image}" --help\n', '"${image}" --help | cat\n', "although it fails on linux/amd64", id="pipe"),
+        pytest.param('"${image}" --help\n', '"${image}" --version\n', "passes ['--version'] to the CLI", id="version"),
+        pytest.param('"${image}" --help\n', "acm-switchover:test --help\n", "'acm-switchover:test'", id="local-image"),
+        pytest.param("for arch in amd64 arm64; do", "for arch in amd64; do", "tests [('linux/amd64'", id="one-arch"),
+        pytest.param('${image}@${IMAGE_DIGEST}")"', '${image}:latest")"', "acm-switchover:latest", id="resolves-a-tag"),
+        pytest.param(
+            "image_digest: ${{ steps.build-and-push.outputs.digest }}",
+            "image_digest: ${{ steps.meta.outputs.version }}",
+            "image_digest is",
+            id="output-is-not-the-digest",
+        ),
+        pytest.param(
+            "        id: registry-targets\n",
+            "        id: registry-targets\n        continue-on-error: true\n",
+            "continue-on-error of the Quay credential check",
+            id="quay-check-may-fail",
+        ),
+        pytest.param(
+            "      - name: Determine registry targets\n",
+            "      - name: Early login\n        uses: docker/login-action@v3\n\n      - name: Determine registry targets\n",
+            "'Early login' runs before the Quay credential check",
+            id="login-before-quay-check",
+        ),
+    ],
+)
+def test_release_image_guard_detects_changes(tmp_path, old, new, reason):
+    """Each change to the workflow must make the guard name that change."""
+    text = CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8")
+    assert text.count(old) == 1, f"container-build.yml holds the anchor {old!r} {text.count(old)} times"
+    workflow = yaml.safe_load(text.replace(old, new))
+    problems = _job_graph_problems(workflow) + _image_test_problems(workflow, tmp_path)
+    assert any(reason in problem for problem in problems), "\n".join(problems) or "the guard found nothing"
+
+
+@pytest.mark.parametrize(
+    ("index", "job_env"),
+    [
+        (_image_index("linux/amd64"), {}),
+        (_image_index("linux/amd64", "linux/arm64", "linux/arm64"), {}),
+        ({"config": {}}, {}),
+        (_image_index("linux/amd64", "linux/arm64"), {"IMAGE_DIGEST": ""}),
+    ],
+    ids=["no-arm64", "two-arm64", "not-an-index", "no-digest"],
+)
+def test_image_test_stops_without_one_image_per_architecture(tmp_path, index, job_env):
+    """The resolve step must fail, and hand nothing on, when an architecture or the digest is missing (#664)."""
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    job = _ImageTestJob(workflow, tmp_path, index, **job_env)
+    code, calls = job.resolve()
+    assert code != 0
+    assert bool(calls) is (not job_env), "only a missing digest stops the step before it reads the index"
+    assert job.github_env.read_text(encoding="utf-8") == ""
+
+
+def test_image_test_uses_ghcr_when_quay_is_not_published(tmp_path):
+    """A `main` run without Quay credentials tests the GHCR image, whose name is lowercase (#664)."""
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    job = _ImageTestJob(workflow, tmp_path, _image_index(*_PLATFORM_DIGESTS), PUBLISH_QUAY="false")
+    assert job.resolve()[0] == 0
+    image = "ghcr.io/exampleowner/acm-switchover"
+    assert job.env["IMAGES"].splitlines() == [f"{name} {image}@{digest}" for name, digest in _PLATFORM_DIGESTS.items()]
+
+
+def test_image_labels_name_this_project():
+    """The image is built here, so its vendor and URL labels must not name Red Hat (#573)."""
+    label = re.search(r"^LABEL ((?:.*\\\n)*.*)$", _containerfile(), re.MULTILINE)
+    assert label is not None, "Containerfile has no LABEL instruction"
+    labels = dict(word.split("=", 1) for word in shlex.split(label.group(1).replace("\\\n", " ")))
+    assert labels["vendor"] == "tomazb"
+    assert labels["url"] == "https://github.com/tomazb/rh-acm-switchover"
+
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    meta = next(step for step in workflow["jobs"]["build-and-push"]["steps"] if step.get("id") == "meta")
+    oci_labels = dict(line.split("=", 1) for line in meta["with"]["labels"].splitlines())
+    assert oci_labels["org.opencontainers.image.vendor"] == "tomazb"
+
+
+def test_release_action_runs_on_a_supported_node_version():
+    """action-gh-release v1 declares node16 and v2 node20; v3 declares node24 (#573)."""
+    workflow = yaml.safe_load(CONTAINER_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+    uses = [str(step.get("uses")) for step in workflow["jobs"]["publish-release"]["steps"]]
+    assert [action for action in uses if action.startswith("softprops/")] == ["softprops/action-gh-release@v3"]

@@ -234,7 +234,7 @@ def test_preflight_composes_checkpoint_enter_before_operational_fact_rehydration
 
 
 def test_restore_only_rehydrates_discovery_namespaces_from_checkpoint_before_pause():
-    """Retrying restore-only must reuse persisted Application namespace hints before pause."""
+    """Retrying restore-only must load the saved Application namespaces before pause, so that they are kept."""
     text = (PLAYBOOKS / "restore_only.yml").read_text()
     pause_index = text.index("Pause Argo CD auto-sync on secondary hub before restore")
     rehydrate_index = text.find("Rehydrate Argo CD discovery namespaces from checkpoint before pause")

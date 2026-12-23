@@ -394,7 +394,7 @@ def test_direct_post_activation_entry_restores_secondary_observability_from_chec
 
     output = _output(completed)
     assert completed.returncode != 0
-    assert "Read observatorium-api Deployment on the secondary hub" in output
+    assert "Read the Observability workloads on the secondary hub" in output
     assert any(req["path"] == OBSERVATORIUM_DEPLOYMENT_PATH for req in hub_requests)
 
 
@@ -436,7 +436,7 @@ def test_direct_post_activation_entry_honors_caller_override_and_skip_flag(tmp_p
 
     output = _output(completed)
     assert completed.returncode == 0, output
-    assert "Read observatorium-api Deployment on the secondary hub" not in output
+    assert "Read the Observability workloads on the secondary hub" not in output
     assert not any(req["path"] == OBSERVATORIUM_DEPLOYMENT_PATH for req in hub_requests)
 
 

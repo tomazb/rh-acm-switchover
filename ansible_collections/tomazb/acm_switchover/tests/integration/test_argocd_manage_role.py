@@ -40,7 +40,7 @@ def test_argocd_applicationset_child_blocks_managed_pause(run_argocd_fixture):
 
 
 def test_argocd_resume_with_rehydrated_discovery_namespaces_fixture(run_argocd_fixture):
-    """Resume must still succeed when trusted namespace hints are pre-seeded."""
+    """Resume must still succeed when the saved namespaces are pre-seeded."""
     completed, summary = run_argocd_fixture("resume_with_discovery_namespaces.yml")
     assert completed.returncode == 0, completed.stderr
     assert summary["restored"] >= 1

@@ -14,7 +14,6 @@ from lib.argocd_register import ArgocdPauseRegister, RegisterStatus
 from lib.exceptions import ValidationError
 from tests.argocd_register_helpers import (
     _discovery_with_crd,
-    _discovery_without_crd,
     _make_app,
     _make_impact,
     _make_real_state,
@@ -164,7 +163,7 @@ class TestStatePersistence:
 
 @pytest.mark.unit
 class TestDiscoveryNamespaceScope:
-    """Scoped Argo CD discovery reuse within the same pause run."""
+    """Every pause reads the whole hub (#638); the saved namespaces are only written for older versions."""
 
     def test_first_pass_uses_cluster_wide_listing(self):
         state = _make_state_manager({"argocd_run_id": None, "argocd_paused_apps": []})
@@ -187,7 +186,7 @@ class TestDiscoveryNamespaceScope:
             coordinator = ArgocdPauseRegister(state, dry_run=False)
             coordinator.pause_hubs([(client, "primary")])
 
-        mock_list.assert_called_once_with(client, namespaces=None)
+        mock_list.assert_called_once_with(client)
 
     def test_first_pass_records_discovery_namespaces_before_pause(self):
         state = _make_state_manager({"argocd_run_id": None, "argocd_paused_apps": []})
@@ -216,16 +215,17 @@ class TestDiscoveryNamespaceScope:
             "primary": ["argocd", "team-gitops"],
         }
 
-    def test_retry_pass_uses_recorded_namespace_set(self):
+    def test_retry_pass_reads_the_whole_hub_and_updates_the_saved_namespaces(self):
+        """A parent can be in a namespace that was not there when the first pass saved its list."""
         state = _make_state_manager(
             {
                 "argocd_run_id": "run-1",
                 "argocd_paused_apps": [],
-                "argocd_discovery_namespaces": {"primary": ["argocd", "team-gitops"]},
+                "argocd_discovery_namespaces": {"primary": ["argocd"], "secondary": ["other"]},
             }
         )
         client = Mock()
-        app = _make_app("argocd", "app-1")
+        apps = [_make_app("argocd", "app-1"), _make_app("new-team", "root")]
 
         with (
             patch(
@@ -234,7 +234,7 @@ class TestDiscoveryNamespaceScope:
             ),
             patch(
                 "lib.argocd_register.argocd_lib.list_argocd_applications",
-                return_value=[app],
+                return_value=apps,
             ) as mock_list,
             patch(
                 "lib.argocd_register.argocd_lib.find_acm_touching_apps",
@@ -244,9 +244,13 @@ class TestDiscoveryNamespaceScope:
             coordinator = ArgocdPauseRegister(state, dry_run=False)
             coordinator.pause_hubs([(client, "primary")])
 
-        mock_list.assert_called_once_with(client, namespaces=["argocd", "team-gitops"])
+        mock_list.assert_called_once_with(client)
+        assert state._config["argocd_discovery_namespaces"] == {
+            "primary": ["argocd", "new-team"],
+            "secondary": ["other"],
+        }
 
-    def test_empty_recorded_namespace_list_falls_back_to_cluster_wide(self):
+    def test_empty_recorded_namespace_list_reads_the_whole_hub(self):
         state = _make_state_manager(
             {
                 "argocd_run_id": "run-1",
@@ -273,7 +277,7 @@ class TestDiscoveryNamespaceScope:
             coordinator = ArgocdPauseRegister(state, dry_run=False)
             coordinator.pause_hubs([(client, "primary")])
 
-        mock_list.assert_called_once_with(client, namespaces=None)
+        mock_list.assert_called_once_with(client)
 
     def test_fresh_run_ignores_stale_recorded_namespace_hints(self):
         state = _make_state_manager(
@@ -302,7 +306,7 @@ class TestDiscoveryNamespaceScope:
             coordinator = ArgocdPauseRegister(state, dry_run=False)
             coordinator.pause_hubs([(client, "primary")])
 
-        mock_list.assert_called_once_with(client, namespaces=None)
+        mock_list.assert_called_once_with(client)
 
     def test_no_crd_clears_discovery_namespaces(self):
         """With an empty register, CRD loss clears leftovers (ADR-0001: only non-empty registers are preserved)."""
@@ -315,10 +319,7 @@ class TestDiscoveryNamespaceScope:
         )
         client = Mock()
 
-        with patch(
-            "lib.argocd_register.argocd_lib.detect_argocd_installation",
-            return_value=_discovery_without_crd(),
-        ):
+        with patch("lib.argocd_register.argocd_lib.list_argocd_applications", return_value=None):
             coordinator = ArgocdPauseRegister(state, dry_run=False)
             coordinator.pause_hubs([(client, "secondary")])
 
@@ -353,7 +354,7 @@ class TestDiscoveryNamespaceScope:
             coordinator = ArgocdPauseRegister(state, dry_run=False)
             coordinator.pause_hubs([(client, "primary")])
 
-        mock_list.assert_called_once_with(client, namespaces=None)
+        mock_list.assert_called_once_with(client)
         assert state._config["argocd_discovery_namespaces"] == {"primary": ["team-gitops"]}
 
     @pytest.mark.parametrize("run_id", ["run-1", None])

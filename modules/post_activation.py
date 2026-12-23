@@ -50,11 +50,13 @@ from lib.constants import (
     OBSERVABILITY_NAMESPACE,
     OBSERVABILITY_POD_LABEL_SELECTOR,
     OBSERVABILITY_POD_TIMEOUT,
+    OBSERVABILITY_WORKLOAD_WAIT_INTERVAL,
+    OBSERVABILITY_WORKLOAD_WAIT_LOG_INTERVAL,
+    OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT,
     OBSERVATORIUM_API_DEPLOYMENT,
     POD_READINESS_TOLERANCE,
     SECRET_VISIBILITY_INTERVAL,
     SECRET_VISIBILITY_TIMEOUT,
-    THANOS_COMPACTOR_LABEL_SELECTOR,
     THANOS_COMPACTOR_STATEFULSET,
 )
 from lib.endpoint_identity import (
@@ -99,6 +101,40 @@ logger = logging.getLogger("acm_switchover")
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _at_least(value: Any, minimum: Any) -> bool:
+    return type(value) is int and type(minimum) is int and value >= minimum
+
+
+def _status(workload: Dict) -> Dict:
+    status = workload.get("status")
+    return status if isinstance(status, dict) else {}
+
+
+def _replicas_ready(workload: Dict, *counts: str) -> bool:
+    """The status is current and each of these counts reaches the desired replicas, which are above 0."""
+    status = _status(workload)
+    desired = workload["spec"]["replicas"]
+    return (
+        desired > 0
+        and _at_least(status.get("observed_generation"), workload["metadata"].get("generation"))
+        and all(_at_least(status.get(count), desired) for count in counts)
+    )
+
+
+def _thanos_compact_ready(statefulset: Dict) -> bool:
+    return _replicas_ready(statefulset, "ready_replicas")
+
+
+def _observatorium_api_rolled_out(deployment: Dict) -> bool:
+    """Every replica runs the current template and is ready; none of the old ones is left."""
+    status = _status(deployment)
+    return (
+        _replicas_ready(deployment, "updated_replicas", "available_replicas", "ready_replicas")
+        and _at_least(status["updated_replicas"], status.get("replicas") or 0)
+        and _at_least(0, status.get("unavailable_replicas") or 0)
+    )
 
 
 def _secret_create_body(doc: Dict[str, Any]) -> client.V1Secret:
@@ -288,17 +324,22 @@ class PostActivationVerification:
 
         Includes scaling up components, restarting API, verifying pods,
         and checking metrics collection.
+
+        #599: a completed marker skips only a write, here the restart. Every attempt checks both
+        workloads and the Pods again, because a marker does not prove what the hub holds now. A
+        dry run still follows the markers.
         """
-        with self._step("scale_up_observability_components") as should_run:
-            if should_run:
-                self._scale_up_observability_components()
+        with self._step("scale_up_observability_components"):
+            self._scale_up_observability_components()
 
         with self._step("restart_observatorium_api") as should_run:
             if should_run:
                 self._restart_observatorium_api()
+            elif not self.dry_run:
+                self._require_observatorium_api_rollout()
 
         with self._step("verify_observability_pods") as should_run:
-            if should_run:
+            if should_run or not self.dry_run:
                 self._verify_observability_pods()
 
         with self._step("verify_metrics_collection") as should_run:
@@ -453,15 +494,105 @@ class PostActivationVerification:
         except MigrationEvidenceError as exc:
             raise FatalError(f"Migration evidence refused ({exc})") from exc
 
+    def _read_observability_workload(
+        self, label: str, kind: str, name: str, read: Callable[..., Optional[Dict]]
+    ) -> Optional[Dict]:
+        """Read one Observability workload; None only when it does not exist (404).
+
+        A reply that is not the requested object, or whose spec.replicas is not a whole number of 0 or
+        more, is a failed read: the API server always sets it. Nothing is scaled or waited for on it.
+        The count is checked as the client library decodes it.
+        """
+        try:
+            workload = read(name=name, namespace=OBSERVABILITY_NAMESPACE)
+        except SwitchoverError:
+            raise
+        except Exception as e:
+            raise SwitchoverError(f"Failed to check/scale {label}: {e}") from e
+        if workload is None:
+            return None
+
+        parts = (workload.get("metadata"), workload.get("spec")) if isinstance(workload, dict) else ()
+        if not (
+            parts
+            and all(isinstance(part, dict) for part in parts)
+            and workload.get("api_version") in (None, "apps/v1")
+            and workload.get("kind") in (None, kind)
+            and (parts[0].get("name"), parts[0].get("namespace")) == (name, OBSERVABILITY_NAMESPACE)
+            and _at_least(parts[1].get("replicas"), 0)
+        ):
+            raise SwitchoverError(f"Failed to check/scale {label}: the API did not return a valid {kind} {name}")
+        return workload
+
+    def _read_observatorium_api(self) -> Optional[Dict]:
+        return self._read_observability_workload(
+            "observatorium-api", "Deployment", OBSERVATORIUM_API_DEPLOYMENT, self.secondary.get_deployment
+        )
+
+    def _read_thanos_compact(self) -> Optional[Dict]:
+        return self._read_observability_workload(
+            "thanos-compact", "StatefulSet", THANOS_COMPACTOR_STATEFULSET, self.secondary.get_statefulset
+        )
+
+    def _wait_for_observability_workloads(self) -> Tuple[Dict, Dict]:
+        """Return (observatorium-api, thanos-compact) from the first read pass that finds both.
+
+        The Observability operator creates them some time after activation restores
+        MultiClusterObservability (#599). Only a 404 is waited on; a failed read raises at once.
+        """
+        start = time.time()
+        last_log: Optional[float] = None
+
+        while True:
+            deployment = self._read_observatorium_api()
+            statefulset = self._read_thanos_compact()
+            if deployment is not None and statefulset is not None:
+                return deployment, statefulset
+
+            missing = ", ".join(
+                label
+                for label, workload in (
+                    ("observatorium-api Deployment", deployment),
+                    ("thanos-compact StatefulSet", statefulset),
+                )
+                if workload is None
+            )
+            now = time.time()
+            remaining = start + OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT - now
+            if remaining <= 0:
+                raise SwitchoverError(
+                    f"Observability workloads still missing after {OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT}s: {missing}"
+                )
+            if last_log is None:
+                logger.info(
+                    "Waiting up to %ds for the Observability workloads to exist; missing: %s",
+                    OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT,
+                    missing,
+                )
+                last_log = now
+            elif now - last_log >= OBSERVABILITY_WORKLOAD_WAIT_LOG_INTERVAL:
+                logger.info(
+                    "Still waiting for the Observability workloads (%ds of %ds); missing: %s",
+                    int(now - start),
+                    OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT,
+                    missing,
+                )
+                last_log = now
+            time.sleep(min(OBSERVABILITY_WORKLOAD_WAIT_INTERVAL, remaining))
+
     @dry_run_skip(message="Skipping scale-up of observability components")
     def _scale_up_observability_components(self):
         """Scale up observability components if they are scaled down to 0 replicas.
 
         When promoting a passive hub to active, observatorium-api and thanos-compact
-        may be scaled down to 0 replicas. This method checks and scales them up to
-        their default replica counts:
+        may be scaled down to 0 replicas. This method waits until both exist, then
+        scales them up to their default replica counts:
         - observatorium-api: 2 replicas (default for HA)
         - thanos-compact: 1 replica (default single replica)
+
+        thanos-compact must then have its replicas ready, whether or not this attempt scaled it.
+        observatorium-api is not waited for here: a broken one may need the restart that follows, and
+        its rollout is checked after that in every attempt.
 
         These defaults are consistent across RHACM versions 2.3 through 2.14.
         """
@@ -471,35 +602,27 @@ class PostActivationVerification:
         OBSERVATORIUM_API_REPLICAS = 2  # Default for HA
         THANOS_COMPACT_REPLICAS = 1  # Default single replica
 
-        scaled_components = []
+        # Nothing is scaled before both workloads exist.
+        deployment, statefulset = self._wait_for_observability_workloads()
 
         # Check and scale observatorium-api deployment
         try:
-            deployment = self.secondary.get_deployment(
-                name=OBSERVATORIUM_API_DEPLOYMENT,
-                namespace=OBSERVABILITY_NAMESPACE,
-            )
-
-            if deployment is None:
-                raise SwitchoverError("observatorium-api deployment not found")
+            current_replicas = deployment["spec"]["replicas"]
+            if current_replicas == 0:
+                logger.info(
+                    "observatorium-api has 0 replicas, scaling up to %d (default for HA)",
+                    OBSERVATORIUM_API_REPLICAS,
+                )
+                self.secondary.scale_deployment(
+                    name=OBSERVATORIUM_API_DEPLOYMENT,
+                    namespace=OBSERVABILITY_NAMESPACE,
+                    replicas=OBSERVATORIUM_API_REPLICAS,
+                )
             else:
-                current_replicas = deployment.get("spec", {}).get("replicas", 0)
-                if current_replicas == 0:
-                    logger.info(
-                        "observatorium-api has 0 replicas, scaling up to %d (default for HA)",
-                        OBSERVATORIUM_API_REPLICAS,
-                    )
-                    self.secondary.scale_deployment(
-                        name=OBSERVATORIUM_API_DEPLOYMENT,
-                        namespace=OBSERVABILITY_NAMESPACE,
-                        replicas=OBSERVATORIUM_API_REPLICAS,
-                    )
-                    scaled_components.append(("observatorium-api", OBSERVATORIUM_API_REPLICAS))
-                else:
-                    logger.info(
-                        "observatorium-api already has %d replica(s), no scale-up needed",
-                        current_replicas,
-                    )
+                logger.info(
+                    "observatorium-api already has %d replica(s), no scale-up needed",
+                    current_replicas,
+                )
         except Exception as e:
             if isinstance(e, SwitchoverError):
                 raise
@@ -507,71 +630,31 @@ class PostActivationVerification:
 
         # Check and scale thanos-compact StatefulSet
         try:
-            statefulset = self.secondary.get_statefulset(
-                name=THANOS_COMPACTOR_STATEFULSET,
-                namespace=OBSERVABILITY_NAMESPACE,
-            )
-
-            if statefulset is None:
-                raise SwitchoverError("thanos-compact StatefulSet not found")
+            current_replicas = statefulset["spec"]["replicas"]
+            if current_replicas == 0:
+                logger.info(
+                    "thanos-compact has 0 replicas, scaling up to %d (default single replica)",
+                    THANOS_COMPACT_REPLICAS,
+                )
+                self.secondary.scale_statefulset(
+                    name=THANOS_COMPACTOR_STATEFULSET,
+                    namespace=OBSERVABILITY_NAMESPACE,
+                    replicas=THANOS_COMPACT_REPLICAS,
+                )
             else:
-                current_replicas = statefulset.get("spec", {}).get("replicas", 0)
-                if current_replicas == 0:
-                    logger.info(
-                        "thanos-compact has 0 replicas, scaling up to %d (default single replica)",
-                        THANOS_COMPACT_REPLICAS,
-                    )
-                    self.secondary.scale_statefulset(
-                        name=THANOS_COMPACTOR_STATEFULSET,
-                        namespace=OBSERVABILITY_NAMESPACE,
-                        replicas=THANOS_COMPACT_REPLICAS,
-                    )
-                    scaled_components.append(("thanos-compact", THANOS_COMPACT_REPLICAS))
-                else:
-                    logger.info(
-                        "thanos-compact already has %d replica(s), no scale-up needed",
-                        current_replicas,
-                    )
+                logger.info(
+                    "thanos-compact already has %d replica(s), no scale-up needed",
+                    current_replicas,
+                )
         except Exception as e:
             if isinstance(e, SwitchoverError):
                 raise
             raise SwitchoverError(f"Failed to check/scale thanos-compact: {e}") from e
 
-        # Wait for scaled components to be ready
-        if scaled_components:
-            logger.info("Waiting for scaled components to be ready...")
-
-            # Wait for observatorium-api if it was scaled
-            if any(name == "observatorium-api" for name, _ in scaled_components):
-                target = next(count for name, count in scaled_components if name == "observatorium-api")
-                logger.info("Waiting for observatorium-api pods to be ready...")
-                ready = self.secondary.wait_for_pods_ready(
-                    namespace=OBSERVABILITY_NAMESPACE,
-                    label_selector="app.kubernetes.io/name=observatorium-api",
-                    timeout=OBSERVABILITY_POD_TIMEOUT,
-                    expected_count=target,
-                )
-                if ready:
-                    logger.info("observatorium-api pods are ready")
-                else:
-                    raise SwitchoverError("observatorium-api pods did not become ready in time")
-
-            # Wait for thanos-compact if it was scaled
-            if any(name == "thanos-compact" for name, _ in scaled_components):
-                target = next(count for name, count in scaled_components if name == "thanos-compact")
-                logger.info("Waiting for thanos-compact pods to be ready...")
-                ready = self.secondary.wait_for_pods_ready(
-                    namespace=OBSERVABILITY_NAMESPACE,
-                    label_selector=THANOS_COMPACTOR_LABEL_SELECTOR,
-                    timeout=OBSERVABILITY_POD_TIMEOUT,
-                    expected_count=target,
-                )
-                if ready:
-                    logger.info("thanos-compact pods are ready")
-                else:
-                    raise SwitchoverError("thanos-compact pods did not become ready in time")
-        else:
-            logger.info("No components needed scale-up")
+        logger.info("Checking that the thanos-compact replicas are ready...")
+        if not self._wait_until_ready("thanos-compact", self._read_thanos_compact, _thanos_compact_ready):
+            raise SwitchoverError("thanos-compact replicas did not become ready in time")
+        logger.info("thanos-compact replicas are ready")
 
     def _restart_observatorium_api(self):
         """Restart observatorium-api deployment (ACM 2.12 issue workaround)."""
@@ -627,57 +710,40 @@ class PostActivationVerification:
             logger.error("Failed to restart observatorium-api: %s", e)
             raise SwitchoverError(f"Failed to restart observatorium-api: {e}") from e
 
+    def _require_observatorium_api_rollout(self) -> None:
+        """The check that a recorded restart leaves to every later attempt."""
+        if not self._wait_for_observatorium_api_rollout():
+            raise SwitchoverError("observatorium-api deployment rollout did not become ready in time")
+
     def _wait_for_observatorium_api_rollout(self) -> bool:
         """Wait for the full observatorium-api Deployment rollout to recover after restart."""
+        return self._wait_until_ready(
+            "observatorium-api rollout", self._read_observatorium_api, _observatorium_api_rolled_out
+        )
+
+    @staticmethod
+    def _wait_until_ready(what: str, read: Callable[[], Optional[Dict]], is_ready: Callable[[Dict], bool]) -> bool:
+        """Read a workload until it is ready or OBSERVABILITY_POD_TIMEOUT passes."""
         deadline = time.time() + OBSERVABILITY_POD_TIMEOUT
         poll_interval = 5
 
         while time.time() < deadline:
-            deployment = self.secondary.get_deployment(
-                name=OBSERVATORIUM_API_DEPLOYMENT,
-                namespace=OBSERVABILITY_NAMESPACE,
-            )
-
-            if deployment:
-                metadata = deployment.get("metadata", {})
-                spec = deployment.get("spec", {})
-                status = deployment.get("status", {})
-                generation = int(metadata.get("generation", 0) or 0)
-                observed_generation = int(status.get("observed_generation", 0) or 0)
-                desired_replicas = int(spec.get("replicas", 1) or 0)
-                current_replicas = int(status.get("replicas", desired_replicas) or 0)
-                updated_replicas = int(status.get("updated_replicas", 0) or 0)
-                available_replicas = int(status.get("available_replicas", 0) or 0)
-                ready_replicas = int(status.get("ready_replicas", 0) or 0)
-                unavailable_replicas = int(status.get("unavailable_replicas", 0) or 0)
-
-                if (
-                    observed_generation >= generation
-                    and updated_replicas >= desired_replicas
-                    and available_replicas >= desired_replicas
-                    and ready_replicas >= desired_replicas
-                    and current_replicas <= updated_replicas
-                    and unavailable_replicas == 0
-                ):
-                    return True
-
-                logger.debug(
-                    "Waiting for observatorium-api rollout: "
-                    "observedGeneration=%s/%s replicas=%s updatedReplicas=%s/%s "
-                    "availableReplicas=%s/%s readyReplicas=%s/%s unavailableReplicas=%s",
-                    observed_generation,
-                    generation,
-                    current_replicas,
-                    updated_replicas,
-                    desired_replicas,
-                    available_replicas,
-                    desired_replicas,
-                    ready_replicas,
-                    desired_replicas,
-                    unavailable_replicas,
-                )
+            workload = read()
+            if workload is None:
+                logger.debug("Waiting for %s: not found yet", what)
+            elif is_ready(workload):
+                return True
             else:
-                logger.debug("Waiting for observatorium-api rollout: deployment not found yet")
+                status = _status(workload)
+                logger.debug(
+                    "Waiting for %s: observedGeneration=%s/%s updatedReplicas=%s readyReplicas=%s/%s",
+                    what,
+                    status.get("observed_generation"),
+                    workload["metadata"].get("generation"),
+                    status.get("updated_replicas"),
+                    status.get("ready_replicas"),
+                    workload["spec"]["replicas"],
+                )
 
             remaining = deadline - time.time()
             if remaining <= 0:

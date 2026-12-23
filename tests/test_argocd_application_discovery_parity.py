@@ -229,7 +229,7 @@ def test_unscoped_application_inventory_at_python_entrypoints(tmp_path, monkeypa
         hub.close()
 
 
-def test_digit_leading_namespace_pause_scoped_retry_and_resume(tmp_path, monkeypatch):
+def test_digit_leading_namespace_pause_retry_and_resume(tmp_path, monkeypatch):
     app = application("9-team", "acm-app.example", automated=True)
     hub = FakeArgoCDHub(
         cluster_uid="secondary-uid",
@@ -267,7 +267,8 @@ def test_digit_leading_namespace_pause_scoped_retry_and_resume(tmp_path, monkeyp
         assert retry_summary.failed == 0
         assert retry_summary.newly_paused == 0
         assert retry_summary.already_paused == 1
-        assert {"method": "GET", "path": f"{_DISCOVERY}/namespaces/9-team/applications"} in hub.requests[req_start:]
+        assert {"method": "GET", "path": f"{_DISCOVERY}/applications"} in hub.requests[req_start:]
+        assert not any("/namespaces/" in request["path"] for request in hub.requests[req_start:])
         assert hub.patches[patch_start:] == []
 
         patch_start = len(hub.patches)
@@ -281,33 +282,6 @@ def test_digit_leading_namespace_pause_scoped_retry_and_resume(tmp_path, monkeyp
         assert resume_patch["name"] == "acm-app.example"
         assert resume_patch["body"]["spec"]["syncPolicy"] == {"automated": {"prune": True, "selfHeal": True}}
         assert resume_patch["body"]["metadata"]["annotations"][argocd.ARGOCD_PAUSED_BY_ANNOTATION] is None
-    finally:
-        hub.close()
-
-
-@pytest.mark.parametrize(
-    "namespaces",
-    [
-        ["bad.ns"],
-        ["-bad"],
-        ["Bad"],
-        ["9-team-"],
-        ["9-team\n"],
-        ["a-team\n"],
-        [""],
-        ["9-team", "bad.ns"],
-    ],
-)
-def test_invalid_namespace_rejected_before_scoped_list(tmp_path, monkeypatch, namespaces):
-    hub = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
-    kubeconfig = tmp_path / "fixture-kubeconfig"
-    write_kubeconfig(kubeconfig, context="fixture-hub", server=hub.url)
-    monkeypatch.setattr(config.kube_config, "KUBE_CONFIG_DEFAULT_LOCATION", str(kubeconfig))
-    try:
-        client = KubeClient(context="fixture-hub")
-        with pytest.raises(ValidationError):
-            list_argocd_applications(client, namespaces=namespaces)
-        assert hub.requests == []
     finally:
         hub.close()
 

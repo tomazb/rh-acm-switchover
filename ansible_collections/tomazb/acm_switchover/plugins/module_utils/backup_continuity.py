@@ -11,8 +11,10 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants im
     VELERO_BACKUP_IN_FLIGHT_PHASES,
 )
 
-# Velero's success path: in-flight phases can still reach Completed. Every other phase,
-# including *PartiallyFailed intermediates, FailedValidation and an empty phase, never does.
+# Velero's success path: in-flight phases can still reach Completed. Every other named phase,
+# including *PartiallyFailed intermediates and FailedValidation, never does. A Backup with
+# an empty phase waits for Velero to start it and can still complete, but it is no proof
+# yet: selection skips it, and validate_backup refuses it.
 _ACCEPTED_PHASES = (*VELERO_BACKUP_IN_FLIGHT_PHASES, "Completed")
 
 
@@ -151,6 +153,11 @@ def verify_backup_continuity(api_client, *, enabled_at, timeout, poll_interval):
         candidates = []
         for backup in items:
             if not is_acm_owned(backup):
+                continue
+            # A Backup that Velero has not started has no phase yet (#572). Only that is
+            # skipped: a failed or malformed newest Backup is still selected and refused.
+            status = backup.get("status")
+            if isinstance(status, dict) and status.get("phase") in (None, ""):
                 continue
             try:
                 proof = _candidate_identity_creation(

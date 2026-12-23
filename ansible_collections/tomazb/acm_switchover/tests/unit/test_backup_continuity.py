@@ -382,6 +382,58 @@ def test_latest_unhealthy_never_falls_back_to_an_older_healthy_backup(strict_tra
         prove(api)
 
 
+def newest_backup(status):
+    newest = current_backup(
+        metadata={
+            "name": "acm-managed-clusters-latest",
+            "uid": "uid-latest",
+            "creationTimestamp": "2024-01-01T00:02:00Z",
+        }
+    )
+    newest["status"] = status
+    return newest
+
+
+def hub_transport(strict_transport, items):
+    """Answer every LIST with these items and every named GET with the object of that name."""
+    api = strict_transport([])
+
+    def get(_resource, **params):
+        api.get_params.append(params)
+        if "name" not in params:
+            return complete_page(items)
+        return next(item for item in items if item["metadata"]["name"] == params["name"])
+
+    api.get = get
+    return api
+
+
+@pytest.mark.parametrize("status", [{}, {"phase": ""}, {"phase": None}], ids=["absent", "empty", "null"])
+def test_newest_backup_without_a_phase_is_not_selected(strict_transport, status):
+    # #572: up to Velero 1.17 a scheduled Backup has no phase until its turn comes.
+    api = hub_transport(strict_transport, [current_backup(), newest_backup(status)])
+    assert prove(api)["uid"] == "uid-current"
+    assert [p["name"] for p in api.get_params[1:]] == ["acm-managed-clusters-current"]
+
+
+@pytest.mark.parametrize(
+    "status,reason",
+    [
+        (None, "invalid_backup_status"),
+        ({"phase": 0}, "backup_not_completed"),
+        ({"phase": False}, "backup_not_completed"),
+        ({"phase": []}, "backup_not_completed"),
+        ({"phase": {}}, "backup_not_completed"),
+    ],
+    ids=["no-status", "zero", "false", "list", "dict"],
+)
+def test_newest_backup_with_a_malformed_status_or_phase_is_still_refused(strict_transport, status, reason):
+    api = hub_transport(strict_transport, [current_backup(), newest_backup(status)])
+    with pytest.raises(owner.BackupContinuityError, match=reason):
+        prove(api)
+    assert [p["name"] for p in api.get_params[1:]] == ["acm-managed-clusters-latest"]
+
+
 # #682: Velero's BackupStorageLocation sync recreates a Backup taken elsewhere with a new
 # creationTimestamp but copies its status, including startTimestamp, from object storage.
 def synced_old_backup(created="2024-01-01T00:05:00Z"):

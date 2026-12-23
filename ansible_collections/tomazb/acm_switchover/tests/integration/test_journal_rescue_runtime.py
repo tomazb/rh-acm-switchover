@@ -13,7 +13,12 @@ from pathlib import Path
 import pytest
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import COLLECTION_VERSION
-from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import application
+from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import FakeArgoCDHub, application
+from ansible_collections.tomazb.acm_switchover.tests.integration.test_argocd_scoped_discovery_runtime import (
+    _RESUME_OPERATION,
+    _run_playbook,
+    _write_hub_inputs,
+)
 
 RUN_ID = "journal-rescue-run"
 _VECTORS = Path(__file__).resolve().parents[5] / "tests" / "fixtures" / "r4_04_migration_evidence_vectors.json"
@@ -176,6 +181,108 @@ def test_a_failed_repause_keeps_the_marker_and_runs_no_phase_work(run_distinct_h
     # No phase work and no resume of what the failed re-pause left.
     assert not [request for request in run.secondary_requests if _restore_read(request)]
     assert "Resume Argo CD under the migration journal after failure" not in output
+
+
+def test_a_repause_blocked_on_the_secondary_hub_patches_neither_hub(run_distinct_hub_playbook):
+    """#638: the re-pause checks both hubs before its first patch, as primary preparation does."""
+    root = application("argocd", "root", automated=True, acm_touching=False, children=("secondary-owned",))
+    run = run_distinct_hub_playbook(
+        primary_applications=[_running("primary-owned")],
+        secondary_applications=[_running("secondary-owned"), root],
+        checkpoint_record=_checkpoint(migration_backups=_journal(), argocd_repause_required=_marker()),
+        variables=_variables(),
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "Argo CD re-pause before activation failed" in output
+    assert "parent-application-managed" in output
+    assert run.primary_patches == [] and run.secondary_patches == []
+    assert run.checkpoint["operational_data"]["argocd_repause_required"] == _marker()
+
+
+def test_a_repause_finds_a_parent_in_a_namespace_that_was_not_saved(run_distinct_hub_playbook):
+    """#638: the parent came after the first pause, in a namespace that is not in the checkpoint."""
+    child = _running("fleet")
+    child["metadata"]["annotations"]["argocd.argoproj.io/tracking-id"] = "fleet:argoproj.io/Application:argocd/fleet"
+    # An Application of the saved namespace has the parent's name and lists the child, but it does not manage it.
+    child["status"]["resources"].append(
+        {"group": "argoproj.io", "kind": "Application", "namespace": "argocd", "name": "fleet"}
+    )
+    parent = application("new-team", "fleet", automated=True, acm_touching=False)
+    variables = _variables()
+    del variables["acm_switchover_argocd"]["namespace"]
+    run = run_distinct_hub_playbook(
+        primary_applications=[_running("primary-owned")],
+        secondary_applications=[child, parent],
+        checkpoint_record=_checkpoint(migration_backups=_journal(), argocd_repause_required=_marker()),
+        variables=variables,
+    )
+    output = _output(run)
+
+    assert run.completed.returncode != 0, output
+    assert "Argo CD re-pause before activation failed" in output
+    assert "auto-syncing Application new-team/fleet (named by the child's" in output
+    assert run.primary_patches == [] and run.secondary_patches == []
+    assert run.checkpoint["operational_data"]["argocd_repause_required"] == _marker()
+
+
+@pytest.mark.parametrize("repause_fails", [False, True], ids=["later-phase-failed", "repause-failed"])
+def test_a_resume_restores_what_a_repause_paused_in_a_namespace_that_was_not_saved(
+    tmp_path, run_distinct_hub_playbook, repause_fails
+):
+    """#638: the re-pause reads the whole hub but does not update the saved namespaces, so resume reads it too."""
+    phase = "activation" if repause_fails else "post_activation"
+    checkpoint = _checkpoint(migration_backups=_journal(), argocd_repause_required=_marker(phase))
+    if not repause_fails:
+        checkpoint["phase"] = "activation"
+        checkpoint["completed_phases"].append("activation")
+    variables = _variables(resume_on_failure=False)
+    del variables["acm_switchover_argocd"]["namespace"]
+    foreign = application("new-team", "foreign", automated=False, run_id="another-run")
+    run = run_distinct_hub_playbook(
+        primary_applications=[_running("owned"), application("new-team", "late", automated=True), foreign],
+        secondary_applications=[_running("secondary-owned")],
+        checkpoint_record=checkpoint,
+        variables=variables,
+        secondary_patch_failure_status=500 if repause_fails else None,
+    )
+    output = _output(run)
+    assert run.completed.returncode != 0, output
+    assert ("Argo CD re-pause before activation failed" in output) is repause_fails
+    paused = [("argocd", "owned"), ("new-team", "late")]
+    assert sorted((patch["namespace"], patch["name"]) for patch in run.primary_patches) == paused
+    data = run.checkpoint["operational_data"]
+    assert ("argocd_repause_required" in data) is repause_fails
+    assert data["argocd_discovery_namespaces"]["primary"] == ["argocd"]
+
+    primary = FakeArgoCDHub(
+        cluster_uid="LIVE-PRIMARY",
+        applications=[application(*identity, automated=False, run_id=RUN_ID) for identity in paused] + [foreign],
+    )
+    secondary = FakeArgoCDHub(cluster_uid="LIVE-SECONDARY", applications=[])
+    try:
+        resumed = _run_playbook(
+            tmp_path,
+            "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml",
+            {
+                "acm_switchover_hubs": _write_hub_inputs(tmp_path, primary, secondary),
+                "acm_switchover_operation": _RESUME_OPERATION,
+                "acm_switchover_execution": {
+                    "mode": "execute",
+                    "checkpoint": {"enabled": True, "backend": "file", "path": run.checkpoint_path},
+                },
+            },
+        )
+        output = resumed.stdout + resumed.stderr
+        assert resumed.returncode == 0, output
+        assert sorted((patch["namespace"], patch["name"]) for patch in primary.patches) == paused
+        assert all("automated" in primary.get_application(*identity)["spec"]["syncPolicy"] for identity in paused)
+        assert "Argo CD standalone resume summary: restored=2 primary=2 secondary=0" in output
+        assert "Skipped new-team/foreign" in output
+    finally:
+        primary.close()
+        secondary.close()
 
 
 @pytest.mark.parametrize("native_check", [False, True])

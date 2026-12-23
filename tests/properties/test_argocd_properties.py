@@ -16,9 +16,11 @@ from lib import gitops_detector as python_gitops
 from tests.properties.strategies import (
     ARGOCD_ACM_KINDS,
     ArgocdApplicationCase,
+    ArgocdParentChildCase,
     ArgocdResumeCase,
     argocd_application_cases,
     argocd_application_lists,
+    argocd_parent_child_cases,
     argocd_resume_cases,
     argocd_run_ids,
     gitops_marker_metadata,
@@ -63,7 +65,7 @@ def _identity(app: dict[str, Any]) -> tuple[str, str]:
 def _expected_blocker(case: ArgocdApplicationCase) -> str | None:
     if case.applicationset_owned and case.acm_resource_count > 0:
         return python_argocd.PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED
-    if case.autosync_enabled and case.resource_state in {"missing", "empty", "stale"}:
+    if case.autosync_enabled and case.resource_state in {"missing", "empty", "malformed"}:
         return python_argocd.PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT
     return None
 
@@ -78,6 +80,7 @@ def test_autosync_detection_agrees(case: ArgocdApplicationCase) -> None:
     st.one_of(
         argocd_application_cases(autosync_mode="missing", applicationset_owned=False),
         argocd_application_cases(autosync_mode="null", applicationset_owned=False),
+        argocd_application_cases(autosync_mode="disabled", applicationset_owned=False),
     ),
     argocd_run_ids(),
 )
@@ -115,22 +118,31 @@ def test_acm_filtering_counts_semantic_resources_without_mutating_inputs(
     assert apps == original
     assert all(output is not case.app for output, case in zip(collection_filtered, expected))
     for output, case in zip(collection_filtered, expected):
+        assert output["autosync_enabled"] is case.autosync_enabled
         assert {
-            key: value for key, value in output.items() if key not in {"namespace", "name", "acm_resource_count"}
+            key: value
+            for key, value in output.items()
+            if key not in {"namespace", "name", "acm_resource_count", "autosync_enabled"}
         } == case.app
 
 
 @given(argocd_application_cases(resource_state="current", impact_mode="acm_namespace"))
 def test_resources_in_acm_namespaces_are_detected(case: ArgocdApplicationCase) -> None:
     assert case.acm_resource_count >= 1
-    assert python_argocd._count_acm_resources(case.app) == case.acm_resource_count
+    assert (
+        sum(impact.resource_count for impact in python_argocd.find_acm_touching_apps([case.app]))
+        == case.acm_resource_count
+    )
     assert collection_argocd.count_acm_resources(case.app) == case.acm_resource_count
 
 
 @given(argocd_application_cases(resource_state="current", impact_mode="acm_kind"))
 def test_resources_with_acm_kinds_are_detected(case: ArgocdApplicationCase) -> None:
     assert case.acm_resource_count >= 1
-    assert python_argocd._count_acm_resources(case.app) == case.acm_resource_count
+    assert (
+        sum(impact.resource_count for impact in python_argocd.find_acm_touching_apps([case.app]))
+        == case.acm_resource_count
+    )
     assert collection_argocd.count_acm_resources(case.app) == case.acm_resource_count
 
 
@@ -148,24 +160,6 @@ def test_non_acm_resources_are_not_counted(case: ArgocdApplicationCase) -> None:
     assert collection_argocd.filter_acm_applications([case.app]) == []
 
 
-@given(argocd_application_cases(resource_state="current"))
-def test_acm_filtering_uses_reported_resources_even_when_observed_generation_is_stale(
-    case: ArgocdApplicationCase,
-) -> None:
-    stale_app = deepcopy(case.app)
-    stale_app["status"]["observedGeneration"] = stale_app["metadata"]["generation"] - 1
-
-    current_python = python_argocd.find_acm_touching_apps([case.app])
-    stale_python = python_argocd.find_acm_touching_apps([stale_app])
-    current_collection = collection_argocd.filter_acm_applications([case.app])
-    stale_collection = collection_argocd.filter_acm_applications([stale_app])
-
-    assert [impact.resource_count for impact in stale_python] == [impact.resource_count for impact in current_python]
-    assert [item["acm_resource_count"] for item in stale_collection] == [
-        item["acm_resource_count"] for item in current_collection
-    ]
-
-
 @given(argocd_application_lists())
 def test_pause_blockers_are_complete_fail_closed_and_in_cross_form_agreement(
     cases: list[ArgocdApplicationCase],
@@ -173,8 +167,8 @@ def test_pause_blockers_are_complete_fail_closed_and_in_cross_form_agreement(
     apps = [case.app for case in cases]
     expected = [(_identity(case.app), reason) for case in cases if (reason := _expected_blocker(case))]
 
-    python_blockers = python_argocd.find_argocd_pause_blockers(apps)
-    collection_blockers = collection_argocd.find_argocd_pause_blockers(apps)
+    python_blockers = python_argocd.find_argocd_pause_blockers(apps, whole_hub=True)
+    collection_blockers = collection_argocd.find_argocd_pause_blockers(apps, whole_hub=True)
 
     assert [((blocker.namespace, blocker.name), blocker.reason) for blocker in python_blockers] == expected
     assert [((blocker["namespace"], blocker["name"]), blocker["reason"]) for blocker in collection_blockers] == expected
@@ -195,14 +189,14 @@ def test_pause_blockers_are_complete_fail_closed_and_in_cross_form_agreement(
         ),
         argocd_application_cases(
             autosync_mode="enabled",
-            resource_state="stale",
+            resource_state="malformed",
             applicationset_owned=False,
         ),
     )
 )
-def test_missing_empty_or_stale_resources_fail_closed(case: ArgocdApplicationCase) -> None:
-    python_blocker = python_argocd.find_argocd_pause_blockers([case.app])
-    collection_blocker = collection_argocd.find_argocd_pause_blockers([case.app])
+def test_missing_empty_or_malformed_resources_fail_closed(case: ArgocdApplicationCase) -> None:
+    python_blocker = python_argocd.find_argocd_pause_blockers([case.app], whole_hub=True)
+    collection_blocker = collection_argocd.find_argocd_pause_blockers([case.app], whole_hub=True)
 
     assert len(python_blocker) == 1
     assert len(collection_blocker) == 1
@@ -213,17 +207,46 @@ def test_missing_empty_or_stale_resources_fail_closed(case: ArgocdApplicationCas
 @given(
     st.one_of(
         argocd_application_cases(applicationset_owned=True, resource_state="current", impact_mode="acm_namespace"),
-        argocd_application_cases(applicationset_owned=True, resource_state="stale", impact_mode="acm_kind"),
+        argocd_application_cases(applicationset_owned=True, resource_state="malformed", impact_mode="acm_kind"),
     )
 )
 def test_applicationset_owned_acm_applications_are_blockers(case: ArgocdApplicationCase) -> None:
-    python_blocker = python_argocd.find_argocd_pause_blockers([case.app])
-    collection_blocker = collection_argocd.find_argocd_pause_blockers([case.app])
+    python_blocker = python_argocd.find_argocd_pause_blockers([case.app], whole_hub=True)
+    collection_blocker = collection_argocd.find_argocd_pause_blockers([case.app], whole_hub=True)
 
     assert len(python_blocker) == 1
     assert len(collection_blocker) == 1
     assert python_blocker[0].reason == python_argocd.PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED
     assert collection_blocker[0]["reason"] == collection_argocd.PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED
+
+
+def _parent_blocks(case: ArgocdParentChildCase, whole_hub: bool) -> bool:
+    if case.parent_discovered and case.parent_autosync_enabled:
+        if case.listed or case.evidence in {"tracking-id", "label", "generic-label"}:
+            return True
+    # The label is a claim of its own, and no Application has that name.
+    if case.label_names_another:
+        return True
+    if case.evidence not in {"tracking-id", "label"}:
+        return False
+    # A plain name can also mean the child itself.
+    same_name = case.parent["metadata"]["name"] == case.child["metadata"]["name"]
+    found = case.parent_discovered or (same_name and not case.qualified)
+    return not found or not (whole_hub or case.qualified)
+
+
+@given(argocd_parent_child_cases(), st.booleans())
+def test_a_parent_that_can_restore_autosync_blocks_its_child(case: ArgocdParentChildCase, whole_hub: bool) -> None:
+    apps = [case.child, case.parent] if case.parent_discovered else [case.child]
+    expected = [(_identity(case.child), "parent-application-managed")] if _parent_blocks(case, whole_hub) else []
+
+    python_blockers = python_argocd.find_argocd_pause_blockers(apps, whole_hub=whole_hub)
+    collection_blockers = collection_argocd.find_argocd_pause_blockers(apps, whole_hub=whole_hub)
+
+    assert [((blocker.namespace, blocker.name), blocker.reason) for blocker in python_blockers] == expected
+    assert [((blocker["namespace"], blocker["name"]), blocker["reason"]) for blocker in collection_blockers] == expected
+    assert [blocker.message for blocker in python_blockers] == [blocker["message"] for blocker in collection_blockers]
+    assert all(case.parent["metadata"]["name"] in blocker.message for blocker in python_blockers)
 
 
 @given(gitops_marker_metadata())

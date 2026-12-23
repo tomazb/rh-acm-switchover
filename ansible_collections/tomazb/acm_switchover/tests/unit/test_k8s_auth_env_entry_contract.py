@@ -35,6 +35,7 @@ CLIENT_MODULES = (
     "acm_klusterlet_probe",
     "acm_klusterlet_remediate",
     "acm_managed_cluster_detachment",
+    "acm_observability_workloads",
     "acm_pod_owner_classify",
     "acm_restore_guarded_mutation",
     "acm_uid_guarded_delete",

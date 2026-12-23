@@ -117,6 +117,13 @@ ACM_OPERATOR_POD_PREFIX = "multiclusterhub-operator"
 # Observability pod readiness timeout
 OBSERVABILITY_POD_TIMEOUT = 300
 
+# #599: wait for the Observability operator to create observatorium-api and thanos-compact after
+# activation restores MultiClusterObservability; one limit, in elapsed time, for both together. The
+# collection's retries and delay in roles/post_activation/tasks/verify_observability.yml match.
+OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT = 600
+OBSERVABILITY_WORKLOAD_WAIT_INTERVAL = 10
+OBSERVABILITY_WORKLOAD_WAIT_LOG_INTERVAL = 60
+
 # Velero restore wait timeout
 VELERO_RESTORE_TIMEOUT = 300
 

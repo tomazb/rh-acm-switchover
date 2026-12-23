@@ -130,35 +130,23 @@ def _run_collection_pre_list(
     }
 
 
+@pytest.mark.parametrize("mode", ["pause", "resume"])
 @pytest.mark.parametrize(
-    ("persisted_scope", "expected_namespaces", "expected_scoped"),
-    [
-        (_UNSET, [], False),
-        ({}, [], False),
-        ({"primary": []}, [], False),
-        ({"primary": ["9-team"]}, ["9-team"], True),
-        ({"primary": ["team-b", "9-team", "9-team"]}, ["9-team", "team-b"], True),
-    ],
-    ids=["absent", "empty-map", "active-empty-list", "digit-leading", "dedup-sorted"],
+    "persisted_scope",
+    [_UNSET, {}, {"primary": []}, {"primary": ["9-team"]}, {"primary": ["team-b", "9-team", "9-team"]}],
+    ids=["absent", "empty-map", "active-empty-list", "digit-leading", "duplicates"],
 )
-def test_valid_persisted_discovery_namespaces_match_between_engines(
-    tmp_path, persisted_scope, expected_namespaces, expected_scoped
-):
+def test_valid_persisted_discovery_namespaces_match_between_engines(tmp_path, persisted_scope, mode):
+    """Both engines accept the same values, and neither limits its discovery to them (#638)."""
     state = StateManager(str(tmp_path / "state.json"))
     state._set_config(STATE_KEY_ARGOCD_RUN_ID, "run-1")
     if persisted_scope is not _UNSET:
         state._set_config(STATE_KEY_ARGOCD_DISCOVERY_NAMESPACES, persisted_scope)
+    saved = ArgocdPauseRegister(state)._store._get_discovery_namespaces_by_hub()
+    argocd_lib.trusted_application_namespaces(saved.get("primary"))
 
-    register = ArgocdPauseRegister(state)
-    py_map = register._store._get_discovery_namespaces_by_hub()
-    py_trusted = argocd_lib.trusted_application_namespaces(py_map.get("primary"))
-
-    ok, col_result = _run_collection_pre_list(persisted_namespaces=persisted_scope)
-    assert ok is True, col_result
-    assert col_result["use_scoped_discovery"] is expected_scoped
-    assert col_result["trusted_namespaces"] == expected_namespaces
-    assert (py_trusted or []) == col_result["trusted_namespaces"]
-    assert (py_trusted is not None) is col_result["use_scoped_discovery"]
+    ok, result = _run_collection_pre_list(persisted_namespaces=persisted_scope, mode_override=mode)
+    assert (ok, result) == (True, {"trusted_namespaces": [], "use_scoped_discovery": False})
 
 
 @pytest.mark.parametrize(

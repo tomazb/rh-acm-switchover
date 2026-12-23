@@ -38,8 +38,8 @@ class PauseSummary:
 
     Every counter describes work this run did (or, in dry-run, would do); none
     of them report pre-existing register contents. ``blocked`` and ``failed``
-    are deliberately distinct: a blocker means the tool refused to pause (an
-    ApplicationSet owns the Application), a failure means the patch itself
+    are deliberately distinct: a blocker means the tool refused to pause (see
+    ``argocd_lib.find_argocd_pause_blockers``), a failure means the patch itself
     did not succeed. ``dry_run`` tells callers which mode produced these
     counters, so they need not consult their own flag to phrase the outcome.
 
@@ -52,8 +52,8 @@ class PauseSummary:
     - ``recovered``: the register claimed an unconfirmed pause and the live
       pause marker proved it had landed, so the entry was confirmed.
     - ``failed``: a pause patch was attempted and did not succeed.
-    - ``blocked``: the tool refused to pause because an ApplicationSet owns
-      the Application.
+    - ``blocked``: the tool refused to pause because something can turn
+      auto-sync back on, or because the ACM impact is unknown.
     """
 
     newly_paused: int = 0
@@ -207,15 +207,16 @@ class ArgocdPauseRegister:
             A PauseSummary describing what this run did.
 
         Raises:
-            Exception: Propagated from ArgoCD detection or application listing.
+            Exception: Propagated from Argo CD application listing.
         """
         existing_run_id = self.state._get_config(STATE_KEY_ARGOCD_RUN_ID)
-        stored_discovery_namespaces = self._store._get_discovery_namespaces_by_hub()
-        for namespaces in stored_discovery_namespaces.values():
+        discovery_namespaces_by_hub = self._store._get_discovery_namespaces_by_hub()
+        for namespaces in discovery_namespaces_by_hub.values():
             if not isinstance(namespaces, list):
                 raise ValidationError("Persisted Argo CD discovery namespaces must be a list of namespace names.")
             argocd_lib.trusted_application_namespaces(namespaces)
-        discovery_namespaces_by_hub = stored_discovery_namespaces if existing_run_id else {}
+        if not existing_run_id:
+            discovery_namespaces_by_hub = {}
         applications_by_hub, pause_blockers = self._collect_applications(hubs, discovery_namespaces_by_hub)
         if not applications_by_hub:
             return self._handle_no_applications_crd()
@@ -223,6 +224,7 @@ class ArgocdPauseRegister:
         run_id = argocd_lib.run_id_or_new(existing_run_id)
         if not self.dry_run:
             self.state._set_config(STATE_KEY_ARGOCD_RUN_ID, run_id)
+        # Written for older versions only, which read these namespaces on a retry. This version reads the whole hub.
         self._store._persist_discovery_namespaces_by_hub(discovery_namespaces_by_hub)
         summary = PauseSummary(run_id=run_id, dry_run=self.dry_run)
         paused_apps: List[Dict[str, Any]] = self._load_entries()
@@ -245,30 +247,14 @@ class ArgocdPauseRegister:
         """Read all inventories and blockers before recording pause state or patching."""
         applications_by_hub: List[Tuple[KubeClient, str, List[Dict[str, Any]]]] = []
         pause_blockers: List[Any] = []
-        hub_scopes = [
-            (
-                client,
-                hub_label,
-                argocd_lib.trusted_application_namespaces(discovery_namespaces_by_hub.get(hub_label)),
-            )
-            for client, hub_label in hubs
-        ]
-
-        for client, hub_label, trusted_namespaces in hub_scopes:
-            if trusted_namespaces is not None:
-                discovery = argocd_lib.detect_argocd_installation(client)
-                if not discovery.has_applications_crd:
-                    logger.info("Argo CD Applications CRD not found on %s; skipping Argo CD pause", hub_label)
-                    continue
-
-            apps = argocd_lib.list_argocd_applications(client, namespaces=trusted_namespaces)
+        for client, hub_label in hubs:
+            apps = argocd_lib.list_argocd_applications(client)
             if apps is None:
                 logger.info("Argo CD Application API not served on %s; skipping Argo CD pause", hub_label)
                 continue
-            if trusted_namespaces is None:
-                discovery_namespaces_by_hub[hub_label] = argocd_lib.application_namespaces_from_discovery(apps)
+            discovery_namespaces_by_hub[hub_label] = argocd_lib.application_namespaces_from_discovery(apps)
             applications_by_hub.append((client, hub_label, apps))
-            blockers = argocd_lib.find_argocd_pause_blockers(apps)
+            blockers = argocd_lib.find_argocd_pause_blockers(apps, whole_hub=True)
             for blocker in blockers:
                 logger.error("Argo CD pause blocked on %s: %s", hub_label, blocker.message)
             pause_blockers.extend(blockers)

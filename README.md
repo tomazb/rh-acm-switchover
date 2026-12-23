@@ -26,7 +26,7 @@ Automated, idempotent tool for switching over Red Hat Advanced Cluster Managemen
 
 - Kubernetes API calls, polling waits, and Python/collection klusterlet worker batches are bounded so stalled APIs fail with actionable results instead of hanging indefinitely.
 - Observability checks are blocking by default unless explicitly skipped with `--skip-observability-checks` or `acm_switchover_features.skip_observability_checks`.
-- Argo CD managed pause fails closed for ApplicationSet-managed child Applications, unknown/stale Application impact, and failed post-patch pause verification.
+- Argo CD managed pause fails closed for ApplicationSet-managed child Applications, child Applications whose parent Application can restore auto-sync, unknown Application impact, and failed post-patch pause verification.
 - Post-activation enforces preflight-derived ManagedCluster expectations when `--min-managed-clusters` is omitted and fails if klusterlet probing/remediation does not converge. After remediation, the post-remediation klusterlet probe waits up to 300 seconds (polling every 10 seconds) for the klusterlet-updated hub kubeconfig secret to converge before failing persistent wrong-hub results. Python also requires a fresh complete ManagedCluster inventory matching the selected names, UIDs and normalized API URLs before dispatching any klusterlet remediation worker; drift refuses the whole batch. See [endpoint identity](docs/operations/usage.md).
 - Release parity guardrails cover switchover, restore-only, decommission, RBAC/bootstrap, checkpoint, and report artifacts across the Python CLI and Ansible collection where practical.
 
@@ -50,7 +50,7 @@ ArgoCD integration is fully available and stable in the switchover workflow.
   Discovery errors and invalid inventories produce advisory warnings.
 - Managed pause with `--argocd-manage` skips an unserved Application API and stops if the cluster-wide inventory cannot be verified.
 - Resume-only mode is available through `--argocd-resume-only` (after updating Git for the new hub)
-- Managed pause blocks unsafe cases instead of patching child Applications that a parent ApplicationSet can revert, or Applications whose ACM impact cannot be determined from current Argo CD status
+- Managed pause blocks unsafe cases instead of patching child Applications that a parent ApplicationSet or Application can revert, or Applications whose ACM impact cannot be determined from the resource list Argo CD last reported
 
 For full ArgoCD behavior, constraints, and examples, see [Detailed Usage Guide](docs/operations/usage.md) and [Scripts README](scripts/README.md).
 
@@ -211,11 +211,12 @@ python acm_switchover.py \
 Applications are left paused by default. After updating Git/desired state for the new hub, resume explicitly with `--argocd-resume-only`.
 
 Managed pause fails closed in these cases:
-- An auto-sync Application is owned by an ApplicationSet and touches ACM resources.
-- `status.resources` is empty or stale for an auto-sync Application.
+- An Application is owned by an ApplicationSet and touches ACM resources, also when its auto-sync is off.
+- An auto-sync Application that touches ACM resources is, or may be, a child of another Application (app-of-apps) that has auto-sync on, or names a parent Application that could not be identified on that hub.
+- `status.resources` is missing, empty, or malformed for an auto-sync Application.
 - A live re-read shows auto-sync still enabled after patching.
 
-For ApplicationSet-managed apps, pause or update the parent ApplicationSet, generator, or template rather than the generated child Application.
+Follow the remedy in the message: it differs by cause. For ApplicationSet-managed apps, pause or update the parent ApplicationSet, generator, or template rather than the generated child Application. For a child of another Application, turning off auto-sync on the parent is not enough when the parent could not be identified. See [Managed pause safety checks](docs/operations/usage.md#argo-cd-detection-and-management) for each cause and remedy, and for what the checks can and cannot see.
 
 ### Resume from Previous Run
 
@@ -337,6 +338,7 @@ python acm_switchover.py --restore-only \
 
 4. **Post-Activation Verification**
    - Monitor ManagedCluster connection status (5-10 minutes) and journal the name check (or audited waiver) and, last, post-activation completion
+   - Wait up to 10 minutes for the Observability workloads to exist (if Observability detected), then scale them up if needed
    - Restart observatorium-api deployment (if Observability detected; failures block unless `--skip-observability-checks` is set)
    - Verify Observability pod health (blocking by default)
    - Check metrics collection

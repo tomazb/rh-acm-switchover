@@ -142,7 +142,7 @@ decommission, RBAC/bootstrap, checkpoint, and report artifacts.
 > Both hubs share the same object storage backend; re-enabling on the old hub can cause data corruption and split-brain.
 > Only re-enable on the old hub if you are switching back and have shut down these components on the current primary first.
 
-**Argo CD / GitOps:** If you use Argo CD to manage ACM resources, enable `--argocd-manage` so the tool pauses auto-sync on ACM-touching Applications during primary prep (on both hubs). Applications are left paused after switchover; resume only after updating Git/desired state for the new hub, using `--argocd-resume-only` as a standalone step. Managed pause fails closed for ApplicationSet-managed child Applications, auto-sync Applications whose current `status.resources` cannot prove ACM impact, and Applications that still have auto-sync after a post-patch re-read.
+**Argo CD / GitOps:** If you use Argo CD to manage ACM resources, enable `--argocd-manage` so the tool pauses auto-sync on ACM-touching Applications during primary prep (on both hubs). Applications are left paused after switchover; resume only after updating Git/desired state for the new hub, using `--argocd-resume-only` as a standalone step. Managed pause fails closed for ApplicationSet-managed child Applications, child Applications whose parent Application can restore auto-sync, auto-sync Applications whose reported `status.resources` cannot show ACM impact, and Applications that still have auto-sync after a post-patch re-read.
 
 Resume treats already-resumed apps (pause marker missing) as idempotent no-op, and fails if an app is still paused by a different run or cannot be restored for other actionable reasons.
 
@@ -1086,7 +1086,9 @@ accepted outcome. A selected or recorded Backup in a phase that is neither pendi
 `backup_not_completed`; one with no status is refused with `invalid_backup_status`. Python
 selection skips a Backup in any other phase, including a status without a phase, so
 finalization can instead end at the verification timeout; it refuses an ACM-owned Backup with
-no status at once with `invalid_backup_status`. Preflight waits only for the pending phases;
+no status at once with `invalid_backup_status`. Collection selection skips only a Backup
+without a phase, which Velero has not started yet, and refuses when the newest other Backup
+failed. Preflight waits only for the pending phases;
 Bash postflight warns about them and also accepts the legacy `Finished` as complete. Postflight
 treats as latest the Backup with the newest `status.startTimestamp`, using the creation timestamp
 for a Backup that has not started, and measures its age from that same time, so a freshly synced
@@ -1341,6 +1343,25 @@ python acm_switchover.py \
 **Use case:** Use only when the operator has decided Observability issues should
 not block cluster migration and will be handled separately.
 
+**Waiting for the workloads.** The Observability operator creates
+`observability-observatorium-api` and `observability-thanos-compact` some time after
+activation restores MultiClusterObservability. Post-activation therefore waits until
+both exist, reading every 10 seconds for up to 10 minutes in all, before it scales
+or restarts anything. Workloads that already exist cause no wait. The CLI's limit is
+elapsed time. The collection's is 60 retries, 10 seconds apart, so the time its reads
+take comes on top. The CLI logs one line when the wait starts and one per minute; the
+collection shows Ansible's retry lines. When the limit passes, the phase fails and
+names each workload still missing. A read that fails (for example, forbidden) ends the
+wait at once with a message that says so: it is not a missing workload. Check the
+MultiClusterObservability resource and its operator on the new hub, then run the same
+command again.
+
+**Every attempt proves the result again.** Post-activation passes only when, in the same
+attempt, both workloads exist with at least one replica, all replicas of both are ready,
+the observatorium-api rollout is complete, and the Pod check passes. A resumed CLI run
+repeats these checks also when an earlier attempt had passed them; it does not repeat a
+restart that is already recorded. On a healthy hub the repeat costs a few reads and no wait.
+
 **On a resume.** Preflight records the Observability decision once, and a resume
 past preflight keeps it, with two rules for a flag that changes between runs:
 
@@ -1420,6 +1441,9 @@ To return to the original hub after a switchover, perform a **reverse switchover
 > annotation gets no write, the hub being demoted keeps it, and post-activation still checks that
 > it is gone. A dry run lists the clusters it would clear; collection check mode reports them,
 > and the collection's `dry_run` and `validate` modes skip the step.
+> Neither form factor can tell a stale annotation from one you set on purpose, so every activation
+> attempt and post-activation remove both. To keep a cluster on the destination from being imported,
+> set the annotation after the switchover completes.
 
 ### Step 1: Verify Old Hub Has Passive Sync
 
@@ -1983,16 +2007,44 @@ For retries and standalone resume in both runtimes, explicit and
 persisted namespace scopes are validated raw as Kubernetes DNS-1123 labels
 before any API request: malformed mappings, explicit `null`, non-list values,
 or invalid/whitespace-padded namespace entries fail closed before discovery.
-For collection retries and standalone resume, every validated namespace must
-return exactly one positively successful discovery result before any
-Application is aggregated, filtered, or patched. A failed, skipped,
-unreachable, malformed, incomplete, or mixed present/absent namespace result
-invalidates the entire discovery; partial Applications are never mutated.
+Every pause, first or retried, reads the Applications of the whole hub, and so
+does the resume of the collection; only an explicit
+`acm_switchover_argocd.namespace` limits them. The persisted namespaces are
+written only for older versions, which limit a retry or a resume to them. The
+collection still uses the hub names in that record: a resume does not fail when
+a hub outside the record does not serve the Application API. After a re-pause
+the record can miss a hub. If Argo CD appeared on a hub after the first pause
+and a re-pause followed, check the Applications of that hub for the
+`acm-switchover.argoproj.io/paused-by` annotation yourself.
+With an explicit namespace, that namespace must return exactly one positively
+successful discovery result before any Application is filtered or patched. A
+failed, skipped, unreachable, or malformed result stops the discovery.
 
-**Managed pause safety checks:**
-- ApplicationSet-managed child Applications are not patched. The ApplicationSet controller can revert child edits, so pause or update the parent ApplicationSet, generator, or template, then retry.
-- Auto-sync Applications with empty or stale `status.resources` block the workflow because ACM impact cannot be ruled out. Refresh/sync the Application until Argo CD reports current resources, or inspect and pause it manually.
-- After each pause patch, the tool re-reads the Application and fails if `spec.syncPolicy.automated` remains enabled.
+**Managed pause safety checks.** The Applications of both hubs are checked for these blockers before the first pause patch. A run refused by that first check pauses nothing:
+- ApplicationSet-managed child Applications that touch ACM resources are not patched and stop the run, also when their auto-sync is off. The ApplicationSet controller can revert child edits, so pause or update the parent ApplicationSet, generator, or template, then retry.
+- A child Application whose parent is another Application (app-of-apps) is not patched while the parent can restore its auto-sync. This applies to an auto-sync Application that touches ACM resources. The run is refused when:
+  - an Application on the same hub that may be its parent has auto-sync on. The message names each such Application and says why. Turn off auto-sync on all of them, then retry. The run is refused even if it would pause that parent too: the parent can sync between the two patches.
+  - the child names a parent that was not found on that hub, so its auto-sync state is unknown. Turn off the child's auto-sync at its source. Or, if that parent no longer manages the child, remove the marks that the message lists: the `argocd.argoproj.io/tracking-id` annotation, the `argocd.argoproj.io/instance` label, or both. Then retry.
+  - `acm_switchover_argocd.namespace` limits discovery to one namespace, and the child names a parent outside it or a parent without a namespace. A name without a namespace does not say which Argo CD instance wrote it, so it means every Application with that name on the hub. Unset the variable, so that the next check covers the whole hub, then retry.
+- Auto-sync Applications whose `status.resources` is missing, empty, or malformed (an entry without a usable kind or namespace) block the workflow because ACM impact cannot be ruled out. Refresh/sync the Application until Argo CD reports its resources, or inspect and pause it manually.
+
+A later refusal or failure can stop the run when some Applications are already paused:
+- After each pause patch, the tool re-reads the Application and fails if `spec.syncPolicy.automated` remains enabled. A patch that fails stops the run too.
+- Ansible collection only: each hub is discovered again when its own pause starts. A blocker that appeared on the secondary hub since the first check, such as a parent whose auto-sync was turned on, is refused after the primary hub's Applications were paused. The re-pause on a retry checks and pauses the hubs in the same way.
+- Ansible collection only: an auto-sync Application that still carries the saved sync policy of another run (the `acm-switchover.argoproj.io/original-sync-policy` annotation without this run's `paused-by` marker) is refused when the pause of its own hub starts. On the secondary hub that is after the primary hub's Applications were paused.
+- The Python CLI has no such refusal. It pauses the Application under its own run ID and keeps the current sync policy in its state file. A resume of the earlier run then reports a marker mismatch and leaves the Application alone.
+
+After such a stop, fix the reported cause and retry the switchover, or give up and resume what this run paused: `--argocd-resume-only` for the Python CLI, `playbooks/argocd_resume.yml` for the collection, which takes the run ID from the configured checkpoint. Without a checkpoint, set `acm_switchover_argocd.run_id` to the value of the `paused-by` annotation of a paused Application. Until then those Applications stay paused.
+
+Auto-sync counts as off when `spec.syncPolicy.automated` is absent or null, or when `automated.enabled` is the boolean `false`. Any other value of `enabled` counts as on. An Application with auto-sync off is not paused and does not block, except for the ApplicationSet case above.
+
+An Application may be the parent of a child when its `status.resources` lists the child (group `argoproj.io`, kind `Application`, same name and namespace), or when one of these marks on the child names it: the `argocd.argoproj.io/tracking-id` annotation, if it was written for the child itself, the `argocd.argoproj.io/instance` label, or the generic `app.kubernetes.io/instance` label. Helm and others set the generic label too, so it blocks only when an Application with that name has auto-sync on. The annotation and the `argocd.argoproj.io/instance` label can name different parents, for example after a change of the tracking method; then both parents must be found. The label is not a second name when it is only the annotation's name as Argo CD shortens it, to at most 63 characters. But when only the namespace is left of it, it is also a name without a namespace, so discovery limited to one namespace is not enough. A list or a mark never proves that the relation is real, so an Application that only looks like the parent can block too.
+
+What these checks cannot see:
+- The tool judges an Application by the resource list Argo CD last reported. Argo CD has no field that says whether that list is still current, so an Application that started to manage ACM resources after its last report is not recognised.
+- A parent in an Argo CD on another cluster is not in the inventory; its child is refused only when no Application on this hub has the parent's name. A custom instance label key is not recognised. When `acm_switchover_argocd.namespace` is set, a parent in another namespace is missed when neither the tracking ID nor the `argocd.argoproj.io/instance` label of the child names it, and a child that names its parent without a namespace is refused even if that parent has auto-sync off.
+- Only the direct parent is checked, not the parent's own parent. After turning off a parent's auto-sync, make sure nothing turns it back on.
+- An `ignoreDifferences` rule on the parent does not lift the block, because the tool cannot see its effect.
 
 **Resume auto-sync after updating Git for the new hub:**
 - Standalone: `--argocd-resume-only` with `--primary-context` and `--secondary-context` to restore from state.
@@ -2014,7 +2066,7 @@ no-op, and the operator must inspect the new live owner before retrying.
 
 Note: `--argocd-manage` is allowed with `--validate-only`, but it has no effect and the CLI emits a warning. `--argocd-resume-only` is not compatible with `--validate-only`, `--decommission`, `--setup`, or `--reset-state`. If `--argocd-manage` was run with `--dry-run`, resume is blocked because the pause was not actually applied—re-run without `--dry-run` to generate resumable state.
 
-With `--argocd-manage --dry-run`, the Python CLI still discovers ACM-touching Applications and reports ApplicationSet or stale-status blockers during both switchover and restore-only flows before continuing. Dry-run suppresses the patch itself, but it no longer skips the discovery/reporting path.
+With `--argocd-manage --dry-run`, the Python CLI still discovers ACM-touching Applications and reports the blockers above during both switchover and restore-only flows before continuing. Dry-run suppresses the patch itself, but it no longer skips the discovery/reporting path.
 
 > **Downgrade note (digit-leading namespaces):** If an Application in a digit-leading Kubernetes namespace (such as `9-team`) was paused by this version of the Python CLI, discharge the pause obligation with `acm_switchover.py --argocd-resume-only` before downgrading to an older Python CLI release whose namespace validator rejected leading digits (pauses created by the Python CLI cannot be resumed by the Ansible collection playbook; discharge Ansible collection-created pauses with `playbooks/argocd_resume.yml`).
 

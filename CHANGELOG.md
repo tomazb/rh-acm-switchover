@@ -791,6 +791,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer takes a Backup named `error` for a failed query. The Collection wait messages now
   read "still in progress after waiting"; result IDs are unchanged
   ([#429](https://github.com/tomazb/rh-acm-switchover/issues/429)).
+- Collection finalization no longer fails with `backup_not_completed` because the newest ACM
+  Backup has no phase yet. On Velero 1.17 and earlier a Backup has no phase until Velero
+  starts it, so this could happen after any schedule tick. The Collection now skips such a
+  Backup when it selects one, as Python does: it uses the newest Backup that has a phase, or
+  keeps waiting within the existing timeout. It still refuses when that Backup failed
+  ([#572](https://github.com/tomazb/rh-acm-switchover/issues/572)).
+
 - Standalone `argocd_resume.yml` now passes remapped swapped-hub coordinates to
   `argocd_manage` via internal `_acm_effective_hubs` instead of shadowing
   `acm_switchover_hubs`, preserving swapped hub routing when invoked with `-e`
@@ -1024,6 +1031,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of unused `STATE_DIR` so persisted checkpoints survive `--rm` container runs when
   mounting `/var/lib/acm-switchover` ([#450](https://github.com/tomazb/rh-acm-switchover/issues/450)).
 
+- Fixed the container release workflow so that a release needs a passed test of the published image. The
+  image test now runs for `main`, version tags and manual runs, pulls the pushed image by digest on
+  `linux/amd64` and `linux/arm64` instead of rebuilding it, and the GitHub Release is created only after it
+  passes. A step that called the nonexistent `--version` option and could not fail is gone. A version tag run
+  without Quay.io credentials now fails before it publishes anything. The release notes name the image digest
+  and print the documented `cosign verify` command with the signer identity and issuer. The image's vendor label
+  is `tomazb` and its `url` label names this repository, not Red Hat. The container examples quote the state directory
+  mount and say how to prepare the directory, and `docs/development/ci.md` describes the settings that the
+  workflow has ([#573](https://github.com/tomazb/rh-acm-switchover/issues/573),
+  [#664](https://github.com/tomazb/rh-acm-switchover/issues/664)).
+
 - Fixed `.github/workflows/container-build.yml` tag release failures by replacing `prefix={{branch}}-`
   with `prefix=sha-`, resolving scan/SBOM/release-note tags from published metadata outputs, and
   granting `security-events: write` for Trivy SARIF uploads
@@ -1149,6 +1167,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Standalone Ansible decommission rejects unrecognized execution modes before
   checkpoint entry or Kubernetes access, including when checkpointing is disabled (#391).
+- Post-activation now waits up to 10 minutes for `observability-observatorium-api` and
+  `observability-thanos-compact` to exist, in both the Python CLI and the Ansible Collection
+  (#599). The Observability operator creates them some time after activation restores
+  MultiClusterObservability. Python used to fail on the first read that missed one, and the
+  Collection polled the Pods for 10 minutes and then failed on its first read even when both
+  workloads had appeared. Nothing is scaled or restarted before both exist, a failed read
+  fails at once, and the failure names every workload still missing. The Collection reads both in
+  one pass with the new read-only `acm_observability_workloads` module, which no longer takes an
+  HTTP 400 or a failed `apps/v1` discovery for a missing workload, and it no longer runs the
+  rollout or Pod wait while a workload is missing (#641 item 4).
+- Post-activation passes only when every desired replica of both Observability workloads is ready,
+  in both the Python CLI and the Ansible Collection (#599). A Python resume skipped the checks that
+  an earlier attempt had completed, so it could finish while a workload had no ready replica; it
+  now repeats every check and skips only a recorded restart. Both used to pass while
+  `observability-thanos-compact` had no Pod at all. A reply that names another object, kind or
+  API version, or whose replica count is missing or invalid, is now a failed read and changes
+  nothing; the CLI checks the count as the Kubernetes client library decodes it. The CLI no longer
+  waits for observatorium-api Pods between a scale-up from 0 and the restart, so a broken
+  observatorium-api gets the restart in the first attempt. The Collection's published result lists
+  the workloads that are not ready in `failures.not_ready_workloads`.
+
 - Post-activation verifies the observatorium-api rollout in both the Python CLI and Ansible
   Collection. Python reads the SDK's Deployment status fields and Ansible evaluates both rollout
   conditions successfully (#388, #392).
@@ -1173,6 +1212,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or unresolvable actions, then requires an execute gate on everything outside a read-only
   allowlist. The `argocd_manage` fallback to the ambient kubeconfig on a direct entry is not
   changed here. Fake-backed and static evidence only; not live certification.
+- **Argo CD managed pause judges Applications by fields that exist, and refuses a child Application
+  its parent can turn back on (#638). A run can now be refused where it was not before.** The rules
+  are the same in the Python CLI and the Ansible Collection.
+  - New refusal: an auto-sync Application that touches ACM and is a child of another Application
+    (app-of-apps) stops the run instead of being paused when an Application on the same hub that may
+    be its parent has auto-sync on, or when the child names a parent that could not be identified on
+    that hub. Before, the child was paused and the parent could turn its auto-sync back on during the
+    switchover. Turn off auto-sync on the Applications named in the message first. An Application may
+    be the parent when its `status.resources` lists the child, or when the child's
+    `argocd.argoproj.io/tracking-id` annotation or `argocd.argoproj.io/instance` label names it. A
+    name without a namespace means every Application with that name on the hub. When the annotation
+    and the label name different parents, both must be found.
+  - New refusal: the generic `app.kubernetes.io/instance` label on such a child also stops the run
+    when an Application with that name on the same hub has auto-sync on. Argo CD 2 uses this label
+    for tracking by default, but Helm sets it too, so a child with a Helm label can be refused because
+    of an unrelated Application with the same name. The message names the label.
+  - New refusal in the collection: when `acm_switchover_argocd.namespace` limits discovery to one
+    namespace, a child that names its parent without a namespace is refused, also when that parent
+    has auto-sync off. Unset the variable, so that the whole hub is checked.
+  - A retried pause and the collection's resume now read the Applications of the whole hub, as the
+    first pause does; only an explicit `acm_switchover_argocd.namespace` limits them. Before, they read
+    only the namespaces saved by the first pause and could miss an Application added since. The saved
+    namespaces are now written only for older versions. An older version that resumes a checkpoint of
+    this version can miss an Application in a namespace that is not on the saved list, and leave it
+    paused.
+  - New refusal: a malformed entry in `status.resources` makes the ACM impact unknown, which stops
+    the run for an auto-sync Application.
+  - `syncPolicy.automated.enabled: false` now counts as auto-sync off. Such an Application is not
+    paused and does not block, except that a child of an ApplicationSet that touches ACM still blocks
+    when its auto-sync is off. The advisory of the collection's preflight and of the CLI now counts
+    only Applications whose auto-sync is on.
+  - The check for a stale `status.resources` is removed. It compared `status.observedGeneration`,
+    which Argo CD Applications do not have, so it never took effect. Applications are judged by the
+    resource list Argo CD last reported.
+  - The collection now checks the Applications of both hubs for these blockers before it pauses any,
+    in primary prep and in the re-pause on a retry, as the Python CLI already did. Before, an
+    Application that could not be paused safely on the secondary hub stopped the run after the
+    primary hub's Applications were paused. This reads the secondary hub's Applications one more
+    time; it needs no new permission. Each hub is still discovered again when its own pause starts.
+    A blocker that appeared on the secondary hub in between, or the refusal to overwrite the saved
+    sync policy of another run, can therefore leave the primary hub's Applications paused.
+
 - The Python CLI and Ansible Collection distinguish an unserved Argo CD Application API
   from a failed cluster-wide discovery or LIST. Both require fresh API discovery to establish
   absence. A valid empty inventory succeeds. Failed or malformed responses, including a LIST 404

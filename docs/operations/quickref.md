@@ -256,7 +256,7 @@ python acm_switchover.py --argocd-resume-only --primary-context <p> --secondary-
 
 Bash: `./scripts/argocd-manage.sh` was removed. Use the Python CLI or Ansible collection instead.
 
-Safety: Managed pause blocks ApplicationSet-managed child Applications, auto-sync Applications with empty or stale `status.resources`, and any Application that still has auto-sync after the pause patch is re-read. Remediate ApplicationSet cases by pausing/updating the parent ApplicationSet, generator, or template, not the child Application.
+Safety: Managed pause blocks ApplicationSet-managed child Applications, child Applications whose parent, or an Application that may be their parent, has auto-sync on, or whose parent could not be identified on that hub, auto-sync Applications with missing, empty, or malformed `status.resources`, and any Application that still has auto-sync after the pause patch is re-read. Follow the remedy in the message: it differs by cause, and turning off auto-sync on the parent is not always enough. The causes and remedies are listed under [Managed pause safety checks](usage.md#argo-cd-detection-and-management). Applications are judged by the resource list Argo CD last reported.
 
 Note: Resume patches only Applications whose `paused-by` marker exactly matches
 the persisted run ID. A missing marker is an idempotent no-op. A different run
@@ -435,12 +435,22 @@ podman run -it --rm \
   --old-hub-action secondary
 ```
 
+#### Prepare the State Directory
+
+The examples below mount `./state`. Podman does not create it, so prepare it once in the directory you
+run them from (details: [State Directory](../getting-started/container.md#2-state-directory-read-write)):
+
+```bash
+mkdir -p state
+chmod g+rwx state
+```
+
 #### Dry Run (Container)
 
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2 \
   --dry-run \
   --primary-context primary-hub \
@@ -454,7 +464,7 @@ podman run -it --rm \
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context primary-hub \
   --secondary-context secondary-hub \
@@ -469,7 +479,7 @@ To switch back to your original primary hub after a successful switchover, perfo
 ```bash
 podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2 \
   --primary-context secondary-hub \
   --secondary-context primary-hub \
@@ -484,7 +494,7 @@ podman run -it --rm \
 | Mount | Path | Mode | Purpose |
 |-------|------|------|---------|
 | Kubeconfig | `-v ~/.kube:/app/.kube:ro` | Read-only | Cluster access |
-| State | `-v $(pwd)/state:/var/lib/acm-switchover` | Read-write | State persistence |
+| State | `-v "$(pwd)/state:/var/lib/acm-switchover"` | Read-write | State persistence |
 
 ### Container Common Flags
 
@@ -508,7 +518,7 @@ Add to your `~/.bashrc` or `~/.zshrc`:
 ```bash
 alias acm-switchover='podman run -it --rm \
   -v ~/.kube:/app/.kube:ro \
-  -v $(pwd)/state:/var/lib/acm-switchover \
+  -v "$(pwd)/state:/var/lib/acm-switchover" \
   quay.io/tomazborstnar/acm-switchover:2'
 ```
 

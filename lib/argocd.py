@@ -45,6 +45,14 @@ ARGOCD_INSTANCE_CRD_PLURAL = "argocds"
 # Annotation key for our pause marker (must match the Ansible argocd_manage role)
 ARGOCD_PAUSED_BY_ANNOTATION = "acm-switchover.argoproj.io/paused-by"
 
+# Marks Argo CD writes on a child Application, naming its parent. The second label is the default
+# key of label tracking. Helm charts set it too, so it can raise a suspicion, but the parent it
+# names does not have to exist.
+ARGOCD_TRACKING_ID_ANNOTATION = "argocd.argoproj.io/tracking-id"
+ARGOCD_INSTANCE_LABEL = "argocd.argoproj.io/instance"
+GENERIC_INSTANCE_LABEL = "app.kubernetes.io/instance"
+_INSTANCE_LABELS = (ARGOCD_INSTANCE_LABEL, GENERIC_INSTANCE_LABEL)
+
 # ACM namespace regex (must match scripts/lib-common.sh)
 # Built from lib.constants to stay in sync with canonical namespace definitions.
 ARGOCD_ACM_NS_REGEX = re.compile(
@@ -115,6 +123,22 @@ class ArgocdPauseBlocker:
     app: Optional[Dict[str, Any]] = None
 
 
+@dataclass(frozen=True)
+class _ApplicationClassification:
+    """What the pause decisions need to know about one Application."""
+
+    app: Dict[str, Any]
+    identity: tuple[str, str]
+    autosync_enabled: bool
+    acm_resource_count: int
+    # False when status.resources is missing, empty, or has a malformed entry.
+    acm_impact_known: bool
+    # (namespace, name) of each Application in status.resources.
+    listed_applications: frozenset[tuple[str, str]]
+    # Annotation or label -> (namespace, name) of the parent it names; namespace None when not given.
+    parent_marks: dict[str, tuple[Optional[str], str]]
+
+
 @dataclass
 class PauseResult:
     """Result of pausing one Application."""
@@ -145,6 +169,7 @@ RESUME_SKIP_REASON_MARKER_MISSING = "marker missing or already resumed"
 RESUME_SKIP_REASON_MARKER_MISMATCH = "marker mismatch (paused by different run)"
 PAUSE_SKIP_REASON_AUTOSYNC_DISABLED = "auto-sync not enabled"
 PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED = "applicationset-managed"
+PAUSE_BLOCK_REASON_PARENT_APPLICATION_MANAGED = "parent-application-managed"
 PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT = "unknown-acm-impact"
 
 
@@ -332,76 +357,19 @@ def detect_argocd_installation(
     )
 
 
-def _list_argocd_applications_once(
-    client: KubeClient,
-    namespace: Optional[str],
-    *,
-    public_advisory: bool = False,
-) -> List[Dict[str, Any]]:
-    """List Argo CD Applications for one namespace scope and surface real errors."""
-    try:
-        list_custom_resources = (
-            client.list_custom_resources_advisory if public_advisory else client.list_custom_resources
-        )
-        return list_custom_resources(
-            group=ARGOCD_APP_GROUP,
-            version=ARGOCD_APP_VERSION,
-            plural=ARGOCD_APP_PLURAL,
-            namespace=namespace,
-        )
-    except ApiException as e:
-        if e.status == 404:
-            if not public_advisory:
-                logger.debug("Argo CD Applications not found while listing resources")
-            return []
-        if not public_advisory:
-            logger.warning(
-                "Failed to list Argo CD Applications (status=%s)",
-                e.status,
-            )
-        raise
-    except Exception as e:
-        if not public_advisory:
-            logger.warning("Failed to list Argo CD Applications (error_type=%s)", type(e).__name__)
-        raise
-
-
-def list_argocd_applications(
-    client: KubeClient,
-    namespaces: Optional[List[str]] = None,
-    *,
-    public_advisory: bool = False,
-) -> Optional[List[Dict[str, Any]]]:
+def list_argocd_applications(client: KubeClient) -> Optional[List[Dict[str, Any]]]:
     """
-    List Argo CD Application resources.
+    List the Argo CD Application resources of the whole hub.
 
     Args:
         client: KubeClient for the cluster.
-        namespaces: If set, list only from these namespaces; else list cluster-wide.
 
     Returns:
-        Application resource dicts, or None when cluster-wide discovery proves the API is unserved.
+        Application resource dicts, or None when discovery proves the API is unserved.
 
     Raises:
-        ValidationError: When any supplied scoped namespace is invalid.
-        RuntimeError: When cluster-wide discovery or listing cannot be verified.
-        ApiException: When a scoped LIST fails with an API error other than 404.
+        RuntimeError: When discovery or listing cannot be verified.
     """
-    if namespaces is not None:
-        if not isinstance(namespaces, list):
-            raise ValidationError("Argo CD discovery namespaces must be a list of namespace names.")
-        for ns in namespaces:
-            InputValidator.validate_kubernetes_namespace(ns)
-        result: List[Dict[str, Any]] = []
-        for ns in namespaces:
-            result.extend(
-                _list_argocd_applications_once(
-                    client,
-                    ns,
-                    public_advisory=public_advisory,
-                )
-            )
-        return result
     outcome = client.list_optional_namespaced_resources_strict(
         group=ARGOCD_APP_GROUP,
         version=ARGOCD_APP_VERSION,
@@ -448,7 +416,11 @@ def application_namespaces_from_discovery(apps: List[Dict[str, Any]]) -> List[st
 
 
 def trusted_application_namespaces(namespaces: Optional[List[str]]) -> Optional[List[str]]:
-    """Return a validated, deduplicated namespace list for scoped listing, or None for cluster-wide."""
+    """Validate a saved namespace list; return it deduplicated and sorted, or None when there is none.
+
+    Only older versions limit their discovery to these namespaces. They are still validated, as in the
+    Ansible collection, because a malformed value means damaged state.
+    """
     if namespaces is None:
         return None
     if not isinstance(namespaces, list):
@@ -462,13 +434,22 @@ def trusted_application_namespaces(namespaces: Optional[List[str]]) -> Optional[
 
 def _resource_touches_acm(resource: Dict[str, Any]) -> bool:
     """Return True if this status.resources[] entry touches ACM (namespace or kind)."""
-    kind = resource.get("kind") or ""
-    ns = (resource.get("namespace") or "").strip()
-    if kind in ARGOCD_ACM_KINDS:
+    kind = resource.get("kind")
+    namespace = resource.get("namespace")
+    if isinstance(kind, str) and kind in ARGOCD_ACM_KINDS:
         return True
-    if ns and ARGOCD_ACM_NS_REGEX.match(ns):
+    return isinstance(namespace, str) and ARGOCD_ACM_NS_REGEX.match(namespace.strip()) is not None
+
+
+def _resource_is_malformed(resource: Any) -> bool:
+    """Return True if this status.resources[] entry cannot be judged."""
+    if not isinstance(resource, dict):
         return True
-    return False
+    kind = resource.get("kind")
+    namespace = resource.get("namespace")
+    if not isinstance(kind, str) or not kind.strip():
+        return True
+    return namespace is not None and not isinstance(namespace, str)
 
 
 def _app_identity(app: Dict[str, Any]) -> tuple[str, str]:
@@ -481,9 +462,15 @@ def _sync_policy(app: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def is_autosync_enabled(app: Dict[str, Any]) -> bool:
-    """Return True when the Application has automated sync configured."""
-    sync_policy = _sync_policy(app)
-    return "automated" in sync_policy and sync_policy["automated"] is not None
+    """Return True when the Application syncs automatically.
+
+    ``automated: {enabled: false}`` is off. An absent or null ``enabled`` is on, as in Argo CD,
+    and so is any other value, because the CRD allows only a boolean there.
+    """
+    automated = _sync_policy(app).get("automated")
+    if automated is None:
+        return False
+    return not (isinstance(automated, dict) and automated.get("enabled") is False)
 
 
 def has_applicationset_owner(app: Dict[str, Any]) -> bool:
@@ -508,35 +495,62 @@ def _status_resources(app: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
     return resources
 
 
-def _status_resources_are_stale(app: Dict[str, Any]) -> bool:
-    meta = app.get("metadata", {}) or {}
-    status = app.get("status", {}) or {}
-    generation = meta.get("generation")
-    observed_generation = status.get("observedGeneration")
-    if generation is None or observed_generation is None:
-        return False
-    try:
-        return int(observed_generation) < int(generation)
-    except (TypeError, ValueError):
-        return True
+def _parent_marks(app: Dict[str, Any]) -> dict[str, tuple[Optional[str], str]]:
+    """Return the parent Application that each tracking mark on this Application names.
+
+    The tracking ID is ``<app>:<group>/<kind>:<namespace>/<name>`` and counts only when the
+    part after the first colon is this Application: a copied annotation is not evidence.
+    ``<app>`` is ``<name>``, or ``<namespace>_<name>`` for an Application outside the
+    control-plane namespace (Argo CD v2.13.1, v3.1.0, v3.2.0: util/argo/resource_tracking.go
+    and InstanceName). Kubernetes names contain no underscore. A plain ``<name>`` does not say
+    which Argo CD instance wrote it.
+    """
+    metadata = app.get("metadata") or {}
+    namespace, name = _app_identity(app)
+    annotations = metadata.get("annotations")
+    labels = metadata.get("labels")
+    tracking_id = annotations.get(ARGOCD_TRACKING_ID_ANNOTATION) if isinstance(annotations, dict) else None
+    marks = {key: labels.get(key) for key in _INSTANCE_LABELS} if isinstance(labels, dict) else {}
+    if isinstance(tracking_id, str):
+        tracked_by, _, tracked_object = tracking_id.partition(":")
+        if tracked_object == f"{ARGOCD_APP_GROUP}/Application:{namespace}/{name}":
+            marks[ARGOCD_TRACKING_ID_ANNOTATION] = tracked_by
+
+    parents: dict[str, tuple[Optional[str], str]] = {}
+    for key, instance in marks.items():
+        if isinstance(instance, str) and instance:
+            parent_namespace, separator, parent_name = instance.partition("_")
+            parents[key] = (parent_namespace, parent_name) if separator else (None, instance)
+    return parents
 
 
-def _resources_have_unknown_acm_impact(app: Dict[str, Any]) -> bool:
-    return _status_resources(app) is None or _status_resources_are_stale(app)
-
-
-def _count_acm_resources(app: Dict[str, Any]) -> int:
-    resources = _status_resources(app)
-    if resources is None:
-        return 0
-    return sum(1 for r in resources if isinstance(r, dict) and _resource_touches_acm(r))
+def _classify_application(app: Dict[str, Any]) -> _ApplicationClassification:
+    """Evaluate one Application once, for blocker detection and target selection alike."""
+    resources = _status_resources(app) or []
+    entries = [resource for resource in resources if isinstance(resource, dict)]
+    return _ApplicationClassification(
+        app=app,
+        identity=_app_identity(app),
+        autosync_enabled=is_autosync_enabled(app),
+        acm_resource_count=sum(1 for resource in entries if _resource_touches_acm(resource)),
+        acm_impact_known=bool(resources) and not any(_resource_is_malformed(resource) for resource in resources),
+        listed_applications=frozenset(
+            (resource["namespace"], resource["name"])
+            for resource in entries
+            if resource.get("group") == ARGOCD_APP_GROUP
+            and resource.get("kind") == "Application"
+            and isinstance(resource.get("namespace"), str)
+            and isinstance(resource.get("name"), str)
+        ),
+        parent_marks=_parent_marks(app),
+    )
 
 
 def _unknown_impact_message(namespace: str, name: str) -> str:
     return (
-        f"Application {namespace}/{name} has auto-sync enabled but status.resources is empty or stale, "
+        f"Application {namespace}/{name} has auto-sync enabled but status.resources is missing, empty, or malformed, "
         "so the tool cannot determine whether it touches ACM resources. Refresh or sync the Application "
-        "until Argo CD reports current resources, or inspect and pause it manually before retrying."
+        "until Argo CD reports its resources, or inspect and pause it manually before retrying."
     )
 
 
@@ -548,38 +562,139 @@ def _applicationset_message(namespace: str, name: str, parent: str) -> str:
     )
 
 
-def find_argocd_pause_blockers(apps: List[Dict[str, Any]]) -> List[ArgocdPauseBlocker]:
-    """Return Applications that make managed auto-sync pause unsafe."""
+def _parent_claims(marks: dict[str, tuple[Optional[str], str]]) -> dict[str, list[str]]:
+    """Return each parent the child claims to have, as Argo CD writes it, with the marks that name it.
+
+    The tracking ID and the Argo CD label can name different parents, for example after a change of the
+    tracking method, and Argo CD follows the one that its tracking method reads. So each is a claim.
+    The label is a copy only when it is the instance of the tracking ID, which Argo CD cuts to 63
+    characters and then to the last letter or digit (v2.14.10, v3.2.0: SetAppInstance in
+    util/argo/resource_tracking.go). The generic label is no claim: Helm sets it too.
+    """
+    instances = {key: "_".join(part for part in parent if part is not None) for key, parent in marks.items()}
+    tracked_by = instances.get(ARGOCD_TRACKING_ID_ANNOTATION)
+    label = instances.get(ARGOCD_INSTANCE_LABEL)
+    if tracked_by is not None and len(tracked_by) > 63 and label == tracked_by[:63].rstrip("-_."):
+        label = tracked_by
+    claims: dict[str, list[str]] = {}
+    for key, instance in ((ARGOCD_TRACKING_ID_ANNOTATION, tracked_by), (ARGOCD_INSTANCE_LABEL, label)):
+        if instance is not None:
+            claims.setdefault(instance, []).append(key)
+    return claims
+
+
+def _names(parent: tuple[Optional[str], str], identity: tuple[str, str]) -> bool:
+    """Return True if a mark can mean the Application with this identity: a plain name means every namesake."""
+    return parent[1] == identity[1] and parent[0] in (None, identity[0])
+
+
+def _parent_evidence(child: _ApplicationClassification, other: _ApplicationClassification) -> str:
+    """Return why another Application may manage this child, or an empty string."""
+    evidence = [
+        f"named by the child's {key} {'annotation' if key == ARGOCD_TRACKING_ID_ANNOTATION else 'label'}"
+        for key, parent in child.parent_marks.items()
+        if _names(parent, other.identity)
+    ]
+    if child.identity in other.listed_applications:
+        evidence.append("lists the child in status.resources")
+    return ", ".join(sorted(evidence))
+
+
+def _parent_application_message(
+    child: _ApplicationClassification, applications: List[_ApplicationClassification], whole_hub: bool
+) -> Optional[str]:
+    """Return why a parent Application makes pausing this child unsafe, or None.
+
+    A resource list or a mark can only raise a suspicion, because an unrelated Application can have
+    both. What clears a child is the inventory of the whole hub, in which no Application that may
+    be its parent syncs. One message gives every reason, so that following it is enough.
+    """
+    problems = []
+    remedies = []
+    evidence = {
+        "/".join(other.identity): _parent_evidence(child, other)
+        for other in applications
+        if other.autosync_enabled and other.identity != child.identity
+    }
+    parents = ", ".join(f"{parent} ({why})" for parent, why in sorted(evidence.items()) if why)
+    if parents:
+        problems.append(
+            f"auto-syncing Application {parents} may manage it and turn its auto-sync back on after the pause"
+        )
+        remedies.append(
+            "turn off auto-sync on each auto-syncing Application named here (an ignoreDifferences rule is not enough)"
+        )
+
+    unresolved = {}
+    for instance, marks in _parent_claims(child.parent_marks).items():
+        named = [child.parent_marks[mark] for mark in marks]
+        # A shortened label can be the namespace alone, which is a plain name too.
+        plain = [name for namespace, name in named if namespace is None]
+        # The child counts: an Application can manage itself.
+        if not any(_names(named[0], application.identity) for application in applications):
+            unresolved[instance.replace("_", "/", 1)] = marks
+        elif plain and not whole_hub:
+            unresolved[plain[0]] = marks
+    if unresolved:
+        many = len(unresolved) > 1
+        claimed = f"its Argo CD tracking metadata names the parent{'s' if many else ''} {' and '.join(unresolved)}"
+        if not whole_hub:
+            problems.append(f"{claimed}, which discovery limited to one namespace cannot identify")
+            remedies.append(
+                "unset acm_switchover_argocd.namespace, so that the next check covers the whole hub, "
+                "or turn off the child's auto-sync at its source"
+            )
+        else:
+            problems.append(f"{claimed}, which {'were' if many else 'was'} not found on this hub")
+            remedies.append(
+                "turn off the child's auto-sync at its source, or, if "
+                f"{'those parents no longer manage' if many else 'that parent no longer manages'} the child, remove "
+                f"{' and '.join(key for marks in unresolved.values() for key in marks)} from it"
+            )
+    if not problems:
+        return None
+    return (
+        f"Application {'/'.join(child.identity)} is not safe to pause: {'; and '.join(problems)}. "
+        f"Remediate: {'; and '.join(remedies)}. Then retry the switchover."
+    )
+
+
+def find_argocd_pause_blockers(apps: List[Dict[str, Any]], *, whole_hub: bool) -> List[ArgocdPauseBlocker]:
+    """Return Applications of one hub that make managed auto-sync pause unsafe.
+
+    ``whole_hub`` says whether the list has every Application of the hub. A caller that cannot
+    promise that passes False.
+    """
+    applications = [_classify_application(app) for app in apps]
     blockers: List[ArgocdPauseBlocker] = []
-    for app in apps:
-        namespace, name = _app_identity(app)
+    for application in applications:
+        namespace, name = application.identity
+        message: Optional[str]
 
         # Block ApplicationSet-managed ACM apps regardless of current autosync state —
         # the ApplicationSet controller can re-enable autosync even after a manual patch.
-        if has_applicationset_owner(app) and _count_acm_resources(app) > 0:
-            parent = _applicationset_owner_name(app)
+        if has_applicationset_owner(application.app) and application.acm_resource_count > 0:
+            reason = PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED
+            message = _applicationset_message(namespace, name, _applicationset_owner_name(application.app))
+        elif not application.autosync_enabled:
+            continue
+        elif not application.acm_impact_known:
+            reason = PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT
+            message = _unknown_impact_message(namespace, name)
+        elif application.acm_resource_count > 0:
+            reason = PAUSE_BLOCK_REASON_PARENT_APPLICATION_MANAGED
+            message = _parent_application_message(application, applications, whole_hub)
+        else:
+            continue
+
+        if message is not None:
             blockers.append(
                 ArgocdPauseBlocker(
                     namespace=namespace,
                     name=name,
-                    reason=PAUSE_BLOCK_REASON_APPLICATIONSET_MANAGED,
-                    message=_applicationset_message(namespace, name, parent),
-                    app=app,
-                )
-            )
-            continue
-
-        if not is_autosync_enabled(app):
-            continue
-
-        if _resources_have_unknown_acm_impact(app):
-            blockers.append(
-                ArgocdPauseBlocker(
-                    namespace=namespace,
-                    name=name,
-                    reason=PAUSE_BLOCK_REASON_UNKNOWN_ACM_IMPACT,
-                    message=_unknown_impact_message(namespace, name),
-                    app=app,
+                    reason=reason,
+                    message=message,
+                    app=application.app,
                 )
             )
     return blockers
@@ -591,7 +706,10 @@ def find_acm_touching_apps(
     public_advisory: bool = False,
 ) -> List[AppImpact]:
     """
-    Filter Applications to those that touch ACM namespaces/kinds (per status.resources).
+    Filter Applications to those that touch ACM namespaces/kinds.
+
+    The decision rests on the resource list Argo CD last reported in ``status.resources``. An
+    Application whose source changed since then is judged by the old list.
 
     Args:
         apps: List of Application resource dicts.
@@ -600,20 +718,23 @@ def find_acm_touching_apps(
         List of AppImpact for apps that have at least one ACM-touching resource.
     """
     result: List[AppImpact] = []
-    for app in apps:
-        ns, name = _app_identity(app)
-        resources = _status_resources(app)
-        if resources is None:
-            if not public_advisory:
-                logger.debug(
-                    "App %s/%s has no status.resources; cannot verify ACM impact — skipped",
-                    ns,
-                    name,
+    for application in map(_classify_application, apps):
+        namespace, name = application.identity
+        if application.acm_resource_count > 0:
+            result.append(
+                AppImpact(
+                    namespace=namespace,
+                    name=name,
+                    resource_count=application.acm_resource_count,
+                    app=application.app,
                 )
-            continue
-        acm_count = _count_acm_resources(app)
-        if acm_count > 0:
-            result.append(AppImpact(namespace=ns, name=name, resource_count=acm_count, app=app))
+            )
+        elif not application.acm_impact_known and not public_advisory:
+            logger.debug(
+                "App %s/%s has no status.resources or a malformed entry; cannot verify ACM impact — skipped",
+                namespace,
+                name,
+            )
     return result
 
 

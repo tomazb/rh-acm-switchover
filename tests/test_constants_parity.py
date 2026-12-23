@@ -1,5 +1,9 @@
 """Parity contract: shared constants between Python CLI and Ansible collection must match."""
 
+from pathlib import Path
+
+import yaml
+
 import ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants as ans_constants
 import lib.constants as py_constants
 import lib.teardown_record as py_teardown_record
@@ -113,6 +117,19 @@ def test_shared_constants_parity():
             mismatches.append(f"{py_name}={py_val!r} (Python) != {ans_name}={ans_val!r} (Ansible)")
 
     assert not mismatches, "Constants drift detected:\n  " + "\n  ".join(mismatches)
+
+
+def test_observability_workload_wait_matches_the_collection_retries():
+    """#599: the collection's existence wait has the Python CLI's limit and interval."""
+    path = Path(ans_constants.__file__).parents[2] / "roles" / "post_activation" / "tasks" / "verify_observability.yml"
+    module = "tomazb.acm_switchover.acm_observability_workloads"
+    # The first of the two tasks waits for the workloads to exist, the second for them to be ready.
+    wait = next(task for task in yaml.safe_load(path.read_text(encoding="utf-8")) if module in task)
+
+    assert wait["delay"] == py_constants.OBSERVABILITY_WORKLOAD_WAIT_INTERVAL
+    assert wait["retries"] * wait["delay"] == py_constants.OBSERVABILITY_WORKLOAD_WAIT_TIMEOUT
+    # The attempt that `until` accepts at the limit follows the last retry.
+    assert wait["until"].rstrip().endswith(f"> {wait['retries']}")
 
 
 # Closed vocabularies whose Python owner is lib/teardown_record.py, not lib/constants.py.

@@ -77,7 +77,7 @@ whatever its value, an empty value included, before its first Kubernetes request
   `handle_old_hub.yml` and `disable_old_hub_observability.yml`) as their first task;
 - each collection module that builds a Kubernetes client (`acm_backup_continuity`,
   `acm_k8s_read_outcome`, `acm_klusterlet_probe`, `acm_klusterlet_remediate`,
-  `acm_managed_cluster_detachment`, `acm_pod_owner_classify`,
+  `acm_managed_cluster_detachment`, `acm_observability_workloads`, `acm_pod_owner_classify`,
   `acm_restore_guarded_mutation`, `acm_uid_guarded_delete`), on its own, before it builds
   one;
 - the `checkpoint_phase` action, on every call, for names in the controller environment and the
@@ -306,7 +306,7 @@ managed-cluster client is built. See `docs/operations/usage.md`
 | `skip_gitops_check` | bool | `false` | Skip read-only GitOps marker checks |
 | `skip_rbac_validation` | bool | `false` | Skip RBAC self-validation in preflight |
 | `disable_observability_on_secondary` | bool | `false` | Deprecated compatibility setting; old-hub MCO deletion is now automatic when keeping the old hub as secondary |
-| `argocd.manage` | bool | `false` | Pause ACM-touching Argo CD Applications during switchover; blocks ApplicationSet-managed child apps, unknown/stale Application impact, and failed post-patch pause verification |
+| `argocd.manage` | bool | `false` | Pause ACM-touching Argo CD Applications during switchover; blocks ApplicationSet-managed child apps, child apps whose parent Application can restore auto-sync, unknown Application impact, and failed post-patch pause verification |
 | `argocd.resume_on_failure` | bool | `false` | Best-effort resume of Applications paused by the current run if switchover fails. Without a migration journal a switchover retry rewinds to `primary_prep` (restore-only resumes the secondary Applications without rewinding checkpoint phases); with one it records a durable re-pause marker first, never rewinds, and the retry re-pauses before further phase work (requires `checkpoint.enabled`) |
 | `klusterlet.strict_remediation` | bool | `false` | Module-level immediate failure toggle for klusterlet remediation. The role still fails after the post-remediation re-check when remediation failed or klusterlets remain on the wrong hub |
 
@@ -362,9 +362,13 @@ cluster request, the selected hub must have a non-empty `kubeconfig` and
 the cluster. The standalone resume playbook supplies the hub selector for
 each role invocation.
 
-When `acm_switchover_features.argocd.manage` is `true`, the collection refuses to patch unsafe Applications. Auto-sync Applications owned by an ApplicationSet block the run when they touch ACM resources because the parent controller can revert child changes. Remediate by pausing or updating the parent ApplicationSet, generator, or template before retrying.
+When `acm_switchover_features.argocd.manage` is `true`, the collection refuses to patch unsafe Applications. The switchover checks the Applications of both hubs for the blockers below before the first pause, and a run refused by that first check pauses none. Two refusals can come later, when the pause of a hub starts, and on the secondary hub they leave the primary hub's Applications paused: a blocker that appeared since the first check, because each hub is discovered again before its pause, and the refusal to overwrite the saved sync policy of another run. Remove the blocker or clean up the earlier pause and retry, or resume with `playbooks/argocd_resume.yml`. Applications owned by an ApplicationSet block the run when they touch ACM resources, also when their auto-sync is off, because the parent controller can revert child changes. Remediate by pausing or updating the parent ApplicationSet, generator, or template before retrying.
 
-Auto-sync Applications also block when `status.resources` is empty or stale because the role cannot rule out ACM impact. Refresh or sync the Application until Argo CD reports current resources, or inspect and pause it manually. After patching in `execute` mode, the role re-reads each Application and fails if `spec.syncPolicy.automated` remains enabled. Under native check mode the patch is a server-side dry run that stores nothing, so the re-read is skipped. In `validate` and `dry_run` nothing is patched; the summary counts the plan instead (see [Preview results](#preview-results-validate-and-dry_run)).
+An auto-sync Application that touches ACM resources also blocks the run when it is a child of another Application (app-of-apps) that can turn its auto-sync back on: an Application on the same hub that may be its parent has auto-sync on, or the child names a parent that could not be identified on that hub. An Application may be the parent when its `status.resources` lists the child, or when the child's `argocd.argoproj.io/tracking-id` annotation, `argocd.argoproj.io/instance` label, or generic `app.kubernetes.io/instance` label names it. The generic label blocks only when an Application with that name has auto-sync on. Do what the message says, then retry. Leave `acm_switchover_argocd.namespace` unset for a pause: with discovery limited to one namespace, a child that names its parent without a namespace is always refused, because the parent can be an Application in another namespace. A resume also reads the whole hub unless the variable is set. The `argocd_discovery_namespaces` in the checkpoint are written only for older versions; a resume uses only their hub names, which say where Argo CD was found at the first pause and can miss a hub that a re-pause paused. The rules and their limits are described under [Managed pause safety checks](../../../../docs/operations/usage.md#argo-cd-detection-and-management).
+
+Auto-sync is off when `spec.syncPolicy.automated` is absent or null, or when `automated.enabled` is the boolean `false`; such an Application is not paused, is not counted by the preflight advisory, and blocks the run only in the ApplicationSet case above.
+
+Auto-sync Applications also block when `status.resources` is missing, empty, or malformed because the role cannot rule out ACM impact. Refresh or sync the Application until Argo CD reports its resources, or inspect and pause it manually. The role judges an Application by the resource list Argo CD last reported; Argo CD has no field that says whether that list is still current. After patching in `execute` mode, the role re-reads each Application and fails if `spec.syncPolicy.automated` remains enabled. Under native check mode the patch is a server-side dry run that stores nothing, so the re-read is skipped. In `validate` and `dry_run` nothing is patched; the summary counts the plan instead (see [Preview results](#preview-results-validate-and-dry_run)).
 
 Resume is fail-closed on unresolved obligations (ADR-0001; see `coexistence.md`):
 
@@ -515,6 +519,21 @@ Thanos scale-down in `primary_prep`, post-activation scale-up/readiness/restart
 verification, and old-hub Observability termination in `finalization` must
 succeed. Set `skip_observability_checks: true` only as an explicit bypass when
 Observability will be handled separately.
+
+In `execute` mode, `post_activation` first waits until the `observability-observatorium-api`
+Deployment and the `observability-thanos-compact` StatefulSet both exist. Each pass reads
+both, for up to 60 retries, 10 seconds apart; the limit is not configurable. Check mode reads
+both once and does not wait for them. If one is still missing in the last pass, the role fails and names it.
+A failed read ends the wait at once, with a message that names the workload it could not read.
+A reply that is not the requested workload, or has no valid `spec.replicas`, is a failed read.
+In all these cases the role fails without scaling, restarting or waiting for Pods.
+
+After the restart, the role waits again, for up to 60 retries, 10 seconds apart, until every
+desired replica of both workloads is ready and the observatorium-api rollout is complete. Then it
+waits for the Pods. A StatefulSet that has not created its Pod does not show in the Pod list, so
+the role fails and names it in `workloads not ready` even when every listed Pod is healthy. The
+published `acm_switchover_observability_check_result` (alias `acm_observability_check_result`)
+lists the same workloads in `failures.not_ready_workloads`.
 
 ### Observability on a resume
 
