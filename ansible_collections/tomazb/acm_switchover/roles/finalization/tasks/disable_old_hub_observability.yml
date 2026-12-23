@@ -15,6 +15,12 @@
 # running its entry point. The acknowledgement is NOT valid for old_hub_action=secondary
 # and this adapter passes none: validation refuses it outside old_hub_action=decommission.
 
+# #669: a documented tasks_from entry, so it refuses K8S_AUTH_* itself first, before any module
+# is dispatched or Kubernetes called; untagged and never ignored, like the role entry check.
+- name: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
+  tomazb.acm_switchover.acm_k8s_auth_env_check: {}
+  ignore_errors: false
+
 - name: Initialize old hub observability disable result
   ansible.builtin.set_fact:
     acm_switchover_disable_old_hub_observability_result:

@@ -1237,6 +1237,28 @@ again.
 
 ### Ansible collection specifics
 
+- **No `K8S_AUTH_*` connection overrides.** `kubernetes.core` takes its API server and
+  credentials from `K8S_AUTH_*` environment variables in place of the hub kubeconfig and
+  context. Every collection entry point that reaches Kubernetes (all but the local-only
+  `discovery`), every client-building collection module and the `checkpoint_phase` action
+  refuse a run whose process environment, Ansible `environment` keyword or module interpreter
+  environment sets any of them, empty values included, before the first Kubernetes request, in
+  check mode too, under every tag selection that runs protected Kubernetes work and whatever
+  `ignore_errors` a caller sets (#669). A keyword that sets them is refused on the controller
+  before any module is dispatched. A run refused at its entry check writes no checkpoint and no report. The
+  refusal names the variables, never their values. The `environment` keyword must resolve to
+  the same variable names for every task of the run: the entry check sees it once, at entry,
+  and keywords whose names change between tasks (for example with `item`) are unsupported in
+  2.0. Unset the variables and put no credentials in `environment` keywords; in Ansible
+  Automation Platform do not attach an **OpenShift or Kubernetes API Bearer Token** credential
+  to these jobs, and supply the hub kubeconfig files through `acm_switchover_hubs`. At `-vvv`
+  Ansible prints the `environment` keyword values of every module command it dispatches, and
+  it can print them at normal verbosity when it rejects an invalid keyword; the collection's
+  entries dispatch no module while the keyword sets `K8S_AUTH_*`, but other keyword values,
+  a caller's own tasks and log capture are outside the collection. `--start-at-task` starts past
+  the entry checks and is unsupported in 2.0: such a run can change the checkpoint and replace an
+  earlier report even though a module refuses. The Python CLI does not use `kubernetes.core` and is unaffected. See
+  [Kubernetes connection environment](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#kubernetes-connection-environment-k8s_auth_).
 - **Execute mode needs the checkpoint.** The journal lives only in the checkpoint, so an
   executing `activation` refuses before any Restore mutation unless
   `acm_switchover_execution.checkpoint.enabled: true`, and finalization has no journal-free

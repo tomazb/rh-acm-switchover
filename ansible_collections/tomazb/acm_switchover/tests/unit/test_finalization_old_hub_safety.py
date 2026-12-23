@@ -58,7 +58,8 @@ def test_the_old_hub_observability_adapter_only_delegates():
         module for task in _walk_tasks(tasks) for module in task if module.startswith(("kubernetes.core.", "tomazb."))
     }
 
-    assert modules == set()
+    # #669: the only module is the K8S_AUTH_* entry check, which reads environment variable names.
+    assert modules == {"tomazb.acm_switchover.acm_k8s_auth_env_check"}
     includes = [
         task["ansible.builtin.include_role"] for task in _walk_tasks(tasks) if "ansible.builtin.include_role" in task
     ]

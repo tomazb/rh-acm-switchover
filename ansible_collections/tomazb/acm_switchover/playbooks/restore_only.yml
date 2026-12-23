@@ -27,6 +27,15 @@
       }}
 
   pre_tasks:
+    # #669: kubernetes.core takes its connection from K8S_AUTH_* in place of the hub kubeconfig and
+    # context, so this entry refuses them first, on the controller, before any module is dispatched:
+    # a dispatched module's command carries the environment keyword, which -vvv prints. Untagged like
+    # the work it protects and never ignored, so no tag selection and no inherited ignore_errors runs
+    # that work without it.
+    - name: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
+      tomazb.acm_switchover.acm_k8s_auth_env_check: {}
+      ignore_errors: false
+
     # #681: _acm_role_entry_identity_refused is set only by a refused hub identity proof. The
     # failure rescue's writers skip on it, but it never allows a write: the rescue proves the
     # identity again before any of them. A supplied value would only confuse what the run
@@ -420,6 +429,13 @@
                   }}
 
       always:
+        # #669: a run whose environment sets K8S_AUTH_* is refused here before it writes the report,
+        # also when it started past the entry check, so it leaves earlier evidence as it was; a
+        # keyword that sets them is refused before any module of this block is dispatched.
+        - name: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
+          tomazb.acm_switchover.acm_k8s_auth_env_check: {}
+          ignore_errors: false
+
         - name: Build restore-only report contract
           ansible.builtin.set_fact:
             acm_switchover_report:

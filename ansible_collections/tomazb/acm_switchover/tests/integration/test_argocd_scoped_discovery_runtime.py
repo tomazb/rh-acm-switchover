@@ -635,8 +635,9 @@ def direct_argocd_hubs(tmp_path, monkeypatch):
         hubs = _write_hub_inputs(tmp_path, primary, secondary)
         ambient_kubeconfig = tmp_path / "ambient.kubeconfig"
         write_kubeconfig(ambient_kubeconfig, context="secondary-hub", server=ambient.url)
+        # The ambient kubeconfig is reachable through KUBECONFIG only. K8S_AUTH_KUBECONFIG is
+        # refused before any request (#669); test_direct_argocd_refuses_k8s_auth_kubeconfig.
         monkeypatch.setenv("KUBECONFIG", str(ambient_kubeconfig))
-        monkeypatch.setenv("K8S_AUTH_KUBECONFIG", str(ambient_kubeconfig))
         # Selecting only the right file would still take its default context to the wrong hub.
         default_kubeconfig = tmp_path / "default.kubeconfig"
         write_kubeconfig(default_kubeconfig, context="wrong-default", server=ambient.url)
@@ -745,6 +746,49 @@ def test_standalone_resume_does_not_read_ambient_checkpoint_identity(tmp_path, d
     assert servers["primary"].writes == []
     assert servers["secondary"].requests == []
     assert servers["ambient"].requests == []
+
+
+@pytest.mark.parametrize("entry", ["argocd_manage", "argocd_resume"])
+def test_direct_argocd_refuses_k8s_auth_kubeconfig(tmp_path, direct_argocd_hubs, monkeypatch, entry):
+    """#669: K8S_AUTH_KUBECONFIG would route kubernetes.core to the ambient hub; refused before any request."""
+    _playbook, run_id, hubs, servers = direct_argocd_hubs
+    monkeypatch.setenv("K8S_AUTH_KUBECONFIG", str(tmp_path / "ambient.kubeconfig"))
+    execution: dict[str, object] = {"mode": "execute"}
+    if entry == "argocd_manage":
+        playbook = tmp_path / "direct-argocd-resume.yml"
+        play = {
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "roles": [{"role": "tomazb.acm_switchover.argocd_manage", "vars": {"_argocd_discover_hub": "primary"}}],
+        }
+        playbook.write_text(yaml.safe_dump([play]), encoding="utf-8")
+        target = str(playbook)
+    else:
+        checkpoint_path = tmp_path / "k8s-auth-checkpoint.json"
+        checkpoint_path.write_text(json.dumps(_checkpoint(run_id, hubs)), encoding="utf-8")
+        execution["checkpoint"] = {"enabled": True, "backend": "file", "path": str(checkpoint_path)}
+        target = "ansible_collections/tomazb/acm_switchover/playbooks/argocd_resume.yml"
+
+    completed = _run_playbook(
+        tmp_path,
+        target,
+        {
+            "ansible_connection": "local",
+            "acm_switchover_hubs": hubs,
+            "acm_switchover_execution": execution,
+            "acm_switchover_argocd": {"mode": "resume", "run_id": run_id},
+        },
+        inventory="localhost,",
+    )
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "Refusing before any Kubernetes request" in output, output
+    assert "K8S_AUTH_KUBECONFIG" in output, output
+    assert all(server.requests == [] for server in servers.values()), {
+        name: server.requests for name, server in servers.items()
+    }
 
 
 PINNED_MCH = {"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.3"}}

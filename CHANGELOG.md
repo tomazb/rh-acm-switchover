@@ -356,6 +356,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failed state, context mismatches); `--reset-state` / `checkpoint.reset: true` remain the explicit
   fresh-run boundary. A resume at finalization whose journal lacks `restore.completed_at` or
   `post_activation.completed_at` refuses on both sides.
+- **Breaking (Collection):** the Ansible Collection refuses any `K8S_AUTH_*` environment
+  variable, an empty one included, before its first Kubernetes request (#669).
+  `kubernetes.core` took the API server and credentials from these variables in place of the
+  hub kubeconfig and context, while the collection's own clients, such as its UID-guarded
+  deletes, did not, so one run could read one cluster and change another. The check looks at
+  the process environment and the Ansible `environment` keyword on the controller, before any
+  module is dispatched, then runs a check module in the environment the task's modules run in,
+  module interpreter included. It runs first in the `switchover`, `restore_only`,
+  `decommission` and `argocd_resume` playbooks, in every role entry but `discovery`'s (which
+  sends no Kubernetes request) and in the documented `tasks_from` entries, untagged and with
+  `ignore_errors: false`; the eight collection modules that build a Kubernetes client refuse on
+  their own, every `checkpoint_phase` call refuses names in the process environment and the
+  keyword and checks the module environment before each live identity read (accepting only a
+  positive clean result from the check), and every `always` or `rescue` section that writes a
+  report (the
+  switchover and restore-only reports, the decommission summary, the preflight report on
+  failure) starts with it, so a run refused at its entry check writes no checkpoint and no report. It refuses in
+  check mode too and under every tag selection that runs protected Kubernetes work, naming the
+  variables but never their values; there is no opt-out. The `environment` keyword must resolve
+  to the same variable names for every task of the run: the entry check sees it once, at entry,
+  and keywords whose names change between tasks are unsupported in 2.0 (#515). Unset the
+  variables and put no credentials in `environment` keywords: Ansible prints keyword values in
+  `-vvv` module commands and, for an invalid keyword, can print them even at normal verbosity.
+  In Ansible Automation Platform do not attach an "OpenShift or Kubernetes API Bearer Token"
+  credential; supply the hub kubeconfig files through `acm_switchover_hubs`.
+  `--start-at-task` starts past the entry checks and is unsupported in 2.0 (#515); such
+  a run can change the checkpoint and replace an earlier report even though a module refuses. The
+  Python CLI is unaffected.
+
 - **Collection execute mode requires the checkpoint (R4-04).** An executing `activation` refuses
   without `acm_switchover_execution.checkpoint.enabled: true`, because the journal lives there.
   Direct `activation`, `post_activation` and `finalization` role entries validate their operator

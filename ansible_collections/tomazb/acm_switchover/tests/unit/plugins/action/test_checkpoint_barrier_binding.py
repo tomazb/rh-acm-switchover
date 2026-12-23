@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from ansible.errors import AnsibleActionFail
 
+from ansible_collections.tomazb.acm_switchover.plugins.action import checkpoint_phase
 from ansible_collections.tomazb.acm_switchover.plugins.action.checkpoint_phase import (
     COLLECTION_ROOT,
     REWIND_FENCE_FACT,
@@ -39,6 +40,17 @@ RUN_MODES = pytest.mark.parametrize(
     [("execute", False), ("dry_run", False), ("validate", False), ("execute", True)],
     ids=["execute", "dry_run", "validate", "check"],
 )
+
+
+@pytest.fixture(autouse=True)
+def _module_environment_checked_elsewhere(monkeypatch):
+    """#669: the K8S_AUTH_* module-environment check before each live identity read has its own
+    tests (test_checkpoint_phase_k8s_auth_env.py); the tests here pin the read itself."""
+    monkeypatch.setattr(
+        checkpoint_phase.ActionModule,
+        "_refuse_k8s_auth_in_module_environment",
+        lambda self, role, module_task_vars, tmp: None,
+    )
 
 
 def _recorded(tmp_path, *, uids=None, completed=(), journal=False, **update):

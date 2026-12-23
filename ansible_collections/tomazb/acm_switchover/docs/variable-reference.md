@@ -51,6 +51,94 @@ dictionary that is not supplied at all keeps the defaults. Copy the whole dictio
 `examples/group_vars/all.yml` (for `acm_switchover_rbac_bootstrap`, from
 `roles/rbac_bootstrap/defaults/main.yml`) and change only the values you need.
 
+## Kubernetes connection environment (`K8S_AUTH_*`)
+
+The collection reaches each hub only through the kubeconfig and context named in
+`acm_switchover_hubs`, and each managed cluster through its own kubeconfig snapshot.
+`kubernetes.core` also reads `K8S_AUTH_*` environment variables (`K8S_AUTH_HOST`,
+`K8S_AUTH_API_KEY`, `K8S_AUTH_KUBECONFIG`, `K8S_AUTH_CONTEXT`, `K8S_AUTH_VERIFY_SSL`, the proxy
+and impersonation variables, and others) for every connection option a task does not set, and
+with `K8S_AUTH_HOST` and `K8S_AUTH_API_KEY` both set it does not load the kubeconfig at all.
+The collection's own clients, such as its UID-guarded deletes, do not read these variables, so
+they could make one run read one cluster and change another.
+
+Each check looks at the controller's process environment and the Ansible `environment`
+keyword, inherited from the play, block, role and task and templated, on the controller; when
+those are clean it runs the check module, which looks at the environment the task's modules
+actually run in (a module interpreter set through `ansible_python_interpreter`, or a remote
+host, can add variables the controller does not have). Every entry point that reaches
+Kubernetes therefore refuses a run that sets any variable whose name starts with `K8S_AUTH_`,
+whatever its value, an empty value included, before its first Kubernetes request (#669):
+
+- the `switchover`, `restore_only`, `decommission` and `argocd_resume` playbooks, as their first
+  pre_task; every other playbook except `discovery` enters a role first and refuses there;
+- every role except `discovery` as the first task of its entry, ahead of the settings check, and
+  the documented `tasks_from` entries (`preflight` `identity_barrier.yml`, `finalization`
+  `handle_old_hub.yml` and `disable_old_hub_observability.yml`) as their first task;
+- each collection module that builds a Kubernetes client (`acm_backup_continuity`,
+  `acm_k8s_read_outcome`, `acm_klusterlet_probe`, `acm_klusterlet_remediate`,
+  `acm_managed_cluster_detachment`, `acm_pod_owner_classify`,
+  `acm_restore_guarded_mutation`, `acm_uid_guarded_delete`), on its own, before it builds
+  one;
+- the `checkpoint_phase` action, on every call, for names in the controller environment and the
+  `environment` keyword, before any identity read or checkpoint write, including the barrier,
+  the failure-rescue identity proof and the standalone decommission identity; before each live
+  identity read it also runs the check module with exactly the task variables, interpreter
+  included, that the read uses, and accepts only its positive clean result. Names that only the
+  module interpreter or a remote host adds are found by the entry checks and before each live
+  identity read, not by every `checkpoint_phase` call.
+
+The `environment` keyword must resolve to the same variable names for every task of the run.
+The entry check sees it once, at entry: a template whose result differs between tasks, for
+example one that depends on `item`, can be clean at the entry and still set `K8S_AUTH_*` for a
+later task. Such keywords are not supported in 2.0 (#515 records this class of changing values).
+
+Check mode refuses too. The refusal names the variables, sorted, and never their values. An
+`environment` keyword error that reaches the collection's check is refused with a fixed message
+that quotes nothing; Ansible's own handling of the keyword runs before any collection code and
+can print literal values, even at normal verbosity, when the keyword is invalid. No setting
+turns the check off. Like the settings check it is untagged, so no `--tags` or `--skip-tags`
+selection that runs protected Kubernetes work, `--skip-tags always` included, runs that work
+without it. Each
+entry check sets `ignore_errors: false`, so a caller's inherited `ignore_errors: true` does not
+carry a role past it. A run refused at its entry check writes no checkpoint and no report; every `always` or
+`rescue` section that writes a report (the switchover and restore-only reports, the
+decommission summary, the preflight report on failure) starts with the same check (see
+[Refusals before a report](artifact-schema.md#refusals-before-a-report)). The `discovery`
+playbook and role are a local-only operation: they send no Kubernetes request and have no
+check, and a configured `summary_path` is still written.
+
+Unset every `K8S_AUTH_*` variable before a run, and set none through an `environment` keyword.
+In Ansible Automation Platform, do not attach an **OpenShift or Kubernetes API Bearer Token**
+credential to these job templates: it sets `K8S_AUTH_HOST`, `K8S_AUTH_API_KEY` and
+`K8S_AUTH_VERIFY_SSL`. Make the hub kubeconfig files available to the job and name them in
+`acm_switchover_hubs` instead.
+
+**Verbose output.** At `-vvv` the local connection prints each dispatched module's command, and
+that command carries the task's `environment` keyword values. Each entry check refuses a
+keyword that sets `K8S_AUTH_*` on the controller, before any module of that entry is dispatched,
+so with a keyword that resolves to the same names for every task (see above) a `K8S_AUTH_*`
+value supplied through it is not printed by a collection entry. Once the keyword is clean the
+check module is dispatched, and its command, like every later module command, carries the
+keyword's other values. That is the collection's guarantee. Values a caller places in the
+`environment` keyword of its own tasks, of a play that runs `discovery`, or of tasks reached
+past the entry checks, keyword values Ansible prints while it rejects an invalid keyword, and
+anything a callback plugin or log capture records, are outside it: do not put credentials in
+`environment` keywords, and do not run with high verbosity where its output is kept.
+
+Known limits:
+
+- `--start-at-task` is unsupported in 2.0 (#515): it starts past the entry checks, and so does
+  a user-written `tasks_from` entry into a task file other than those above. A collection module
+  that builds a client and the report-writing `always` and `rescue` sections still refuse, and
+  `checkpoint_phase` still refuses names in the controller environment and the keyword. But a
+  task that calls `kubernetes.core` directly can then run with the override, and such a run can
+  change the checkpoint and replace an earlier report even though a module refuses (see
+  [Refusals before a report](artifact-schema.md#refusals-before-a-report)). Do not combine either
+  with `K8S_AUTH_*` variables.
+- An `environment` keyword whose variable names change between tasks is checked only as it
+  resolves at the entry (see above); it is unsupported in 2.0.
+
 ## Core Input Variables
 
 ### `acm_switchover_hubs`

@@ -3,6 +3,15 @@
   hosts: localhost
   gather_facts: false
   pre_tasks:
+    # #669: kubernetes.core takes its connection from K8S_AUTH_* in place of the hub kubeconfig and
+    # context, so this entry refuses them first, on the controller, before any module is dispatched:
+    # a dispatched module's command carries the environment keyword, which -vvv prints. Untagged like
+    # the work it protects and never ignored, so no tag selection and no inherited ignore_errors runs
+    # that work without it.
+    - name: Refuse K8S_AUTH_* connection overrides before any Kubernetes call
+      tomazb.acm_switchover.acm_k8s_auth_env_check: {}
+      ignore_errors: false
+
     # #449: _acm_effective_hubs carries checkpoint-validated hub routing from
     # argocd_resume.yml into argocd_manage. Extra vars outrank include_role vars, so an
     # externally supplied value would route Argo CD reads and writes around hub validation.

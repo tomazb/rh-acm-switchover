@@ -56,6 +56,12 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation i
     validate_context_name,
     validate_report_artifact_path,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env import (
+    CHECK_INCOMPLETE_MESSAGE,
+    CHECK_MODULE,
+    k8s_auth_env_check_refusal,
+    k8s_auth_env_task_refusal,
+)
 
 try:
     from ansible.template import trust_as_template
@@ -179,6 +185,14 @@ def build_phase_transition(checkpoint: dict, phase: str, status: str) -> dict:
     }
 
 
+class K8sAuthModuleEnvironmentRefused(Exception):
+    """The module environment of a live identity read sets K8S_AUTH_* (#669)."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.result = {"failed": True, "changed": False, "msg": message}
+
+
 class ActionModule(ActionBase):
     """Ansible action plugin that reads, updates, and persists checkpoint state.
 
@@ -205,6 +219,16 @@ class ActionModule(ActionBase):
     def run(self, tmp=None, task_vars=None):
         super().run(tmp, task_vars)
         task_vars = task_vars or {}
+
+        # #669: before any read, dispatch or checkpoint write, every call refuses K8S_AUTH_* in the
+        # controller environment and this task's environment keyword, which the nested
+        # kubernetes.core identity read would otherwise take its connection from; such a refused
+        # call leaves the checkpoint as it was. Names that only the module interpreter or a remote
+        # host adds are checked before each live identity read (_refuse_k8s_auth_in_module_environment),
+        # not here: a start past the entry checks (unsupported in 2.0) can record a transition first.
+        refusal = k8s_auth_env_task_refusal(self)
+        if refusal is not None:
+            return refusal
 
         args = self._task.args
         # #681 round 8: checked before any dispatch, so a task that names proof_hubs either runs the
@@ -626,6 +650,8 @@ class ActionModule(ActionBase):
                         task_vars,
                         tmp,
                     )
+                except K8sAuthModuleEnvironmentRefused as refused:
+                    return refused.result
                 except ValidationError:
                     return self._identity_failure(role)
 
@@ -870,6 +896,8 @@ class ActionModule(ActionBase):
 
         try:
             primary_uid = self._read_live_namespace_uid("primary", validated_primary, task_vars, tmp)
+        except K8sAuthModuleEnvironmentRefused as refused:
+            return refused.result
         except ValidationError:
             return self._standalone_identity_failure()
         expected_operation_identity = self._build_trusted_operation_identity(
@@ -948,7 +976,34 @@ class ActionModule(ActionBase):
                 effective["ansible_python_interpreter"] = sys.executable
         return effective
 
+    def _refuse_k8s_auth_in_module_environment(self, role: str, module_task_vars: dict, tmp) -> None:
+        """#669: run the K8S_AUTH_* check module with exactly the task vars of the live read.
+
+        The read's interpreter (``ansible_python_interpreter``) can add ``K8S_AUTH_*`` variables
+        the controller does not have. Raises ``K8sAuthModuleEnvironmentRefused`` with the
+        module's names-only refusal, or ``ValidationError`` unless the check returns a positive
+        clean result (``k8s_auth_env_check_refusal``).
+        """
+        try:
+            result = self._execute_module(
+                module_name=CHECK_MODULE,
+                module_args={},
+                task_vars=module_task_vars,
+                tmp=tmp,
+            )
+        except Exception:
+            raise ValidationError(self._identity_failure(role)["msg"]) from None
+        refusal = k8s_auth_env_check_refusal(result)
+        if refusal is None:
+            return
+        if refusal["msg"] != CHECK_INCOMPLETE_MESSAGE:
+            raise K8sAuthModuleEnvironmentRefused(refusal["msg"])
+        # Only a positive clean result counts; anything else fails closed as the identity failure.
+        raise ValidationError(self._identity_failure(role)["msg"])
+
     def _read_live_namespace_uid(self, role: str, hub: Mapping, task_vars: dict, tmp) -> str:
+        module_task_vars = self._task_vars_for_controller_module(task_vars)
+        self._refuse_k8s_auth_in_module_environment(role, module_task_vars, tmp)
         try:
             result = self._execute_module(
                 module_name="kubernetes.core.k8s_info",
@@ -959,7 +1014,7 @@ class ActionModule(ActionBase):
                     "kubeconfig": hub.get("kubeconfig"),
                     "context": hub.get("context"),
                 },
-                task_vars=self._task_vars_for_controller_module(task_vars),
+                task_vars=module_task_vars,
                 tmp=tmp,
             )
         except Exception:

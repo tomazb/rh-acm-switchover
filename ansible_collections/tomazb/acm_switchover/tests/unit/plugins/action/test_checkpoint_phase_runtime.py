@@ -91,6 +91,17 @@ def _mode_templar(**supplied) -> Templar:
     )
 
 
+@pytest.fixture(autouse=True)
+def _module_environment_checked_elsewhere(monkeypatch):
+    """#669: the K8S_AUTH_* module-environment check before each live identity read has its own
+    tests (test_checkpoint_phase_k8s_auth_env.py); the tests here pin the read itself."""
+    monkeypatch.setattr(
+        checkpoint_phase.ActionModule,
+        "_refuse_k8s_auth_in_module_environment",
+        lambda self, role, module_task_vars, tmp: None,
+    )
+
+
 def _make_checkpoint_action(task_args):
     from unittest.mock import MagicMock
 

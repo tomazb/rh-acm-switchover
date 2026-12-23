@@ -177,6 +177,9 @@ hub:
 
 from ansible.module_utils.basic import AnsibleModule  # noqa: E402
 
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import (  # noqa: E402
+    refuse_k8s_auth_env,
+)
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.managed_cluster_detachment import (  # noqa: E402
     PASSING_STATES,
     REASON_NO_LONGER_DETACHED,
@@ -359,6 +362,8 @@ def run_module(module: AnsibleModule) -> None:
 
 def main() -> None:
     module = AnsibleModule(argument_spec=_argument_spec(), supports_check_mode=True)
+    # #669: before any client exists, so a direct call or a skipped entry check cannot bypass it.
+    refuse_k8s_auth_env(module)
     failed_unexpectedly = False
     try:
         run_module(module)

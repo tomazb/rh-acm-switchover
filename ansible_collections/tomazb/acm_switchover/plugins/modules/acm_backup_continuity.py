@@ -58,6 +58,7 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.backup_conti
     resolve_enable_boundary,
     verify_backup_continuity,
 )
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import refuse_k8s_auth_env
 
 
 def run_module(module):
@@ -85,7 +86,10 @@ def main():
         timeout={"type": "float", "default": 600},
         poll_interval={"type": "float", "default": 30},
     )
-    run_module(AnsibleModule(argument_spec=spec, supports_check_mode=True))
+    module = AnsibleModule(argument_spec=spec, supports_check_mode=True)
+    # #669: before any client exists, so a direct call or a skipped entry check cannot bypass it.
+    refuse_k8s_auth_env(module)
+    run_module(module)
 
 
 if __name__ == "__main__":

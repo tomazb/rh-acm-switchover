@@ -70,7 +70,9 @@ def test_switchover_recovery_is_nested_after_the_identity_barrier():
     }
     assert "rescue" in nested
     assert _workflow_entry_sections(outer)[3] is nested
+    # #669: a run refused for K8S_AUTH_* writes no report.
     assert [task.get("name") for task in outer["always"]] == [
+        "Refuse K8S_AUTH_* connection overrides before any Kubernetes call",
         "Build switchover report contract",
         "Write switchover report artifact",
     ]
