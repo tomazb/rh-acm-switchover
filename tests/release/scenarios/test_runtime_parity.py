@@ -2,10 +2,23 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock, patch
 
+import pytest
+
+from lib.strict_read import StrictReadOutcome
+from modules.preflight_coordinator import PreflightValidator
+from tests.preflight_result_ids import shared_result_ids
 from tests.release.orchestrator import _normalized_runtime_sources
+from tests.release.preflight_report_helpers import (
+    build_real_collection_preflight_report as _collection_preflight_report,
+)
+from tests.release.preflight_report_helpers import build_real_python_preflight_report as _python_preflight_report
+from tests.release.preflight_report_helpers import collection_preflight_result as _collection_result
 from tests.release.reporting.artifacts import ReleaseArtifacts
 from tests.release.scenarios.runtime_parity import (
+    _SHARED_PREFLIGHT_OPTIONAL_PASS_IDS,
+    _SHARED_PREFLIGHT_SEVERITY_OVERRIDES,
     CAPABILITY_REQUIRED_FIELDS,
     ComparisonRecord,
     compare_normalized_records,
@@ -97,19 +110,381 @@ def test_compare_normalized_records_fails_missing_source_field() -> None:
     assert record.differences[0]["field"] == "restore_name"
 
 
-def test_normalize_preflight_sorts_check_sets() -> None:
-    normalized = normalize_preflight(
-        {
-            "status": "passed",
-            "critical_failure_count": 0,
-            "warning_failure_count": 1,
-            "check_ids": ["z", "a"],
-            "failed_check_ids": ["z"],
-        }
+def test_preflight_parity_policy_ids_are_declared_shared_ids() -> None:
+    declared_shared = shared_result_ids()
+    assert set(_SHARED_PREFLIGHT_SEVERITY_OVERRIDES).issubset(declared_shared)
+    assert _SHARED_PREFLIGHT_OPTIONAL_PASS_IDS.issubset(declared_shared)
+
+
+def test_normalize_preflight_real_passing_reports_ignore_non_shared_and_optional_pass_checks() -> None:
+    python_report = _python_preflight_report(
+        [
+            {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+            {"check": "API Connectivity (secondary)", "passed": True, "critical": True, "message": "ok"},
+            {"check": "Token Expiration (primary)", "passed": True, "critical": False, "message": "nearing expiry"},
+            {"check": "Cluster CLI", "passed": True, "critical": True, "message": "oc found"},
+            {"check": "jq availability", "passed": True, "critical": False, "message": "jq found"},
+            {"check": "ManagedClusters in backup", "passed": True, "critical": False, "message": "ok"},
+            # Python emits managed-cluster RBAC even when no spokes match; Collection omits without spoke config.
+            {"check": "RBAC Permissions (managed clusters)", "passed": True, "critical": False, "message": "skipped"},
+            # Python-only and differently-split checks must not enter shared parity comparison.
+            {"check": "Kubeconfig load", "passed": True, "critical": True, "message": "ok"},
+            {"check": "Backup status", "passed": True, "critical": True, "message": "ok"},
+            {"check": "RBAC Permissions", "passed": True, "critical": True, "message": "ok"},
+        ]
+    )
+    collection_report = _collection_preflight_report(
+        [
+            _collection_result("preflight-kubeconfig-secondary-connectivity"),
+            _collection_result("preflight-kubeconfig-primary-connectivity"),
+            # Collection token expiry uses status="warn" / severity="warning" for nearing expiry.
+            _collection_result("preflight-kubeconfig-primary-token-expiry", severity="warning", status="warn"),
+            _collection_result("preflight-tooling-cluster-cli", severity="warning"),
+            _collection_result("preflight-tooling-jq", severity="warning"),
+            _collection_result("preflight-managed-clusters-backup-completed"),
+            # Collection emits after-latest-backup on pass; Python emits it only when it fails.
+            _collection_result("preflight-managed-clusters-after-latest-backup"),
+            # Collection-only and differently-split checks (including collection-only warnings) must not fail parity.
+            _collection_result("preflight-input-operation"),
+            _collection_result("preflight-gitops-warning", severity="warning", status="fail"),
+            _collection_result("preflight-backup-latest"),
+            _collection_result("preflight-rbac-primary"),
+        ]
     )
 
-    assert normalized["check_ids"] == ["a", "z"]
-    assert normalized["failed_check_ids"] == ["z"]
+    normalized_python = normalize_preflight(python_report)
+    normalized_collection = normalize_preflight(collection_report)
+
+    expected_shared = [
+        "preflight-kubeconfig-primary-connectivity",
+        "preflight-kubeconfig-primary-token-expiry",
+        "preflight-kubeconfig-secondary-connectivity",
+        "preflight-tooling-cluster-cli",
+        "preflight-tooling-jq",
+    ]
+    assert normalized_python == {
+        "status": "pass",
+        "critical_failure_count": 0,
+        "warning_failure_count": 0,
+        "check_ids": expected_shared,
+        "failed_check_ids": [],
+    }
+    assert normalized_collection == normalized_python
+
+    record = compare_normalized_records(
+        capability="preflight validation",
+        scenario_id="runtime-parity",
+        python=normalized_python,
+        ansible=normalized_collection,
+        required_fields=CAPABILITY_REQUIRED_FIELDS["preflight validation"],
+    )
+    assert record.status == "passed"
+    assert record.differences == []
+
+
+def test_normalize_preflight_real_reports_match_shared_critical_and_warning_failures() -> None:
+    python_report = _python_preflight_report(
+        [
+            {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+            {"check": "DataProtectionApplication (secondary)", "passed": False, "critical": True, "message": "missing"},
+            {
+                "check": "Observability object storage secret",
+                "passed": False,
+                "critical": True,
+                "message": "unreadable",
+            },
+            {"check": "jq availability", "passed": False, "critical": False, "message": "missing jq"},
+        ]
+    )
+    collection_report = _collection_preflight_report(
+        [
+            _collection_result("preflight-kubeconfig-primary-connectivity", severity="critical", status="pass"),
+            _collection_result("preflight-dpa-secondary", severity="critical", status="fail"),
+            # Collection reports unreadable secret as status="error"; Python reports status="fail".
+            _collection_result("preflight-observability-object-storage-secret", severity="critical", status="error"),
+            _collection_result("preflight-tooling-jq", severity="warning", status="fail"),
+            # Collection-only warning failure must not inflate shared warning_failure_count.
+            _collection_result("preflight-auto-import-orphan", severity="warning", status="fail"),
+        ]
+    )
+
+    normalized_python = normalize_preflight(python_report)
+    normalized_collection = normalize_preflight(collection_report)
+
+    assert normalized_python == {
+        "status": "fail",
+        "critical_failure_count": 2,
+        "warning_failure_count": 1,
+        "check_ids": [
+            "preflight-dpa-secondary",
+            "preflight-kubeconfig-primary-connectivity",
+            "preflight-observability-object-storage-secret",
+            "preflight-tooling-jq",
+        ],
+        "failed_check_ids": [
+            "preflight-dpa-secondary",
+            "preflight-observability-object-storage-secret",
+            "preflight-tooling-jq",
+        ],
+    }
+    assert normalized_collection == normalized_python
+
+
+def test_normalize_preflight_handles_documented_cluster_cli_severity_difference() -> None:
+    python_report = _python_preflight_report(
+        [
+            {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+            # Documented difference: Cluster CLI is critical in Python and warning in Collection.
+            {"check": "Cluster CLI", "passed": False, "critical": True, "message": "oc/kubectl not found"},
+        ],
+        errors=[{"phase": "preflight", "error": "Pre-flight validation failed! Cannot proceed."}],
+    )
+    collection_report = _collection_preflight_report(
+        [
+            _collection_result("preflight-kubeconfig-primary-connectivity", severity="critical", status="pass"),
+            _collection_result("preflight-tooling-cluster-cli", severity="warning", status="fail"),
+        ]
+    )
+
+    assert python_report["status"] == "fail"
+    assert collection_report["status"] == "pass"
+
+    normalized_python = normalize_preflight(python_report)
+    normalized_collection = normalize_preflight(collection_report)
+
+    assert normalized_python == {
+        "status": "pass",
+        "critical_failure_count": 0,
+        "warning_failure_count": 1,
+        "check_ids": [
+            "preflight-kubeconfig-primary-connectivity",
+            "preflight-tooling-cluster-cli",
+        ],
+        "failed_check_ids": ["preflight-tooling-cluster-cli"],
+    }
+    assert normalized_collection == normalized_python
+
+
+def test_normalize_preflight_matches_when_clusters_after_latest_backup_fails_on_both() -> None:
+    # When clusters-after-backup fails, Python omits ManagedClusters in backup while Collection emits both.
+    python_report = _python_preflight_report(
+        [
+            {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+            {"check": "Clusters imported after backup", "passed": False, "critical": True, "message": "spoke-2"},
+        ]
+    )
+    collection_report = _collection_preflight_report(
+        [
+            _collection_result("preflight-kubeconfig-primary-connectivity", severity="critical", status="pass"),
+            _collection_result("preflight-managed-clusters-backup-completed", severity="critical", status="pass"),
+            _collection_result("preflight-managed-clusters-after-latest-backup", severity="critical", status="fail"),
+        ]
+    )
+
+    normalized_python = normalize_preflight(python_report)
+    normalized_collection = normalize_preflight(collection_report)
+
+    assert normalized_python == normalized_collection
+    assert normalized_python["status"] == "fail"
+    assert normalized_python["critical_failure_count"] == 1
+    assert normalized_python["failed_check_ids"] == ["preflight-managed-clusters-after-latest-backup"]
+
+
+def test_normalize_preflight_accepts_real_preflight_validator_report(monkeypatch, tmp_path: Path) -> None:
+    kubeconfig = tmp_path / "kubeconfig"
+    kubeconfig.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
+
+    def _hub(name: str) -> Mock:
+        client = Mock(context=name)
+        client.namespace_exists.return_value = True
+        client.list_custom_resources.return_value = []
+        client.list_custom_resources_strict.return_value = StrictReadOutcome.from_items(
+            [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.2"}}]
+        )
+        client.list_managed_clusters_strict.return_value = StrictReadOutcome.from_items(
+            [{"metadata": {"name": "spoke"}, "status": {"conditions": []}}]
+        )
+        return client
+
+    validator = PreflightValidator(_hub("primary"), _hub("secondary"), method="passive", skip_gitops_check=True)
+    with patch("modules.preflight_coordinator.validate_rbac_permissions"):
+        passed, _ = validator.validate_all()
+
+    report = _python_preflight_report(validator.reporter.results, status="pass" if passed else "fail")
+    normalized = normalize_preflight(report)
+
+    assert set(normalized["check_ids"]).issubset(shared_result_ids())
+    assert "preflight-kubeconfig-load" not in normalized["check_ids"]
+    assert "preflight-backup-status" not in normalized["check_ids"]
+    assert "preflight-acm-controller-contract-primary" in normalized["check_ids"]
+    assert "preflight-acm-controller-contract-secondary" in normalized["check_ids"]
+
+
+@pytest.mark.parametrize(
+    ("label", "python_results", "collection_results", "expected_diff_fields"),
+    [
+        (
+            "shared-critical-disagreement",
+            [
+                {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+                {
+                    "check": "DataProtectionApplication (secondary)",
+                    "passed": False,
+                    "critical": True,
+                    "message": "fail",
+                },
+            ],
+            [
+                _collection_result("preflight-kubeconfig-primary-connectivity"),
+                _collection_result("preflight-dpa-secondary", severity="critical", status="pass"),
+            ],
+            {"status", "critical_failure_count", "failed_check_ids"},
+        ),
+        (
+            "shared-warning-disagreement",
+            [
+                {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+                {"check": "jq availability", "passed": True, "critical": False, "message": "ok"},
+            ],
+            [
+                _collection_result("preflight-kubeconfig-primary-connectivity"),
+                _collection_result("preflight-tooling-jq", severity="warning", status="fail"),
+            ],
+            {"warning_failure_count", "failed_check_ids"},
+        ),
+        (
+            "cluster-cli-pass-vs-fail-still-detected",
+            [
+                {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+                {"check": "Cluster CLI", "passed": False, "critical": True, "message": "missing"},
+            ],
+            [
+                _collection_result("preflight-kubeconfig-primary-connectivity"),
+                _collection_result("preflight-tooling-cluster-cli", severity="warning", status="pass"),
+            ],
+            {"warning_failure_count", "failed_check_ids"},
+        ),
+        (
+            "undocumented-severity-mismatch-detected",
+            [
+                {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+                {
+                    "check": "DataProtectionApplication (secondary)",
+                    "passed": False,
+                    "critical": True,
+                    "message": "fail",
+                },
+            ],
+            [
+                _collection_result("preflight-kubeconfig-primary-connectivity"),
+                _collection_result("preflight-dpa-secondary", severity="warning", status="fail"),
+            ],
+            {"status", "critical_failure_count", "warning_failure_count"},
+        ),
+        (
+            "missing-shared-check-detected",
+            [
+                {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+                {"check": "DataProtectionApplication (secondary)", "passed": True, "critical": True, "message": "ok"},
+            ],
+            [
+                _collection_result("preflight-kubeconfig-primary-connectivity"),
+            ],
+            {"check_ids"},
+        ),
+        (
+            "optional-pass-check-failure-disagreement-detected",
+            [
+                {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+                {"check": "Clusters imported after backup", "passed": False, "critical": True, "message": "spoke-2"},
+            ],
+            [
+                _collection_result("preflight-kubeconfig-primary-connectivity"),
+                _collection_result(
+                    "preflight-managed-clusters-after-latest-backup", severity="critical", status="pass"
+                ),
+            ],
+            {"status", "critical_failure_count", "check_ids", "failed_check_ids"},
+        ),
+        (
+            "non-shared-critical-outcome-disagreement-detected",
+            [
+                {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+                {"check": "Backup status", "passed": False, "critical": True, "message": "no backup"},
+            ],
+            [
+                _collection_result("preflight-kubeconfig-primary-connectivity"),
+                _collection_result("preflight-backup-latest", severity="critical", status="pass"),
+            ],
+            {"status"},
+        ),
+    ],
+)
+def test_preflight_parity_detects_real_disagreements(
+    label: str,
+    python_results: list[dict],
+    collection_results: list[dict],
+    expected_diff_fields: set[str],
+) -> None:
+    record = compare_normalized_records(
+        capability="preflight validation",
+        scenario_id="runtime-parity",
+        python=normalize_preflight(_python_preflight_report(python_results)),
+        ansible=normalize_preflight(_collection_preflight_report(collection_results)),
+        required_fields=CAPABILITY_REQUIRED_FIELDS["preflight validation"],
+    )
+
+    assert record.status == "failed", label
+    assert {item["field"] for item in record.differences} == expected_diff_fields
+
+
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        ("not-a-dict", "must be a mapping"),
+        ({"results": []}, "missing a valid 'status'"),
+        ({"status": "passed", "results": []}, "missing a valid 'status'"),
+        (
+            # Legacy hand-written dict shape without results must fail explicitly instead of producing zeroes.
+            {
+                "status": "pass",
+                "critical_failure_count": 0,
+                "warning_failure_count": 0,
+                "check_ids": [],
+                "failed_check_ids": [],
+            },
+            "missing a valid 'results' list",
+        ),
+        ({"status": "pass", "results": None}, "missing a valid 'results' list"),
+        ({"status": "pass", "results": {}}, "missing a valid 'results' list"),
+        ({"status": "pass", "summary": "bad", "results": []}, "'summary' must be a mapping"),
+        ({"status": "pass", "summary": {"passed": "yes"}, "results": []}, "summary.passed must be a bool"),
+        ({"status": "pass", "summary": {"passed": False}, "results": []}, "conflicts with summary.passed"),
+        ({"status": "pass", "results": ["not-a-dict"]}, r"results\[0\] must be a mapping"),
+        (
+            {"status": "pass", "results": [{"id": "", "status": "pass", "severity": "critical"}]},
+            "missing a non-empty string 'id'",
+        ),
+        (
+            {
+                "status": "pass",
+                "results": [{"id": "preflight-tooling-jq", "status": "unknown", "severity": "warning"}],
+            },
+            "invalid status",
+        ),
+        (
+            {
+                "status": "pass",
+                "results": [{"id": "preflight-tooling-jq", "status": "pass", "severity": "fatal"}],
+            },
+            "invalid severity",
+        ),
+    ],
+)
+def test_normalize_preflight_rejects_malformed_reports(payload, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        normalize_preflight(payload)
 
 
 def test_normalize_argocd_management_tracks_retry_preservation() -> None:

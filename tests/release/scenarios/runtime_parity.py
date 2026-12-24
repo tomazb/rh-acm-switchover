@@ -7,6 +7,36 @@ from pathlib import Path
 from typing import Any
 
 from lib.constants import RESUME_START_PHASE_KEY, STATE_KEY_RESUME_SUMMARY
+from tests.preflight_result_ids import shared_result_ids
+
+_PREFLIGHT_REPORT_STATUSES = frozenset({"pass", "fail"})
+_PREFLIGHT_RESULT_STATUSES = frozenset({"pass", "fail", "error", "warn", "skip"})
+_PREFLIGHT_FAILED_STATUSES = frozenset({"fail", "error"})
+_PREFLIGHT_SEVERITIES = frozenset({"critical", "warning", "info"})
+_SHARED_PREFLIGHT_IDS = frozenset(shared_result_ids())
+
+# Shared checks whose documented severity intentionally differs between form factors
+# (see ansible_collections/tomazb/acm_switchover/docs/artifact-schema.md, "Preflight result IDs"):
+# preflight-tooling-cluster-cli is critical in Python and warning in the collection.
+_SHARED_PREFLIGHT_SEVERITY_OVERRIDES: dict[str, str] = {
+    "preflight-tooling-cluster-cli": "warning",
+}
+
+# Shared checks that one form factor omits when passing or unconfigured
+# (see docs/artifact-schema.md, backup_validators.py, and validate_rbac.yml):
+# - preflight-managed-clusters-after-latest-backup: Python emits only when it fails.
+# - preflight-managed-clusters-backup-completed: Python omits when clusters-after-backup fails.
+# - preflight-rbac-managed-clusters / preflight-rbac-import-secret-read: Collection emits only
+#   when acm_switchover_managed_clusters kubeconfigs are configured.
+# Failures of these checks remain in check_ids, failed_check_ids, and failure counts.
+_SHARED_PREFLIGHT_OPTIONAL_PASS_IDS = frozenset(
+    {
+        "preflight-managed-clusters-after-latest-backup",
+        "preflight-managed-clusters-backup-completed",
+        "preflight-rbac-managed-clusters",
+        "preflight-rbac-import-secret-read",
+    }
+)
 
 CAPABILITY_REQUIRED_FIELDS = {
     "preflight validation": (
@@ -134,13 +164,100 @@ def _sorted_list(value: Any) -> list:
     return sorted(value or [])
 
 
+def _validate_preflight_header(source: Any) -> tuple[str, list[Any]]:
+    if not isinstance(source, dict):
+        raise ValueError("Preflight report must be a mapping")
+
+    raw_status = source.get("status")
+    if not isinstance(raw_status, str) or raw_status not in _PREFLIGHT_REPORT_STATUSES:
+        raise ValueError(f"Preflight report is missing a valid 'status' ('pass' or 'fail'): {raw_status!r}")
+
+    summary = source.get("summary")
+    if summary is not None:
+        if not isinstance(summary, dict):
+            raise ValueError("Preflight report 'summary' must be a mapping when present")
+        summary_passed = summary.get("passed")
+        if summary_passed is not None:
+            if not isinstance(summary_passed, bool):
+                raise ValueError(f"Preflight report summary.passed must be a bool: {summary_passed!r}")
+            if (raw_status == "pass") != summary_passed:
+                raise ValueError(
+                    f"Preflight report status {raw_status!r} conflicts with summary.passed={summary_passed!r}"
+                )
+
+    raw_results = source.get("results")
+    if not isinstance(raw_results, list):
+        raise ValueError("Preflight report is missing a valid 'results' list")
+
+    return raw_status, raw_results
+
+
+def _validate_preflight_entry(entry: Any, index: int) -> tuple[str, str, str]:
+    if not isinstance(entry, dict):
+        raise ValueError(f"Preflight report results[{index}] must be a mapping")
+
+    check_id = entry.get("id")
+    if not isinstance(check_id, str) or not check_id.strip():
+        raise ValueError(f"Preflight report results[{index}] is missing a non-empty string 'id'")
+
+    status = entry.get("status")
+    if not isinstance(status, str) or status not in _PREFLIGHT_RESULT_STATUSES:
+        raise ValueError(f"Preflight report results[{index}] ({check_id}) has invalid status: {status!r}")
+
+    severity = entry.get("severity")
+    if not isinstance(severity, str) or severity not in _PREFLIGHT_SEVERITIES:
+        raise ValueError(f"Preflight report results[{index}] ({check_id}) has invalid severity: {severity!r}")
+
+    return check_id, status, severity
+
+
 def normalize_preflight(source: dict[str, Any]) -> dict[str, Any]:
+    raw_status, raw_results = _validate_preflight_header(source)
+
+    check_ids: set[str] = set()
+    failed_check_ids: set[str] = set()
+    failed_critical_ids: set[str] = set()
+    failed_warning_ids: set[str] = set()
+    raw_critical_failed_ids: set[str] = set()
+
+    for index, entry in enumerate(raw_results):
+        check_id, result_status, raw_severity = _validate_preflight_entry(entry, index)
+        is_failed = result_status in _PREFLIGHT_FAILED_STATUSES
+        if is_failed and raw_severity == "critical":
+            raw_critical_failed_ids.add(check_id)
+
+        if check_id not in _SHARED_PREFLIGHT_IDS:
+            continue
+
+        if is_failed or check_id not in _SHARED_PREFLIGHT_OPTIONAL_PASS_IDS:
+            check_ids.add(check_id)
+        if not is_failed:
+            continue
+
+        failed_check_ids.add(check_id)
+        effective_severity = _SHARED_PREFLIGHT_SEVERITY_OVERRIDES.get(check_id, raw_severity)
+        if effective_severity == "critical":
+            failed_critical_ids.add(check_id)
+        elif effective_severity == "warning":
+            failed_warning_ids.add(check_id)
+
+    normalized_status = raw_status
+    if (
+        raw_status == "fail"
+        and raw_critical_failed_ids
+        and all(
+            _SHARED_PREFLIGHT_SEVERITY_OVERRIDES.get(check_id, "critical") != "critical"
+            for check_id in raw_critical_failed_ids
+        )
+    ):
+        normalized_status = "pass"
+
     return {
-        "status": source["status"],
-        "critical_failure_count": int(source["critical_failure_count"]),
-        "warning_failure_count": int(source["warning_failure_count"]),
-        "check_ids": _sorted_list(source["check_ids"]),
-        "failed_check_ids": _sorted_list(source["failed_check_ids"]),
+        "status": normalized_status,
+        "critical_failure_count": len(failed_critical_ids),
+        "warning_failure_count": len(failed_warning_ids),
+        "check_ids": sorted(check_ids),
+        "failed_check_ids": sorted(failed_check_ids),
     }
 
 
