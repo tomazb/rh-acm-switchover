@@ -60,6 +60,17 @@ Alternatively, use the [container image](container.md) which includes Python 3.1
 
 ## Installation Methods
 
+`main` is the default branch and always points at the latest release, so a plain `git clone`
+installs the latest release. Development happens on the `ansible` branch; do not install from it.
+To install a chosen release, pick its version on the
+[Releases page](https://github.com/tomazb/rh-acm-switchover/releases) and clone its tag:
+
+```bash
+# Pick a release: https://github.com/tomazb/rh-acm-switchover/releases
+VERSION=X.Y.Z   # a released version, without the leading "v"
+git clone --branch "v${VERSION}" https://github.com/tomazb/rh-acm-switchover.git
+```
+
 ### Method 1: Clone from Git (Recommended)
 
 ```bash
@@ -82,10 +93,11 @@ python acm_switchover.py --help
 ### Method 2: Download Release Archive
 
 ```bash
-# Download latest release
-wget https://github.com/tomazb/rh-acm-switchover/archive/refs/heads/main.zip
-unzip main.zip
-cd rh-acm-switchover-main
+# Pick a release: https://github.com/tomazb/rh-acm-switchover/releases
+VERSION=X.Y.Z   # a released version, without the leading "v"
+curl -fsSLO "https://github.com/tomazb/rh-acm-switchover/archive/refs/tags/v${VERSION}.tar.gz"
+tar -xzf "v${VERSION}.tar.gz"
+cd "rh-acm-switchover-${VERSION}"
 
 # Install dependencies
 python3 -m venv venv
@@ -386,10 +398,11 @@ Every release from 2.0.0 on publishes a signed container image for `linux/amd64`
 | `X.Y` | `2.0` | The most recently published `2.0.z` release. |
 | `X` | `2` | The most recently published `2.y.z` release. The examples in this documentation use it. |
 
-The registries also hold `latest` and `sha-<commit>` tags. They track individual builds,
-including builds of the `main` branch, not releases. Do not run a switchover from them.
-Image publishing starts with release 2.0.0. To run an earlier release, build the image
-from source.
+The registries also hold `latest` and `sha-<commit>` tags. Even though `main` follows
+releases, those tags track unpinned individual workflow builds (including pre-tag `main`
+and manual runs) rather than pinned, tag-signed releases; do not run a switchover from
+them. Image publishing starts with release 2.0.0. To run an earlier release, build the
+image from source.
 
 ```bash
 podman pull quay.io/tomazborstnar/acm-switchover:2
@@ -518,10 +531,15 @@ python acm_switchover.py --help
 
 ### Upgrading from Previous Version
 
+Read the [release notes](https://github.com/tomazb/rh-acm-switchover/releases) first. A release can
+contain breaking changes. If you installed from a release archive, download the new archive as in
+Method 2.
+
 ```bash
-# Pull latest changes
 cd rh-acm-switchover
-git pull origin main
+VERSION=X.Y.Z   # the release you are upgrading to, without the leading "v"
+git fetch --tags origin
+git checkout "v${VERSION}"
 
 # Update dependencies
 source venv/bin/activate

@@ -391,10 +391,11 @@ Every release from 2.0.0 on publishes a signed container image for `linux/amd64`
 | `X.Y` | `2.0` | The most recently published `2.0.z` release. |
 | `X` | `2` | The most recently published `2.y.z` release. The examples in this documentation use it. |
 
-The registries also hold `latest` and `sha-<commit>` tags. They track individual builds,
-including builds of the `main` branch, not releases. Do not run a switchover from them.
-Image publishing starts with release 2.0.0. To run an earlier release, build the image
-from source.
+The registries also hold `latest` and `sha-<commit>` tags. Even though `main` follows
+releases, those tags track unpinned individual workflow builds (including pre-tag `main`
+and manual runs) rather than pinned, tag-signed releases; do not run a switchover from
+them. Image publishing starts with release 2.0.0. To run an earlier release, build the
+image from source.
 
 ```bash
 podman pull quay.io/tomazborstnar/acm-switchover:2
