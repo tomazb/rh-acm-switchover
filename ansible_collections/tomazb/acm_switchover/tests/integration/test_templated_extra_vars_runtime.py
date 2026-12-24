@@ -348,7 +348,7 @@ def test_refusal_propagates_through_rescue_and_always_without_writing_checkpoint
                             "ansible_failed_result.acm_switchover_policy_refusal is defined",
                         ],
                     },
-                    {"name": "Should not recover", "ansible.builtin.debug": {"msg": "RECOVERED-515"}},
+                    {"name": "Should not recover", "ansible.builtin.debug": {"msg": "{{ 'RECOVERED' ~ '-515' }}"}},
                 ],
                 "always": [
                     {
@@ -356,7 +356,7 @@ def test_refusal_propagates_through_rescue_and_always_without_writing_checkpoint
                         "tomazb.acm_switchover.acm_k8s_auth_env_check": {},
                         "ignore_errors": False,
                     },
-                    {"name": "Should not write report", "ansible.builtin.debug": {"msg": "REPORT-515"}},
+                    {"name": "Should not write report", "ansible.builtin.debug": {"msg": "{{ 'REPORT' ~ '-515' }}"}},
                 ],
             }
         ],
@@ -366,6 +366,8 @@ def test_refusal_propagates_through_rescue_and_always_without_writing_checkpoint
     output, rc = _run_installed(tmp_path, installed_collection, playbook, extra_args=["-e", f"@{vars_file}"])
 
     _assert_refused(output, rc, hubs, cp_path, cp_before, report_dir, "acm_switchover_execution.checkpoint.enabled")
+    assert "TASK [Should not recover]" not in output
+    assert "TASK [Should not write report]" not in output
     assert "RECOVERED-515" not in output
     assert "REPORT-515" not in output
 
