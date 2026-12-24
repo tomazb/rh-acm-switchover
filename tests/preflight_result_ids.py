@@ -35,3 +35,8 @@ def collection_result_ids():
     templates = [entry["id"] for entry in FIXTURE["shared"]] + FIXTURE["collection_only"]
     templates += [template for entry in FIXTURE["different"] for template in entry["collection"]]
     return expand_all(templates)
+
+
+def shared_result_ids():
+    """Every concrete result ID shared by both form factors (#606)."""
+    return expand_all(entry["id"] for entry in FIXTURE["shared"])

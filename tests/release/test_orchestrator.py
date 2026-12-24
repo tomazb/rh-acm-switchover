@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.release.adapters.common import AssertionRecord, StreamResult
+from tests.release.adapters.common import AssertionRecord, ReportArtifact, StreamResult
 from tests.release.checks.rbac_certification import CertificationResult
 from tests.release.checks.static_gates import GateCommand, GateResult
 from tests.release.conftest import ReleaseOptions
@@ -25,6 +25,11 @@ from tests.release.orchestrator import (
     _run_static_gates,
     _runtime_parity,
     run_release_certification,
+)
+from tests.release.preflight_report_helpers import (
+    build_real_collection_preflight_report,
+    build_real_python_preflight_report,
+    collection_preflight_result,
 )
 from tests.release.reporting.artifacts import ReleaseArtifacts
 from tests.release.scenarios.catalog import (
@@ -1716,3 +1721,193 @@ def test_orchestrator_marks_mandatory_argocd_failed_when_secondary_argocd_missin
 
     assert summary["mandatory_argocd"] == {"status": "failed"}
     assert "mandatory Argo CD failed" in summary["failure_reasons"]
+
+
+class _PreflightReportingAdapter(FakeAdapter):
+    def __init__(
+        self,
+        stream: str,
+        *,
+        report_dir: Path,
+        preflight_payload: dict,
+        primary_client: FakeDiscoveryClient | None = None,
+        secondary_client: FakeDiscoveryClient | None = None,
+    ) -> None:
+        super().__init__(stream)
+        self.report_dir = report_dir
+        self.preflight_payload = preflight_payload
+        self.primary_client = primary_client
+        self.secondary_client = secondary_client
+
+    def execute(
+        self,
+        scenario_id: str,
+        *,
+        timeout_seconds: int | None,
+        env: dict | None,
+        extra_args: tuple[str, ...],
+    ):
+        result = super().execute(
+            scenario_id,
+            timeout_seconds=timeout_seconds,
+            env=env,
+            extra_args=extra_args,
+        )
+        reports: list[ReportArtifact] = []
+        if scenario_id == "preflight":
+            scenario_dir = self.report_dir / "scenarios" / scenario_id / self.stream
+            scenario_dir.mkdir(parents=True, exist_ok=True)
+            report_path = scenario_dir / "preflight-report.json"
+            report_path.write_text(json.dumps(self.preflight_payload), encoding="utf-8")
+            reports.append(
+                ReportArtifact(
+                    type="preflight",
+                    path=str(report_path),
+                    schema_version=self.preflight_payload.get("schema_version"),
+                    required=True,
+                )
+            )
+        elif scenario_id == "python-passive-switchover" and self.primary_client and self.secondary_client:
+            self.primary_client.primary = False
+            self.secondary_client.primary = True
+        return replace(result, reports=reports)
+
+
+def test_orchestrator_preflight_and_mutating_scenario_preserves_closing_evidence(tmp_path: Path) -> None:
+    loaded = load_profile("tests/release/profiles/dev-minimal.example.yaml")
+    profile = replace(
+        loaded.profile,
+        baseline=replace(loaded.profile.baseline, final_primary="secondary"),
+        scenarios=(
+            ScenarioProfile(id="preflight"),
+            ScenarioProfile(id="python-passive-switchover"),
+        ),
+    )
+    release_profile = replace(loaded, profile=profile)
+    artifacts = ReleaseArtifacts.create(root=tmp_path, run_id="run-734")
+    primary = FakeDiscoveryClient(primary=True)
+    secondary = FakeDiscoveryClient(primary=False)
+
+    python_preflight = build_real_python_preflight_report(
+        [
+            {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+            {"check": "API Connectivity (secondary)", "passed": True, "critical": True, "message": "ok"},
+            {"check": "Cluster CLI", "passed": True, "critical": True, "message": "oc found"},
+            {"check": "jq availability", "passed": True, "critical": False, "message": "jq found"},
+            {"check": "ManagedClusters in backup", "passed": True, "critical": False, "message": "ok"},
+            {"check": "RBAC Permissions (managed clusters)", "passed": True, "critical": False, "message": "skipped"},
+            {"check": "Kubeconfig load", "passed": True, "critical": True, "message": "ok"},
+            {"check": "Backup status", "passed": True, "critical": True, "message": "ok"},
+        ]
+    )
+    collection_preflight = build_real_collection_preflight_report(
+        [
+            collection_preflight_result("preflight-kubeconfig-primary-connectivity"),
+            collection_preflight_result("preflight-kubeconfig-secondary-connectivity"),
+            collection_preflight_result("preflight-tooling-cluster-cli", severity="warning"),
+            collection_preflight_result("preflight-tooling-jq", severity="warning"),
+            collection_preflight_result("preflight-managed-clusters-backup-completed"),
+            collection_preflight_result("preflight-managed-clusters-after-latest-backup"),
+            collection_preflight_result("preflight-gitops-warning", severity="warning", status="fail"),
+            collection_preflight_result("preflight-backup-latest"),
+        ]
+    )
+
+    python = _PreflightReportingAdapter(
+        "python",
+        report_dir=artifacts.run_dir,
+        preflight_payload=python_preflight,
+        primary_client=primary,
+        secondary_client=secondary,
+    )
+    ansible = _PreflightReportingAdapter(
+        "ansible",
+        report_dir=artifacts.run_dir,
+        preflight_payload=collection_preflight,
+    )
+
+    summary = run_release_certification(
+        release_options=replace(
+            _release_options(tmp_path, mode="focused-rerun"),
+            scenarios=("preflight", "python-passive-switchover"),
+        ),
+        release_profile=release_profile,
+        artifacts=artifacts,
+        repo_root=Path.cwd(),
+        discovery_clients={"primary": primary, "secondary": secondary},
+        adapters={"python": python, "ansible": ansible},
+        gate_runner=_passing_gate,
+    )
+
+    assert summary["runtime_parity"]["status"] == "passed"
+    preflight_cmp = next(
+        item for item in summary["runtime_parity"]["comparisons"] if item["capability"] == "preflight validation"
+    )
+    assert preflight_cmp["status"] == "passed"
+    assert preflight_cmp["differences"] == []
+
+    # Closing evidence must be written after mutation + runtime parity.
+    assert (artifacts.run_dir / "runtime-parity.json").exists()
+    assert (artifacts.run_dir / "environment-fingerprint-final.json").exists()
+    assert (artifacts.run_dir / "final-baseline.json").exists()
+    assert (artifacts.run_dir / "summary.json").exists()
+    assert (artifacts.run_dir / "release-report.md").exists()
+    assert summary["final_baseline"]["status"] == "passed"
+
+
+def test_runtime_parity_fails_on_real_preflight_shared_check_disagreement(tmp_path: Path) -> None:
+    artifacts = ReleaseArtifacts.create(root=tmp_path, run_id="run-734-neg")
+    py_path = tmp_path / "python-preflight-report.json"
+    ans_path = tmp_path / "ansible-preflight-report.json"
+    py_path.write_text(
+        json.dumps(
+            build_real_python_preflight_report(
+                [
+                    {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+                    {
+                        "check": "DataProtectionApplication (secondary)",
+                        "passed": False,
+                        "critical": True,
+                        "message": "no",
+                    },
+                ],
+                status="fail",
+            )
+        ),
+        encoding="utf-8",
+    )
+    ans_path.write_text(
+        json.dumps(
+            build_real_collection_preflight_report(
+                [
+                    collection_preflight_result("preflight-kubeconfig-primary-connectivity"),
+                    collection_preflight_result("preflight-dpa-secondary"),
+                ]
+            )
+        ),
+        encoding="utf-8",
+    )
+    results = [
+        {
+            "stream": "python",
+            "scenario_id": "preflight",
+            "reports": [{"type": "preflight", "path": str(py_path)}],
+        },
+        {
+            "stream": "ansible",
+            "scenario_id": "preflight",
+            "reports": [{"type": "preflight", "path": str(ans_path)}],
+        },
+    ]
+
+    payload = _runtime_parity(artifacts, results, discovery_clients={})
+
+    assert payload["status"] == "failed"
+    preflight_cmp = next(item for item in payload["comparisons"] if item["capability"] == "preflight validation")
+    assert preflight_cmp["status"] == "failed"
+    assert {diff["field"] for diff in preflight_cmp["differences"]} == {
+        "status",
+        "critical_failure_count",
+        "failed_check_ids",
+        "failed_critical_check_ids",
+    }
