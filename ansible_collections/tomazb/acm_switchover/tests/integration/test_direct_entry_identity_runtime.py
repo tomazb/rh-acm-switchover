@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 import yaml
 
-from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, split_reserved_vars
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
 from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
@@ -129,6 +129,7 @@ def run_direct_role(tmp_path):
         directive: dict | None = None,
         enabled=True,
         variables_update: dict | None = None,
+        injected: dict | None = None,
         operation_update: dict | None = None,
         checkpoint_update=None,
         play_update: dict | None = None,
@@ -175,7 +176,8 @@ def run_direct_role(tmp_path):
                 "path": str(checkpoint_path),
                 **(directive or {}),
             }
-            variables = with_complete_settings(
+            # #517: internal knobs reach the role as play vars; an injection stays a real extra var.
+            play_vars, extra_vars = split_reserved_vars(
                 {
                     "acm_switchover_hubs": {
                         hub_role: {"context": f"{hub_role}-hub", "kubeconfig": str(tmp_path / f"{hub_role}.kubeconfig")}
@@ -201,8 +203,9 @@ def run_direct_role(tmp_path):
                     **(variables_update or {}),
                 }
             )
+            extra_vars = with_complete_settings({**extra_vars, **(injected or {})})
             vars_file = tmp_path / "vars.yml"
-            vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+            vars_file.write_text(yaml.safe_dump(extra_vars, sort_keys=False), encoding="utf-8")
             playbook = tmp_path / "direct-role.yml"
             playbook.write_text(
                 yaml.safe_dump(
@@ -211,6 +214,7 @@ def run_direct_role(tmp_path):
                             "hosts": "localhost",
                             "connection": "local",
                             "gather_facts": False,
+                            "vars": play_vars,
                             **(play_update or {}),
                             "tasks": [
                                 {
@@ -294,20 +298,22 @@ def _at_activation(record: dict) -> None:
 
 @pytest.mark.parametrize("mode", ("dry_run", "check"))
 def test_a_caller_supplied_preview_write_gate_cannot_reach_a_changed_hub(run_direct_role, mode):
-    """C1: ``_acm_preview: false`` from extra vars made the Restore create run during a preview."""
+    """C1: ``_acm_preview: false`` from extra vars made the Restore create run during a preview.
+    #517 refuses the name in the entry's identity barrier, before it reads a hub."""
     run = run_direct_role(
         "activation",
         mode=mode,
         drifted="secondary",
         directive={"reset": True},
         checkpoint_update=_at_activation,
-        variables_update={
-            "acm_switchover_hub_identities": {hub_role: {"cluster_uid": uid} for hub_role, uid in BOUND.items()},
-            "_acm_preview": False,
-        },
+        injected={"_acm_preview": False},
     )
-    assert [write for write in run.hubs["secondary"].writes if write["method"] == "POST"] == [], run.output
-    _assert_refused_before_any_write(run, "activation")
+    assert run.completed.returncode != 0, run.output
+    assert "ACM517_RESERVED_EXTRA_VARS" in run.output and "_acm_preview" in run.output
+    for hub_role in ("primary", "secondary"):
+        assert run.requests(hub_role) == [], run.requests(hub_role)
+    assert run.after == run.before
+    assert run.unwritten
 
 
 @pytest.mark.parametrize("mode", ["dry_run", "validate"])

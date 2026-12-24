@@ -24,11 +24,14 @@
   vars:
     _acm_role_entry_phase: finalization
     _checkpoint_enter: "{{ acm_switchover_backup_checkpoint }}"
-  when: not (acm_switchover_backup_completed_assessed | bool)
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not (acm_switchover_backup_completed_assessed | bool)
 
 - name: Prove active physical identity before finalization entry or recovery
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/prove_checkpoint_hub_identity.yml"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (acm_switchover_backup_lifecycle_inputs.finalization_completed | default(false) | bool)
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
 
@@ -39,6 +42,7 @@
     status: enter
   register: _checkpoint_enter
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_execution.checkpoint.enabled | default(false)
     - not (acm_switchover_backup_completed_assessed | bool)
 
@@ -49,6 +53,7 @@
     name: tomazb.acm_switchover.argocd_manage
     tasks_from: repause_recovery
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (acm_switchover_backup_completed_assessed | bool)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
 
@@ -60,12 +65,14 @@
 - name: Refuse dropping skip_observability_checks before the finalization phase
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_refusal.yml"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (acm_switchover_backup_completed_assessed | bool)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
     - not (_acm_observability_resume_rules_applied | default(false) | bool)
 
 - name: Run finalization phase
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (acm_switchover_backup_completed_assessed | bool)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
   block:
@@ -151,6 +158,7 @@
         _acm_old_hub_action: >-
           {{ (_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary') }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
         - _acm_old_hub_action in ['secondary', 'decommission']
         - acm_switchover_primary_has_observability | default(false) | bool
@@ -159,6 +167,7 @@
     - name: Disable observability on the old hub for secondary disposition
       ansible.builtin.include_tasks: disable_old_hub_observability.yml
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - not ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).restore_only | default(false))
         - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
         - ((_acm_effective_operation | default(acm_switchover_operation | default({}), true)).old_hub_action | default('secondary')) == 'secondary'
@@ -233,6 +242,17 @@
           reset_auto_import: "{{ acm_switchover_reset_auto_import_result | default({}) }}"
           verify_old_hub_state: "{{ acm_switchover_verify_old_hub_state_result | default({}) }}"
   rescue:
+    # #517: a policy refusal is re-raised before any failure bookkeeping, so the checkpoint, the
+    # re-pause marker and every paused Application stay as they were.
+    - name: Re-raise a policy refusal before failure bookkeeping
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     # Only an acknowledged write proves the marker durable; a visible one may not be.
     - name: Record the original finalization failure
       ansible.builtin.set_fact:
@@ -281,6 +301,15 @@
           ansible.builtin.set_fact:
             _acm_repause_marker_durable: "{{ _acm_fail_transition.argocd_repause_recorded | default(false) }}"
       rescue:
+        - name: Re-raise a policy refusal of the failure write
+          tomazb.acm_switchover.checkpoint_phase:
+            propagate_refusal:
+              code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+              msg: "{{ _acm_phase_failure }} {{ ansible_failed_result.msg }}"
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - ansible_failed_result.acm_switchover_policy_refusal is defined
+
         - name: Report the failure the checkpoint could not record
           ansible.builtin.fail:
             msg: >-
@@ -302,6 +331,7 @@
       backup_schedule_enabled_at: "{{ acm_switchover_backup_schedule_enabled_at | default('') }}"
       saved_backup_schedule: "{{ acm_switchover_saved_backup_schedule | default('') }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_execution.checkpoint.enabled | default(false)
     - not (acm_switchover_backup_completed_assessed | bool)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))

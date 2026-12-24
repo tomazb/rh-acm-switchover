@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, split_reserved_vars
 from ansible_collections.tomazb.acm_switchover.tests.integration import (
     test_activation_transaction_runtime as activation,
 )
@@ -201,6 +201,8 @@ def run_finalization(tmp_path):
                     "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.finalization"},
                 }
             ]
+        # #517: internal knobs and fixtures reach the role as play vars; extra vars refuse them.
+        play_vars, extra_vars = split_reserved_vars(variables)
         playbook = tmp_path / "finalization.yml"
         playbook.write_text(
             yaml.safe_dump(
@@ -209,6 +211,7 @@ def run_finalization(tmp_path):
                         "hosts": "localhost",
                         "connection": "local",
                         "gather_facts": False,
+                        "vars": play_vars,
                         "tasks": [
                             *(
                                 []
@@ -263,8 +266,8 @@ def run_finalization(tmp_path):
         )
         vars_file = tmp_path / "finalization-vars.yml"
         # A supplied settings dictionary must carry every documented key (#630).
-        variables = with_complete_settings(variables)
-        vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+        extra_vars = with_complete_settings(extra_vars)
+        vars_file.write_text(yaml.safe_dump(extra_vars, sort_keys=False), encoding="utf-8")
         command = ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"]
         if check:
             command.append("--check")

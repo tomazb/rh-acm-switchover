@@ -60,12 +60,36 @@ def _named(tasks, name):
     return task
 
 
+def _guarded(tasks, inherited=""):
+    """Each task with the conditions it runs under: its own and every enclosing block's."""
+    for task in tasks:
+        when = f"{inherited} {_when(task)}".strip()
+        yield task, when
+        for section in ("block", "rescue", "always"):
+            yield from _guarded(task.get(section, []), when)
+
+
+# #517: the first rescue task re-raises a policy refusal; it never records or writes state.
+REFUSAL_CODE = "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+
+
+def _is_refusal_reraise(task) -> bool:
+    return (task.get(CHECKPOINT) or {}).get("propagate_refusal", {}).get("code") == REFUSAL_CODE and task.get(
+        "when"
+    ) == [
+        "lookup('tomazb.acm_switchover.admit_internal_inputs')",
+        "ansible_failed_result.acm_switchover_policy_refusal is defined",
+    ]
+
+
 @pytest.mark.parametrize("playbook", ["switchover", "restore_only"])
 def test_the_rescue_never_resets_a_phase_under_a_journal(playbook):
     rescue = _switchover_rescue()[1] if playbook == "switchover" else _restore_only_block()["rescue"]
-    resets = [task for task in _walk(rescue) if task.get(CHECKPOINT, {}).get("status") == "reset"]
-    for task in resets:
-        assert "not (_acm_rescue_under_journal | bool)" in _when(task)
+    resets = [(task, when) for task, when in _guarded(rescue) if task.get(CHECKPOINT, {}).get("status") == "reset"]
+    # The switchover rescue resets primary_prep; the restore-only rescue resets nothing.
+    assert len(resets) == (1 if playbook == "switchover" else 0)
+    for _task, when in resets:
+        assert "not (_acm_rescue_under_journal | bool)" in when
     decide = _named(rescue, "Decide whether a migration journal governs the failure rescue")
     fact = decide["ansible.builtin.set_fact"]["_acm_rescue_under_journal"]
     # Checkpoint slot presence decides (an invalid journal is present); unreadable is journal.
@@ -82,10 +106,15 @@ def test_the_journal_resume_is_visible_and_gated(playbook, hubs):
     when = _when(task)
     for guard in ("_acm_rescue_under_journal | bool", "not (_argocd_repause_failed", "manage", "resume_on_failure"):
         assert guard in when
-    for journal_free in (
-        t for t in rescue if t.get(INCLUDE_ROLE, {}).get("name") and "tasks_from" not in t[INCLUDE_ROLE]
-    ):
-        assert "not (_acm_rescue_under_journal | bool)" in _when(journal_free)
+    journal_free = [
+        when
+        for t, when in _guarded(rescue)
+        if t.get(INCLUDE_ROLE, {}).get("name") and "tasks_from" not in t[INCLUDE_ROLE]
+    ]
+    # One journal-free resume per hub, each inside its best-effort block (#517).
+    assert len(journal_free) == len(hubs)
+    for when in journal_free:
+        assert "not (_acm_rescue_under_journal | bool)" in when
     final = rescue[-1]["ansible.builtin.fail"]["msg"]
     assert "_failure }}" in final and "_argocd_rescue_outcome" in final
 
@@ -100,12 +129,15 @@ def test_the_journal_rescue_resumes_only_with_a_durable_marker():
     resolve = _named(execute["block"], "Resolve the durable re-pause marker")["ansible.builtin.set_fact"]
     assert "if (_acm_repause_marker_durable | default(false) | bool)" in resolve["_argocd_rescue_phase"]
     resume = _named(execute["block"], "Resume the paused Applications")
-    assert _when(resume) == "_argocd_rescue_phase | length > 0"
-    assert _when(_named(execute["block"], "Refuse the resume without a durable re-pause marker")) == (
-        "_argocd_rescue_phase | length == 0"
-    )
+    assert _when(resume).endswith("_argocd_rescue_phase | length > 0")
+    assert _named(execute["block"], "Refuse the resume without a durable re-pause marker")["when"] == [
+        "lookup('tomazb.acm_switchover.admit_internal_inputs')",
+        "_argocd_rescue_phase | length == 0",
+    ]
     assert "rescue" in resume
-    assert not [t for t in _walk(tasks) if CHECKPOINT in t]
+    # #517: the resume rescue re-raises a policy refusal first and writes no checkpoint.
+    assert _is_refusal_reraise(resume["rescue"][0])
+    assert not [t for t in _walk(tasks) if CHECKPOINT in t and not _is_refusal_reraise(t)]
 
 
 def test_the_retry_repause_clears_the_marker_only_after_every_hub_paused():
@@ -113,10 +145,13 @@ def test_the_retry_repause_clears_the_marker_only_after_every_hub_paused():
     assert not [task for task in _walk(tasks) if "ignore_errors" in task]
     block = _named(tasks, "Re-pause Argo CD before the recorded phase continues")
     names = [task["name"] for task in block["block"]]
+    # #517: the clear takes the proof every hub's include added to, and binds the run ID they used.
     assert names[-1] == "Clear the Argo CD re-pause marker after the re-pause"
+    assert block["block"][-1]["register"] == "_argocd_repause_cleared"
     assert block["block"][-1][CHECKPOINT] == {
         "clear_argocd_repause": True,
         "checkpoint": "{{ acm_switchover_execution.checkpoint | default({}) }}",
+        "replay": "{{ (_argocd_repause_replay | default({})).proof | default({}) }}",
     }
     pause = _named(block["block"], "Re-pause Argo CD auto-sync on each recorded hub")
     assert pause["vars"]["acm_switchover_argocd_mode_override"] == "pause"
@@ -129,9 +164,11 @@ def test_the_retry_repause_clears_the_marker_only_after_every_hub_paused():
     ) in hubs["_argocd_repause_hubs"]
     assert "['primary', 'secondary']" in hubs["_argocd_repause_hubs"]
     assert [t["name"] for t in block["rescue"]] == [
+        "Re-raise a policy refusal before the re-pause failure is recorded",
         "Record the failed Argo CD re-pause",
         "Fail the retry while the re-pause obligation remains",
     ]
+    assert _is_refusal_reraise(block["rescue"][0])
     # A clear whose marker write-back also failed reports the marker indeterminate, never kept.
     message = block["rescue"][-1]["ansible.builtin.fail"]["msg"]
     assert "Unless that failure reports the marker indeterminate, the re-pause marker is kept" in message
@@ -199,6 +236,10 @@ def test_each_phase_role_repauses_and_guards_its_entry_before_any_work(role):
 def test_each_fail_transition_carries_the_marker_request_and_keeps_the_original_failure(role):
     tasks = _load(ROLES / role / "tasks" / "main.yml")
     rescue = next(task for task in tasks if task.get("name") == f"Run {role} phase")["rescue"]
+    # #517: a policy refusal leaves the checkpoint and the re-pause marker untouched.
+    assert rescue[0]["name"] == "Re-raise a policy refusal before failure bookkeeping"
+    assert _is_refusal_reraise(rescue[0])
+    rescue = rescue[1:]
     assert [task["name"] for task in rescue] == [
         f"Record the original {role} failure",
         "Mark checkpoint failure",
@@ -216,7 +257,8 @@ def test_each_fail_transition_carries_the_marker_request_and_keeps_the_original_
     assert args["status"] == "fail" and args["phase"] == role
     assert args["error"] == "{{ _acm_phase_failure }}"
     assert "argocd.manage" in args["argocd_repause"] and "resume_on_failure" in args["argocd_repause"]
-    (report,) = mark["rescue"]
+    reraise, report = mark["rescue"]
+    assert reraise[CHECKPOINT]["propagate_refusal"]["msg"] == "{{ _acm_phase_failure }} {{ ansible_failed_result.msg }}"
     assert report["ansible.builtin.fail"]["msg"].startswith("{{ _acm_phase_failure }}")
     assert rescue[2]["ansible.builtin.fail"]["msg"] == "{{ _acm_phase_failure }}"
     assert not [task for task in _walk(rescue) if "ignore_errors" in task]

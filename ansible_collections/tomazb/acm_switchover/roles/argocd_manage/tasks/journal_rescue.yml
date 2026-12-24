@@ -17,10 +17,13 @@
       [DRY-RUN] Would record the Argo CD re-pause marker, resume the paused Applications on the
       {{ _argocd_rescue_hubs | join(', ') }} hub(s), and re-pause them before the failed phase
       continues on retry.
-  when: (acm_switchover_execution.mode | default('dry_run')) != 'execute' or ansible_check_mode
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - (acm_switchover_execution.mode | default('dry_run')) != 'execute' or ansible_check_mode
 
 - name: Resume Argo CD under the migration journal
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - not ansible_check_mode
   block:
@@ -42,10 +45,14 @@
           Argo CD resume-on-failure refused: a migration journal exists but the failed phase did not
           acknowledge a durable re-pause marker. No Application was resumed; they stay paused. Resume
           them manually with playbooks/argocd_resume.yml after review.
-      when: _argocd_rescue_phase | length == 0
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _argocd_rescue_phase | length == 0
 
     - name: Resume the paused Applications
-      when: _argocd_rescue_phase | length > 0
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _argocd_rescue_phase | length > 0
       block:
         - name: Resume Argo CD auto-sync on each paused hub
           ansible.builtin.include_role:
@@ -53,7 +60,7 @@
           vars:
             acm_switchover_argocd_mode_override: resume
             _argocd_discover_hub: "{{ _argocd_rescue_hub }}"
-          loop: "{{ _argocd_rescue_hubs }}"
+          loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (_argocd_rescue_hubs) }}"
           loop_control:
             loop_var: _argocd_rescue_hub
 
@@ -63,6 +70,15 @@
               Argo CD resume-on-failure resumed the paused Applications; the migration journal is kept
               and the retry re-pauses them before {{ _argocd_rescue_phase }} continues.
       rescue:
+        - name: Re-raise a policy refusal before the resume outcome is recorded
+          tomazb.acm_switchover.checkpoint_phase:
+            propagate_refusal:
+              code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+              msg: "{{ ansible_failed_result.msg }}"
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - ansible_failed_result.acm_switchover_policy_refusal is defined
+
         - name: Record the failed Argo CD resume
           ansible.builtin.set_fact:
             _argocd_rescue_outcome: >-

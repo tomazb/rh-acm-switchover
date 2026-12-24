@@ -875,23 +875,29 @@ def test_switchover_playbook_rejects_external_effective_operation_before_hub_acc
     assert secondary_requests == []
 
 
-def test_direct_finalization_rejects_external_effective_operation_before_old_hub_disposition(tmp_path):
+@pytest.mark.parametrize("source", ["extra_vars", "play_vars"])
+def test_direct_finalization_rejects_external_effective_operation_before_old_hub_disposition(tmp_path, source):
     """#492 review: a direct finalization role entry must not take old-hub disposition from the
     restore-only internal mapping. Only restore_only.yml produces _acm_effective_operation, always
     with restore_only=true, method=full and old_hub_action=none, so any other value is refused at
     the shared role-entry guard, before any phase entry or old-hub action.
+
+    #517: supplied as an extra var, the reserved name is refused at the role's first protected
+    decision instead; the play-var case keeps the original role-entry guard proven.
     """
     primary, secondary, hubs = _setup_hubs(tmp_path, include_primary_in_hubs=True)
     vars_payload, checkpoint_path, _report_dir = _base_vars(tmp_path, hubs, mode="execute")
     vars_payload["acm_switchover_operation"] = complete_settings(
         "acm_switchover_operation", {"method": "passive", "old_hub_action": "none"}
     )
+    effective = {"restore_only": False, "method": "passive", "old_hub_action": "decommission"}
     plays: list[dict[str, Any]] = [
         {
             "name": "Direct finalization role entry",
             "hosts": "localhost",
             "connection": "local",
             "gather_facts": False,
+            **({"vars": {"_acm_effective_operation": effective}} if source == "play_vars" else {}),
             "tasks": [
                 {
                     "name": "Run finalization directly",
@@ -906,17 +912,7 @@ def test_direct_finalization_rejects_external_effective_operation_before_old_hub
             tmp_path,
             plays,
             vars_payload,
-            extra_vars_args=[
-                json.dumps(
-                    {
-                        "_acm_effective_operation": {
-                            "restore_only": False,
-                            "method": "passive",
-                            "old_hub_action": "decommission",
-                        }
-                    }
-                )
-            ],
+            extra_vars_args=([json.dumps({"_acm_effective_operation": effective})] if source == "extra_vars" else []),
         )
     finally:
         primary_requests = primary.requests
@@ -926,8 +922,12 @@ def test_direct_finalization_rejects_external_effective_operation_before_old_hub
 
     output = _output(completed)
     assert completed.returncode != 0, output
-    assert "_acm_effective_operation is an internal play-scoped variable" in output
-    assert "Guard the finalization role entry" in output
+    if source == "extra_vars":
+        assert "ACM517_RESERVED_EXTRA_VARS" in output, output
+        assert "_acm_effective_operation" in output
+    else:
+        assert "_acm_effective_operation is an internal play-scoped variable" in output
+        assert "Guard the finalization role entry" in output
     assert "Validate the operator inputs at the role entry" not in output
     assert "Enter checkpointed phase" not in output
     assert "Decommission old hub" not in output

@@ -1,4 +1,10 @@
 ---
+# #517: this file can be entered directly with tasks_from, so it refuses an unauthorized
+# MultiClusterObservability teardown before it reads or records anything.
+- name: Require decommission confirmation for the MultiClusterObservability teardown
+  tomazb.acm_switchover.acm_decommission_confirm:
+    kind: MultiClusterObservability
+
 - name: Define the fixed MultiClusterObservability teardown identity
   ansible.builtin.set_fact:
     _acm_mco_teardown_key: >-
@@ -17,6 +23,7 @@
   register: _acm_mco_checkpoint
 
 - name: Publish the durable MCO teardown record
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     acm_switchover_mco_record: >-
       {{ _acm_mco_checkpoint.facts.teardown_records.get(_acm_mco_teardown_key) }}
@@ -36,6 +43,7 @@
 # A durable record outranks the setting either way: a persisted obligation is not
 # revocable by configuration.
 - name: Publish whether this run requests a MultiClusterObservability teardown
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     _acm_mco_requested: >-
       {{
@@ -64,12 +72,14 @@
   register: acm_switchover_mco_read
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
 
 - name: Fail closed when the source MCO inventory is unverifiable
   ansible.builtin.fail:
     msg: Cannot verify the source MultiClusterObservability inventory. Nothing was deleted.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - acm_switchover_mco_read.read_status not in ['ok', 'kind_not_served']
 
@@ -77,6 +87,7 @@
   ansible.builtin.set_fact:
     _acm_mco_targets: "{{ acm_switchover_mco_read.resources }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
 
 - name: Fail closed on an ambiguous MultiClusterObservability inventory
@@ -85,6 +96,7 @@
       The source MultiClusterObservability inventory is not the single fixed
       observability target. Nothing was deleted.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - >-
       acm_switchover_mco_read.read_status == 'ok'
@@ -106,12 +118,14 @@
     _acm_mco_present: >-
       {{ acm_switchover_mco_read.read_status == 'ok' and (_acm_mco_targets | length) == 1 }}
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
 
 - name: Fail closed when the fixed MCO identity is unreadable
   ansible.builtin.fail:
     msg: Cannot establish the UID of MultiClusterObservability observability. Nothing was deleted.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - _acm_mco_present | bool
     - (_acm_mco_targets[0].metadata.uid | default('', true) | string | trim | length) == 0
@@ -125,6 +139,7 @@
         else _acm_mco_targets[0].metadata.uid
       }}
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - _acm_mco_present | bool or acm_switchover_mco_record is mapping
 
@@ -134,6 +149,7 @@
       MultiClusterObservability observability is not the object recorded for teardown.
       The replacement was left intact.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - _acm_mco_present | bool
     - acm_switchover_mco_record is mapping
@@ -145,6 +161,7 @@
       MultiClusterObservability observability is present after its recorded delete phase.
       It was left intact.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - _acm_mco_present | bool
     - acm_switchover_mco_record is mapping
@@ -162,6 +179,7 @@
   register: _acm_mco_initial_namespace
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - not (_acm_mco_present | bool)
 
@@ -169,6 +187,7 @@
   ansible.builtin.fail:
     msg: MultiClusterObservability is absent but the observability namespace cannot be verified.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - not (_acm_mco_present | bool)
     - _acm_mco_initial_namespace.read_status not in ['ok', 'not_found']
@@ -177,6 +196,7 @@
   ansible.builtin.fail:
     msg: MultiClusterObservability is absent but the observability namespace is still present.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - not (_acm_mco_present | bool)
     - acm_switchover_mco_record is not mapping
@@ -186,6 +206,7 @@
   ansible.builtin.set_fact:
     _acm_mco_clean_skip: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - not (_acm_mco_present | bool)
     - acm_switchover_mco_record is not mapping
@@ -207,6 +228,7 @@
 - name: Gate the teardown on destination observability
   ansible.builtin.include_tasks: destination_observability_gate.yml
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_hubs.secondary is defined
     - not (acm_switchover_standalone_decommission | default(false) | bool)
     - _acm_mco_requested | bool
@@ -225,10 +247,11 @@
   # inventory register: when nothing is requested that read is skipped and the register
   # carries no `resources` at all. The selected targets are the same list, published
   # under the same guard as the read itself.
-  loop: "{{ _acm_mco_targets if (_acm_mco_requested | bool) else [] }}"
+  loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (_acm_mco_targets if (_acm_mco_requested | bool) else []) }}"
   loop_control:
     label: "{{ item.metadata.name | default('observability') }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_warn_gitops | default(false) | bool
     - not (acm_switchover_features.skip_gitops_check | default(false) | bool)
     - _acm_mco_requested | bool
@@ -242,6 +265,7 @@
       expected_uid: "{{ _acm_mco_expected_uid }}"
       phase: delete_started
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mco_requested | bool
@@ -265,11 +289,13 @@
     {{ ansible_check_mode or (acm_switchover_execution.mode | default('dry_run')) != 'execute' }}
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_requested | bool
     - _acm_mco_present | bool
     - acm_switchover_mco_record is not mapping or acm_switchover_mco_record.phase == 'delete_started'
 
 - name: Publish whether this run must prove the observability drain
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     _acm_mco_prove_drain: >-
       {{
@@ -289,6 +315,7 @@
       expected_uid: "{{ _acm_mco_expected_uid }}"
       phase: cr_absent
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mco_requested | bool
@@ -303,6 +330,7 @@
       expected_uid: "{{ _acm_mco_expected_uid }}"
       phase: drain_pending
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mco_requested | bool
@@ -323,12 +351,14 @@
   register: _acm_mco_drain_namespace
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
 
 - name: Fail closed when the observability drain namespace is unverifiable
   ansible.builtin.fail:
     msg: The observability namespace state is ambiguous during the MCO drain.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
     - _acm_mco_drain_namespace.read_status not in ['ok', 'not_found']
 
@@ -351,6 +381,7 @@
     or (acm_switchover_mco_pods.resources | length) == 0
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
     - _acm_mco_drain_namespace.read_status == 'ok'
 
@@ -358,6 +389,7 @@
   ansible.builtin.fail:
     msg: The scoped observability pod inventory could not be verified during the MCO drain.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
     - _acm_mco_drain_namespace.read_status == 'ok'
     - acm_switchover_mco_pods.read_status != 'ok'
@@ -370,6 +402,7 @@
       expected_uid: "{{ _acm_mco_expected_uid }}"
       phase: drained
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mco_requested | bool
@@ -390,12 +423,14 @@
   register: _acm_mco_final_read
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
 
 - name: Fail closed when final MultiClusterObservability absence is unproven
   ansible.builtin.fail:
     msg: Final proof did not establish that MultiClusterObservability observability is absent.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
     - >-
       _acm_mco_final_read.read_status not in ['ok', 'kind_not_served']
@@ -416,12 +451,14 @@
   register: _acm_mco_final_namespace
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
 
 - name: Fail closed when final observability namespace state is unverifiable
   ansible.builtin.fail:
     msg: Final proof could not verify the observability namespace.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
     - _acm_mco_final_namespace.read_status not in ['ok', 'not_found']
 
@@ -439,6 +476,7 @@
   register: _acm_mco_final_pods
   no_log: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
     - _acm_mco_final_namespace.read_status == 'ok'
 
@@ -446,6 +484,7 @@
   ansible.builtin.fail:
     msg: Final proof did not establish an empty scoped observability pod inventory.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
     - _acm_mco_final_namespace.read_status == 'ok'
     - >-
@@ -459,6 +498,7 @@
         {{ 'crd_absent' if _acm_mco_final_read.read_status == 'kind_not_served' else 'object_absent' }}
       resource_key: "{{ _acm_mco_teardown_key }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
 
 - name: Build namespace-present MCO completion evidence
@@ -469,6 +509,7 @@
     _acm_mco_absence_proofs:
       target_cr: "{{ _acm_mco_target_absence_proof }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
     - _acm_mco_final_namespace.read_status == 'ok'
 
@@ -481,6 +522,7 @@
         proof_type: namespace_absent
         resource_key: v1/Namespace//open-cluster-management-observability
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - _acm_mco_prove_drain | bool
     - _acm_mco_final_namespace.read_status == 'not_found'
 
@@ -495,6 +537,7 @@
       resource_versions: "{{ _acm_mco_resource_versions }}"
       absence_proofs: "{{ _acm_mco_absence_proofs }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - _acm_mco_requested | bool
@@ -502,6 +545,7 @@
     - acm_switchover_mco_record is not mapping or acm_switchover_mco_record.phase != 'completed'
 
 - name: Publish the MultiClusterObservability change inputs
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     _acm_mco_changed: "{{ acm_switchover_mco_delete.changed | default(false) | bool }}"
     _acm_mco_would_change: "{{ acm_switchover_mco_delete.would_change | default(false) | bool }}"
@@ -523,4 +567,6 @@
             )
           })
       }}
-  when: _acm_decommission_records_outcomes | bool
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _acm_decommission_records_outcomes | bool

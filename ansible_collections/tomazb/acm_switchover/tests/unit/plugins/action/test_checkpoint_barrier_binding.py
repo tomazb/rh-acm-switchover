@@ -554,7 +554,8 @@ def _standalone(path, status="enter"):
             "checkpoint": {"enabled": True, "backend": "file", "path": str(path)},
         }
     )
-    task_vars = _task_vars_with_operation_identity()
+    # A standalone transition is refused without the operator's confirmation (#517).
+    task_vars = {**_task_vars_with_operation_identity(), "acm_switchover_decommission": {"confirmed": True}}
     return _run_barrier_with_live_uids(action, task_vars)
 
 

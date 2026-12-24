@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ansible_collections.tomazb.acm_switchover.tests.conftest import COLLECTION_VERSION
+from ansible_collections.tomazb.acm_switchover.tests.conftest import (
+    COLLECTION_VERSION,
+    internal_inventory,
+    split_reserved_vars,
+)
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import (
     FakeArgoCDHub,
     application,
@@ -503,6 +507,41 @@ def test_failed_application_list_never_reaches_resume_and_stays_sanitized(tmp_pa
         secondary.close()
 
 
+@pytest.mark.parametrize("action", ["pause", "resume"])
+def test_a_failed_advisory_discovery_never_ends_a_pause_or_resume_as_done(tmp_path, action):
+    """#517: a failed read proves no absence, also for a hub the saved namespace map does not name."""
+    automated = action == "pause"
+    primary = FakeArgoCDHub(
+        cluster_uid="primary-uid",
+        applications=[
+            application("argocd", "acm-app", automated=automated, run_id=None if automated else "expected-run")
+        ],
+        cluster_application_list_response=(500, {"kind": "Status", "code": 500, "message": "unavailable"}),
+    )
+    secondary = FakeArgoCDHub(cluster_uid="secondary-uid", applications=[])
+    try:
+        completed = _run_playbook(
+            tmp_path,
+            _DISCOVERY_PLAYBOOK,
+            {
+                "acm_switchover_hubs": _write_hub_inputs(tmp_path, primary, secondary),
+                "acm_switchover_execution": {"mode": "execute"},
+                "acm_switchover_argocd": {"mode": action, "run_id": "expected-run"},
+                "acm_switchover_argocd_advisory": True,
+                "acm_switchover_argocd_discovery_namespaces": {"secondary": ["argocd"]},
+            },
+        )
+        output = completed.stdout + completed.stderr
+        assert completed.returncode == 2, output
+        assert "Fail when this role entry's Argo CD discovery failed" in output
+        assert output.count(_DISCOVERY_FAILURE) >= 1, output
+        assert "ACM517" not in output
+        assert primary.patches == []
+    finally:
+        primary.close()
+        secondary.close()
+
+
 def test_explicit_empty_namespace_fails_before_discovery_or_patch(tmp_path):
     primary = FakeArgoCDHub(
         cluster_uid="primary-uid",
@@ -570,15 +609,16 @@ def _run_playbook(
     *,
     inventory: str = "ansible_collections/tomazb/acm_switchover/examples/inventory.yml",
     extra_args: tuple[str, ...] = (),
+    reserved_as_extra_vars: bool = False,
 ) -> subprocess.CompletedProcess[str]:
+    """Run ``playbook`` with public ``variables`` as extra vars and internal ones as host vars (#517).
+
+    ``reserved_as_extra_vars`` sends the internal ones as extra vars too, to exercise their refusal.
+    """
+    internal, public = ({}, variables) if reserved_as_extra_vars else split_reserved_vars(variables)
     vars_file = tmp_path / f"{Path(playbook).stem}-vars.yml"
     # A supplied settings dictionary must carry every documented key (#630); an omitted one stays omitted.
-    playbook_variables = with_complete_settings(
-        {
-            **variables,
-            "ansible_python_interpreter": sys.executable,
-        }
-    )
+    playbook_variables = with_complete_settings({**public, "ansible_python_interpreter": sys.executable})
     vars_file.write_text(yaml.safe_dump(playbook_variables, sort_keys=False), encoding="utf-8")
     return subprocess.run(
         [
@@ -588,6 +628,7 @@ def _run_playbook(
             inventory,
             "-e",
             f"@{vars_file}",
+            *internal_inventory(tmp_path, internal),
             *extra_args,
         ],
         cwd=_repo_root(),
@@ -651,8 +692,8 @@ def direct_argocd_hubs(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("action", "hub", "connection", "diagnostic"),
     [
-        ("resume", None, "valid", "Set _argocd_discover_hub to primary or secondary"),
-        ("resume", "other", "valid", "Set _argocd_discover_hub to primary or secondary"),
+        ("resume", None, "valid", "set _argocd_discover_hub to primary or secondary in the include_role"),
+        ("resume", "other", "valid", "set _argocd_discover_hub to primary or secondary in the include_role"),
         ("resume", "secondary", "kubeconfig", "requires a non-empty kubeconfig and context"),
         ("resume", "primary", "context", "requires a non-empty kubeconfig and context"),
         ("pause", None, "absent", "requires a non-empty kubeconfig and context"),
@@ -702,6 +743,29 @@ def test_direct_argocd_manage_requires_named_connection(
     assert [(patch["namespace"], patch["name"]) for patch in chosen.patches] == [("argocd", f"{hub}-app")]
     assert "automated" in chosen.get_application("argocd", f"{hub}-app")["spec"]["syncPolicy"]
     assert all(server.requests == [] for name, server in servers.items() if name != hub)
+
+
+def test_direct_argocd_resume_refuses_the_hub_selector_as_an_extra_var(tmp_path, direct_argocd_hubs):
+    """#517: the direct-resume hub selector comes from the include_role task's vars only."""
+    playbook, run_id, hubs, servers = direct_argocd_hubs
+    completed = _run_playbook(
+        tmp_path,
+        str(playbook),
+        {
+            "acm_switchover_execution": {"mode": "execute"},
+            "acm_switchover_argocd": {"mode": "resume", "run_id": run_id},
+            "acm_switchover_hubs": hubs,
+            "_argocd_discover_hub": "primary",
+        },
+        inventory="localhost,",
+        reserved_as_extra_vars=True,
+    )
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0, output
+    assert "ACM517_RESERVED_EXTRA_VARS" in output, output
+    assert "_argocd_discover_hub" in output, output
+    assert all(server.requests == [] for server in servers.values())
 
 
 def test_standalone_resume_does_not_read_ambient_checkpoint_identity(tmp_path, direct_argocd_hubs):
@@ -1123,6 +1187,8 @@ def test_the_preflight_advisory_counts_only_applications_with_autosync_on(tmp_pa
         playbook,
         {
             "acm_switchover_argocd_mock_apps": applications,
+            # The mock Application list is a preview fixture: execute mode refuses it (#517).
+            "acm_switchover_execution": {"mode": "validate"},
             "acm_switchover_features": {"argocd": {"manage": False}},
             "acm_switchover_operation": {"restore_only": restore_only},
         },
@@ -1610,7 +1676,7 @@ def test_argocd_never_reaches_a_hub_outside_the_configured_pair(tmp_path, way):
         elif override == "override-discovery-target":
             variables["_argocd_discovery_target"] = hubs["primary"]
 
-        completed = _run_playbook(tmp_path, playbook, variables, **run_kwargs)
+        completed = _run_playbook(tmp_path, playbook, variables, reserved_as_extra_vars=True, **run_kwargs)
         output = completed.stdout + completed.stderr
         assert rogue.requests == [], output
         assert rogue.patches == []
@@ -1620,11 +1686,15 @@ def test_argocd_never_reaches_a_hub_outside_the_configured_pair(tmp_path, way):
             assert completed.returncode != 0, output
             assert "_acm_effective_hubs is an internal variable" in output
         else:
+            # #517: reserved names supplied as extra vars are now refused at the first protected
+            # decision that reads them, before the hub check can be reached.
             assert (
-                "Argo CD refuses the selected hub" in output or "_acm_effective_hubs is an internal variable" in output
-            )
-        if not way.startswith("direct-preflight-"):
-            assert completed.returncode != 0, output
+                "Argo CD refuses the selected hub" in output
+                or "_acm_effective_hubs is an internal variable" in output
+                or "ACM517_RESERVED_EXTRA_VARS" in output
+            ), output
+        # The advisory rescue of the GitOps check does not absorb the refusal either (#515 gap 6).
+        assert completed.returncode != 0, output
     finally:
         primary.close()
         secondary.close()

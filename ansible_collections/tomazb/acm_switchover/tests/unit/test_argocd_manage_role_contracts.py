@@ -1,7 +1,7 @@
 """YAML contract tests for the argocd_manage role task files.
 
 These tests verify the structural safety contracts of the argocd_manage role:
-- Discover always runs first via import_tasks (not include_tasks).
+- Discover always runs first via dynamic include_tasks (#517), after entry guards.
 - Pause and resume are gated on explicit mode selection.
 - Mock path is cleanly separated from the live cluster path.
 - Live discovery has a rescue block that handles missing CRD gracefully
@@ -14,6 +14,7 @@ These tests verify the structural safety contracts of the argocd_manage role:
 
 import pathlib
 
+import pytest
 import yaml
 from yaml_contract_helpers import _flatten_tasks, _when_text
 
@@ -30,7 +31,7 @@ class TestArgoCDManageMain:
     def setup_method(self):
         self.tasks = yaml.safe_load(ARGOCD_MAIN.read_text()) or []
 
-    def test_discovery_is_the_first_import_and_follows_execution_mode_validation(self):
+    def test_discovery_is_the_first_include_and_follows_execution_mode_validation(self):
         # Only the read-only K8S_AUTH_* check (#669) and settings check (#630) precede it.
         assert self.tasks[0] == {
             "name": "Refuse K8S_AUTH_* connection overrides before any Kubernetes call",
@@ -43,31 +44,37 @@ class TestArgoCDManageMain:
             "(acm_switchover_execution.mode | default('dry_run')) in ['execute', 'dry_run', 'validate']"
         ]
         assert "when" not in entry
-        first_import = next(task for task in self.tasks if "ansible.builtin.import_tasks" in task)
-        assert first_import["ansible.builtin.import_tasks"] == "discover.yml"
-        assert "when" not in first_import
+        assert not [task for task in self.tasks if "ansible.builtin.import_tasks" in task]
+        discover_includes = [
+            task for task in self.tasks[3:] if task.get("ansible.builtin.include_tasks") == "discover.yml"
+        ]
+        assert len(discover_includes) == 1
+        assert "when" not in discover_includes[0]
+        assert self.tasks.index(discover_includes[0]) < next(
+            i for i, task in enumerate(self.tasks) if task.get("ansible.builtin.include_tasks") == "pause.yml"
+        )
 
     def test_pause_is_conditional_on_pause_mode(self):
-        """Pause task must only run when mode is 'pause'."""
-        import_tasks = [t for t in self.tasks if "ansible.builtin.import_tasks" in t]
-        pause_imports = [t for t in import_tasks if t["ansible.builtin.import_tasks"] == "pause.yml"]
-        assert pause_imports, "main.yml must include pause.yml"
-        for task in pause_imports:
+        """Pause task must only run when mode is 'pause' and use dynamic include_tasks (#517)."""
+        include_tasks = [t for t in self.tasks if "ansible.builtin.include_tasks" in t]
+        pause_includes = [t for t in include_tasks if t["ansible.builtin.include_tasks"] == "pause.yml"]
+        assert pause_includes, "main.yml must dynamically include pause.yml"
+        for task in pause_includes:
             when = _when_text(task)
             assert "== 'pause'" in when, (
-                "pause.yml import must be gated on mode == 'pause' to prevent accidental pausing "
+                "pause.yml include must be gated on mode == 'pause' to prevent accidental pausing "
                 "when the playbook is invoked for resume"
             )
 
     def test_resume_is_conditional_on_resume_mode(self):
-        """Resume task must only run when mode is 'resume'."""
-        import_tasks = [t for t in self.tasks if "ansible.builtin.import_tasks" in t]
-        resume_imports = [t for t in import_tasks if t["ansible.builtin.import_tasks"] == "resume.yml"]
-        assert resume_imports, "main.yml must include resume.yml"
-        for task in resume_imports:
+        """Resume task must only run when mode is 'resume' and use dynamic include_tasks (#517)."""
+        include_tasks = [t for t in self.tasks if "ansible.builtin.include_tasks" in t]
+        resume_includes = [t for t in include_tasks if t["ansible.builtin.include_tasks"] == "resume.yml"]
+        assert resume_includes, "main.yml must dynamically include resume.yml"
+        for task in resume_includes:
             when = _when_text(task)
             assert "== 'resume'" in when, (
-                "resume.yml import must be gated on mode == 'resume' to prevent accidental resuming "
+                "resume.yml include must be gated on mode == 'resume' to prevent accidental resuming "
                 "when the playbook is invoked for pause"
             )
 
@@ -457,3 +464,52 @@ class TestActivationRehydratesRunId:
         idx = text.find("Rehydrate Argo CD run_id from checkpoint")
         assert idx != -1, "activation/main.yml must rehydrate argocd_run_id from the entered checkpoint"
         assert idx < text.find("Run activation phase"), "Rehydration must happen before the activation block"
+
+
+class TestInternalEvidenceContract:
+    """#517: the mock Application list never stands in for a live hub in execute mode, a pause or
+    resume acts only on this role entry's own discovery, and only a whole re-pause is attested."""
+
+    ADMIT = "lookup('tomazb.acm_switchover.admit_internal_inputs')"
+    CHECKPOINT = "tomazb.acm_switchover.checkpoint_phase"
+
+    @pytest.mark.parametrize("path", [ARGOCD_DISCOVER, ARGOCD_PAUSE, ARGOCD_RESUME], ids=lambda path: path.stem)
+    def test_each_file_refuses_an_execute_mock_list_first(self, path):
+        first = yaml.safe_load(path.read_text())[0]
+        refusal = first[self.CHECKPOINT]["propagate_refusal"]
+        assert refusal["code"] == "ACM517_INTERNAL_PROOF"
+        assert "acm_switchover_argocd_mock_apps" in refusal["msg"]
+        # Native check mode is execute too: ansible_check_mode is no exception.
+        assert first["when"] == [
+            self.ADMIT,
+            "acm_switchover_argocd_mock_apps is defined",
+            "(acm_switchover_execution.mode | default('dry_run')) == 'execute'",
+        ]
+
+    @pytest.mark.parametrize("path", [ARGOCD_PAUSE, ARGOCD_RESUME], ids=lambda path: path.stem)
+    def test_pause_and_resume_require_this_entrys_discovery_before_anything_else(self, path):
+        require = yaml.safe_load(path.read_text())[1]
+        assert "when" not in require
+        assert require[self.CHECKPOINT]["argocd_proof"] == "require"
+        assert (
+            require[self.CHECKPOINT]["discovery"] == "{{ (_argocd_discovery_proof | default({})).proof | default({}) }}"
+        )
+
+    def test_discovery_is_proved_last_in_the_live_block(self):
+        tasks = yaml.safe_load(ARGOCD_DISCOVER.read_text())
+        (live,) = [task for task in tasks if "rescue" in task]
+        assert "acm_switchover_argocd_mock_apps is not defined" in live["when"]
+        proof = live["block"][-1]
+        assert proof["register"] == "_argocd_discovery_proof"
+        assert proof[self.CHECKPOINT]["argocd_proof"] == "discovered"
+        assert proof[self.CHECKPOINT]["applications"].startswith("{{ (_argocd_live_filtered | default({}))")
+        # A policy refusal never becomes an advisory discovery result.
+        assert "propagate_refusal" in live["rescue"][0][self.CHECKPOINT]
+
+    def test_pause_attests_last_from_its_own_patch_and_read_back(self):
+        attest = yaml.safe_load(ARGOCD_PAUSE.read_text())[-1]
+        assert attest["register"] == "_argocd_repause_replay"
+        args = attest[self.CHECKPOINT]
+        assert args["argocd_proof"] == "attest"
+        assert args["pause_results"] == "{{ acm_argocd_pause_results | default({}) }}"
+        assert args["post_pause"] == "{{ acm_argocd_post_pause_apps | default({}) }}"

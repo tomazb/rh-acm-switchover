@@ -33,7 +33,9 @@
     msg: >-
       [dry_run] Would delete MultiClusterObservability on the old hub and wait
       for observability pods to terminate.
-  when: acm_switchover_execution.mode | default('dry_run') == 'dry_run'
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_execution.mode | default('dry_run') == 'dry_run'
 
 # The shared teardown persists its phase records BEFORE it deletes, and its writers
 # refuse without a durable identity map. Saying so here turns an opaque mid-teardown
@@ -62,6 +64,7 @@
       (with backend file and a writable path), or preview with
       acm_switchover_execution.mode set to dry_run.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ansible_check_mode
     - (acm_switchover_execution.mode | default('dry_run')) != 'dry_run'
 
@@ -71,6 +74,7 @@
 - name: Require the migration evidence before the old hub observability teardown
   ansible.builtin.include_tasks: require_old_hub_evidence.yml
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
     - not ansible_check_mode
 
@@ -87,6 +91,7 @@
       }}
 
 - name: Delete the old hub MultiClusterObservability through the shared teardown
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.include_role:
     name: tomazb.acm_switchover.decommission
     tasks_from: delete_observability.yml
@@ -96,6 +101,7 @@
     _acm_mco_warn_gitops: true
 
 - name: Publish old hub observability disable result
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     acm_switchover_disable_old_hub_observability_result:
       changed: "{{ _acm_mco_changed | default(false) | bool }}"

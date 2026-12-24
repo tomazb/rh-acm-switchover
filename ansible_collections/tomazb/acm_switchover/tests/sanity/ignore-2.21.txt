@@ -1,9 +1,11 @@
+plugins/lookup/admit_internal_inputs.py validate-modules:missing-gplv3-license  # galaxy.yml and the plugin declare MIT
 plugins/modules/acm_argocd_filter.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_backup_continuity.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_backup_schedule.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_checkpoint.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_checkpoint_identity_validate.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_cluster_verify.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
+plugins/modules/acm_decommission_confirm.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_discovery.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_input_validate.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_k8s_auth_env_check.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT

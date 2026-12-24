@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, split_reserved_vars
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import (
     CRED_B,
@@ -83,7 +83,7 @@ class Run:
 
 @pytest.fixture
 def run_activation(tmp_path):
-    def _run(kind, hub, *, mode="execute", check=False, journal=None, tasks=TASKS, extra=None):
+    def _run(kind, hub, *, mode="execute", check=False, journal=None, tasks=TASKS, extra=None, waiver=None):
         operation = KIND_OPERATION[kind]
         checkpoint_path = tmp_path / "checkpoint.json"
         if not checkpoint_path.exists():
@@ -125,6 +125,29 @@ def run_activation(tmp_path):
             "_acm_restore_poll_delays": [0, 0, 0],
             **(extra or {}),
         }
+        # #517: a waiver reaches activation the way guard_role_entry produces it, from the
+        # documented public operation, never as a caller-supplied _acm_role_entry_inputs.
+        validate = []
+        if waiver is not None:
+            variables["acm_switchover_operation"] = dict(
+                variables["acm_switchover_operation"],
+                skip_managed_cluster_expectations=True,
+                managed_cluster_expectation_waiver=waiver,
+            )
+            validate = [
+                {
+                    "name": "Validate the operator inputs as the role entry does",
+                    "tomazb.acm_switchover.acm_input_validate": {
+                        "hubs": "{{ acm_switchover_hubs }}",
+                        "operation": "{{ acm_switchover_operation }}",
+                        "execution": "{{ acm_switchover_execution }}",
+                        "features": "{{ acm_switchover_features | default({}) }}",
+                        "decommission": {},
+                    },
+                    "register": "_acm_role_entry_inputs",
+                }
+            ]
+        play_vars, extra_vars = split_reserved_vars(variables)
         include = [
             {
                 "name": f"Run activation {task}",
@@ -145,6 +168,7 @@ def run_activation(tmp_path):
                         "hosts": "localhost",
                         "connection": "local",
                         "gather_facts": False,
+                        "vars": play_vars,
                         "tasks": [
                             {
                                 "name": "Enter the activation checkpoint",
@@ -155,6 +179,7 @@ def run_activation(tmp_path):
                                 },
                                 "register": "_checkpoint_enter",
                             },
+                            *validate,
                             *include,
                             {
                                 "name": "Report the transaction",
@@ -169,8 +194,8 @@ def run_activation(tmp_path):
         )
         vars_file = tmp_path / "vars.yml"
         # A supplied settings dictionary must carry every documented key (#630).
-        variables = with_complete_settings(variables)
-        vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+        extra_vars = with_complete_settings(extra_vars)
+        vars_file.write_text(yaml.safe_dump(extra_vars, sort_keys=False), encoding="utf-8")
         before = checkpoint_path.read_bytes()
         command = ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"]
         if check:
@@ -488,14 +513,8 @@ def test_an_activation_waiver_is_journaled_and_never_verifies_names(run_activati
     run = run_activation(
         "passive_patch",
         hub,
-        extra={
-            "acm_switchover_expected_managed_cluster_names": ["cluster-x"],
-            "_acm_role_entry_inputs": {
-                "results": [
-                    {"id": "preflight-input-operation", "details": {"managed_cluster_expectation_waiver": waiver}}
-                ]
-            },
-        },
+        extra={"acm_switchover_expected_managed_cluster_names": ["cluster-x"]},
+        waiver=waiver,
     )
     assert run.completed.returncode == 0, run.output
     journaled = run.journal["waiver"]
@@ -527,12 +546,8 @@ def test_a_waiver_with_a_zero_floor_never_admits_an_empty_full_restore_destinati
                     min_managed_clusters=0,
                 ),
                 "acm_switchover_expected_managed_cluster_names": ["cluster-x"],
-                "_acm_role_entry_inputs": {
-                    "results": [
-                        {"id": "preflight-input-operation", "details": {"managed_cluster_expectation_waiver": waiver}}
-                    ]
-                },
             },
+            waiver=waiver,
         )
     finally:
         fake.close()
@@ -602,6 +617,7 @@ def test_the_whole_activation_role_runs_the_transaction_and_completes_the_phase(
             "acm_switchover_expected_managed_cluster_count": 1,
             "_acm_restore_poll_delays": [0, 0, 0],
         }
+        play_vars, extra_vars = split_reserved_vars(variables)
         playbook = tmp_path / "role.yml"
         playbook.write_text(
             yaml.safe_dump(
@@ -610,6 +626,7 @@ def test_the_whole_activation_role_runs_the_transaction_and_completes_the_phase(
                         "hosts": "localhost",
                         "connection": "local",
                         "gather_facts": False,
+                        "vars": play_vars,
                         "tasks": [
                             {
                                 "name": "Enter the activation role directly",
@@ -624,8 +641,8 @@ def test_the_whole_activation_role_runs_the_transaction_and_completes_the_phase(
         )
         vars_file = tmp_path / "vars.yml"
         # A supplied settings dictionary must carry every documented key (#630).
-        variables = with_complete_settings(variables)
-        vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+        extra_vars = with_complete_settings(extra_vars)
+        vars_file.write_text(yaml.safe_dump(extra_vars, sort_keys=False), encoding="utf-8")
         completed = subprocess.run(
             ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],
             cwd=_repo_root(),
@@ -734,6 +751,7 @@ def _run_whole_role(
         }
         if features is not None:
             variables["acm_switchover_features"] = features
+        play_vars, extra_vars = split_reserved_vars(variables)
         playbook = tmp_path / "role.yml"
         playbook.write_text(
             yaml.safe_dump(
@@ -742,6 +760,7 @@ def _run_whole_role(
                         "hosts": "localhost",
                         "connection": "local",
                         "gather_facts": False,
+                        "vars": play_vars,
                         "tasks": [
                             {
                                 "name": "Enter the activation role directly",
@@ -756,8 +775,8 @@ def _run_whole_role(
         )
         vars_file = tmp_path / "vars.yml"
         # A supplied settings dictionary must carry every documented key (#630).
-        variables = with_complete_settings(variables)
-        vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+        extra_vars = with_complete_settings(extra_vars)
+        vars_file.write_text(yaml.safe_dump(extra_vars, sort_keys=False), encoding="utf-8")
         if snapshot is not None:
             snapshot["before"] = checkpoint_path.read_bytes()
         completed = subprocess.run(
@@ -1043,6 +1062,7 @@ def _run_full_restore(tmp_path, fake, delays, operation):
         },
         "_acm_restore_poll_delays": delays,
     }
+    play_vars, extra_vars = split_reserved_vars(variables)
     tasks = [
         {
             "name": "Enter the activation checkpoint",
@@ -1064,14 +1084,15 @@ def _run_full_restore(tmp_path, fake, delays, operation):
     playbook = tmp_path / "activation.yml"
     playbook.write_text(
         yaml.safe_dump(
-            [{"hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": tasks}], sort_keys=False
+            [{"hosts": "localhost", "connection": "local", "gather_facts": False, "vars": play_vars, "tasks": tasks}],
+            sort_keys=False,
         ),
         encoding="utf-8",
     )
     vars_file = tmp_path / "vars.yml"
     # A supplied settings dictionary must carry every documented key (#630).
-    variables = with_complete_settings(variables)
-    vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+    extra_vars = with_complete_settings(extra_vars)
+    vars_file.write_text(yaml.safe_dump(extra_vars, sort_keys=False), encoding="utf-8")
     completed = subprocess.run(
         ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],
         cwd=_repo_root(),

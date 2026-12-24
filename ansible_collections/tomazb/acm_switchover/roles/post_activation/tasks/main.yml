@@ -25,7 +25,9 @@
     checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
     status: enter
   register: _checkpoint_enter
-  when: acm_switchover_execution.checkpoint.enabled | default(false)
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_execution.checkpoint.enabled | default(false)
 
 # PR C decisions amendment 2.2 rule 3: the Argo CD re-pause a failure rescue left runs
 # before any post_activation work, outside the phase rescue (a failed re-pause resumes nothing).
@@ -33,7 +35,9 @@
   ansible.builtin.include_role:
     name: tomazb.acm_switchover.argocd_manage
     tasks_from: repause_recovery
-  when: not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
 
 # R4-04 Task 9: a completed phase marker is honoured only with the evidence it claims. An
 # executing resume past a post_activation recorded without restore.completed_at and
@@ -47,6 +51,7 @@
       {{ ((_checkpoint_enter | default({})).get('facts') or {}).get('migration_journal_error') }}. Repair the
       checkpoint, or start a new migration with the full checkpoint reset (checkpoint.reset).
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (_checkpoint_enter | default({})).skipped_phase | default(false)
     - >-
       (((_checkpoint_enter | default({})).get('facts') or {}).get('migration_journal_outcome', 'absent'))
@@ -58,6 +63,7 @@
     inputs:
       journal: "{{ _checkpoint_enter.facts.migration_journal }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (_checkpoint_enter | default({})).skipped_phase | default(false)
     - acm_switchover_execution.mode | default('dry_run') == 'execute'
     - not ansible_check_mode
@@ -71,11 +77,14 @@
 - name: Refuse dropping skip_observability_checks before the post_activation phase
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_refusal.yml"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
     - not (_acm_observability_resume_rules_applied | default(false) | bool)
 
 - name: Run post_activation phase
-  when: not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
   block:
     # The direct role entry (docs/variable-reference.md) proves its operator inputs
     # before any mutation.
@@ -251,6 +260,17 @@
               migration_backups: "{{ _acm_post_activation_completion.candidate }}"
           when: _acm_post_activation_completion.write | bool
   rescue:
+    # #517: a policy refusal is re-raised before any failure bookkeeping, so the checkpoint, the
+    # re-pause marker and every paused Application stay as they were.
+    - name: Re-raise a policy refusal before failure bookkeeping
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     # Only an acknowledged write proves the marker durable; a visible one may not be.
     - name: Record the original post_activation failure
       ansible.builtin.set_fact:
@@ -280,6 +300,15 @@
           ansible.builtin.set_fact:
             _acm_repause_marker_durable: "{{ _acm_fail_transition.argocd_repause_recorded | default(false) }}"
       rescue:
+        - name: Re-raise a policy refusal of the failure write
+          tomazb.acm_switchover.checkpoint_phase:
+            propagate_refusal:
+              code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+              msg: "{{ _acm_phase_failure }} {{ ansible_failed_result.msg }}"
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - ansible_failed_result.acm_switchover_policy_refusal is defined
+
         - name: Report the failure the checkpoint could not record
           ansible.builtin.fail:
             msg: >-
@@ -298,5 +327,6 @@
     checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
     status: pass
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_execution.checkpoint.enabled | default(false)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))

@@ -40,12 +40,18 @@ def test_identity_barrier_validates_inputs_before_unconditional_literal_action()
     ]
     report_task, failure_task = tasks[action_index - 2 : action_index]
     assert report_task["ansible.builtin.include_tasks"] == "write_report.yml"
-    assert report_task["when"] == "not acm_switchover_preflight_summary.passed"
+    assert report_task["when"] == [
+        "lookup('tomazb.acm_switchover.admit_internal_inputs')",
+        "not acm_switchover_preflight_summary.passed",
+    ]
     assert failure_task["ansible.builtin.fail"]["msg"] == (
         "Preflight failed with {{ acm_switchover_preflight_summary.critical_failures }} critical finding(s). "
         "See the structured preflight report artifact for details."
     )
-    assert failure_task["when"] == "not acm_switchover_preflight_summary.passed"
+    assert failure_task["when"] == [
+        "lookup('tomazb.acm_switchover.admit_internal_inputs')",
+        "not acm_switchover_preflight_summary.passed",
+    ]
     assert action["tomazb.acm_switchover.checkpoint_phase"] == {
         "identity_barrier": True,
         "phase": "preflight",

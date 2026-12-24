@@ -52,6 +52,8 @@ LEGACY = "This checkpoint predates the raw Observability detection record"
 INCLUDE_ROLE = "ansible.builtin.include_role"
 INCLUDE_TASKS = "ansible.builtin.include_tasks"
 CHECKPOINT = "tomazb.acm_switchover.checkpoint_phase"
+# #517: read first in each protected condition; test_internal_control_admission_contracts.py pins that.
+ADMIT = "lookup('tomazb.acm_switchover.admit_internal_inputs')"
 
 
 def _load(path: pathlib.Path) -> list:
@@ -67,7 +69,8 @@ def _template(variables: dict, expression):
 def _holds(task: dict, variables: dict) -> bool:
     when = task.get("when", [])
     conditions = when if isinstance(when, list) else [when]
-    return all(_template(variables, "{{ (%s) | bool }}" % condition) is True for condition in conditions)
+    decided = [condition for condition in conditions if condition != ADMIT]
+    return all(_template(variables, "{{ (%s) | bool }}" % condition) is True for condition in decided)
 
 
 def _with_task_vars(task: dict, variables: dict) -> dict:

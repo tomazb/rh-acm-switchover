@@ -9,6 +9,10 @@ import json
 
 import pytest
 
+from ansible_collections.tomazb.acm_switchover.tests.unit.plugins.action.argocd_replay_helpers import (
+    complete_replay,
+    in_recovery_file,
+)
 from ansible_collections.tomazb.acm_switchover.tests.unit.plugins.action.test_checkpoint_phase_runtime import (
     _dir_snapshot,
     _enter_action,
@@ -33,9 +37,13 @@ def _repause_fail(path, phase, *, check_mode=False, **extra):
 
 
 def _clear_action(path, *, enabled=True, check_mode=False, **extra):
+    """The recovery file's clear task, with the proof of a complete re-pause (#517)."""
     args = {"clear_argocd_repause": True, "checkpoint": {"enabled": enabled, "backend": "file", "path": str(path)}}
+    marker = _stored(path)["operational_data"].get("argocd_repause_required")
+    if marker:
+        args["replay"] = complete_replay(path, phase=marker["failed_phase"])
     args.update(extra)
-    action = _make_checkpoint_action(args)
+    action = in_recovery_file(_make_checkpoint_action(args))
     action._play_context.check_mode = check_mode
     return action
 
@@ -200,7 +208,11 @@ def test_clearing_an_absent_marker_writes_nothing(tmp_path):
     path = _write_phase_checkpoint(tmp_path, data={"migration_backups": _first_journal()})
     before = _dir_snapshot(tmp_path)
     result = _clear_action(path).run(task_vars=_task_vars_with_operation_identity())
-    assert result == {"changed": False, "checkpoint": json.loads(before["checkpoint.json"])}
+    assert result == {
+        "changed": False,
+        "checkpoint": json.loads(before["checkpoint.json"]),
+        "argocd_run_id_binding": {},
+    }
     assert _dir_snapshot(tmp_path) == before
 
 

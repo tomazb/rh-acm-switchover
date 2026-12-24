@@ -48,8 +48,9 @@ def test_argocd_resume_with_rehydrated_discovery_namespaces_fixture(run_argocd_f
 
 # The fixtures above set no execution mode; the examples inventory they run with pins
 # acm_switchover_execution.mode to execute (examples/group_vars/all.yml), so they count
-# applied pauses and restores. A preview mode applies nothing (#284 decision 6): the
-# applied counts stay zero and the planned counts carry what execute would change.
+# applied pauses and restores, served by a fake API on each hub (#517: the mock Application
+# list is preview-only). A preview mode applies nothing (#284 decision 6): the applied
+# counts stay zero and the planned counts carry what execute would change.
 @pytest.mark.parametrize("mode", ["validate", "dry_run"])
 @pytest.mark.parametrize(
     "fixture_name",
@@ -67,7 +68,22 @@ def test_argocd_mock_fixture_previews_without_applying(run_argocd_fixture, fixtu
     assert summary["planned_resume"] >= 1
 
 
-def test_argocd_mock_fixture_execute_summary_keeps_its_keys(run_argocd_fixture):
+def test_argocd_fixture_execute_summary_keeps_its_keys(run_argocd_fixture):
     completed, summary = run_argocd_fixture("pause_and_resume.yml")
     assert completed.returncode == 0, completed.stderr
     assert set(summary) == {"paused", "restored"}
+
+
+@pytest.mark.parametrize("native_check", [False, True], ids=["execute", "execute-check"])
+def test_argocd_execute_refuses_the_mock_application_source(run_argocd_fixture, native_check):
+    """#517: an execute run, native check mode included, never counts the preview-only mock
+    list as paused or resumed Applications, even when it comes from play variables."""
+    completed, summary = run_argocd_fixture("pause_and_resume.yml", mock_in_execute=True, native_check=native_check)
+    output = completed.stdout + completed.stderr
+
+    assert completed.returncode != 0
+    assert "Refusing acm_switchover_argocd_mock_apps in execute mode" in output
+    assert "ACM517_INTERNAL_PROOF" in output
+    assert "Filter mock apps to ACM-touching only" not in output
+    assert "Record mock pause summary" not in output
+    assert summary == {}

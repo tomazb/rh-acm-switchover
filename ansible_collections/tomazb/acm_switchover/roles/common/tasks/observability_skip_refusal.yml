@@ -44,6 +44,7 @@
                              and not (_acm_obs_facts.get('secondary_has_observability') | bool)) else [])
       }}
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (acm_switchover_execution.mode | default('dry_run')) != 'validate'
     - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
     - (_acm_skipped_hubs | length) > 0

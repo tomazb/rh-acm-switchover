@@ -9,6 +9,7 @@
   no_log: true
 
 - name: Validate scoped Argo CD discovery envelope
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     _argocd_scoped_top_valid: >-
       {{
@@ -97,13 +98,16 @@
   vars:
     _argocd_scoped_item_result: "{{ _argocd_scoped_live_query.results[item] }}"
     _argocd_scoped_expected_namespace: "{{ _argocd_trusted_discovery_namespaces[item] }}"
-  loop: "{{ range(0, _argocd_trusted_discovery_namespaces | length) | list }}"
+  loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (range(0, _argocd_trusted_discovery_namespaces | length) | list) }}"
   loop_control:
     label: "trusted namespace result"
-  when: _argocd_scoped_top_valid | bool
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _argocd_scoped_top_valid | bool
   no_log: true
 
 - name: Publish scoped Argo CD discovery classification
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')
   ansible.builtin.set_fact:
     _argocd_scoped_validation:
       status: >-
@@ -143,5 +147,7 @@
             )
           })
       }}
-  when: _argocd_scoped_validation.status == 'ok'
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - _argocd_scoped_validation.status == 'ok'
   no_log: true

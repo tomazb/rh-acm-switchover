@@ -389,6 +389,36 @@ def _ansible_env(repo_root: Path, tmp_path: Path, *, extra_pythonpaths: tuple[Pa
     return env
 
 
+def split_reserved_vars(variables: dict) -> tuple[dict, dict]:
+    """Split a harness's variables into (play vars, extra vars) for one ansible-playbook run (#517).
+
+    The collection refuses its reserved internal names as extra vars. A harness that seeds one (a
+    poll delay, a preview fixture) passes it as a play var; every other variable keeps the
+    precedence of an extra var. A test of the refusal itself passes its name with -e on purpose
+    and does not go through here.
+    """
+    from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import is_reserved_name
+
+    play_vars = {name: value for name, value in variables.items() if is_reserved_name(name)}
+    extra_vars = {name: value for name, value in variables.items() if name not in play_vars}
+    return play_vars, extra_vars
+
+
+def internal_inventory(tmp_path: Path, variables: dict) -> list[str]:
+    """Return the ansible-playbook arguments that seed internal names as host variables (#517).
+
+    For a run of a shipped playbook, which has no play vars of the harness: the collection
+    refuses these names as extra vars, and a fact or register of the run still outranks them.
+    """
+    if not variables:
+        return []
+    inventory = tmp_path / "internal-inventory.yml"
+    inventory.write_text(
+        yaml.safe_dump({"all": {"hosts": {"localhost": dict(variables)}}}, sort_keys=False), encoding="utf-8"
+    )
+    return ["-i", str(inventory)]
+
+
 def _merge_test_vars(base: dict, overrides: dict) -> dict:
     for key, value in overrides.items():
         if isinstance(value, dict) and isinstance(base.get(key), dict):

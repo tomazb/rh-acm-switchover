@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Controller side of ``acm_k8s_auth_env_check`` (#669, #742).
+"""Controller side of ``acm_k8s_auth_env_check`` (#669, #742, #515).
 
 The controller's environment and the task's ``environment`` keyword are checked here first,
 before any module is dispatched: a dispatched module's command carries the keyword, and the
@@ -11,6 +11,10 @@ counts; an empty, skipped or malformed result fails closed with a fixed message.
 
 A caller's inherited ``ignore_errors: true`` or ``ignore_unreachable: true`` is refused here too.
 It comes before the dispatch, because an unreachable dispatch would itself be ignored.
+
+Once ``K8S_AUTH_*`` and inherited ignore checks pass, templated ``acm_switchover_hubs`` and
+templated ``acm_switchover_execution.checkpoint.enabled`` supplied via extra vars (``-e``) are
+refused before any Kubernetes request, checkpoint mutation, or report write (#515).
 """
 
 from __future__ import annotations
@@ -22,6 +26,10 @@ from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env
     CHECK_MODULE,
     k8s_auth_env_check_refusal,
     k8s_auth_env_task_refusal,
+)
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import (
+    raise_action_refusal,
+    templated_extra_vars_refusal,
 )
 
 
@@ -44,5 +52,8 @@ class ActionModule(ActionBase):
         if refusal is not None:
             result.update(refusal)
             return result
+        templated = templated_extra_vars_refusal(self._loader)
+        if templated is not None:
+            raise_action_refusal(templated)
         result.update(changed=False, k8s_auth_env_clean=True)
         return result

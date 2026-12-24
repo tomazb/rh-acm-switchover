@@ -347,8 +347,12 @@ def test_collection_static_boundary_excludes_obsolete_discovery_and_single_hub_w
     for play in decommission_playbook:
         for section in ("pre_tasks", "tasks", "post_tasks"):
             decommission_sections.extend(play.get(section) or [])
+    # #517's propagate_refusal re-raises a rescued policy refusal; it is no transition.
     decommission_transitions = [
-        task for task in _flatten_tasks(decommission_sections) if "tomazb.acm_switchover.checkpoint_phase" in task
+        task
+        for task in _flatten_tasks(decommission_sections)
+        if "tomazb.acm_switchover.checkpoint_phase" in task
+        and "propagate_refusal" not in task["tomazb.acm_switchover.checkpoint_phase"]
     ]
     assert decommission_transitions, "the standalone playbook must own its own lifecycle"
     for task in decommission_transitions:

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from ansible.errors import AnsibleActionFail, AnsibleError
+from ansible.errors import AnsibleActionFail
 from ansible.plugins.action import ActionBase
 
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint import (
@@ -23,6 +23,8 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
     CHECKPOINT_REPORT_KIND_JSON,
     CHECKPOINT_VALID_STATUSES,
     JOURNAL_RESCUE_PHASES,
+    KEY_ARGOCD_REPAUSE_REQUIRED,
+    KEY_ARGOCD_RUN_ID,
     KEY_MIGRATION_BACKUPS,
     KNOWN_PHASES,
     SCHEMA_VERSION,
@@ -47,14 +49,30 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
     record_teardown_phase,
     reset_completed_phases_from,
     should_resume_phase,
+    split_resource_key,
     teardown_records,
     validate_operation_identity,
 )
-from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import VALIDATION_EXECUTION_MODE_CHOICES
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
     ValidationError,
     validate_context_name,
     validate_report_artifact_path,
+)
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.attempt_proofs import (
+    ARGOCD_OPERATIONS,
+    PRIMARY_PREP_OPERATIONS,
+    PRIMARY_PREP_ROLE,
+    argocd_operation,
+    begin_repause,
+    discharge_repause,
+    primary_prep_operation,
+    primary_prep_transition_attempt,
+    proof_refusal,
+    require_bound_run_id,
+)
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.execution_mode import (
+    known_execution_mode,
+    rendered_execution_mode,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env import (
     CHECK_INCOMPLETE_MESSAGE,
@@ -62,19 +80,27 @@ from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.k8s_auth_env
     k8s_auth_env_check_refusal,
     k8s_auth_env_task_refusal,
 )
-
-try:
-    from ansible.template import trust_as_template
-except ImportError:  # ansible-core < 2.19 renders every string
-
-    def trust_as_template(value):
-        return value
-
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import (
+    REFUSAL_PROOF,
+    ProtectedInputRefusal,
+    admission_refusal,
+    confirmation_refusal,
+    decommission_authorization,
+    decommission_confirmed,
+    effective_operation,
+    raise_action_refusal,
+    rescued_refusal,
+    task_in_collection_role,
+)
 
 # The fact that fences an applied reset_from for the rest of the invocation.
 REWIND_FENCE_FACT = "_acm_switchover_rewind_consumed"
 # The fact that keeps the first resumed phase of the invocation as the recorded start.
 RESUME_RECORDED_FACT = "_acm_switchover_resume_recorded"
+# The registered result of the re-pause marker clear, which binds the run ID the phase records (#517).
+REPAUSE_CLEARED_REGISTER = "_argocd_repause_cleared"
+# What the primary_prep role passes its own enter and pass, to bind them to its current attempt (#517).
+PRIMARY_PREP_BINDING_ARGS = ("primary_prep_attempt", "primary_prep_entry", "primary_prep_pause")
 
 
 def _process_start(pid: int) -> str:
@@ -230,7 +256,19 @@ class ActionModule(ActionBase):
         if refusal is not None:
             return refusal
 
+        # #517: extra vars outrank everything the roles write, so a reserved internal name among
+        # them is refused next, before any argument check, dispatch or checkpoint access.
+        reserved = admission_refusal(self._loader)
+        if reserved is not None:
+            raise_action_refusal(reserved)
+
         args = self._task.args
+        if "propagate_refusal" in args:
+            return self._run_propagate_refusal()
+        if "primary_prep_proof" in args:
+            return self._run_primary_prep_proof(task_vars=task_vars)
+        if "argocd_proof" in args:
+            return self._run_argocd_proof(task_vars=task_vars)
         # #681 round 8: checked before any dispatch, so a task that names proof_hubs either runs the
         # read-only comparison or is refused, whatever else it asks for.
         if "proof_hubs" in args and (
@@ -294,6 +332,13 @@ class ActionModule(ActionBase):
             return self._run_identity_barrier(tmp=tmp, task_vars=task_vars)
 
         if standalone:
+            # #517: before any standalone state is read or written, also when a tag or start-at-task
+            # selects this transition directly. Only the public confirmation counts for a standalone
+            # decommission, whatever the operation says; a dry run records nothing.
+            if rendered_execution_mode(task_vars, self._templar) != "dry_run" and not decommission_confirmed(
+                task_vars, self._templar
+            ):
+                raise_action_refusal(confirmation_refusal())
             return self._run_standalone_decommission_transition(
                 phase=phase,
                 status=status,
@@ -301,7 +346,7 @@ class ActionModule(ActionBase):
                 task_vars=task_vars,
             )
 
-        execution_mode = self._execution_mode(task_vars)
+        execution_mode = rendered_execution_mode(task_vars, self._templar)
         # Templated booleans reach an action as strings on older ansible-core releases.
         argocd_repause = coerce_bool(args.get("argocd_repause", False))
         if argocd_repause is None or (argocd_repause and (status != "fail" or phase not in JOURNAL_RESCUE_PHASES)):
@@ -312,7 +357,8 @@ class ActionModule(ActionBase):
                     f"{', '.join(JOURNAL_RESCUE_PHASES)}."
                 ),
             }
-        return self._run_checkpoint_transition(
+        primary_prep_attempt = self._primary_prep_attempt(phase=phase, status=status, execution_mode=execution_mode)
+        result = self._run_checkpoint_transition(
             phase=phase,
             checkpoint_config=self._task.args.get("checkpoint", {}),
             status=status,
@@ -326,56 +372,133 @@ class ActionModule(ActionBase):
             hub_identities=None,
             argocd_repause=argocd_repause,
         )
-
-    def _execution_mode(self, task_vars: Mapping) -> str:
-        """acm_switchover_execution.mode as the roles read it: rendered, and dry_run when absent.
-
-        Task variables hold the supplied text, so a template in the mode, or one that supplies the
-        whole mapping, is rendered here (#718). Only the mode is rendered, because another key may
-        name a variable this task has no use for.
-        """
-
-        def rendered(value):
-            try:
-                return self._templar.template(value) if isinstance(value, str) else value
-            except AnsibleError as exc:
-                raise AnsibleActionFail(f"acm_switchover_execution.mode cannot be rendered: {exc}") from exc
-
-        supplied = task_vars.get("acm_switchover_execution")
-        execution = rendered(supplied)
-        if execution is None:
-            execution = {}
-        if not isinstance(execution, Mapping):
-            raise AnsibleActionFail("acm_switchover_execution must be a mapping.")
-        # ansible-core 2.19 and later drop an omitted key from a mapping they render, so it would pass
-        # for an absent one. The expression sees the key that the roles see.
-        if isinstance(supplied, str) and "mode" not in execution:
-            if rendered(trust_as_template("{{ 'mode' in (acm_switchover_execution or {}) }}")):
-                raise self._mode_failure("an omitted value")
-        return self._known_mode(rendered(execution.get("mode", "dry_run")))
+        if primary_prep_attempt is not None and status == "enter":
+            # The role acts on this skip-or-run decision only while it belongs to its own attempt.
+            result["primary_prep_attempt"] = primary_prep_attempt
+        return result
 
     @staticmethod
-    def _mode_failure(given: str) -> AnsibleActionFail:
-        return AnsibleActionFail(f"acm_switchover_execution.mode must be execute, validate or dry_run, not {given}.")
+    def _proved(proof, /, *args, **kwargs):
+        """Run a proof operation; its refusal fails the task outside the handler, without a chain."""
+        try:
+            try:
+                invocation = invocation_id()
+            except RuntimeError:
+                raise proof_refusal("an internal proof") from None
+            return proof(*args, invocation=invocation, **kwargs)
+        except ProtectedInputRefusal as raised:
+            refusal = raised
+        raise_action_refusal(refusal)
 
-    @classmethod
-    def _known_mode(cls, mode) -> str:
-        """Refuse any other value, whatever the caller checked.
+    def _primary_prep_attempt(self, *, phase: str, status: str, execution_mode: str) -> str | None:
+        """The current attempt an enter or pass of the primary_prep role belongs to (#517 case 1).
 
-        It is no preview: the decommission role deletes in every mode but dry_run. Nor may it save:
-        the finalization role proves its hubs only when the mode is execute.
+        None for every other transition; a checkpoint task outside the role keeps its behaviour.
         """
-        if mode in VALIDATION_EXECUTION_MODE_CHOICES:
-            return mode
-        # ansible-core 2.16 renders omit to a placeholder text; later releases refuse to render it.
-        raise cls._mode_failure("an omitted value" if "__omit_place_holder__" in str(mode) else f"'{mode}'")
+        args = self._task.args
+        own = phase == PRIMARY_PREP_ROLE and task_in_collection_role(self._task, PRIMARY_PREP_ROLE)
+        if own and status in ("enter", "pass"):
+            return self._proved(primary_prep_transition_attempt, self._task, args, status=status, mode=execution_mode)
+        supplied = [name for name in PRIMARY_PREP_BINDING_ARGS if name in args]
+        if supplied:
+            raise AnsibleActionFail(
+                f"{', '.join(supplied)}: only the primary_prep role's own enter and pass take these arguments."
+            )
+        return None
+
+    @staticmethod
+    def _proof_arguments_failure(args: Mapping, name: str, operations: Mapping) -> dict | None:
+        operation = args[name]
+        accepted = operations.get(operation) if isinstance(operation, str) else None
+        if accepted is None or set(args) - accepted - {name}:
+            return {"failed": True, "msg": f"{name} takes one of the role's own operations and its arguments."}
+        return None
+
+    def _run_argocd_proof(self, *, task_vars: dict) -> dict:
+        """The argocd_manage role's internal evidence operations (#517 case 3); none writes a checkpoint."""
+        args = self._task.args
+        failure = self._proof_arguments_failure(args, "argocd_proof", ARGOCD_OPERATIONS)
+        if failure is not None:
+            return failure
+        if args["argocd_proof"] == "begin":
+            path, failure = self._repause_checkpoint_path("argocd_proof begin")
+            if failure is not None:
+                return failure
+            execution_mode = rendered_execution_mode(task_vars, self._templar)
+            is_non_mutating = getattr(self._play_context, "check_mode", False) is True or execution_mode in {
+                "dry_run",
+                "validate",
+            }
+            checkpoint_data = self._load_checkpoint(path, preserve_corrupt=not is_non_mutating)
+            if checkpoint_data.get("failed"):
+                return checkpoint_data
+            replay = self._proved(
+                begin_repause,
+                self._task,
+                checkpoint_data,
+                path,
+                phase=args.get("phase"),
+                operation=effective_operation(task_vars, self._templar),
+                templar=self._templar,
+            )
+            return {"changed": False, "proof": replay}
+        outcome = self._proved(
+            argocd_operation,
+            self._task,
+            args,
+            mode=rendered_execution_mode(task_vars, self._templar),
+            configured_hubs=self._templar.template(task_vars.get("acm_switchover_hubs")),
+        )
+        return {"changed": False, **outcome}
+
+    def _repause_checkpoint_path(self, operation: str) -> tuple[str, dict | None]:
+        """The validated absolute path of the enabled checkpoint that holds the re-pause marker."""
+        checkpoint_config = self._task.args.get("checkpoint")
+        if not isinstance(checkpoint_config, Mapping) or coerce_bool(checkpoint_config.get("enabled")) is not True:
+            return "", {
+                "failed": True,
+                "msg": f"Refusing {operation} because checkpointing is disabled; the marker lives there.",
+            }
+        backend = checkpoint_config.get("backend", CHECKPOINT_BACKEND_FILE)
+        path = checkpoint_config.get("path", CHECKPOINT_DEFAULT_PATH)
+        if backend != CHECKPOINT_BACKEND_FILE:
+            return "", {"failed": True, "msg": f"Invalid checkpoint backend '{backend}'. Expected: file."}
+        try:
+            validate_report_artifact_path(path)
+        except ValidationError as exc:
+            return "", {"failed": True, "msg": str(exc)}
+        return os.path.abspath(path), None
+
+    def _run_primary_prep_proof(self, *, task_vars: dict) -> dict:
+        """The primary_prep role's internal evidence operations; they never reach a checkpoint."""
+        args = self._task.args
+        failure = self._proof_arguments_failure(args, "primary_prep_proof", PRIMARY_PREP_OPERATIONS)
+        if failure is not None:
+            return failure
+        mode = rendered_execution_mode(task_vars, self._templar)
+        return {"changed": False, **self._proved(primary_prep_operation, self._task, args, mode=mode)}
+
+    def _run_propagate_refusal(self) -> dict:
+        """Re-raise a policy refusal a rescue caught, keeping its result discriminator (#517).
+
+        A rescue that re-raised with ``ansible.builtin.fail`` would hand an enclosing rescue an
+        ordinary failure, which it could treat as an operational fault and recover from.
+        """
+        refusal = rescued_refusal(self._task.args.get("propagate_refusal"))
+        if refusal is None or set(self._task.args) != {"propagate_refusal"}:
+            return {
+                "failed": True,
+                "msg": "propagate_refusal takes only the code and msg of a rescued policy refusal.",
+            }
+        raise_action_refusal(refusal)
 
     def _run_clear_argocd_repause(self, *, task_vars: dict) -> dict:
         """Discharge the Argo CD re-pause marker after the retry re-paused (amendment 2.2 rule 3).
 
         Owns no phase transition: only the marker and updated_at change. The journal is
         never read or validated, so the marker clears over an invalid journal too.
-        Non-mutating modes write nothing.
+        Non-mutating modes write nothing. #517: a recorded marker clears only with the proof
+        that this recovery re-paused every hub; the result binds the run ID it used.
         """
         args = self._task.args
         if args.get("clear_argocd_repause") is not True or any(
@@ -385,21 +508,10 @@ class ActionModule(ActionBase):
                 "failed": True,
                 "msg": "clear_argocd_repause must be true and accepts only the checkpoint configuration.",
             }
-        checkpoint_config = args.get("checkpoint")
-        if not isinstance(checkpoint_config, Mapping) or coerce_bool(checkpoint_config.get("enabled")) is not True:
-            return {
-                "failed": True,
-                "msg": "Refusing clear_argocd_repause because checkpointing is disabled; the marker lives there.",
-            }
-        backend = checkpoint_config.get("backend", CHECKPOINT_BACKEND_FILE)
-        path = checkpoint_config.get("path", CHECKPOINT_DEFAULT_PATH)
-        if backend != CHECKPOINT_BACKEND_FILE:
-            return {"failed": True, "msg": f"Invalid checkpoint backend '{backend}'. Expected: file."}
-        try:
-            validate_report_artifact_path(path)
-        except ValidationError as exc:
-            return {"failed": True, "msg": str(exc)}
-        execution_mode = self._execution_mode(task_vars)
+        path, failure = self._repause_checkpoint_path("clear_argocd_repause")
+        if failure is not None:
+            return failure
+        execution_mode = rendered_execution_mode(task_vars, self._templar)
         is_non_mutating = getattr(self._play_context, "check_mode", False) is True or execution_mode in {
             "dry_run",
             "validate",
@@ -417,7 +529,17 @@ class ActionModule(ActionBase):
             changed = clear_argocd_repause_required(checkpoint_data)
         except ValueError as exc:
             return {"failed": True, "msg": str(exc)}
+        binding = {}
         if changed:
+            binding = self._proved(
+                discharge_repause,
+                self._task,
+                args.get("replay"),
+                previous,
+                path,
+                operation=effective_operation(task_vars, self._templar),
+                templar=self._templar,
+            )
             checkpoint_data["updated_at"] = datetime.now(timezone.utc).isoformat()
             save_result = self._save_checkpoint(path, checkpoint_data)
             if save_result is not None and save_result.get("failed"):
@@ -437,7 +559,7 @@ class ActionModule(ActionBase):
                     "failed": True,
                     "msg": f"{save_result['msg']} The re-pause marker was written back; the retry re-pauses again.",
                 }
-        return {"changed": changed, "checkpoint": checkpoint_data}
+        return {"changed": changed, "checkpoint": checkpoint_data, "argocd_run_id_binding": binding}
 
     @staticmethod
     def _coerce_checkpoint_flag(checkpoint_config: Mapping, key: str) -> tuple[bool | None, dict | None]:
@@ -478,9 +600,18 @@ class ActionModule(ActionBase):
             return enabled_error
         # Reading facts saves nothing in any mode, and the playbooks do it before their input check,
         # which reports a wrong mode.
-        execution_mode = None if read_facts else self._execution_mode(task_vars)
+        execution_mode = None if read_facts else rendered_execution_mode(task_vars, self._templar)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
         is_non_mutating = read_facts or is_check_mode or execution_mode in {"dry_run", "validate"}
+
+        if has_record and not is_non_mutating and task_in_collection_role(self._task, "decommission"):
+            # #517: the record moves a durable teardown on, so it needs the authorization of the
+            # delete of its own kind, before the checkpoint is read.
+            record = args["teardown_record"]
+            parts = split_resource_key(record.get("key")) if isinstance(record, Mapping) else None
+            kind = parts[1] if parts else None
+            if not decommission_authorization(self._task, task_vars, kind=kind, templar=self._templar):
+                raise_action_refusal(confirmation_refusal())
 
         if not enabled:
             if has_record and not is_non_mutating:
@@ -589,9 +720,9 @@ class ActionModule(ActionBase):
         if not isinstance(checkpoint_config, Mapping):
             checkpoint_config = {}
 
-        execution_mode = self._known_mode(execution.get("mode", "execute"))
+        execution_mode = known_execution_mode(execution.get("mode", "execute"))
         # Ansible drops an omitted mode from the argument, and the default above would hide it.
-        self._execution_mode(task_vars)
+        rendered_execution_mode(task_vars, self._templar)
 
         restore_only = operation.get("restore_only") is True
         required_roles = ("secondary",) if restore_only else ("primary", "secondary")
@@ -863,7 +994,7 @@ class ActionModule(ActionBase):
 
         validated_primary = {"context": context, "kubeconfig": kubeconfig}
 
-        execution_mode = self._execution_mode(task_vars)
+        execution_mode = rendered_execution_mode(task_vars, self._templar)
         is_check_mode = getattr(self._play_context, "check_mode", False) is True
 
         # Non-mutating modes persist no authoritative identity and perform NO
@@ -1220,6 +1351,37 @@ class ActionModule(ActionBase):
             checkpoint_data = self._load_checkpoint(path, preserve_corrupt=not is_non_mutating)
         if checkpoint_data.get("failed"):
             return checkpoint_data
+        if (
+            status != "enter"
+            and not is_non_mutating
+            and isinstance(operational_data, Mapping)
+            and KEY_ARGOCD_RUN_ID in operational_data
+        ):
+            cleared = task_vars.get(REPAUSE_CLEARED_REGISTER)
+            self._proved(
+                require_bound_run_id,
+                self._task,
+                checkpoint_data,
+                os.path.abspath(path),
+                written=operational_data[KEY_ARGOCD_RUN_ID],
+                binding=cleared.get("argocd_run_id_binding") if isinstance(cleared, Mapping) else None,
+            )
+
+        if (
+            not is_non_mutating
+            and phase in JOURNAL_RESCUE_PHASES
+            and status in {"pass", "update"}
+            and isinstance(checkpoint_data.get("operational_data"), Mapping)
+            and KEY_ARGOCD_REPAUSE_REQUIRED in checkpoint_data["operational_data"]
+        ):
+            raise_action_refusal(
+                ProtectedInputRefusal(
+                    REFUSAL_PROOF,
+                    f"Refusing checkpoint phase '{phase}' {status}: a pending Argo CD re-pause marker "
+                    "must be discharged by repause_recovery before phase work or completion can be recorded. "
+                    "The checkpoint is unchanged.",
+                )
+            )
 
         version_recorded = False
         if expected_operation_identity is not None:

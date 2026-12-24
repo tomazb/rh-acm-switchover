@@ -103,8 +103,8 @@ def test_handle_old_hub_decommission_includes_decommission_role():
     assert "acm_switchover_execution.mode | default('dry_run') == 'execute'" in when_text
 
 
-def test_embedded_finalization_decommission_passes_scoped_confirmation():
-    """Embedded finalization decommission must confirm only the included role invocation."""
+def test_embedded_finalization_decommission_hands_over_no_confirmation():
+    """#517: the decommission role's own gate recognizes this include; nothing here can stand in for it."""
     tasks = yaml.safe_load((FINALIZATION_TASKS / "handle_old_hub.yml").read_text())
     defaults = yaml.safe_load((ROLES_DIR / "decommission" / "defaults" / "main.yml").read_text())
 
@@ -113,22 +113,12 @@ def test_embedded_finalization_decommission_passes_scoped_confirmation():
         "acm_switchover_decommission:" in str(task.get("ansible.builtin.set_fact", {})) for task in tasks
     ), "handle_old_hub.yml must not overwrite the global decommission settings"
 
-    settings_task = next(task for task in tasks if task.get("name") == "Build embedded decommission settings")
-    settings_fact = settings_task.get("ansible.builtin.set_fact", {})
-    settings_value = settings_fact.get("_acm_switchover_embedded_decommission", "")
-    assert "acm_switchover_decommission | default({}, true)" in settings_value
-    assert "combine({'confirmed': true}, recursive=True)" in settings_value
-
     decommission_task = next(
         task
         for task in tasks
         if task.get("ansible.builtin.include_role", {}).get("name") == "tomazb.acm_switchover.decommission"
     )
-    assert "_acm_embedded_decommission_confirmed" in decommission_task.get("vars", {})
-    assert "acm_switchover_decommission" not in decommission_task.get("vars", {})
-
-    settings_when = "\n".join(settings_task.get("when", []))
-    assert "acm_switchover_execution.mode | default('dry_run') == 'execute'" in settings_when
+    assert "vars" not in decommission_task
 
 
 def test_old_hub_disposition_uses_safe_defaults_and_real_decommission_changed_state():

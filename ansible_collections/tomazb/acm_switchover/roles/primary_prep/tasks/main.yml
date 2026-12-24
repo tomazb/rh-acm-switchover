@@ -34,6 +34,7 @@
 - name: Refuse a restore-only operation before any checkpoint action or hub read
   ansible.builtin.assert:
     that:
+      - lookup('tomazb.acm_switchover.admit_internal_inputs')
       - not ((acm_switchover_operation | default({}, true)).restore_only | default(false) | bool)
       - not ((_acm_effective_operation | default({}, true)).restore_only | default(false) | bool)
     fail_msg: >-
@@ -46,13 +47,29 @@
 - name: Prove the hub physical identity before primary_prep entry
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/prove_checkpoint_hub_identity.yml"
 
+# #517: the evidence this role carries between its own tasks belongs to this attempt: this
+# ansible-playbook process, this play and this role entry. A task or task file reached without
+# it, or with what an earlier entry or play left behind, is refused.
+- name: Begin the primary_prep attempt of this role entry
+  tomazb.acm_switchover.checkpoint_phase:
+    primary_prep_proof: begin
+  register: _acm_primary_prep_attempt
+
+# Runs with checkpointing disabled too: the action then decides without touching the disk, and
+# the role still acts on a decision of its own.
 - name: Enter checkpointed phase
   tomazb.acm_switchover.checkpoint_phase:
     phase: primary_prep
     checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
     status: enter
+    primary_prep_attempt: "{{ _acm_primary_prep_attempt.proof | default({}) }}"
   register: _checkpoint_enter
-  when: acm_switchover_execution.checkpoint.enabled | default(false)
+
+- name: Require the entry decision of this attempt
+  tomazb.acm_switchover.checkpoint_phase:
+    primary_prep_proof: entry
+    attempt: "{{ _acm_primary_prep_attempt.proof | default({}) }}"
+    entry: "{{ _checkpoint_enter | default({}) }}"
 
 # #635: the refusal of a dropped skip_observability_checks runs after the checkpoint enter,
 # before any phase work and outside the phase rescue, so a refused resume records no fail
@@ -61,22 +78,28 @@
 - name: Refuse dropping skip_observability_checks before the primary_prep phase
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/observability_skip_refusal.yml"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
     - not (_acm_observability_resume_rules_applied | default(false) | bool)
 
 - name: Run primary_prep phase
-  when: not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
   block:
     - name: Rehydrate Argo CD run_id from checkpoint before pause
       ansible.builtin.set_fact:
-        _acm_effective_argocd:
-          run_id: "{{ ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id') }}"
+        _acm_effective_argocd: >-
+          {%- set rec = ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id') -%}
+          {{ {'run_id': '' if rec is none else (rec | string)} }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_features.argocd.manage | default(false)
         - acm_switchover_execution.checkpoint.enabled | default(false)
-        - ((acm_switchover_argocd | default({})).get('run_id') | default('', true)) | length == 0
-        - ((_acm_effective_argocd | default({})).get('run_id') | default('', true)) | length == 0
-        - (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id', '') | length) > 0
+        - (acm_switchover_argocd | default({})).get('run_id') is none or ((acm_switchover_argocd | default({})).get('run_id') | string) == ''
+        - (_acm_effective_argocd | default({})).get('run_id') is none or ((_acm_effective_argocd | default({})).get('run_id') | string) == ''
+        - ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id') is not none
+        - ((((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_run_id')) | string) != ''
 
     - name: Validate rehydrated Argo CD discovery namespaces from checkpoint
       ansible.builtin.assert:
@@ -97,10 +120,12 @@
         _argocd_application_namespace_pattern: '[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?'
       loop: >-
         {{
-          ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_discovery_namespaces', {})
-          | dict2items
+          lookup('tomazb.acm_switchover.admit_internal_inputs')
+          and (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_discovery_namespaces', {})
+               | dict2items)
         }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_features.argocd.manage | default(false)
         - acm_switchover_execution.checkpoint.enabled | default(false)
         - (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_discovery_namespaces')) is mapping
@@ -113,6 +138,7 @@
             ((_checkpoint_enter | default({})) or {}).get('facts', {}).get('argocd_discovery_namespaces', {})
           }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_features.argocd.manage | default(false)
         - acm_switchover_execution.checkpoint.enabled | default(false)
         - (acm_switchover_argocd_discovery_namespaces | default({}) | length) == 0
@@ -141,6 +167,7 @@
         acm_switchover_primary_has_observability: >-
           {{ (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('primary_has_observability')) | bool }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_execution.checkpoint.enabled | default(false)
         - acm_switchover_primary_has_observability is not defined
         - (((_checkpoint_enter | default({})) or {}).get('facts', {}).get('primary_has_observability')) is not none
@@ -204,17 +231,23 @@
         - acm_switchover_primary_has_observability | default(false) | bool
         - not (acm_switchover_features.skip_observability_checks | default(false) | bool)
 
+    # #517: the action returns the result only for this attempt's proved pause.
+    - name: Verify the pause of this attempt before the primary_prep result
+      tomazb.acm_switchover.checkpoint_phase:
+        primary_prep_proof: publish
+        attempt: "{{ _acm_primary_prep_attempt.proof | default({}) }}"
+        pause: "{{ _acm_primary_prep_pause.proof | default({}) }}"
+        changed: >-
+          {{
+            (acm_switchover_auto_import_result.changed | default(false))
+            or (acm_switchover_observability_scale_result.changed | default(false))
+          }}
+      register: _acm_primary_prep_publish
+
     - name: Publish primary_prep result contract
       ansible.builtin.set_fact:
-        acm_switchover_primary_prep_result:
-          phase: primary_prep
-          status: pass
-          changed: >-
-            {{
-              (acm_switchover_pause_backups_result.changed | default(false))
-              or (acm_switchover_auto_import_result.changed | default(false))
-              or (acm_switchover_observability_scale_result.changed | default(false))
-            }}
+        acm_switchover_primary_prep_result: "{{ _acm_primary_prep_publish.primary_prep_result }}"
+      when: lookup('tomazb.acm_switchover.admit_internal_inputs')
 
     # dry_run and validate apply nothing: the result says so instead of reading as done.
     - name: Mark the primary_prep result as a preview
@@ -224,8 +257,21 @@
             acm_switchover_primary_prep_result
             | combine({'preview': true, 'reason': acm_switchover_execution.mode | default('dry_run')})
           }}
-      when: acm_switchover_execution.mode | default('dry_run') != 'execute'
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - acm_switchover_execution.mode | default('dry_run') != 'execute'
   rescue:
+    # #517: a policy refusal is no phase failure. It is re-raised, still marked for an enclosing
+    # rescue, before a failure status or any Argo CD or BackupSchedule data is written.
+    - name: Re-raise a policy refusal before failure bookkeeping
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     - name: Mark checkpoint failure
       tomazb.acm_switchover.checkpoint_phase:
         phase: primary_prep
@@ -234,39 +280,59 @@
         error: "{{ ansible_failed_result.msg | default('unknown failure') }}"
         operational_data:
           argocd_run_id: >-
-            {{
-              ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
-              or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
-            }}
+            {%- set pub = (acm_switchover_argocd | default({})).get('run_id') -%}
+            {%- set pub_s = '' if pub is none else (pub | string) -%}
+            {%- set eff = (_acm_effective_argocd | default({})).get('run_id') -%}
+            {%- set eff_s = '' if eff is none else (eff | string) -%}
+            {{ (pub_s if pub_s != '' else eff_s) | string }}
           # An empty map means this run neither loaded nor discovered one (a refusal ahead of the
           # rehydration, for example); '' is dropped by checkpoint_phase, so the recorded map stays.
           argocd_discovery_namespaces: >-
             {{ acm_switchover_argocd_discovery_namespaces
                if (acm_switchover_argocd_discovery_namespaces | default({}) | length) > 0 else '' }}
           saved_backup_schedule: "{{ acm_switchover_saved_backup_schedule | default('') }}"
-      when: acm_switchover_execution.checkpoint.enabled | default(false)
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - acm_switchover_execution.checkpoint.enabled | default(false)
 
     - name: Re-raise failure
       ansible.builtin.fail:
         msg: "{{ ansible_failed_result.msg | default('Phase primary_prep failed') }}"
+      when: lookup('tomazb.acm_switchover.admit_internal_inputs')
 
+# The action accepts the pass only with this attempt's own entry decision and proved pause.
 - name: Mark checkpoint phase completion
   # No file artifact for primary_prep; report_ref not applicable
   tomazb.acm_switchover.checkpoint_phase:
     phase: primary_prep
     checkpoint: "{{ acm_switchover_execution.checkpoint | default({}) }}"
     status: pass
+    primary_prep_attempt: "{{ _acm_primary_prep_attempt.proof | default({}) }}"
+    primary_prep_entry: "{{ _checkpoint_enter | default({}) }}"
+    primary_prep_pause: "{{ _acm_primary_prep_pause.proof | default({}) }}"
     operational_data:
       argocd_run_id: >-
-        {{
-          ((acm_switchover_argocd | default({})).get('run_id') | default('', true))
-          or ((_acm_effective_argocd | default({})).get('run_id') | default('', true))
-        }}
+        {%- set pub = (acm_switchover_argocd | default({})).get('run_id') -%}
+        {%- set pub_s = '' if pub is none else (pub | string) -%}
+        {%- set eff = (_acm_effective_argocd | default({})).get('run_id') -%}
+        {%- set eff_s = '' if eff is none else (eff | string) -%}
+        {{ (pub_s if pub_s != '' else eff_s) | string }}
       # Same rule as the failure write: never replace a recorded map with an empty one.
       argocd_discovery_namespaces: >-
         {{ acm_switchover_argocd_discovery_namespaces
            if (acm_switchover_argocd_discovery_namespaces | default({}) | length) > 0 else '' }}
-      saved_backup_schedule: "{{ acm_switchover_saved_backup_schedule | default('') }}"
+      saved_backup_schedule: "{{ (_acm_primary_prep_pause.proof | default({})).get('saved_backup_schedule', '') }}"
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_execution.checkpoint.enabled | default(false)
     - not ((_checkpoint_enter | default({})).skipped_phase | default(false))
+
+# The attempt ends with the role entry, so nothing after it can use its proofs.
+- name: End the primary_prep attempt
+  ansible.builtin.set_fact:
+    _acm_primary_prep_attempt: {}
+    _acm_primary_prep_discovery: {}
+    _acm_primary_prep_inputs: {}
+    _acm_primary_prep_pause: {}
+    _acm_primary_prep_publish: {}
+  when: lookup('tomazb.acm_switchover.admit_internal_inputs')

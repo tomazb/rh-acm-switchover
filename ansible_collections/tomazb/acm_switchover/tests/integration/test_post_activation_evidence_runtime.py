@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
+from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env, split_reserved_vars
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
 from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
@@ -75,6 +75,7 @@ def run_post_activation(tmp_path):
         check=False,
         waiver=None,
         extra=None,
+        injected=None,
         mode="execute",
         post_activation_done=False,
     ):
@@ -133,6 +134,10 @@ def run_post_activation(tmp_path):
             "_acm_mc_readiness_poll_delays": [0],
             **(extra or {}),
         }
+        # #517: internal knobs reach the role as play vars; an injection test passes its
+        # reserved key through extra_vars so it stays a real extra-vars submission.
+        play_vars, extra_vars = split_reserved_vars(variables)
+        extra_vars.update(injected or {})
         playbook = tmp_path / "post_activation.yml"
         playbook.write_text(
             yaml.safe_dump(
@@ -141,6 +146,7 @@ def run_post_activation(tmp_path):
                         "hosts": "localhost",
                         "connection": "local",
                         "gather_facts": False,
+                        "vars": play_vars,
                         "tasks": [
                             {
                                 "name": "Run post_activation",
@@ -163,8 +169,8 @@ def run_post_activation(tmp_path):
         )
         vars_file = tmp_path / "vars.yml"
         # A supplied settings dictionary must carry every documented key (#630).
-        variables = with_complete_settings(variables)
-        vars_file.write_text(yaml.safe_dump(variables, sort_keys=False), encoding="utf-8")
+        extra_vars = with_complete_settings(extra_vars)
+        vars_file.write_text(yaml.safe_dump(extra_vars, sort_keys=False), encoding="utf-8")
         before = checkpoint_path.read_bytes()
         stat_before = checkpoint_path.stat()
         command = ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"]
@@ -210,26 +216,37 @@ def test_names_evidence_then_completion_are_journaled(run_post_activation, hub):
     assert hub.writes == []
 
 
+_PREVIEW_MC_FIXTURE = {
+    "acm_switchover_test_overrides": {
+        "migration_reads": {
+            "managedclusters": {"read_status": "error", "resources": [], "resource_version": None},
+        },
+    },
+}
+
+
 @pytest.mark.parametrize("check", [False, True])
 def test_execute_reads_managed_clusters_with_preview_fixture_configured(run_post_activation, hub, check):
-    run = run_post_activation(
-        hub,
-        check=check,
-        extra={
-            "_acm_read_allow_fixtures": True,
-            "acm_switchover_test_overrides": {
-                "migration_reads": {
-                    "managedclusters": {"read_status": "error", "resources": [], "resource_version": None},
-                },
-            },
-        },
-    )
+    """The documented preview seam is ignored by an executing run: the live hub is read."""
+    run = run_post_activation(hub, check=check, extra=_PREVIEW_MC_FIXTURE)
     assert run.completed.returncode == 0, run.output
     assert run.mc_reads >= 1
     assert "MC_INFO=cluster-a,local-cluster" in run.output
     assert not hub.writes
     if check:
         assert run.unwritten
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_private_fixture_authority_from_extra_vars_is_refused(run_post_activation, hub, check):
+    """#517: the private fixture-authority key is refused as an extra var before any read or write."""
+    run = run_post_activation(hub, check=check, extra=_PREVIEW_MC_FIXTURE, injected={"_acm_read_allow_fixtures": True})
+    assert run.completed.returncode != 0, run.output
+    assert "ACM517_RESERVED_EXTRA_VARS" in run.output
+    assert "_acm_read_allow_fixtures" in run.output
+    assert hub.requests == []
+    assert run.after == run.before
+    assert run.unwritten
 
 
 def test_a_failed_strict_inventory_fails_the_phase_and_records_nothing(run_post_activation, hub):

@@ -386,7 +386,6 @@ def test_wrong_retained_identity_and_reset_controls_never_replay(run_backup_entr
                 "primary": {"cluster_uid": "preseed"},
                 "secondary": {"cluster_uid": "preseed"},
             },
-            "acm_switchover_backup_completed_assessed": True,
             "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": True}},
         },
     )
@@ -403,6 +402,33 @@ def test_wrong_retained_identity_and_reset_controls_never_replay(run_backup_entr
     assert "rescued=0" in output
     if reset is None:
         assert any(r["path"] == "/api/v1/namespaces/kube-system" for r in s.requests)
+
+
+@pytest.mark.parametrize("route", ["role", "playbook"])
+@pytest.mark.parametrize("restore", [False, True])
+def test_assessed_state_from_extra_vars_is_refused_before_any_read_or_write(run_backup_entry, route, restore):
+    """#517: the internal assessed-state marker is refused as an extra var, whatever its value."""
+    result, p, s, path, before, stat = run_backup_entry(
+        route=route,
+        restore=restore,
+        good=True,
+        extra={
+            "acm_switchover_backup_completed_assessed": True,
+            "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": True}},
+        },
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "ACM517_RESERVED_EXTRA_VARS" in output, output
+    assert "acm_switchover_backup_completed_assessed" in output, output
+    assert (
+        path.read_bytes() == before
+        and path.stat().st_mtime_ns == stat.st_mtime_ns
+        and path.stat().st_ino == stat.st_ino
+    )
+    assert not p.writes and not s.writes
+    assert not any(r["path"] == BACKUPS for r in s.requests)
+    assert "Attempt Argo CD resume" not in output
 
 
 @pytest.mark.parametrize("boundary", ["missing", None, False, 0, "", "not-a-time", "2024-01-01T00:00:00"])

@@ -308,11 +308,15 @@ class TestEntryGateWiring:
             "tasks_from": "require_controller_contract",
         }
         assert task["vars"]["_acm_contract_hubs"] == ["secondary"]
+        # #517: the gate admits first; the remaining conditions decide whether it runs.
+        admission, *conditions = task["when"]
+        assert admission == "lookup('tomazb.acm_switchover.admit_internal_inputs')"
         templar = Templar(loader=DataLoader())
         for completed, runs in ((None, True), (["preflight"], True), (["preflight", "activation"], False)):
             enter = {} if completed is None else {"checkpoint": {"completed_phases": completed}}
             templar.available_variables = {"_checkpoint_enter": enter}
-            assert templar.template(trust_as_template("{{ (%s) | bool }}" % task["when"])) is runs
+            decided = " and ".join("(%s)" % condition for condition in conditions)
+            assert templar.template(trust_as_template("{{ (%s) | bool }}" % decided)) is runs
 
     def test_each_hub_is_one_fresh_strict_read_and_a_refusing_decision(self):
         tasks = yaml.safe_load((self.COMMON / "require_controller_contract_hub.yml").read_text())
@@ -401,4 +405,8 @@ class TestRefusalStopsBeforeMutation:
             "_checkpoint_enter": {},
         }
         templar = Templar(loader=DataLoader(), variables=variables)
-        assert all(templar.template(trust_as_template("{{ (%s) | bool }}" % c)) is True for c in stop["when"])
+        # #517: the stop admits first; the remaining conditions decide whether it runs.
+        admission, *conditions = stop["when"]
+        assert admission == "lookup('tomazb.acm_switchover.admit_internal_inputs')"
+        assert conditions
+        assert all(templar.template(trust_as_template("{{ (%s) | bool }}" % c)) is True for c in conditions)

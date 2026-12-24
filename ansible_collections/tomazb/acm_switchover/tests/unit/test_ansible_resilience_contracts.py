@@ -118,7 +118,10 @@ def test_decommission_validates_rbac_before_destructive_steps():
     validate_include = next(
         task for task in main_tasks if task.get("ansible.builtin.include_tasks") == "validate_rbac.yml"
     )
-    assert validate_include["when"] == "not (acm_switchover_features.skip_rbac_validation | default(false) | bool)"
+    assert validate_include["when"] == [
+        "lookup('tomazb.acm_switchover.admit_internal_inputs')",
+        "not (acm_switchover_features.skip_rbac_validation | default(false) | bool)",
+    ]
 
     validate_text = (DECOMMISSION_TASKS / "validate_rbac.yml").read_text()
     assert "tomazb.acm_switchover.acm_rbac_validate" in validate_text
@@ -656,8 +659,8 @@ def test_resumable_roles_use_phase_local_discovery_facts():
         ],
         PRIMARY_PREP_TASKS
         / "pause_backups.yml": [
-            "acm_primary_prep_mch_info",
-            "acm_primary_prep_backup_schedules_info",
+            "_acm_primary_prep_inputs.mch",
+            "_acm_primary_prep_inputs.backup_schedules",
         ],
         ACTIVATION_TASKS / "discover_resources.yml": ["acm_activation_mch_info"],
         ACTIVATION_TASKS / "resolve_auto_import_support.yml": ["acm_activation_mch_info"],
@@ -890,10 +893,15 @@ def test_primary_prep_discovery_refreshes_mch_and_schedules_in_execute_mode():
         when = _when_text(task)
         assert "acm_switchover_execution.mode | default('dry_run') == 'execute'" in when
 
+    # #517: the entry's reads are attested for its attempt, and the planner takes the attested lists.
+    attest = discover_tasks[-1]["tomazb.acm_switchover.checkpoint_phase"]
+    assert attest["primary_prep_proof"] == "discovered"
+    assert "_acm_primary_prep_mch_live_info" in attest["mch_live"]
+    assert "_acm_primary_prep_backup_schedules_live_info" in attest["backup_schedules_live"]
+
     pause_tasks = _load_yaml(PRIMARY_PREP_TASKS / "pause_backups.yml")
-    selector = next(
-        task for task in pause_tasks if task.get("name") == "Select effective primary_prep discovery inputs"
+    assert pause_tasks[0]["tomazb.acm_switchover.checkpoint_phase"]["primary_prep_proof"] == "inputs"
+    planner = next(task for task in pause_tasks if "tomazb.acm_switchover.acm_backup_schedule" in task)
+    assert planner["tomazb.acm_switchover.acm_backup_schedule"]["schedules"] == (
+        "{{ _acm_primary_prep_inputs.backup_schedules.resources }}"
     )
-    facts = selector["ansible.builtin.set_fact"]
-    assert "_acm_primary_prep_mch_live_info" in facts["_acm_pause_mch_info"]
-    assert "_acm_primary_prep_backup_schedules_live_info" in facts["_acm_pause_backup_schedules_info"]

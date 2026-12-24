@@ -73,7 +73,6 @@ def test_completed_identity_and_reset_refusal_attempt_no_saves(run_backup_entry,
         reset=reset,
         trace=True,
         extra={
-            "acm_switchover_backup_completed_assessed": True,
             "acm_switchover_features": {"argocd": {"manage": True, "resume_on_failure": True}},
         },
     )
@@ -82,6 +81,27 @@ def test_completed_identity_and_reset_refusal_attempt_no_saves(run_backup_entry,
     events = [json.loads(line) for line in (path.parent / "backup-action-trace.jsonl").read_text().splitlines()]
     actions = [e for e in events if e["event"] == "checkpoint_action"]
     assert actions and all(e["read_facts"] or (e["identity_barrier"] and e["check_mode"]) for e in actions), events
+    assert not any(e["event"] in ("checkpoint_save_attempt", "backup_module_returned") for e in events), events
+    assert path.read_bytes() == before and path.stat().st_mtime_ns == stat.st_mtime_ns
+    assert not p.writes and not s.writes
+
+
+@pytest.mark.parametrize("route", ["role", "playbook"])
+@pytest.mark.parametrize("restore", [False, True])
+def test_reserved_assessed_state_is_refused_with_no_save_attempt(run_backup_entry, route, restore):
+    """#517: a supplied assessed-state marker refuses before the backup module or any save attempt."""
+    result, p, s, path, before, stat = run_backup_entry(
+        route=route,
+        restore=restore,
+        good=True,
+        trace=True,
+        extra={"acm_switchover_backup_completed_assessed": True},
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "ACM517_RESERVED_EXTRA_VARS" in output, output
+    trace = path.parent / "backup-action-trace.jsonl"
+    events = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
     assert not any(e["event"] in ("checkpoint_save_attempt", "backup_module_returned") for e in events), events
     assert path.read_bytes() == before and path.stat().st_mtime_ns == stat.st_mtime_ns
     assert not p.writes and not s.writes

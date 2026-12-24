@@ -170,6 +170,15 @@
           register: _backup_schedule_collision_delete
           no_log: true
       rescue:
+        - name: Re-raise a policy refusal before classifying the guarded BackupSchedule delete
+          tomazb.acm_switchover.checkpoint_phase:
+            propagate_refusal:
+              code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+              msg: "{{ ansible_failed_result.msg }}"
+          when:
+            - lookup('tomazb.acm_switchover.admit_internal_inputs')
+            - ansible_failed_result.acm_switchover_policy_refusal is defined
+
         # The task is no_log, so its failure is re-raised from the registered classification.
         - name: Classify the failed guarded BackupSchedule delete
           ansible.builtin.set_fact:
@@ -198,6 +207,15 @@
     - name: Recreate BackupSchedule after collision repair delete
       ansible.builtin.include_tasks: write_backup_schedule_proven.yml
   rescue:
+    - name: Re-raise a policy refusal before restoring the BackupSchedule
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     - name: Refuse a collision repair whose guarded DELETE deleted nothing
       ansible.builtin.fail:
         msg: "{{ ansible_failed_result.msg | default('the guarded delete deleted nothing; it was left intact') }}"

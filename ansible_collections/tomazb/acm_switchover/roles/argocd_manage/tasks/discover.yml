@@ -1,7 +1,23 @@
 ---
+# #517: the mock Application list never stands in for a live read in an executing run, native
+# check mode included, wherever it was set.
+- name: Refuse a mock Argo CD Application list in execute mode
+  tomazb.acm_switchover.checkpoint_phase:
+    propagate_refusal:
+      code: ACM517_INTERNAL_PROOF
+      msg: >-
+        Refusing acm_switchover_argocd_mock_apps in execute mode: it is a preview fixture for tests.
+        Remove it to discover the Argo CD Applications of the hub.
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_argocd_mock_apps is defined
+    - (acm_switchover_execution.mode | default('dry_run')) == 'execute'
+
 # Use pre-supplied mock apps when provided (for testing without a live cluster).
 - name: Use pre-supplied application list
-  when: acm_switchover_argocd_mock_apps is defined
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_argocd_mock_apps is defined
   block:
     - name: Filter mock apps to ACM-touching only
       tomazb.acm_switchover.acm_argocd_filter:
@@ -21,6 +37,7 @@
       ansible.builtin.fail:
         msg: "Argo CD discovery failed; verify controller access and input, then retry."
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_mock_filter_failed | bool
         - not (acm_switchover_argocd_advisory | default(false) | bool)
 
@@ -35,6 +52,7 @@
           category: application-filter
       no_log: true
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_mock_filter_failed | bool
         - acm_switchover_argocd_advisory | default(false) | bool
 
@@ -47,7 +65,9 @@
         acm_switchover_argocd_discovery_status:
           status: ok
       no_log: true
-      when: not (_argocd_mock_filter_failed | bool)
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - not (_argocd_mock_filter_failed | bool)
 
 - name: Require a kubeconfig and context for the selected Argo CD hub
   ansible.builtin.assert:
@@ -67,7 +87,9 @@
     quiet: true
   vars:
     _argocd_discovery_target: "{{ (_acm_effective_hubs | default(acm_switchover_hubs | default({})))[_argocd_discover_hub | default('primary')] | default({}) }}"
-  when: acm_switchover_argocd_mock_apps is not defined
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_argocd_mock_apps is not defined
 
 # #449: every live Argo CD read and write in this role runs after this point on the same
 # hub. _acm_effective_hubs exists only so argocd_resume.yml can swap the configured pair;
@@ -104,16 +126,20 @@
       _argocd_resume_effective_hubs are internal; configure acm_switchover_hubs instead.
     quiet: true
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - acm_switchover_argocd_mock_apps is not defined
     - _acm_effective_hubs is defined
 
 - name: Discover Argo CD Applications from cluster
-  when: acm_switchover_argocd_mock_apps is not defined
+  when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
+    - acm_switchover_argocd_mock_apps is not defined
   block:
     - name: Fail when persisted Argo CD discovery namespaces are not a mapping
       ansible.builtin.fail:
         msg: "Persisted argocd_discovery_namespaces must be a mapping."
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_discovery_namespaces is defined
         - >-
           (acm_switchover_argocd_discovery_namespaces is not mapping)
@@ -136,17 +162,18 @@
       vars:
         _argocd_application_namespace_pattern: '[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?'
       loop: >-
-        {{
+        {{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (
           (acm_switchover_argocd_discovery_namespaces | dict2items)
           if (
             acm_switchover_argocd_discovery_namespaces is defined
             and acm_switchover_argocd_discovery_namespaces is mapping
           )
           else []
-        }}
+        ) }}
       loop_control:
         label: "{{ item.key }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_discovery_namespaces is defined
         - acm_switchover_argocd_discovery_namespaces is mapping
         - >-
@@ -168,6 +195,7 @@
           Persisted Argo CD discovery namespaces for the selected hub must be
           a list of namespace names.
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - ((acm_switchover_argocd | default({})).get('namespace', '') | default('', true)) is string
         - ((acm_switchover_argocd | default({})).get('namespace', '') | default('', true) | length) == 0
         - (_argocd_discover_hub | default('primary')) in (acm_switchover_argocd_discovery_namespaces | default({}))
@@ -182,6 +210,7 @@
         _argocd_application_namespace_pattern: '[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?'
         _argocd_explicit_namespace: "{{ (acm_switchover_argocd | default({})).get('namespace') }}"
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - "'namespace' in (acm_switchover_argocd | default({}))"
         - >-
           (not (_argocd_explicit_namespace is string))
@@ -213,22 +242,27 @@
         namespace: "{{ item }}"
         kubeconfig: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].kubeconfig }}"
         context: "{{ (_acm_effective_hubs | default(acm_switchover_hubs))[_argocd_discover_hub | default('primary')].context }}"
-      loop: "{{ _argocd_trusted_discovery_namespaces | default([]) }}"
+      loop: "{{ lookup('tomazb.acm_switchover.admit_internal_inputs') and (_argocd_trusted_discovery_namespaces | default([])) }}"
       loop_control:
         label: "trusted namespace"
       register: _argocd_scoped_live_query
       no_log: true
       failed_when: false
-      when: _argocd_use_scoped_discovery | default(false) | bool
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _argocd_use_scoped_discovery | default(false) | bool
 
     - name: Validate complete scoped Argo CD discovery
       ansible.builtin.include_tasks: validate_scoped_discovery.yml
-      when: _argocd_use_scoped_discovery | default(false) | bool
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _argocd_use_scoped_discovery | default(false) | bool
 
     - name: Enter sanitized discovery failure handling for trusted namespaces
       ansible.builtin.fail:
         msg: "Argo CD discovery boundary reported a failure."
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_use_scoped_discovery | default(false) | bool
         - (_argocd_scoped_validation | default({})).get('status', 'error') == 'error'
 
@@ -245,7 +279,9 @@
       register: _argocd_cluster_live_query
       no_log: true
       failed_when: false
-      when: not (_argocd_use_scoped_discovery | default(false) | bool)
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - not (_argocd_use_scoped_discovery | default(false) | bool)
 
     - name: Classify unscoped Argo CD discovery
       ansible.builtin.set_fact:
@@ -256,12 +292,15 @@
             )
           }}
       no_log: true
-      when: not (_argocd_use_scoped_discovery | default(false) | bool)
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - not (_argocd_use_scoped_discovery | default(false) | bool)
 
     - name: Enter sanitized discovery failure handling for cluster-wide discovery
       ansible.builtin.fail:
         msg: "Argo CD discovery boundary reported a failure."
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - not (_argocd_use_scoped_discovery | default(false) | bool)
         - _argocd_unscoped_status == 'error'
 
@@ -287,6 +326,7 @@
         _argocd_application_namespace_pattern: '[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?'
       no_log: true
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - not (_argocd_use_scoped_discovery | default(false) | bool)
         - _argocd_unscoped_status == 'ok'
         - not ((acm_switchover_argocd | default({})).get('namespace', ''))
@@ -311,18 +351,23 @@
       register: _argocd_live_filtered
       no_log: true
       failed_when: false
-      when: _argocd_published_discovery.status == 'ok'
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _argocd_published_discovery.status == 'ok'
 
     - name: Capture protected Application filtering failure
       ansible.builtin.set_fact:
         _argocd_discovery_error: "{{ _argocd_live_filtered.msg | default('') }}"
       no_log: true
-      when: _argocd_published_discovery.status == 'ok'
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _argocd_published_discovery.status == 'ok'
 
     - name: Enter sanitized discovery failure handling for Application filtering
       ansible.builtin.fail:
         msg: "Argo CD discovery boundary reported a failure."
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - _argocd_published_discovery.status == 'ok'
         - (_argocd_discovery_error | default('') | length) > 0
 
@@ -335,7 +380,9 @@
         acm_switchover_argocd_discovery_status:
           status: ok
       no_log: true
-      when: _argocd_published_discovery.status == 'ok'
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _argocd_published_discovery.status == 'ok'
 
     - name: Record absent Argo CD discovery
       ansible.builtin.set_fact:
@@ -346,7 +393,9 @@
         acm_switchover_argocd_discovery_status:
           status: absent
       no_log: true
-      when: _argocd_published_discovery.status == 'absent'
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - _argocd_published_discovery.status == 'absent'
 
     # Minted only after discovery confirms Argo CD is installed: a non-empty
     # acm_switchover_argocd.run_id is the durable "a pause may have landed"
@@ -354,12 +403,13 @@
     # discovery would set the signal on clusters that never had Argo CD.
     - name: Generate run_id if not provided
       ansible.builtin.set_fact:
-        _acm_effective_argocd:
-          run_id: "{{ lookup('pipe', 'python3 -c \"import uuid; print(uuid.uuid4().hex[:12])\"') }}"
+        _acm_effective_argocd: >-
+          {{ {'run_id': (lookup('pipe', 'python3 -c "import uuid; print(uuid.uuid4().hex[:12])"') | string)} }}
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - acm_switchover_argocd_installed | default(false)
-        - ((acm_switchover_argocd | default({})).get('run_id') | default('', true)) | length == 0
-        - ((_acm_effective_argocd | default({})).get('run_id') | default('', true)) | length == 0
+        - (acm_switchover_argocd | default({})).get('run_id') is none or ((acm_switchover_argocd | default({})).get('run_id') | string) == ''
+        - (_acm_effective_argocd | default({})).get('run_id') is none or ((_acm_effective_argocd | default({})).get('run_id') | string) == ''
         - (acm_switchover_argocd_mode_override | default((acm_switchover_argocd | default({})).get('mode', 'pause'))) == 'pause'
         - acm_switchover_execution.mode | default('dry_run') != 'dry_run'
 
@@ -383,12 +433,32 @@
           }}
       no_log: true
       when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
         - (acm_switchover_argocd_mode_override | default((acm_switchover_argocd | default({})).get('mode', 'pause'))) == 'pause'
         - _argocd_published_discovery.status == 'ok'
         - ((acm_switchover_argocd | default({})).get('namespace', '') | default('', true)) is string
         - (((acm_switchover_argocd | default({})).get('namespace', '') | default('', true)) | length) == 0
 
+    # #517: what the pause or resume of this role entry may act on.
+    - name: Prove this role entry's Argo CD discovery of the hub
+      tomazb.acm_switchover.checkpoint_phase:
+        argocd_proof: discovered
+        hub: "{{ _argocd_discover_hub | default('primary') }}"
+        status: "{{ _argocd_published_discovery.status }}"
+        applications: "{{ (_argocd_live_filtered | default({})).applications | default([]) }}"
+      register: _argocd_discovery_proof
+      no_log: true
+
   rescue:
+    - name: Re-raise a policy refusal before the discovery failure is recorded
+      tomazb.acm_switchover.checkpoint_phase:
+        propagate_refusal:
+          code: "{{ ansible_failed_result.acm_switchover_policy_refusal }}"
+          msg: "{{ ansible_failed_result.msg }}"
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - ansible_failed_result.acm_switchover_policy_refusal is defined
+
     - name: Record sanitized advisory Argo CD discovery failure
       ansible.builtin.set_fact:
         acm_switchover_argocd_installed: false
@@ -398,17 +468,34 @@
         acm_switchover_argocd_discovery_status:
           status: error
           category: api-discovery
-      when: acm_switchover_argocd_advisory | default(false) | bool
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - acm_switchover_argocd_advisory | default(false) | bool
+
+    # A resume of this role entry then reports the obligation it cannot verify (ADR-0001).
+    - name: Prove that this role entry's Argo CD discovery of the hub failed
+      tomazb.acm_switchover.checkpoint_phase:
+        argocd_proof: discovered
+        hub: "{{ _argocd_discover_hub | default('primary') }}"
+        status: error
+        applications: []
+      register: _argocd_discovery_proof
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - acm_switchover_argocd_advisory | default(false) | bool
 
     - name: Fail on unexpected Argo CD discovery error
       ansible.builtin.fail:
         msg: "Argo CD discovery failed; verify controller access and input, then retry."
-      when: not (acm_switchover_argocd_advisory | default(false) | bool)
+      when:
+        - lookup('tomazb.acm_switchover.admit_internal_inputs')
+        - not (acm_switchover_argocd_advisory | default(false) | bool)
 
 - name: Report when Argo CD is not installed
   ansible.builtin.debug:
     msg: "Argo CD not detected; skipping argocd_manage role actions."
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - not (acm_switchover_argocd_installed | default(false))
     - (acm_switchover_argocd_discovery_status | default({})).get('status', '') != 'error'
 
@@ -419,5 +506,6 @@
       {{ acm_switchover_argocd_blocked_apps | default([]) }}.
       Follow the remediation in each reported message before retrying.
   when:
+    - lookup('tomazb.acm_switchover.admit_internal_inputs')
     - (acm_switchover_argocd_mode_override | default((acm_switchover_argocd | default({})).get('mode', 'pause'))) == 'pause'
     - (acm_switchover_argocd_blocked_apps | default([]) | length) > 0

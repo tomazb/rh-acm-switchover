@@ -146,10 +146,14 @@ decommission, RBAC/bootstrap, checkpoint, and report artifacts.
 
 Resume treats already-resumed apps (pause marker missing) as idempotent no-op, and fails if an app is still paused by a different run or cannot be restored for other actionable reasons.
 
-In a direct Collection `argocd_manage` resume, set `_argocd_discover_hub` to
-`primary` or `secondary`. Direct pause and discovery default to `primary`.
-For every cluster request, supply both `kubeconfig` and `context` under the
-selected entry in `acm_switchover_hubs`.
+In a direct Collection `argocd_manage` resume, set public
+`acm_switchover_argocd.mode` to `resume` and pass `_argocd_discover_hub` as
+`primary` or `secondary` in the `vars:` of the `include_role` task; supplied as
+an extra var it is refused (#517). Direct pause and discovery default to
+`primary`. In `execute` mode, entering `roles/argocd_manage/tasks/pause.yml` or
+`resume.yml` alone via `tasks_from` without that role entry's own discovery is
+refused (#517). For every cluster request, supply both `kubeconfig` and
+`context` under the selected entry in `acm_switchover_hubs`.
 
 For the Ansible collection, `playbooks/argocd_resume.yml` can reload the pause
 `run_id` from the configured checkpoint. When it does, the playbook validates
@@ -1264,23 +1268,25 @@ again.
 - **No `K8S_AUTH_*` connection overrides.** `kubernetes.core` takes its API server and
   credentials from `K8S_AUTH_*` environment variables in place of the hub kubeconfig and
   context. Every collection entry point that reaches Kubernetes (all but the local-only
-  `discovery`), every client-building collection module and the `checkpoint_phase` action
-  refuse a run whose process environment, Ansible `environment` keyword or module interpreter
-  environment sets any of them, empty values included, before the first Kubernetes request, in
-  check mode too, under every tag selection that runs protected Kubernetes work and whatever
-  `ignore_errors` a caller sets (#669). A keyword that sets them is refused on the controller
+  `discovery`) and every client-building collection module refuse a run whose process
+  environment, Ansible `environment` keyword or module interpreter environment sets any of them,
+  empty values included, before the first Kubernetes request, in check mode too, under every tag
+  selection that runs protected Kubernetes work and whatever `ignore_errors` a caller sets
+  (#669); the `checkpoint_phase` action refuses names in the process environment and the
+  `environment` keyword on every call, and checks the module interpreter's environment before
+  each live identity read (not on every call). A keyword that sets them is refused on the controller
   before any module is dispatched. A run refused at its entry check writes no checkpoint and no report. The
   refusal names the variables, never their values. The `environment` keyword must resolve to
   the same variable names for every task of the run: the entry check sees it once, at entry,
   and keywords whose names change between tasks (for example with `item`) are unsupported in
-  2.0. Unset the variables and put no credentials in `environment` keywords; in Ansible
+  2.0 (enforcement deferred to 2.1). Unset the variables and put no credentials in `environment` keywords; in Ansible
   Automation Platform do not attach an **OpenShift or Kubernetes API Bearer Token** credential
   to these jobs, and supply the hub kubeconfig files through `acm_switchover_hubs`. At `-vvv`
   Ansible prints the `environment` keyword values of every module command it dispatches, and
   it can print them at normal verbosity when it rejects an invalid keyword; the collection's
   entries dispatch no module while the keyword sets `K8S_AUTH_*`, but other keyword values,
   a caller's own tasks and log capture are outside the collection. `--start-at-task` starts past
-  the entry checks and is unsupported in 2.0: such a run can change the checkpoint and replace an
+  the entry checks and is unsupported in 2.0 (enforcement deferred to 2.1): such a run can change the checkpoint and replace an
   earlier report even though a module refuses. The Python CLI does not use `kubernetes.core` and is unaffected. See
   [Kubernetes connection environment](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#kubernetes-connection-environment-k8s_auth_).
 - **No inherited `ignore_errors: true` or `ignore_unreachable: true`.** The same entries refuse a run
@@ -1290,6 +1296,22 @@ again.
   the writes that depend on them. To handle a failed run, call the role in a block that has a
   `rescue`. See
   [Inherited `ignore_errors` and `ignore_unreachable`](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#inherited-ignore_errors-and-ignore_unreachable).
+- **No templated hub settings or `checkpoint.enabled` in extra vars.** Strictly after the
+  `K8S_AUTH_*` and inherited ignore checks, every Kubernetes-reaching entry point, the
+  `admit_internal_inputs` lookup, and the `checkpoint_phase`, `acm_decommission_confirm`, and
+  `acm_uid_guarded_delete` actions refuse templated `acm_switchover_hubs` (the whole value or
+  any nested key or value) and templated `acm_switchover_execution.checkpoint.enabled` (including
+  templated `acm_switchover_execution` or `checkpoint` mappings) supplied via `-e` / `extra_vars`
+  (`ACM515_TEMPLATED_EXTRA_VARS`, breaking in 2.0, #515). Pass literal values in `-e` or define
+  non-varying inventory/vars instead; unrelated templated fields such as
+  `acm_switchover_execution.mode` remain allowed when `checkpoint.enabled` is a literal boolean
+  (the `#630` complete-dictionary requirement still applies whenever `acm_switchover_execution`
+  is supplied; omitting the entire dictionary keeps role defaults).
+  `--start-at-task`, undocumented `tasks_from` entries, and inventory/play/vars templates whose
+  value changes during a run (including task-dependent `environment` templates) are unsupported
+  in 2.0 (enforcement deferred to 2.1). The Python CLI has no Ansible extra-vars templating and
+  is unaffected. See
+  [Templated hub and checkpoint extra vars](../../ansible_collections/tomazb/acm_switchover/docs/variable-reference.md#templated-hub-and-checkpoint-extra-vars).
 - **Execute mode needs the checkpoint.** The journal lives only in the checkpoint, so an
   executing `activation` refuses before any Restore mutation unless
   `acm_switchover_execution.checkpoint.enabled: true`, and finalization has no journal-free
@@ -1747,7 +1769,7 @@ detached-ManagedCluster refusal and each ManagedCluster delete is decided by a
 module on its own read of the hub, and that module fails its own task; the role
 does not re-derive either from a variable. The role's other working variables,
 such as the inventory reads that choose which ManagedClusters to tear down, carry the
-reserved `_acm_` prefix. Refusing those names as `-e` input comes with #517.
+reserved `_acm_` prefix and are refused when supplied as `-e` input (#517).
 
 A refusal is published as `acm_switchover_decommission_result.status: fail` with
 `refusal.reason`, `refusal.message` and `refusal.clusters`, and it fails the play.

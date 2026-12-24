@@ -268,7 +268,8 @@ def _ignoring_nodes(node, path=()):
 
 def test_no_shipped_ignore_keyword_is_inherited_by_a_role():
     """The entry check refuses an inherited ``ignore_errors`` or ``ignore_unreachable`` (#742), so the
-    collection sets one only where nothing inherits it: on ``include_role`` itself or on a task that includes nothing.
+    collection sets one only on a task that includes nothing. The best-effort Argo CD resumes after a failure use a
+    ``block`` with a ``rescue`` instead (#517), so that a policy refusal still stops the run.
     """
     inheriting = {"block", "roles", "hosts", "role", "ansible.builtin.import_role", "ansible.builtin.import_tasks"}
     role_files = [
@@ -284,8 +285,5 @@ def test_no_shipped_ignore_keyword_is_inherited_by_a_role():
                 node
             ), f"{name}: a role would inherit the ignore keyword"
             found[name] = "ansible.builtin.include_role" in node
-    assert [name for name, includes_a_role in found.items() if includes_a_role] == [
-        "playbooks/restore_only.yml: Attempt Argo CD resume on secondary hub after failure",
-        "playbooks/switchover.yml: Attempt Argo CD resume on secondary hub after failure",
-        "playbooks/switchover.yml: Attempt Argo CD resume on primary hub after failure",
-    ]
+    assert found, "the scan no longer finds the ignored reads"
+    assert [name for name, includes_a_role in found.items() if includes_a_role] == []

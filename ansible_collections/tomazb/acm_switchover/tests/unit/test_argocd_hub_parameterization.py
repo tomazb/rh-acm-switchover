@@ -238,8 +238,8 @@ def test_argocd_manage_supports_discover_only_mode():
     text = (ROLE_DIR / "main.yml").read_text()
     assert "Discover Argo CD Applications" in text
     assert "discover" in text
-    assert "import_tasks: pause.yml" in text
-    assert "import_tasks: resume.yml" in text
+    assert "include_tasks: pause.yml" in text
+    assert "include_tasks: resume.yml" in text
 
 
 ROLES_DIR = ROLE_DIR.parents[1]

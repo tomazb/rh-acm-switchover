@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import sys
+import types
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock, call, mock_open, patch
@@ -31,6 +32,15 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.checkpoint i
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.validation import (
     validate_operation_inputs,
+)
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import (
+    REFUSAL_CONFIRMATION,
+    REFUSAL_RESERVED_INPUT,
+    REFUSAL_RESULT_KEY,
+)
+from ansible_collections.tomazb.acm_switchover.tests.unit.plugins.action.argocd_replay_helpers import (
+    complete_replay,
+    in_recovery_file,
 )
 
 try:
@@ -3331,11 +3341,16 @@ _STANDALONE_HUBS = {
 }
 
 
-def _standalone_task_vars(mode="execute", hubs=None):
-    return {
+def _standalone_task_vars(mode="execute", hubs=None, confirmed=True):
+    # #517: a standalone transition needs the public confirmation outside dry_run, so the
+    # valid fixtures confirm explicitly; the refusal cells below pass confirmed=False.
+    task_vars = {
         "acm_switchover_execution": {"mode": mode},
         "acm_switchover_hubs": _STANDALONE_HUBS if hubs is None else hubs,
     }
+    if confirmed is not None:
+        task_vars["acm_switchover_decommission"] = {"confirmed": confirmed}
+    return task_vars
 
 
 @pytest.fixture
@@ -5554,13 +5569,13 @@ def test_a_damaged_identity_is_refused_with_a_message(tmp_path, phase, identity)
 
 def _mode_reader(tmp_path, operation) -> ActionModule:
     """One action per place that reads the mode, each with something to save in execute mode."""
-    path = _write_phase_checkpoint(
-        tmp_path,
-        data={
-            "migration_backups": _first_journal(),
-            "argocd_repause_required": {"failed_phase": "activation", "recorded_at": "2026-10-01T00:00:00+00:00"},
-        },
-    )
+    data: dict[str, Any] = {"migration_backups": _first_journal()}
+    if operation == "repause":
+        data["argocd_repause_required"] = {
+            "failed_phase": "activation",
+            "recorded_at": "2026-10-01T00:00:00+00:00",
+        }
+    path = _write_phase_checkpoint(tmp_path, data=data)
     if operation == "standalone":
         path.unlink()
     arguments: dict[str, dict[str, Any]] = {
@@ -5571,6 +5586,9 @@ def _mode_reader(tmp_path, operation) -> ActionModule:
     }
     checkpoint = {"enabled": True, "backend": "file", "path": str(path)}
     action = _make_checkpoint_action({**arguments[operation], "checkpoint": checkpoint})
+    if operation == "repause":
+        action._task.args["replay"] = complete_replay(path)
+        in_recovery_file(action)
     action._execute_module = MagicMock(return_value=_namespace_result("primary-uid"))
     return action
 
@@ -5579,7 +5597,13 @@ def _run_in_mode(tmp_path, operation, execution):
     """What the run returned, the checkpoint it left (timestamps dropped) and whether it wrote."""
     action = _mode_reader(tmp_path, operation)
     before = _dir_snapshot(tmp_path)
-    result = action.run(task_vars={"acm_switchover_execution": execution, "acm_switchover_hubs": _STANDALONE_HUBS})
+    result = action.run(
+        task_vars={
+            "acm_switchover_execution": execution,
+            "acm_switchover_hubs": _STANDALONE_HUBS,
+            "acm_switchover_decommission": {"confirmed": True},
+        }
+    )
 
     def timeless(value):
         times = ("created_at", "updated_at")
@@ -5741,3 +5765,240 @@ def test_the_identity_barrier_refuses_an_unknown_mode(tmp_path, mode, check_mode
 
     action._execute_module.assert_not_called()
     assert _dir_snapshot(tmp_path) == before
+
+
+# --- #517: reserved extra vars are refused before any argument check, dispatch or checkpoint access
+
+
+@pytest.fixture
+def reserved_extra_vars(monkeypatch):
+    supplied = {"_acm_effective_operation": {"restore_only": True}, "acm_switchover_operation": {}}
+    monkeypatch.setattr("ansible.utils.vars.load_extra_vars", lambda loader: supplied)
+
+
+_PHASE_CALL: dict[str, Any] = {"phase": "finalization", "status": "enter"}
+_IDENTITY_CALL: dict[str, Any] = {"identity_barrier": True, "phase": "preflight", "status": "enter"}
+# One call per dispatch branch, then calls that an argument check or an early return would answer.
+_ADMISSION_CALLS: dict[str, dict[str, Any]] = {
+    **{status: {**_PHASE_CALL, "status": status} for status in ("enter", "pass", "fail", "reset", "update")},
+    "read_facts": {"read_facts": True},
+    "teardown_record": {"teardown_record": {"key": "k", "expected_uid": "u", "phase": "delete_started"}},
+    "clear_argocd_repause": {"clear_argocd_repause": True},
+    "identity_barrier": _IDENTITY_CALL,
+    "proof_hubs": {**_IDENTITY_CALL, "phase": "activation", "proof_hubs": ["secondary"]},
+    "standalone": {"phase": "decommission", "status": "enter", "standalone_decommission_identity": True},
+    "propagate_refusal": {"propagate_refusal": {"code": REFUSAL_CONFIRMATION, "msg": "x"}},
+    "primary_prep_proof": {"primary_prep_proof": "begin"},
+    "argocd_proof": {"argocd_proof": "begin", "phase": "activation"},
+    "disabled": {**_PHASE_CALL, "checkpoint": {"enabled": False}},
+    "malformed-proof-hubs": {**_PHASE_CALL, "proof_hubs": None},
+    "malformed-identity-barrier": {**_PHASE_CALL, "identity_barrier": "maybe"},
+    "no-arguments": {},
+}
+
+
+@pytest.mark.parametrize("check_mode", [False, True])
+@pytest.mark.parametrize("call_name", sorted(_ADMISSION_CALLS))
+def test_every_checkpoint_call_refuses_reserved_extra_vars_first(tmp_path, reserved_extra_vars, call_name, check_mode):
+    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    before = _dir_snapshot(tmp_path)
+    action = _make_checkpoint_action(
+        {"checkpoint": {"enabled": True, "backend": "file", "path": str(path)}, **_ADMISSION_CALLS[call_name]}
+    )
+    action._play_context.check_mode = check_mode
+    action._execute_module = MagicMock()
+
+    with pytest.raises(AnsibleActionFail, match="_acm_effective_operation") as excinfo:
+        action.run(task_vars=_task_vars_with_operation_identity())
+
+    assert excinfo.value.result[REFUSAL_RESULT_KEY] == REFUSAL_RESERVED_INPUT
+    action._execute_module.assert_not_called()
+    assert _dir_snapshot(tmp_path) == before
+
+
+def test_a_k8s_auth_refusal_comes_before_admission(tmp_path, reserved_extra_vars, monkeypatch):
+    monkeypatch.setenv("K8S_AUTH_HOST", "https://elsewhere.invalid")
+    result = _make_checkpoint_action(dict(_PHASE_CALL)).run(task_vars=_task_vars_with_operation_identity())
+    assert result["failed"] is True and "K8S_AUTH_HOST" in result["msg"]
+    assert REFUSAL_RESULT_KEY not in result
+
+
+def test_propagate_refusal_raises_the_rescued_refusal_again():
+    action = _make_checkpoint_action(
+        {"propagate_refusal": {"code": REFUSAL_CONFIRMATION, "msg": f"Not confirmed. [{REFUSAL_CONFIRMATION}]"}}
+    )
+    with pytest.raises(AnsibleActionFail) as excinfo:
+        action.run(task_vars={})
+    assert str(excinfo.value).count(REFUSAL_CONFIRMATION) == 1
+    assert excinfo.value.result[REFUSAL_RESULT_KEY] == REFUSAL_CONFIRMATION
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"propagate_refusal": None},
+        {"propagate_refusal": {"code": "other", "msg": "x"}},
+        {"propagate_refusal": {"code": REFUSAL_CONFIRMATION, "msg": "x"}, "phase": "preflight"},
+    ],
+)
+def test_propagate_refusal_always_fails_whatever_it_is_given(args):
+    result = _make_checkpoint_action(args).run(task_vars={})
+    assert result["failed"] is True and "propagate_refusal takes only" in result["msg"]
+
+
+# ---------------------------------------------------------------------------
+# #517 case 2: the checkpoint writers repeat the confirmation rule.
+#
+# A standalone transition needs the public confirmation outside dry_run, before any
+# state is read or written, even when start-at-task or tags select it directly. A
+# teardown-record write from this collection's decommission role needs the same
+# structural authorization as the delete of the record's kind.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", ["enter", "pass", "fail", "reset"])
+@pytest.mark.parametrize("mode,check_mode", [("execute", False), ("execute", True), ("validate", False)])
+@pytest.mark.parametrize("confirmed", [None, False, "no"])
+def test_an_unconfirmed_standalone_transition_refuses_before_any_read_or_write(
+    tmp_path, standalone_args, status, mode, check_mode, confirmed
+):
+    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    before = path.read_bytes()
+    args = standalone_args(status=status)
+    args["checkpoint"]["path"] = str(path)
+    action = _make_checkpoint_action(args)
+    action._play_context.check_mode = check_mode
+    action._execute_module = MagicMock(side_effect=AssertionError("no identity read after a refusal"))
+    with pytest.raises(AnsibleActionFail) as excinfo:
+        action.run(task_vars=_standalone_task_vars(mode=mode, confirmed=confirmed))
+    assert excinfo.value.result[REFUSAL_RESULT_KEY] == REFUSAL_CONFIRMATION
+    assert path.read_bytes() == before
+
+
+def test_a_dry_run_standalone_transition_needs_no_confirmation(standalone_args):
+    args = standalone_args()
+    result, execute_module = _run_standalone(args, task_vars=_standalone_task_vars(mode="dry_run", confirmed=None))
+    assert result.get("failed") is not True, result.get("msg")
+    execute_module.assert_not_called()
+    assert not pathlib.Path(args["checkpoint"]["path"]).exists()
+
+
+def test_a_confirmed_standalone_enter_establishes_its_identity(standalone_args):
+    args = standalone_args()
+    result, execute_module = _run_standalone(args, task_vars=_standalone_task_vars(confirmed=True))
+    assert result.get("failed") is not True, result.get("msg")
+    execute_module.assert_called_once()
+    saved = json.loads(pathlib.Path(args["checkpoint"]["path"]).read_text())
+    assert saved["operation_identity"]["primary_cluster_uid"] == "primary-uid"
+
+
+class _TeardownRole:
+    _role_collection = "tomazb.acm_switchover"
+
+    def __init__(self, name):
+        self._name = name
+        self._role_path = f"/collections/tomazb/acm_switchover/roles/{name}"
+
+    def get_name(self, include_role_fqcn=True):
+        return self._name
+
+
+def _teardown_include(parent_role_name, tasks_from=None):
+    from ansible.playbook.role_include import IncludeRole
+
+    include = IncludeRole(role=_TeardownRole(parent_role_name) if parent_role_name else None)
+    include._role_path = _TeardownRole("decommission")._role_path
+    if tasks_from:
+        include._from_files = {"tasks": tasks_from}
+    return include
+
+
+_MC_KEY = "cluster.open-cluster-management.io/v1/ManagedCluster//cluster-a"
+
+
+def _in_role_teardown_write(tmp_path, key, *, include, operation=None, confirmed=None, role="decommission"):
+    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    before = path.read_bytes()
+    action = _make_checkpoint_action(
+        {
+            "checkpoint": {"enabled": True, "backend": "file", "path": str(path)},
+            "teardown_record": {"key": key, "expected_uid": "uid-1", "phase": "delete_started"},
+        }
+    )
+    action._task._role = _TeardownRole(role) if role else None
+    action._task._parent = types.SimpleNamespace(_parent=include)
+    action._execute_module = MagicMock(side_effect=AssertionError("a teardown record runs no module"))
+    task_vars = _task_vars_with_operation_identity()
+    if operation is not None:
+        task_vars["acm_switchover_operation"] = {"old_hub_action": operation}
+    if confirmed is not None:
+        task_vars["acm_switchover_decommission"] = {"confirmed": confirmed}
+    return path, before, action, task_vars
+
+
+@pytest.mark.parametrize(
+    "key,include,operation",
+    [
+        (_MC_KEY, None, "decommission"),
+        (_MC_KEY, "local", "decommission"),
+        (_MC_KEY, "finalization-secondary-mco", "secondary"),
+        (_MCO_KEY, "finalization", "secondary"),
+    ],
+    ids=["direct-role", "play-level-include", "secondary-include-other-kind", "secondary-main-entry"],
+)
+def test_an_unauthorized_in_role_teardown_write_leaves_the_checkpoint_unchanged(tmp_path, key, include, operation):
+    chain = {
+        None: None,
+        "local": _teardown_include(None),
+        "finalization-secondary-mco": _teardown_include("finalization", "delete_observability.yml"),
+        "finalization": _teardown_include("finalization"),
+    }[include]
+    path, before, action, task_vars = _in_role_teardown_write(
+        tmp_path, key, include=chain, operation=operation, confirmed=False
+    )
+    with pytest.raises(AnsibleActionFail) as excinfo:
+        action.run(task_vars=task_vars)
+    assert excinfo.value.result[REFUSAL_RESULT_KEY] == REFUSAL_CONFIRMATION
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "key,include,operation,confirmed",
+    [
+        (_MC_KEY, "finalization", "decommission", False),
+        (_MCO_KEY, "finalization-secondary-mco", "secondary", None),
+        (_MC_KEY, None, None, True),
+    ],
+    ids=["integrated", "secondary-mco", "confirmed-direct-role"],
+)
+def test_an_authorized_in_role_teardown_write_is_recorded(tmp_path, key, include, operation, confirmed):
+    chain = {
+        None: None,
+        "finalization": _teardown_include("finalization"),
+        "finalization-secondary-mco": _teardown_include("finalization", "delete_observability"),
+    }[include]
+    path, _, action, task_vars = _in_role_teardown_write(
+        tmp_path, key, include=chain, operation=operation, confirmed=confirmed
+    )
+    result = action.run(task_vars=task_vars)
+    assert result.get("failed") is not True, result.get("msg")
+    assert result["changed"] is True
+    saved = json.loads(path.read_text())
+    assert saved["operational_data"]["decommission_teardown_records"][key]["phase"] == "delete_started"
+
+
+def test_a_teardown_write_outside_the_decommission_role_keeps_its_behaviour(tmp_path):
+    path, _, action, task_vars = _in_role_teardown_write(tmp_path, _MC_KEY, include=None, role=None)
+    result = action.run(task_vars=task_vars)
+    assert result.get("failed") is not True, result.get("msg")
+    assert json.loads(path.read_text())["operational_data"]["decommission_teardown_records"][_MC_KEY]
+
+
+@pytest.mark.parametrize("mode", ["dry_run", "validate"])
+def test_a_non_mutating_in_role_teardown_record_call_reads_without_confirmation(tmp_path, mode):
+    path, before, action, task_vars = _in_role_teardown_write(tmp_path, _MC_KEY, include=None, confirmed=False)
+    task_vars["acm_switchover_execution"]["mode"] = mode
+    result = action.run(task_vars=task_vars)
+    assert result.get("failed") is not True, result.get("msg")
+    assert result["changed"] is False
+    assert path.read_bytes() == before
