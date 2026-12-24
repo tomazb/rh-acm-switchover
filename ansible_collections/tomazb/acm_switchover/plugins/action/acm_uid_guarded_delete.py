@@ -27,6 +27,8 @@ from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_in
 
 class ActionModule(ActionBase):
     TRANSFERS_FILES = False
+    _supports_check_mode = True
+    _supports_async = True
     MODULE_NAME = "tomazb.acm_switchover.acm_uid_guarded_delete"
 
     def run(self, tmp=None, task_vars=None):
@@ -47,7 +49,15 @@ class ActionModule(ActionBase):
             if not preview and not decommission_authorization(self._task, task_vars, kind=kind, templar=self._templar):
                 raise_action_refusal(confirmation_refusal())
 
+        wrap_async = bool(getattr(self._task, "async_val", 0)) and not getattr(
+            self._connection, "has_native_async", False
+        )
         result.update(
-            self._execute_module(module_name=self.MODULE_NAME, module_args=self._task.args, task_vars=task_vars)
+            self._execute_module(
+                module_name=self.MODULE_NAME,
+                module_args=self._task.args,
+                task_vars=task_vars,
+                wrap_async=wrap_async,
+            )
         )
         return result

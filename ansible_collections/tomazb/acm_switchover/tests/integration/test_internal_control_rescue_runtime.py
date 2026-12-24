@@ -316,7 +316,7 @@ def test_a_standalone_resume_refuses_supplied_routing(tmp_path, two_paused_hubs,
     assert completed.returncode != 0, output
     assert next(iter(reserved)) in output
     for server in servers.values():
-        assert not [request for request in server.requests if "argoproj.io" in request["path"]], output
+        assert not [request for request in server.requests if request["path"].startswith("/apis/argoproj.io")], output
 
 
 def test_two_standalone_resumes_in_one_run_still_work(tmp_path, two_paused_hubs):

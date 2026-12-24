@@ -421,14 +421,16 @@ def _obligation(checkpoint: Mapping, path: str) -> dict:
     }
 
 
-def _expected_hubs(operation: Mapping) -> list:
+def _expected_hubs(operation: Mapping, *, templar: Any = None) -> list:
     """The hubs a replay re-pauses, as repause_recovery.yml selects them."""
-    restore_only = _text(operation.get("restore_only", False)).lower() in ("true", "yes", "on", "1")
+    raw = operation.get("restore_only", False)
+    rendered = templar.template(raw) if templar is not None and isinstance(raw, str) else raw
+    restore_only = _text(rendered).lower() in ("true", "yes", "on", "1")
     return ["secondary"] if restore_only else ["primary", "secondary"]
 
 
 def begin_repause(
-    task: Any, checkpoint: Mapping, path: str, *, phase: Any, operation: Mapping, invocation: str
+    task: Any, checkpoint: Mapping, path: str, *, phase: Any, operation: Mapping, invocation: str, templar: Any = None
 ) -> dict:
     """A fresh replay attempt for the re-pause marker the checkpoint file records for ``phase``."""
     if not _recovery_entry(task):
@@ -438,11 +440,20 @@ def begin_repause(
     if not isinstance(marker, Mapping) or not phase or marker.get("failed_phase") != phase:
         raise proof_refusal("an Argo CD re-pause that the checkpoint does not record")
     scope = entry_scope(task, invocation)
-    return issue_attempt(_REPLAY, scope, obligation=obligation, hubs=_expected_hubs(operation), outcomes={})
+    return issue_attempt(
+        _REPLAY, scope, obligation=obligation, hubs=_expected_hubs(operation, templar=templar), outcomes={}
+    )
 
 
 def discharge_repause(
-    task: Any, replay: Any, checkpoint: Mapping, path: str, *, operation: Mapping, invocation: str
+    task: Any,
+    replay: Any,
+    checkpoint: Mapping,
+    path: str,
+    *,
+    operation: Mapping,
+    invocation: str,
+    templar: Any = None,
 ) -> dict:
     """The run ID binding of a complete replay, for the marker clear; otherwise refuse.
 
@@ -452,7 +463,7 @@ def discharge_repause(
     attempt = None
     if _recovery_entry(task):
         attempt = current_attempt(replay, _REPLAY, entry_scope(task, invocation))
-    if attempt is None or attempt["hubs"] != _expected_hubs(operation):
+    if attempt is None or attempt["hubs"] != _expected_hubs(operation, templar=templar):
         raise proof_refusal("to clear the Argo CD re-pause marker")
     if not _same(attempt["obligation"], _obligation(checkpoint, path)):
         raise _clear_refusal("the checkpoint changed since this re-pause began")

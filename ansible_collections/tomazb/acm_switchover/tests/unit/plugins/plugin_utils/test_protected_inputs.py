@@ -375,6 +375,7 @@ def test_an_authorized_step_proceeds(module):
             module_name="tomazb.acm_switchover.acm_uid_guarded_delete",
             module_args=action._task.args,
             task_vars=task_vars,
+            wrap_async=False,
         )
     else:
         assert result == {"changed": False, "authorization": "confirmed"}
@@ -437,3 +438,18 @@ def test_the_confirm_action_refuses_an_unknown_kind():
     task = _task(args={"kind": "Namespace"})
     result = _action(acm_decommission_confirm, task, EXECUTE).run(task_vars=EXECUTE)
     assert result["failed"] is True and "kind must be one of" in result["msg"]
+
+
+def test_guarded_delete_preserves_async_wrapping_after_refusal_checks():
+    assert acm_uid_guarded_delete.ActionModule._supports_async is True
+    task = _delete_task(role="finalization")
+    task.async_val = 1800
+    action = _action(acm_uid_guarded_delete, task, EXECUTE)
+    action._connection.has_native_async = False
+    assert action.run(task_vars=EXECUTE) == {"changed": True, "stage": "completed"}
+    action._execute_module.assert_called_once_with(
+        module_name="tomazb.acm_switchover.acm_uid_guarded_delete",
+        module_args=action._task.args,
+        task_vars=EXECUTE,
+        wrap_async=True,
+    )

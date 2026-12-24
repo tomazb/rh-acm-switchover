@@ -456,3 +456,52 @@ def test_after_the_clear_this_play_writes_only_the_run_id_the_replay_used(tmp_pa
     # The binding of one play says nothing about a later play's own run.
     later = in_recovery_file(_pass(path, "next-run"), play_uuid="play-2").run(task_vars=task_vars)
     assert later.get("failed") is not True, later
+
+
+@pytest.mark.parametrize(
+    ("mode", "check_mode"),
+    [("dry_run", False), ("validate", False), ("execute", True)],
+    ids=["dry-run", "validate", "check-mode"],
+)
+def test_argocd_proof_begin_does_not_preserve_corrupt_checkpoint_in_non_mutating_modes(tmp_path, mode, check_mode):
+    path = tmp_path / "corrupt-checkpoint.json"
+    path.write_text("{not-json", encoding="utf-8")
+    action = in_recovery_file(
+        _make_checkpoint_action({"argocd_proof": "begin", "phase": "activation", "checkpoint": _checkpoint(path)})
+    )
+    action._play_context.check_mode = check_mode
+    result = action.run(task_vars=_vars(mode=mode))
+    assert result.get("failed") is True
+    assert list(tmp_path.glob("corrupt-checkpoint.json.corrupt-*")) == []
+
+
+def test_argocd_proof_begin_and_clear_render_templated_restore_only(tmp_path):
+    from ansible_collections.tomazb.acm_switchover.tests.unit.plugins.plugin_utils.test_protected_inputs import (
+        trust_as_template,
+    )
+
+    path = _marked(tmp_path)
+    task_vars = {
+        **_vars(),
+        "restore_flag": True,
+        "acm_switchover_operation": {"restore_only": trust_as_template("{{ restore_flag }}")},
+    }
+    action = in_recovery_file(
+        _make_checkpoint_action({"argocd_proof": "begin", "phase": "activation", "checkpoint": _checkpoint(path)})
+    )
+    action._templar.available_variables = task_vars
+    begun = action.run(task_vars=task_vars)
+    assert begun["proof"]["hubs"] == ["secondary"]
+
+    secondary = _attest(
+        begun["proof"],
+        _sealed("secondary"),
+        hub="secondary",
+        where={"parent": recovery_role()},
+    ).run(
+        task_vars=task_vars
+    )["proof"]
+    clear_action = _clear(path, secondary)
+    clear_action._templar.available_variables = task_vars
+    cleared = clear_action.run(task_vars=task_vars)
+    assert cleared.get("failed") is not True and cleared["changed"] is True

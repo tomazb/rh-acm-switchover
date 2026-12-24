@@ -424,7 +424,12 @@ class ActionModule(ActionBase):
             path, failure = self._repause_checkpoint_path("argocd_proof begin")
             if failure is not None:
                 return failure
-            checkpoint_data = self._load_checkpoint(path)
+            execution_mode = rendered_execution_mode(task_vars, self._templar)
+            is_non_mutating = getattr(self._play_context, "check_mode", False) is True or execution_mode in {
+                "dry_run",
+                "validate",
+            }
+            checkpoint_data = self._load_checkpoint(path, preserve_corrupt=not is_non_mutating)
             if checkpoint_data.get("failed"):
                 return checkpoint_data
             replay = self._proved(
@@ -434,6 +439,7 @@ class ActionModule(ActionBase):
                 path,
                 phase=args.get("phase"),
                 operation=effective_operation(task_vars, self._templar),
+                templar=self._templar,
             )
             return {"changed": False, "proof": replay}
         outcome = self._proved(
@@ -532,6 +538,7 @@ class ActionModule(ActionBase):
                 previous,
                 path,
                 operation=effective_operation(task_vars, self._templar),
+                templar=self._templar,
             )
             checkpoint_data["updated_at"] = datetime.now(timezone.utc).isoformat()
             save_result = self._save_checkpoint(path, checkpoint_data)

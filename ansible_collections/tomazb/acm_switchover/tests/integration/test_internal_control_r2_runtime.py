@@ -583,7 +583,7 @@ def test_start_at_task_inside_argocd_manage_subtasks_cannot_bypass_discovery(
             ),
             encoding="utf-8",
         )
-        public_vars, _ = split_reserved_vars(
+        _, public_vars = split_reserved_vars(
             {
                 "acm_switchover_hubs": hubs,
                 "acm_switchover_argocd": {"mode": mode, "run_id": "run-123"},
