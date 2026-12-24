@@ -1029,16 +1029,19 @@ def test_a_retry_through_templated_hub_inputs_attests_each_hub_and_clears_the_ma
 ):
     """The attested target is the configured hub as templated, never the raw template text."""
     variables = _variables(manage=False, resume_on_failure=False)
-    variables["acm517_hub_dir"] = str(tmp_path)
-    variables["acm_switchover_hubs"] = {
-        hub: {"kubeconfig": f"{{{{ acm517_hub_dir }}}}/{hub}.kubeconfig", "context": f"{{{{ '{hub}' }}}}-hub"}
-        for hub in ("primary", "secondary")
+    internal_vars = {
+        "acm517_hub_dir": str(tmp_path),
+        "acm_switchover_hubs": {
+            hub: {"kubeconfig": f"{{{{ acm517_hub_dir }}}}/{hub}.kubeconfig", "context": f"{{{{ '{hub}' }}}}-hub"}
+            for hub in ("primary", "secondary")
+        },
     }
     run = run_distinct_hub_playbook(
         primary_applications=[_running("primary-owned")],
         secondary_applications=[_running("secondary-owned")],
         checkpoint_record=_checkpoint(migration_backups=_journal(), argocd_repause_required=_marker()),
         variables=variables,
+        internal_vars=internal_vars,
     )
     output = _output(run)
 

@@ -397,6 +397,8 @@ def run_distinct_hub_playbook(tmp_path):
             )
             _seed_fixture_defaults(vars_payload)
             inv_vars = dict(internal_vars or {})
+            if "acm_switchover_hubs" in inv_vars:  # templated hubs belong in inventory; #515 refuses them in -e
+                vars_payload.pop("acm_switchover_hubs", None)
             if mode_text is not None:  # after the defaults, which depend on the mode
                 vars_payload["run_mode"] = mode
                 vars_payload["acm_switchover_execution"]["mode"] = mode_text
