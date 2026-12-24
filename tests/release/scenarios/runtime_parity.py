@@ -23,20 +23,23 @@ _SHARED_PREFLIGHT_SEVERITY_OVERRIDES: dict[str, str] = {
 }
 
 # Shared checks that one form factor omits when passing or unconfigured
-# (see docs/artifact-schema.md, backup_validators.py, and validate_rbac.yml):
+# (see docs/artifact-schema.md and validate_rbac.yml):
 # - preflight-managed-clusters-after-latest-backup: Python emits only when it fails.
-# - preflight-managed-clusters-backup-completed: Python omits when clusters-after-backup fails.
 # - preflight-rbac-managed-clusters / preflight-rbac-import-secret-read: Collection emits only
 #   when acm_switchover_managed_clusters kubeconfigs are configured.
 # Failures of these checks remain in check_ids, failed_check_ids, and failure counts.
 _SHARED_PREFLIGHT_OPTIONAL_PASS_IDS = frozenset(
     {
         "preflight-managed-clusters-after-latest-backup",
-        "preflight-managed-clusters-backup-completed",
         "preflight-rbac-managed-clusters",
         "preflight-rbac-import-secret-read",
     }
 )
+
+# Python omits ManagedClusters in backup only when Clusters imported after backup fails
+# (modules/preflight/backup_validators.py), whereas Collection emits both independently.
+_BACKUP_COMPLETED_ID = "preflight-managed-clusters-backup-completed"
+_CLUSTERS_AFTER_BACKUP_ID = "preflight-managed-clusters-after-latest-backup"
 
 CAPABILITY_REQUIRED_FIELDS = {
     "preflight validation": (
@@ -44,7 +47,10 @@ CAPABILITY_REQUIRED_FIELDS = {
         "critical_failure_count",
         "warning_failure_count",
         "check_ids",
+        "skipped_check_ids",
         "failed_check_ids",
+        "failed_critical_check_ids",
+        "failed_warning_check_ids",
     ),
     "Argo CD management": (
         "run_id_present",
@@ -164,6 +170,31 @@ def _sorted_list(value: Any) -> list:
     return sorted(value or [])
 
 
+def _validate_preflight_summary(summary: Any, raw_status: str) -> None:
+    if summary is None:
+        return
+    if not isinstance(summary, dict):
+        raise ValueError("Preflight report 'summary' must be a mapping when present")
+
+    summary_passed = summary.get("passed")
+    if summary_passed is not None:
+        if not isinstance(summary_passed, bool):
+            raise ValueError(f"Preflight report summary.passed must be a bool: {summary_passed!r}")
+        if (raw_status == "pass") != summary_passed:
+            raise ValueError(f"Preflight report status {raw_status!r} conflicts with summary.passed={summary_passed!r}")
+
+    critical_failures = summary.get("critical_failures")
+    if critical_failures is not None:
+        if isinstance(critical_failures, bool) or not isinstance(critical_failures, int) or critical_failures < 0:
+            raise ValueError(
+                f"Preflight report summary.critical_failures must be a non-negative int: {critical_failures!r}"
+            )
+        if raw_status == "pass" and critical_failures > 0:
+            raise ValueError(
+                f"Preflight report status 'pass' conflicts with summary.critical_failures={critical_failures}"
+            )
+
+
 def _validate_preflight_header(source: Any) -> tuple[str, list[Any]]:
     if not isinstance(source, dict):
         raise ValueError("Preflight report must be a mapping")
@@ -172,18 +203,7 @@ def _validate_preflight_header(source: Any) -> tuple[str, list[Any]]:
     if not isinstance(raw_status, str) or raw_status not in _PREFLIGHT_REPORT_STATUSES:
         raise ValueError(f"Preflight report is missing a valid 'status' ('pass' or 'fail'): {raw_status!r}")
 
-    summary = source.get("summary")
-    if summary is not None:
-        if not isinstance(summary, dict):
-            raise ValueError("Preflight report 'summary' must be a mapping when present")
-        summary_passed = summary.get("passed")
-        if summary_passed is not None:
-            if not isinstance(summary_passed, bool):
-                raise ValueError(f"Preflight report summary.passed must be a bool: {summary_passed!r}")
-            if (raw_status == "pass") != summary_passed:
-                raise ValueError(
-                    f"Preflight report status {raw_status!r} conflicts with summary.passed={summary_passed!r}"
-                )
+    _validate_preflight_summary(source.get("summary"), raw_status)
 
     raw_results = source.get("results")
     if not isinstance(raw_results, list):
@@ -211,10 +231,30 @@ def _validate_preflight_entry(entry: Any, index: int) -> tuple[str, str, str]:
     return check_id, status, severity
 
 
+def _effective_preflight_status(raw_status: str, raw_critical_failed_ids: set[str]) -> str:
+    if raw_status == "pass" and raw_critical_failed_ids:
+        raise ValueError(
+            "Preflight report status 'pass' conflicts with critical failed results: "
+            f"{sorted(raw_critical_failed_ids)}"
+        )
+    if (
+        raw_status == "fail"
+        and raw_critical_failed_ids
+        and all(
+            _SHARED_PREFLIGHT_SEVERITY_OVERRIDES.get(check_id, "critical") != "critical"
+            for check_id in raw_critical_failed_ids
+        )
+    ):
+        return "pass"
+    return raw_status
+
+
 def normalize_preflight(source: dict[str, Any]) -> dict[str, Any]:
     raw_status, raw_results = _validate_preflight_header(source)
 
+    seen_shared_ids: set[str] = set()
     check_ids: set[str] = set()
+    skipped_check_ids: set[str] = set()
     failed_check_ids: set[str] = set()
     failed_critical_ids: set[str] = set()
     failed_warning_ids: set[str] = set()
@@ -227,6 +267,13 @@ def normalize_preflight(source: dict[str, Any]) -> dict[str, Any]:
             raw_critical_failed_ids.add(check_id)
 
         if check_id not in _SHARED_PREFLIGHT_IDS:
+            continue
+        if check_id in seen_shared_ids:
+            raise ValueError(f"Preflight report contains duplicate shared result id: {check_id!r}")
+        seen_shared_ids.add(check_id)
+
+        if result_status == "skip":
+            skipped_check_ids.add(check_id)
             continue
 
         if is_failed or check_id not in _SHARED_PREFLIGHT_OPTIONAL_PASS_IDS:
@@ -241,23 +288,20 @@ def normalize_preflight(source: dict[str, Any]) -> dict[str, Any]:
         elif effective_severity == "warning":
             failed_warning_ids.add(check_id)
 
-    normalized_status = raw_status
-    if (
-        raw_status == "fail"
-        and raw_critical_failed_ids
-        and all(
-            _SHARED_PREFLIGHT_SEVERITY_OVERRIDES.get(check_id, "critical") != "critical"
-            for check_id in raw_critical_failed_ids
-        )
-    ):
-        normalized_status = "pass"
+    if _CLUSTERS_AFTER_BACKUP_ID in failed_check_ids and _BACKUP_COMPLETED_ID not in failed_check_ids:
+        check_ids.discard(_BACKUP_COMPLETED_ID)
+
+    normalized_status = _effective_preflight_status(raw_status, raw_critical_failed_ids)
 
     return {
         "status": normalized_status,
         "critical_failure_count": len(failed_critical_ids),
         "warning_failure_count": len(failed_warning_ids),
         "check_ids": sorted(check_ids),
+        "skipped_check_ids": sorted(skipped_check_ids),
         "failed_check_ids": sorted(failed_check_ids),
+        "failed_critical_check_ids": sorted(failed_critical_ids),
+        "failed_warning_check_ids": sorted(failed_warning_ids),
     }
 
 

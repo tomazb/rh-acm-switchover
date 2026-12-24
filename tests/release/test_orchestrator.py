@@ -1794,6 +1794,7 @@ def test_orchestrator_preflight_and_mutating_scenario_preserves_closing_evidence
             {"check": "API Connectivity (secondary)", "passed": True, "critical": True, "message": "ok"},
             {"check": "Cluster CLI", "passed": True, "critical": True, "message": "oc found"},
             {"check": "jq availability", "passed": True, "critical": False, "message": "jq found"},
+            {"check": "ManagedClusters in backup", "passed": True, "critical": False, "message": "ok"},
             {"check": "RBAC Permissions (managed clusters)", "passed": True, "critical": False, "message": "skipped"},
             {"check": "Kubeconfig load", "passed": True, "critical": True, "message": "ok"},
             {"check": "Backup status", "passed": True, "critical": True, "message": "ok"},
@@ -1805,6 +1806,7 @@ def test_orchestrator_preflight_and_mutating_scenario_preserves_closing_evidence
             collection_preflight_result("preflight-kubeconfig-secondary-connectivity"),
             collection_preflight_result("preflight-tooling-cluster-cli", severity="warning"),
             collection_preflight_result("preflight-tooling-jq", severity="warning"),
+            collection_preflight_result("preflight-managed-clusters-backup-completed"),
             collection_preflight_result("preflight-managed-clusters-after-latest-backup"),
             collection_preflight_result("preflight-gitops-warning", severity="warning", status="fail"),
             collection_preflight_result("preflight-backup-latest"),
@@ -1907,4 +1909,5 @@ def test_runtime_parity_fails_on_real_preflight_shared_check_disagreement(tmp_pa
         "status",
         "critical_failure_count",
         "failed_check_ids",
+        "failed_critical_check_ids",
     }

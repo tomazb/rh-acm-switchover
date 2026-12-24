@@ -159,6 +159,7 @@ def test_normalize_preflight_real_passing_reports_ignore_non_shared_and_optional
         "preflight-kubeconfig-primary-connectivity",
         "preflight-kubeconfig-primary-token-expiry",
         "preflight-kubeconfig-secondary-connectivity",
+        "preflight-managed-clusters-backup-completed",
         "preflight-tooling-cluster-cli",
         "preflight-tooling-jq",
     ]
@@ -167,7 +168,10 @@ def test_normalize_preflight_real_passing_reports_ignore_non_shared_and_optional
         "critical_failure_count": 0,
         "warning_failure_count": 0,
         "check_ids": expected_shared,
+        "skipped_check_ids": [],
         "failed_check_ids": [],
+        "failed_critical_check_ids": [],
+        "failed_warning_check_ids": [],
     }
     assert normalized_collection == normalized_python
 
@@ -221,11 +225,17 @@ def test_normalize_preflight_real_reports_match_shared_critical_and_warning_fail
             "preflight-observability-object-storage-secret",
             "preflight-tooling-jq",
         ],
+        "skipped_check_ids": [],
         "failed_check_ids": [
             "preflight-dpa-secondary",
             "preflight-observability-object-storage-secret",
             "preflight-tooling-jq",
         ],
+        "failed_critical_check_ids": [
+            "preflight-dpa-secondary",
+            "preflight-observability-object-storage-secret",
+        ],
+        "failed_warning_check_ids": ["preflight-tooling-jq"],
     }
     assert normalized_collection == normalized_python
 
@@ -260,7 +270,10 @@ def test_normalize_preflight_handles_documented_cluster_cli_severity_difference(
             "preflight-kubeconfig-primary-connectivity",
             "preflight-tooling-cluster-cli",
         ],
+        "skipped_check_ids": [],
         "failed_check_ids": ["preflight-tooling-cluster-cli"],
+        "failed_critical_check_ids": [],
+        "failed_warning_check_ids": ["preflight-tooling-cluster-cli"],
     }
     assert normalized_collection == normalized_python
 
@@ -288,6 +301,48 @@ def test_normalize_preflight_matches_when_clusters_after_latest_backup_fails_on_
     assert normalized_python["status"] == "fail"
     assert normalized_python["critical_failure_count"] == 1
     assert normalized_python["failed_check_ids"] == ["preflight-managed-clusters-after-latest-backup"]
+    assert normalized_python["failed_critical_check_ids"] == ["preflight-managed-clusters-after-latest-backup"]
+
+
+def test_normalize_preflight_preserves_python_fail_header_without_failed_results() -> None:
+    # Genuine Python refusal/exit-code failure with no failed check entries and state error_count > 0.
+    python_report = _python_preflight_report(
+        [],
+        status="fail",
+        errors=[{"phase": "preflight", "error": "distinct hub contexts required"}],
+    )
+    assert python_report["summary"]["error_count"] == 1
+
+    normalized = normalize_preflight(python_report)
+
+    assert normalized == {
+        "status": "fail",
+        "critical_failure_count": 0,
+        "warning_failure_count": 0,
+        "check_ids": [],
+        "skipped_check_ids": [],
+        "failed_check_ids": [],
+        "failed_critical_check_ids": [],
+        "failed_warning_check_ids": [],
+    }
+
+
+def test_normalize_preflight_accepts_duplicate_non_shared_results() -> None:
+    # Non-shared advisories (for example per-hub orphan checks) may legitimately appear more than once.
+    collection_report = _collection_preflight_report(
+        [
+            _collection_result("preflight-kubeconfig-primary-connectivity"),
+            _collection_result("preflight-auto-import-orphan", severity="warning", status="fail", message="primary"),
+            _collection_result("preflight-auto-import-orphan", severity="warning", status="fail", message="secondary"),
+        ]
+    )
+
+    normalized = normalize_preflight(collection_report)
+
+    assert normalized["status"] == "pass"
+    assert normalized["check_ids"] == ["preflight-kubeconfig-primary-connectivity"]
+    assert normalized["warning_failure_count"] == 0
+    assert normalized["failed_check_ids"] == []
 
 
 def test_normalize_preflight_accepts_real_preflight_validator_report(monkeypatch, tmp_path: Path) -> None:
@@ -339,7 +394,7 @@ def test_normalize_preflight_accepts_real_preflight_validator_report(monkeypatch
                 _collection_result("preflight-kubeconfig-primary-connectivity"),
                 _collection_result("preflight-dpa-secondary", severity="critical", status="pass"),
             ],
-            {"status", "critical_failure_count", "failed_check_ids"},
+            {"status", "critical_failure_count", "failed_check_ids", "failed_critical_check_ids"},
         ),
         (
             "shared-warning-disagreement",
@@ -351,7 +406,7 @@ def test_normalize_preflight_accepts_real_preflight_validator_report(monkeypatch
                 _collection_result("preflight-kubeconfig-primary-connectivity"),
                 _collection_result("preflight-tooling-jq", severity="warning", status="fail"),
             ],
-            {"warning_failure_count", "failed_check_ids"},
+            {"warning_failure_count", "failed_check_ids", "failed_warning_check_ids"},
         ),
         (
             "cluster-cli-pass-vs-fail-still-detected",
@@ -363,7 +418,7 @@ def test_normalize_preflight_accepts_real_preflight_validator_report(monkeypatch
                 _collection_result("preflight-kubeconfig-primary-connectivity"),
                 _collection_result("preflight-tooling-cluster-cli", severity="warning", status="pass"),
             ],
-            {"warning_failure_count", "failed_check_ids"},
+            {"warning_failure_count", "failed_check_ids", "failed_warning_check_ids"},
         ),
         (
             "undocumented-severity-mismatch-detected",
@@ -380,7 +435,32 @@ def test_normalize_preflight_accepts_real_preflight_validator_report(monkeypatch
                 _collection_result("preflight-kubeconfig-primary-connectivity"),
                 _collection_result("preflight-dpa-secondary", severity="warning", status="fail"),
             ],
-            {"status", "critical_failure_count", "warning_failure_count"},
+            {
+                "status",
+                "critical_failure_count",
+                "warning_failure_count",
+                "failed_critical_check_ids",
+                "failed_warning_check_ids",
+            },
+        ),
+        (
+            "swapped-critical-and-warning-severities-across-two-shared-failures",
+            [
+                {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
+                {
+                    "check": "DataProtectionApplication (secondary)",
+                    "passed": False,
+                    "critical": True,
+                    "message": "fail",
+                },
+                {"check": "jq availability", "passed": False, "critical": False, "message": "missing"},
+            ],
+            [
+                _collection_result("preflight-kubeconfig-primary-connectivity"),
+                _collection_result("preflight-dpa-secondary", severity="warning", status="fail"),
+                _collection_result("preflight-tooling-jq", severity="critical", status="fail"),
+            ],
+            {"failed_critical_check_ids", "failed_warning_check_ids"},
         ),
         (
             "missing-shared-check-detected",
@@ -394,6 +474,40 @@ def test_normalize_preflight_accepts_real_preflight_validator_report(monkeypatch
             {"check_ids"},
         ),
         (
+            "missing-backup-completed-on-collection-passing-run-detected",
+            [
+                {"check": "ManagedCluster inventory", "passed": True, "critical": True, "message": "ok"},
+                {"check": "ManagedClusters in backup", "passed": True, "critical": False, "message": "ok"},
+            ],
+            [
+                _collection_result("preflight-managed-cluster-inventory"),
+                _collection_result("preflight-managed-clusters-after-latest-backup"),
+            ],
+            {"check_ids"},
+        ),
+        (
+            "missing-backup-completed-on-python-passing-run-detected",
+            [
+                {"check": "ManagedCluster inventory", "passed": True, "critical": True, "message": "ok"},
+            ],
+            [
+                _collection_result("preflight-managed-cluster-inventory"),
+                _collection_result("preflight-managed-clusters-backup-completed"),
+                _collection_result("preflight-managed-clusters-after-latest-backup"),
+            ],
+            {"check_ids"},
+        ),
+        (
+            "skipped-shared-check-disagrees-with-pass",
+            [
+                {"check": "ManagedCluster inventory", "passed": True, "critical": True, "message": "ok"},
+            ],
+            [
+                _collection_result("preflight-managed-cluster-inventory", severity="critical", status="skip"),
+            ],
+            {"check_ids", "skipped_check_ids"},
+        ),
+        (
             "optional-pass-check-failure-disagreement-detected",
             [
                 {"check": "API Connectivity (primary)", "passed": True, "critical": True, "message": "ok"},
@@ -405,7 +519,7 @@ def test_normalize_preflight_accepts_real_preflight_validator_report(monkeypatch
                     "preflight-managed-clusters-after-latest-backup", severity="critical", status="pass"
                 ),
             ],
-            {"status", "critical_failure_count", "check_ids", "failed_check_ids"},
+            {"status", "critical_failure_count", "check_ids", "failed_check_ids", "failed_critical_check_ids"},
         ),
         (
             "non-shared-critical-outcome-disagreement-detected",
@@ -461,10 +575,72 @@ def test_preflight_parity_detects_real_disagreements(
         ({"status": "pass", "summary": "bad", "results": []}, "'summary' must be a mapping"),
         ({"status": "pass", "summary": {"passed": "yes"}, "results": []}, "summary.passed must be a bool"),
         ({"status": "pass", "summary": {"passed": False}, "results": []}, "conflicts with summary.passed"),
+        (
+            {"status": "pass", "summary": {"passed": True, "critical_failures": True}, "results": []},
+            "summary.critical_failures must be a non-negative int",
+        ),
+        (
+            {"status": "pass", "summary": {"passed": True, "critical_failures": -1}, "results": []},
+            "summary.critical_failures must be a non-negative int",
+        ),
+        (
+            {"status": "pass", "summary": {"passed": True, "critical_failures": 1}, "results": []},
+            "conflicts with summary.critical_failures=1",
+        ),
+        (
+            # Passing header contradicting a shared critical failure must fail validation.
+            {
+                "status": "pass",
+                "summary": {"passed": True},
+                "results": [_collection_result("preflight-dpa-secondary", severity="critical", status="fail")],
+            },
+            "conflicts with critical failed results",
+        ),
+        (
+            # Passing header contradicting a non-shared rescue error (preflight-runtime-error) must fail validation.
+            {
+                "status": "pass",
+                "summary": {"passed": True, "critical_failures": 0},
+                "results": [
+                    _collection_result("preflight-managed-cluster-inventory"),
+                    _collection_result("preflight-runtime-error", severity="critical", status="error"),
+                ],
+            },
+            "conflicts with critical failed results",
+        ),
+        (
+            # Duplicate shared failures (fail + fail) must fail validation instead of collapsing in a set.
+            {
+                "status": "pass",
+                "results": [
+                    _collection_result("preflight-tooling-jq", severity="warning", status="fail"),
+                    _collection_result("preflight-tooling-jq", severity="warning", status="fail"),
+                ],
+            },
+            "duplicate shared result id",
+        ),
+        (
+            # Contradictory duplicate shared results (pass + fail) must fail validation.
+            {
+                "status": "pass",
+                "results": [
+                    _collection_result("preflight-tooling-jq", severity="warning", status="pass"),
+                    _collection_result("preflight-tooling-jq", severity="warning", status="fail"),
+                ],
+            },
+            "duplicate shared result id",
+        ),
         ({"status": "pass", "results": ["not-a-dict"]}, r"results\[0\] must be a mapping"),
         (
             {"status": "pass", "results": [{"id": "", "status": "pass", "severity": "critical"}]},
             "missing a non-empty string 'id'",
+        ),
+        (
+            {
+                "status": "pass",
+                "results": [{"id": "preflight-tooling-jq", "status": "skipped", "severity": "warning"}],
+            },
+            "invalid status",
         ),
         (
             {
@@ -485,6 +661,23 @@ def test_preflight_parity_detects_real_disagreements(
 def test_normalize_preflight_rejects_malformed_reports(payload, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         normalize_preflight(payload)
+
+
+def test_normalize_preflight_rejects_mutated_collection_rescue_report_header() -> None:
+    # Real Collection rescue report with non-shared preflight-runtime-error (critical/error)
+    # whose header was tampered to pass while critical_failures=1 remains in summary and results.
+    report = _collection_preflight_report(
+        [
+            _collection_result("preflight-managed-cluster-inventory"),
+            _collection_result("preflight-runtime-error", severity="critical", status="error"),
+        ]
+    )
+    assert report["status"] == "fail"
+    assert report["summary"]["critical_failures"] == 1
+
+    tampered = {**report, "status": "pass", "summary": {**report["summary"], "passed": True}}
+    with pytest.raises(ValueError, match="conflicts with summary.critical_failures=1"):
+        normalize_preflight(tampered)
 
 
 def test_normalize_argocd_management_tracks_retry_preservation() -> None:
@@ -698,18 +891,24 @@ def test_execute_runtime_parity_compares_matching_sources(tmp_path: Path) -> Non
         normalized_sources={
             "preflight validation": {
                 "python": {
-                    "status": "passed",
+                    "status": "pass",
                     "critical_failure_count": 0,
                     "warning_failure_count": 0,
                     "check_ids": ["a"],
+                    "skipped_check_ids": [],
                     "failed_check_ids": [],
+                    "failed_critical_check_ids": [],
+                    "failed_warning_check_ids": [],
                 },
                 "ansible": {
-                    "status": "passed",
+                    "status": "pass",
                     "critical_failure_count": 0,
                     "warning_failure_count": 0,
                     "check_ids": ["a"],
+                    "skipped_check_ids": [],
                     "failed_check_ids": [],
+                    "failed_critical_check_ids": [],
+                    "failed_warning_check_ids": [],
                 },
             }
         }
