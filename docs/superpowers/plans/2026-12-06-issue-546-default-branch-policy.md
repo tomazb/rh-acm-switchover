@@ -250,7 +250,7 @@ Expected: all pass, including the two new tests.
   Source", add: "A plain clone checks out `main`, which is always the
   latest release. Development happens on the `ansible` branch; do not run
   a switchover from it. To install a chosen release, see the
-  [installation guide](docs/getting-started/install.md#installation-methods)."
+  `[installation guide](docs/getting-started/install.md#installation-methods)`."
 
 - [ ] **Step 2: `install.md`, under "Installation Methods".** Before
   Method 1, add: "`main` is the default branch and always points at the
@@ -304,7 +304,7 @@ Expected: `placeholder exit: 2`, `real tag exit: 0`,
     (a push to `main`, a push of a `v*.*.*` tag, a manual run); no other
     branch push and no pull request runs it; every run publishes the tags
     it generates; to build without publishing, build locally as the
-    [container guide](../getting-started/container.md) describes.
+    `[container guide](../getting-started/container.md)` describes.
   - A subsection "### Publishing a Release": `main` always points at the
     latest release (link
     `../../AGENTS.md#repository-identity-and-primary-branch`); the release
@@ -327,7 +327,7 @@ Expected: `placeholder exit: 2`, `real tag exit: 0`,
     publishing updates intact.
   - "### Test Full Pipeline (With Publishing)" keeps its heading. Item 1
     becomes "**Fast-forward `main` to a release commit**, as described in
-    [Publishing a Release](#publishing-a-release). Never push a test commit
+    `[Publishing a Release](#publishing-a-release)`. Never push a test commit
     to `main`." Its code block is removed. Lines 97-118 stay as they are.
 
 - [ ] **Step 2: Check that #545's lines are untouched.**
