@@ -55,7 +55,7 @@ def real_kube_client_apis() -> Iterator[dict]:
     ) as custom_cls, patch("lib.kube_client.client.CoreV1Api") as core_cls, patch(
         "lib.kube_client.client.AppsV1Api"
     ) as apps_cls:
-        api_client = MagicMock(name="api_client", spec=["call_api", "configuration"])
+        api_client = MagicMock(name="api_client", spec=["call_api", "configuration", "rest_client"])
         api_client.configuration = MagicMock(name="api_client_configuration")
         new_client.return_value = api_client
         yield {

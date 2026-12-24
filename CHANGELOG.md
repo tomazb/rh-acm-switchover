@@ -384,6 +384,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--start-at-task` starts past the entry checks and is unsupported in 2.0 (#515); such
   a run can change the checkpoint and replace an earlier report even though a module refuses. The
   Python CLI is unaffected.
+- **Breaking (Collection):** the Ansible Collection refuses a run whose caller hands a role
+  `ignore_errors: true` or `ignore_unreachable: true` from the play, a block, a `roles:` entry,
+  `import_role` or the `apply` of `include_role` (#742). Under `ignore_errors` Ansible ignored the
+  refusals that protect the collection's writes and ran no `rescue`, so a role could delete what it
+  had just refused to delete and end with exit code 0. Under `ignore_unreachable` a read that did
+  not reach its host looked like one that found nothing, and the entry check itself could be passed
+  over. The entry check that refuses `K8S_AUTH_*` now refuses both, before the first Kubernetes
+  request, in check mode as well, with no checkpoint and no report written. A template must
+  resolve to false to pass. Remove the keyword; to handle a failed run,
+  call the role with `include_role` in a block that has a `rescue`. `ignore_errors: true` on
+  `include_role` itself is not inherited by the role and is not refused, so the shipped playbooks
+  are unaffected. The Python CLI is unaffected.
 
 - **Collection execute mode requires the checkpoint (R4-04).** An executing `activation` refuses
   without `acm_switchover_execution.checkpoint.enabled: true`, because the journal lives there.
@@ -738,6 +750,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   do. The later checks stay; refusal codes are unchanged, and a run without a journal is
   unaffected. See `docs/operations/usage.md` (Migration Evidence). Refs
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
+
+- **Finalization deletes and replaces only the Restore it read (#611).** The cleanup before
+  BackupSchedule enablement and the old hub's `restore-acm-passive-sync` replacement read first and
+  then wrote by name, so a Restore that another client put at the name in between was deleted
+  without being judged, or was adopted or changed on create. Both form factors now send each DELETE
+  with the UID and resourceVersion of the object they read. A Restore that only changed is read
+  again, judged by the same rule and retried, at most 4 attempts. A replacement is kept, also while
+  finalization waits for the deleted Restore to go; finalization stops with
+  `was replaced after it was read`, and a rerun starts from a fresh read. The old hub's Restore is
+  read immediately before the decision, so the collection no longer decides from a read taken
+  earlier in the pass (#608). It is created with one request: a Restore already at the name is a
+  failure and stays unchanged. The step succeeds only when one read-back shows the created UID and
+  every requested spec field. A DELETE or create without a definite answer, and a failed read, are
+  failures. A reply that names another Restore or namespace, carries another kind or apiVersion (the
+  object, a list row or the list itself), has no usable name, UID or resourceVersion, lists one name
+  twice, or lists the deleted UID under another name counts as a failed read, not as absence. A refusal that a caller ignores no longer lets the
+  collection's two steps go on to a write. A failed read while waiting for the deletion is no longer
+  retried within the wait. In the collection's `--check` mode these steps send no write request. See
+  "Deletes bound to the Restore that was read" in `docs/operations/usage.md`. Refs
+  [#611](https://github.com/tomazb/rh-acm-switchover/issues/611),
+  [#608](https://github.com/tomazb/rh-acm-switchover/issues/608).
+- **The HTTP client no longer repeats a write (#611).** The Kubernetes client's transport sent a
+  DELETE or PUT up to four times when its reply was lost, or when the API server answered 429 or 503
+  with `Retry-After`. A repeated DELETE could then report `not found` for an object that the first
+  one had deleted, or delete although the first answer was unknown. For the Python CLI's requests to
+  the two hubs, and in the collection's `acm_restore_guarded_mutation` module, only GET and HEAD are
+  now repeated there. The client for the klusterlet repair on a managed cluster is unchanged.
+  What you may notice: a Restore DELETE that is answered 429 or 503 stops finalization as
+  `was not confirmed` instead of being repeated; rerun finalization. The Python CLI's own five
+  attempts, for the calls that have them, are unchanged. A write that fails in TLS is not repeated by
+  the transport either; reads keep all the retries they had. Refs
+  [#611](https://github.com/tomazb/rh-acm-switchover/issues/611).
+- **A hub address that answers with a redirect is refused (#611).** A Kubernetes API server does not
+  redirect resource requests. Until now a redirect was followed, so a write could be sent twice, and
+  the answer for another object, or its `not found`, could stand for the requested one. A 3xx reply
+  is now an error for reads and writes: for the Python CLI's requests to the two hubs, and for the
+  collection's own modules that read, create or delete there. If the `server` of a kubeconfig points
+  to something that redirects, set it to the API server's own address. Not covered: the client for
+  the klusterlet repair on a managed cluster, collection tasks that call `kubernetes.core` modules
+  directly, and the first API discovery of the collection modules that get their client from
+  `kubernetes.core`. Refs [#611](https://github.com/tomazb/rh-acm-switchover/issues/611).
 
 - **A resumed Python activation clears a `disable-auto-import` that came back on the destination
   hub (#623).** Once the step `clear_destination_disable_auto_import` was recorded complete, a

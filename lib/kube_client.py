@@ -26,6 +26,7 @@ from tenacity import RetryCallState, retry, retry_if_exception, stop_after_attem
 from urllib3.exceptions import HTTPError, MaxRetryError, NewConnectionError, ProtocolError, ProxyError
 from urllib3.exceptions import SSLError as Urllib3SSLError
 from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
+from urllib3.util import Retry
 
 from lib.constants import (
     BACKUP_SCHEDULE_PLURAL,
@@ -672,6 +673,35 @@ def api_call(
     return decorator
 
 
+def _repeat_only_reads(api_client: Any) -> None:
+    """Leave GET and HEAD to urllib3's own retries; let it repeat no other request, and follow no redirect (#611).
+
+    urllib3 on its own also repeats a DELETE or PUT whose reply was lost, or that was answered 429
+    or 503 with Retry-After: the second one then acts on, or reports, a hub the first already
+    changed. A failed connect may still be retried, because nothing was sent. A TLS failure may
+    not, because it can also come after the request was sent. Reads keep all of these retries:
+    strict reads have no other retry layer.
+
+    An API server redirects no resource request. Following one would send a write again, or answer
+    for another object, so a 3xx reaches the caller as an ApiException with that status.
+
+    Both are given with each request: the policy depends on the method, and the SDK copies
+    ``configuration.retries`` into its pool before a caller can set it.
+    """
+    pool_manager = api_client.rest_client.pool_manager
+    urlopen = pool_manager.urlopen
+    # Only connects are left: this list excludes the methods it is used for (an empty one would
+    # allow them all), and TLS failures count as `other`, where urllib3 ignores the method.
+    write_policy = Retry(total=3, other=0, allowed_methods=frozenset({"GET", "HEAD"}))
+
+    def urlopen_by_method(method, url, **kwargs):
+        if method.upper() not in ("GET", "HEAD"):
+            kwargs["retries"] = write_policy
+        return urlopen(method, url, redirect=False, **kwargs)
+
+    pool_manager.urlopen = urlopen_by_method
+
+
 class KubeClient:
     """Wrapper for Kubernetes API client with ACM-specific helpers."""
 
@@ -712,12 +742,10 @@ class KubeClient:
 
         # Configure only this per-context ApiClient instance.
         configuration = api_client.configuration
-        # Tenacity handles retries for API calls; disable urllib3 retries to avoid double retry layers.
-        # NOTE: With this setting, the underlying HTTP client will not retry failed requests on its own.
-        #       Any operation that is not wrapped by the Tenacity-based retry decorator (e.g., @retry_api_call),
-        #       or if Tenacity is disabled/misconfigured, will perform no automatic retries and may fail on
-        #       transient network or server errors.
-        configuration.retries = 0
+        # Two retry layers: the HTTP client repeats reads as urllib3 does by default, and
+        # @retry_api_call (Tenacity) repeats whatever it wraps. A write without that decorator is
+        # therefore sent once.
+        _repeat_only_reads(api_client)
         configuration.timeout = request_timeout
         # The API server URL this context resolved to, for operator messages only (#629):
         # never a token, a certificate or other kubeconfig content. Printers pass it
@@ -1512,11 +1540,13 @@ class KubeClient:
         plural: str,
         namespace: Optional[str] = None,
         label_selector: Optional[str] = None,
+        kind: Optional[str] = None,
     ) -> StrictReadOutcome:
         """Strictly list one custom-resource kind, or fail closed.
 
         Returns ITEMS only for a positively complete inventory. No partial
         prefix is ever returned, and no failure is ever reported as empty.
+        With ``kind``, a page that is not a list of that kind is a failure too.
         """
         self._validate_resource_inputs(namespace=namespace)
 
@@ -1524,7 +1554,9 @@ class KubeClient:
         if served.status is not StrictReadStatus.ITEMS:
             return served
 
-        return self._list_discovered_custom_resources(group, version, plural, namespace, label_selector)
+        return self._list_discovered_custom_resources(
+            group, version, plural, namespace, label_selector, expected_kind=kind
+        )
 
     def list_optional_namespaced_resources_strict(
         self, group: str, version: str, plural: str, *, kind: str

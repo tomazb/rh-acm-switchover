@@ -104,7 +104,10 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants im
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_auth_env import (  # noqa: E402
     refuse_k8s_auth_env,
 )
-from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import strict_read  # noqa: E402
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.k8s_read import (  # noqa: E402
+    refuse_redirects,
+    strict_read,
+)
 
 # (name in messages, kind, resource name, object name)
 WORKLOADS = (
@@ -199,6 +202,7 @@ def read_workloads(api_client) -> dict[str, Any]:
 def run_module(module: AnsibleModule) -> None:
     try:
         api_client = get_api_client(kubeconfig=module.params["kubeconfig"], context=module.params["context"])
+        refuse_redirects(api_client)
         result = read_workloads(api_client)
     except Exception:  # noqa: BLE001 -- client construction failures echo kubeconfig content
         labels = [label for label, *_ in WORKLOADS]

@@ -570,7 +570,6 @@ def test_an_unverifiable_delete_fails_at_once_and_stays_resumable(run_activation
 _SCHEDULES = (
     "/apis/cluster.open-cluster-management.io/v1beta1/namespaces/open-cluster-management-backup/backupschedules"
 )
-_DISCOVERY_EXTRA: dict = {"_old_hub_existing_restore_info": {"resources": []}}
 # An inventory an earlier phase published that an executing run must never trust.
 _STALE = {"acm_finalization_backup_schedules_info": {"resources": [{"metadata": {"name": "stale-preseeded"}}]}}
 
@@ -593,7 +592,7 @@ def test_an_executing_discovery_reads_backup_schedules_strictly_and_fresh(run_fi
         hub,
         None,
         tasks=("discover_resources",),
-        extra={**_DISCOVERY_EXTRA, "_acm_report_schedules": True},
+        extra={"_acm_report_schedules": True},
         published=_STALE,
     )
 
@@ -605,9 +604,7 @@ def test_an_executing_discovery_reads_backup_schedules_strictly_and_fresh(run_fi
 def test_an_unproven_backup_schedule_inventory_blocks_the_executing_discovery(run_finalization, hub):
     hub.failures[("GET", _SCHEDULES)] = 403
 
-    run = run_finalization(
-        "full_restore", hub, None, tasks=("discover_resources",), extra=_DISCOVERY_EXTRA, published=_STALE
-    )
+    run = run_finalization("full_restore", hub, None, tasks=("discover_resources",), published=_STALE)
 
     assert run.completed.returncode != 0
     assert "BackupSchedule inventory" in run.output

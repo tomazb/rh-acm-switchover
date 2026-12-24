@@ -34,6 +34,19 @@ except ImportError:  # pragma: no cover - dependency declared by kubernetes.core
     NotFoundError = type("NotFoundError", (Exception,), {})  # type: ignore[misc,assignment]
 
 
+def refuse_redirects(client: Any) -> None:
+    """Let this ``kubernetes.client.ApiClient``, or the one a client wraps, follow no redirect (#611).
+
+    An API server redirects no resource request. Following one would let another object's reply, or
+    another name's 404, answer for the requested one, and would send a write again. A 3xx is then an
+    API error like any other.
+    """
+    while not hasattr(client, "rest_client"):
+        client = client.client
+    pool_manager = client.rest_client.pool_manager
+    pool_manager.urlopen = partial(pool_manager.urlopen, redirect=False)
+
+
 def _to_mapping(value: Any) -> dict | None:
     if isinstance(value, dict):
         return dict(value)
@@ -442,7 +455,15 @@ def strict_read(
             params["label_selector"] = ",".join(label_selectors)
 
     if read_mode == "list":
-        resources, status, revision = _drain_list(partial(api_client.get, resource), params)
+        expected = {"kind": f"{kind}List", "apiVersion": api_version}
+
+        def get_page(**page_params):
+            page = api_client.get(resource, **page_params)
+            named = _to_mapping(page) or {}
+            # Another type is a list of something else, so its rows and its emptiness prove nothing (#611).
+            return page if all(named.get(key, value) == value for key, value in expected.items()) else None
+
+        resources, status, revision = _drain_list(get_page, params)
         if status != "ok":
             return "error", [], None
         return "ok", list(resources or []), revision

@@ -720,7 +720,7 @@ class TestPassivePatchAcceptance:
                 for target in ("config.load_kube_config", "client.CustomObjectsApi"):
                     stack.enter_context(patch(f"lib.kube_client.{target}"))
                 # The pre-37 client shape: no `param_serialize`, so requests take the legacy `call_api` path.
-                api_client = MagicMock(name="api_client", spec=["call_api", "configuration"])
+                api_client = MagicMock(name="api_client", spec=["call_api", "configuration", "rest_client"])
                 stack.enter_context(
                     patch(
                         "lib.kube_client.config.new_client_from_config",

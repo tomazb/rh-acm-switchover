@@ -56,8 +56,9 @@ class TestActivationDiscoverResources:
 
     def test_every_strict_read_targets_the_destination_hub_except_the_preflight_primary_read(self):
         """The shared seam reads the hub its caller names (default: the secondary, the destination).
-        Parsed over every role: only preflight's expected-ManagedCluster read names the primary, and
-        the #418 controller-contract gate reads the hub its caller lists (primary_prep: both)."""
+        Parsed over every role: only preflight's expected-ManagedCluster read names the primary, the
+        #418 controller-contract gate reads the hub its caller lists (primary_prep: both), and the
+        named Restore read (#611) the hub its includes pass, checked below."""
         includes = _strict_read_includes()
         assert len(includes) >= 10, "the strict-read seam should be found across the roles"
         for path, task in includes:
@@ -67,8 +68,40 @@ class TestActivationDiscoverResources:
             elif path == ROLES_DIR / "common" / "tasks" / "require_controller_contract_hub.yml":
                 assert hub == "{{ _acm_contract_hub }}", path
                 assert task["vars"]["_acm_read"]["kind"] == "MultiClusterHub", path
+            elif path == ROLES_DIR / "finalization" / "tasks" / "read_named_restore.yml":
+                assert (hub, task["vars"]["_acm_read"]["kind"]) == ("{{ _acm_named_hub }}", "Restore"), path
             else:
                 assert hub in (None, "secondary"), f"{path}: {task.get('name')} names hub {hub!r}"
+
+    def test_each_step_deletes_and_waits_on_its_own_hub(self):
+        """#611: the generic cleanup works on the destination, the replacement on the old hub."""
+        hubs = {
+            (path.name, task["ansible.builtin.include_tasks"], task["vars"]["_acm_judged_hub"])
+            for path in FINALIZATION_DISCOVER.parent.glob("*.yml")
+            for task in _walk(yaml.safe_load(path.read_text()) or [])
+            if task.get("ansible.builtin.include_tasks")
+            in ("delete_judged_restore.yml", "wait_deleted_restores_absent.yml")
+        }
+        assert hubs == {
+            ("cleanup_restores.yml", "delete_judged_restore.yml", "secondary"),
+            ("cleanup_restores.yml", "wait_deleted_restores_absent.yml", "secondary"),
+            ("handle_old_hub.yml", "delete_judged_restore.yml", "primary"),
+            ("handle_old_hub.yml", "wait_deleted_restores_absent.yml", "primary"),
+        }
+
+    def test_each_named_restore_read_names_its_target_and_hub(self):
+        """#611: the re-read keeps the judged Restore's name and hub; the old hub's name is a constant."""
+        reads = [
+            (path.name, task["vars"]["_acm_named_restore"], task["vars"]["_acm_named_hub"])
+            for path in sorted(FINALIZATION_DISCOVER.parent.glob("*.yml"))
+            for task in _walk(yaml.safe_load(path.read_text()) or [])
+            if task.get("ansible.builtin.include_tasks") == "read_named_restore.yml"
+        ]
+        assert reads == [
+            ("delete_judged_restore_attempt.yml", "{{ _acm_judged_target.name }}", "{{ _acm_judged_hub }}"),
+            ("handle_old_hub.yml", "restore-acm-passive-sync", "primary"),
+            ("handle_old_hub.yml", "restore-acm-passive-sync", "primary"),
+        ]
 
     def test_the_override_seam_is_non_live_only(self):
         """An executing run always reads the live hub; pre-seeded reads serve dry_run/validate fixtures."""
@@ -164,69 +197,21 @@ class TestFinalizationDiscoverResources:
             when = _when_text(task)
             assert "acm_finalization_restores_info is not defined" in when
 
-    def test_old_hub_restore_reads_from_primary_hub(self):
-        """Old hub passive sync Restore must be read from the PRIMARY hub — not from the secondary.
+    def test_the_old_hub_restore_is_not_read_during_discovery(self):
+        """#608: the old hub's Restore is read where its replacement is decided, not at the phase start.
 
-        Reading old-hub restore status from the wrong hub would silently report missing data,
-        causing finalization to skip the passive sync setup on the old hub.
+        An early read decides from an outdated picture: a Restore that appeared meanwhile would
+        not be deleted, and the create would change it instead.
         """
-        k8s_info_tasks = [t for t in self.tasks if "kubernetes.core.k8s_info" in t]
-        primary_restore_reads = [
-            t
-            for t in k8s_info_tasks
-            if t.get("kubernetes.core.k8s_info", {}).get("kind") == "Restore"
-            and "primary" in str(t.get("kubernetes.core.k8s_info", {}).get("kubeconfig", ""))
-        ]
-        assert primary_restore_reads, (
-            "finalization/discover_resources.yml must read the old hub's passive sync Restore "
-            "from the PRIMARY hub kubeconfig. Reading from the wrong hub silently returns no restore."
-        )
-        for task in primary_restore_reads:
-            params = task["kubernetes.core.k8s_info"]
-            assert "primary" in str(params.get("context", "")), "Old hub Restore read must also use primary hub context"
+        for task in self.tasks:
+            for module in ("kubernetes.core.k8s_info", "tomazb.acm_switchover.acm_k8s_read_outcome"):
+                params = task.get(module) or {}
+                assert not (params.get("kind") == "Restore" and "primary" in str(params)), task.get("name")
 
-    def test_old_hub_restore_live_read_requires_execute_mode(self):
-        """Old hub Restore live read must be guarded so it does not run in dry-run mode."""
-        k8s_info_tasks = [t for t in self.tasks if "kubernetes.core.k8s_info" in t]
-        primary_restore_reads = [
-            t
-            for t in k8s_info_tasks
-            if t.get("kubernetes.core.k8s_info", {}).get("kind") == "Restore"
-            and "primary" in str(t.get("kubernetes.core.k8s_info", {}).get("kubeconfig", ""))
-        ]
-        assert (
-            primary_restore_reads
-        ), "Old hub Restore live read task must exist (see test_old_hub_restore_reads_from_primary_hub)"
-        for task in primary_restore_reads:
-            when = _when_text(task)
-            assert "!= 'dry_run'" in when, (
-                "Old hub Restore live read must be guarded by '!= dry_run' to prevent "
-                "attempting a real cluster read during dry-run operations"
-            )
-
-    def test_dry_run_seeds_empty_old_hub_restore(self):
-        """In dry-run mode, _old_hub_existing_restore_info must be seeded as empty.
-
-        Without this, dry-run tasks that reference old-hub restore state would fail with
-        an 'undefined variable' error since the live read is skipped.
-        """
-        set_fact_tasks = [t for t in self.tasks if "ansible.builtin.set_fact" in t]
-        dry_run_seed_tasks = [
-            t
-            for t in set_fact_tasks
-            if "_old_hub_existing_restore_info" in str(t.get("ansible.builtin.set_fact", {}))
-            and "dry_run" in _when_text(t)
-        ]
-        assert dry_run_seed_tasks, (
-            "finalization/discover_resources.yml must seed _old_hub_existing_restore_info "
-            "as empty in dry-run mode to prevent undefined variable errors"
-        )
-        for task in dry_run_seed_tasks:
-            fact = task["ansible.builtin.set_fact"]
-            assert "_old_hub_existing_restore_info" in fact
-            assert (
-                fact["_old_hub_existing_restore_info"].get("resources") == []
-            ), "Dry-run seed must initialize resources: [] to allow safe iteration"
+    def test_no_shipped_task_reads_the_former_old_hub_restore_fact(self):
+        """A value supplied by the caller must not decide a delete, so nothing reads the variable."""
+        for path in sorted((ROLES_DIR / "finalization").rglob("*.yml")):
+            assert "_old_hub_existing_restore_info" not in path.read_text(encoding="utf-8"), path.name
 
 
 class TestPostActivationDiscoverResources:

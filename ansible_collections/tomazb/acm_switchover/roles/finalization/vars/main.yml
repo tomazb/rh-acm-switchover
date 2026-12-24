@@ -1,0 +1,30 @@
+---
+# #611: why the Restores in _acm_restore_rows (what a caller read) cannot be told apart and bound
+# to; an empty list when every row carries the backup namespace, a usable name, UID and
+# resourceVersion, no other kind or apiVersion (a row may leave them out), and no name comes twice.
+# Whoever acts on a Restore or derives its absence judges the rows here first. The collection
+# mirror of _identifies_restore and _require_bindable_restores in modules/finalization.py.
+_acm_restore_row_problems: >-
+  {%- set problems = [] -%}
+  {%- set names = _acm_restore_rows | map(attribute='metadata.name', default='') | list -%}
+  {%- for row in _acm_restore_rows -%}
+  {%- set metadata = row.metadata | default({}, true) -%}
+  {%- set identity = [
+        metadata.name | default(none), metadata.uid | default(none), metadata.resourceVersion | default(none)
+      ] -%}
+  {%- if row.kind | default('Restore') != 'Restore'
+        or row.apiVersion | default('cluster.open-cluster-management.io/v1beta1')
+           != 'cluster.open-cluster-management.io/v1beta1'
+        or metadata.namespace | default(none) != 'open-cluster-management-backup'
+        or (identity | select('string') | map('trim') | reject('equalto', '') | list) != identity -%}
+  {%- set _ = problems.append(
+        'Restore ' ~ (metadata.name | default('unknown', true))
+        ~ ' was listed with another kind or apiVersion, without metadata.namespace'
+        ~ ' open-cluster-management-backup, or without a usable metadata.name, metadata.uid or'
+        ~ ' metadata.resourceVersion'
+      ) -%}
+  {%- elif (names | select('equalto', metadata.name) | list | length) > 1 -%}
+  {%- set _ = problems.append('Restore ' ~ metadata.name ~ ' was listed more than once') -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {{ problems | unique }}

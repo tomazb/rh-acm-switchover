@@ -32,6 +32,12 @@ SECRET = "sha256~runtime-refusal-token-must-not-print"
 # discovery makes no Kubernetes call and is tested on its own below.
 PLAYBOOKS = sorted(path.stem for path in (COLLECTION / "playbooks").glob("*.yml") if path.stem != "discovery")
 ROLES = sorted(path.parts[-3] for path in COLLECTION.glob("roles/*/tasks/main.yml") if path.parts[-3] != "discovery")
+# The documented task files a caller may enter with tasks_from.
+TASKS_FROM_ENTRIES = (
+    ("preflight", "identity_barrier"),
+    ("finalization", "handle_old_hub"),
+    ("finalization", "disable_old_hub_observability"),
+)
 _STATUS = re.compile(r"^(ok|changed|skipping|fatal|failed|included):")
 
 
@@ -232,14 +238,7 @@ def test_every_direct_role_entry_refuses_before_any_kubernetes_call(tmp_path, hu
     _assert_refused(output, tmp_path, hubs, list(environ))
 
 
-@pytest.mark.parametrize(
-    ("role", "tasks_from"),
-    [
-        ("preflight", "identity_barrier"),
-        ("finalization", "handle_old_hub"),
-        ("finalization", "disable_old_hub_observability"),
-    ],
-)
+@pytest.mark.parametrize(("role", "tasks_from"), TASKS_FROM_ENTRIES)
 def test_every_documented_tasks_from_entry_refuses(tmp_path, hubs, role, tasks_from):
     environ = ENVIRONMENTS["verify-ssl-alone"](_url(hubs["override"]))
 

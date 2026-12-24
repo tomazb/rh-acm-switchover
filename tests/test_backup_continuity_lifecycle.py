@@ -59,7 +59,9 @@ class LifecycleTransport(BackupTransport):
     def list_namespaced_custom_object(self, **kwargs):
         if kwargs["plural"] in ("backupschedules", "restores"):
             self.requests.append(("resource_list", kwargs["plural"]))
-            return page(self.schedules if kwargs["plural"] == "backupschedules" else [])
+            if kwargs["plural"] == "backupschedules":
+                return page(self.schedules)
+            return {"apiVersion": f"{kwargs['group']}/{kwargs['version']}", "kind": "RestoreList", **page([])}
         return super().list_namespaced_custom_object(**kwargs)
 
     def get_namespaced_custom_object(self, **kwargs):

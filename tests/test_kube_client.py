@@ -63,7 +63,7 @@ def mock_k8s_apis():
         "lib.kube_client.client.AppsV1Api"
     ) as mock_apps_cls:
         # The pre-37 client shape: no `param_serialize`, so requests take the legacy `call_api` path.
-        api_client = MagicMock(name="api_client", spec=["call_api", "configuration"])
+        api_client = MagicMock(name="api_client", spec=["call_api", "configuration", "rest_client"])
         api_client.configuration = MagicMock(name="api_client_configuration")
         mock_new_client.return_value = api_client
 
@@ -1325,7 +1325,6 @@ class TestKubeClientInitialization:
 
         KubeClient(context="ctx-a", request_timeout=45, disable_hostname_verification=True)
 
-        assert api_client.configuration.retries == 0
         assert api_client.configuration.timeout == 45
         assert api_client.configuration.assert_hostname is False
         mock_core_cls.assert_called_once_with(api_client)

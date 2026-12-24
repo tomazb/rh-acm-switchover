@@ -10,6 +10,7 @@ from typing import NoReturn
 
 import pytest
 import yaml
+from kubernetes.client.exceptions import ApiException
 
 import ansible_collections.tomazb.acm_switchover.plugins.module_utils.klusterlet as klusterlet_utils
 import ansible_collections.tomazb.acm_switchover.plugins.modules.acm_klusterlet_probe as probe_module
@@ -21,7 +22,9 @@ from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants im
 )
 from ansible_collections.tomazb.acm_switchover.plugins.module_utils.klusterlet import (
     build_core_v1_client,
+    build_managed_cluster_reader,
     ordered_bounded_map,
+    read_secret,
 )
 from ansible_collections.tomazb.acm_switchover.plugins.modules.acm_klusterlet_probe import (
     probe_klusterlet_connections,
@@ -29,6 +32,8 @@ from ansible_collections.tomazb.acm_switchover.plugins.modules.acm_klusterlet_pr
 from ansible_collections.tomazb.acm_switchover.plugins.modules.acm_klusterlet_remediate import (
     remediate_klusterlets,
 )
+from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
+from ansible_collections.tomazb.acm_switchover.tests.integration.transport_fake_api import CountingApi
 
 # R4-06 PR 2: a mapped cluster is inspected only after its identity is proven - a fresh
 # ManagedCluster read whose URL equals the mapped kubeconfig's server, and a spoke client
@@ -1174,3 +1179,23 @@ def test_module_entrypoints_map_unexpected_errors_to_fail_json(monkeypatch):
     monkeypatch.setattr(remediate_module, "remediate_klusterlets", fail_unexpectedly)
     with pytest.raises(_FailJson, match="boom"):
         remediate_module.main()
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda kubeconfig: build_managed_cluster_reader(kubeconfig)("cluster-a"),
+        lambda kubeconfig: read_secret(build_core_v1_client(kubeconfig), "cluster-a", "cluster-a-import"),
+    ],
+    ids=["ManagedCluster", "import-secret"],
+)
+def test_a_redirected_read_of_the_secondary_hub_fails(read, tmp_path):
+    """#611: the reply, or the 404, of another object must not answer for the one that was asked for."""
+    kubeconfig = tmp_path / "hub.kubeconfig"
+    with CountingApi("redirect") as api:
+        write_kubeconfig(kubeconfig, context="hub", server=api.url, token="fixture-token")
+        with pytest.raises(ApiException) as failure:
+            read(str(kubeconfig))
+
+        assert failure.value.status == 307
+        assert [method for method, _path in api.requests] == ["GET"]
