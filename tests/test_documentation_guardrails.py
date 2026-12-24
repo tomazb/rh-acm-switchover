@@ -267,7 +267,7 @@ def _shell_command_words(text: str) -> list:
             break
         if token is None:
             break
-        if token in _SHELL_GROUP_TOKENS or all(ch in _SHELL_CONTROL_CHARS for ch in token):
+        if token in _SHELL_GROUP_TOKENS or (token and all(ch in _SHELL_CONTROL_CHARS for ch in token)):
             break
         words.append(token)
     return words
@@ -360,6 +360,8 @@ def test_branch_install_guardrail_flags_fenced_and_inline_commands():
         "git clone -b main https://github.com/tomazb/rh-acm-switchover.git",
         "git clone -bmain https://github.com/tomazb/rh-acm-switchover.git",
         "git -C rh-acm-switchover pull origin main",
+        'git -C "" pull origin main',
+        '(git -C "" pull origin main)',
         "git fetch origin +main:main",
         "git merge origin/main",
         "git rebase refs/remotes/origin/main",
