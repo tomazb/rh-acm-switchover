@@ -264,7 +264,11 @@ branch is merged back into `ansible` with a merge commit, never a squash or a re
 coordinator runs this read-only check, which must succeed:
 
 ```bash
-git fetch --no-prune origin && git merge-base --is-ancestor origin/main origin/ansible && echo "main is an ancestor of ansible"
+git fetch --no-prune origin \
+  refs/heads/main:refs/remotes/origin/main \
+  refs/heads/ansible:refs/remotes/origin/ansible &&
+git merge-base --is-ancestor refs/remotes/origin/main refs/remotes/origin/ansible &&
+echo "main is an ancestor of ansible"
 ```
 
 The blocks do not check:

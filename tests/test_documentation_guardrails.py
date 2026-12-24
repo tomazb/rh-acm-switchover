@@ -208,11 +208,12 @@ OPERATOR_DOC_DIRS = ("docs/getting-started", "docs/operations", "docs/deployment
 # The branch policy declares each branch as "`name` is the ... branch".
 _BRANCH_DECLARATION = re.compile(r"`([^`\s]+)` is the [^`\n]*?\bbranch\b")
 _SHELL_COMMENT = re.compile(r"(?:^|\s)#(?=\s|$).*$")
-_SHELL_SEPARATOR = re.compile(r"&&|\|\||[;|]")
-_GIT_INVOCATION = re.compile(r"(?:^|\s)git\s+(.*)")
-# Where each word `git` starts in a segment. Every git command on a line is read from there to the end of the
-# segment, not to the next `git`, because an operand can be that word (`git pull git main`).
-_GIT_START = re.compile(r"(?<!\S)(?=git\s)")
+# Shell control and grouping operators that delimit commands without requiring whitespace.
+_SHELL_CONTROL_CHARS = "()&|;"
+_SHELL_GROUP_TOKENS = {"{", "}"}
+# Where each command word `git` starts: at start of line, after whitespace, or after a shell
+# control/grouping operator (`(`, `;`, `&`, `|`, `{`).
+_GIT_START = re.compile(r"(?<![^\s(;&|{])(?=git\s)")
 # Subcommands whose positional operands are refs. A `--branch`/`-b` value is a ref for any subcommand.
 _REF_SUBCOMMANDS = {"checkout", "fetch", "merge", "pull", "rebase", "reset", "switch"}
 # URLs that fetch a ref by name: GitHub archives, raw files, and pip VCS installs.
@@ -250,16 +251,35 @@ def _branch_install_logical_lines(markdown: str):
         pending = ""
 
 
+def _shell_command_words(text: str) -> list:
+    """Tokenize one shell command starting at `text`, stopping at any control or grouping operator.
+
+    Preserves quoted operands and returns all tokens parsed before an unmatched prose apostrophe.
+    """
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=_SHELL_CONTROL_CHARS)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    words = []
+    while True:
+        try:
+            token = lexer.get_token()
+        except ValueError:  # an unmatched apostrophe in later prose
+            break
+        if token is None:
+            break
+        if token in _SHELL_GROUP_TOKENS or all(ch in _SHELL_CONTROL_CHARS for ch in token):
+            break
+        words.append(token)
+    return words
+
+
 def _git_ref_operands(segment: str) -> set:
     """Whole ref operands of a git invocation: `--branch`/`-b` values and the positional operands
     of a ref-taking subcommand. Clone URLs and directories, and config values, are not refs."""
-    match = _GIT_INVOCATION.search(segment)
-    if not match:
+    words = _shell_command_words(segment)
+    if not words or words[0] != "git":
         return set()
-    try:
-        words = shlex.split(match.group(1))
-    except ValueError:  # an apostrophe in prose
-        words = match.group(1).split()
+    words = words[1:]
     while words and words[0].startswith("-"):  # global options; -C and -c take a value
         words = words[2:] if words[0] in ("-C", "-c") else words[1:]
     subcommand, operands = (words[0], words[1:]) if words else ("", [])
@@ -300,15 +320,12 @@ def _branch_install_offenders(name: str, markdown: str, branches: set) -> list:
         fetched = branches.intersection(ref for pattern in _REF_URLS for ref in pattern.findall(text))
         if fetched:
             offenders.append((number, f"fetches branch {sorted(fetched)}: {text.strip()}"))
-        for segment in _SHELL_SEPARATOR.split(text):
-            starts = [start.start() for start in _GIT_START.finditer(segment)]
-            for start, following in zip(starts, starts[1:] + [len(segment)]):
-                # Two readings, to the end of the segment and to the next `git`: the first keeps an operand
-                # that is the word `git`, the second keeps a quoted operand apart from an apostrophe in later prose.
-                refs = _git_ref_operands(segment[start:]) | _git_ref_operands(segment[start:following])
-                named = _named_branches(refs, branches)
-                if named:
-                    offenders.append((number, f"git command names branch {sorted(named)}: {segment[start:].strip()}"))
+        for match in _GIT_START.finditer(text):
+            command = text[match.start() :]
+            refs = _git_ref_operands(command)
+            named = _named_branches(refs, branches)
+            if named:
+                offenders.append((number, f"git command names branch {sorted(named)}: {command.strip()}"))
     return [f"{name}:{number} {reason}" for number, reason in sorted(offenders)]
 
 
@@ -348,6 +365,9 @@ def test_branch_install_guardrail_flags_fenced_and_inline_commands():
         "git rebase refs/remotes/origin/main",
         "git reset --hard origin/main",
         "git switch main",
+        "(cd rh-acm-switchover && git pull origin main)",
+        "(git pull origin main)",
+        "{ git pull origin main; }",
         "wget https://github.com/tomazb/rh-acm-switchover/archive/main.zip",
         "curl -fsSLO https://github.com/tomazb/rh-acm-switchover/archive/main.tar.gz",
         "pip install git+https://github.com/tomazb/rh-acm-switchover.git@main",
@@ -415,6 +435,7 @@ def test_branch_install_guardrail_accepts_tag_pins_and_prose():
             "git clone -bv2.0.0 https://github.com/tomazb/rh-acm-switchover.git",
             "git fetch --tags origin",
             'git checkout "v${VERSION}"',
+            '(cd rh-acm-switchover && git checkout "v${VERSION}")',
             "git clone https://github.com/tomazb/rh-acm-switchover.git && pip install ansible-core",
             "git clone https://github.com/tomazb/rh-acm-switchover.git && pip install ansible",
             "# Do not run git pull origin main to upgrade; check out a release tag.",
