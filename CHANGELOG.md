@@ -215,6 +215,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `main` follows releases. `AGENTS.md` now defines `main` as the default branch that always points
+  at the latest release: it moves only by fast-forward to a release commit, as a publishing step of
+  that release, and is never force-pushed. `ansible` stays the development branch.
+  `docs/getting-started/install.md` no longer downloads the `main` branch archive as the "latest
+  release" or upgrades with `git pull origin main`; it installs and upgrades from a release tag that
+  the operator picks, and the `Published image` note across `docs/getting-started/install.md`,
+  `docs/getting-started/container.md`, and `docs/operations/quickref.md` reconciles unpinned
+  `latest`/`sha-<commit>` build tags with `main` following releases. `docs/development/ci.md` holds
+  the per-release fast-forward procedure, matches `container-build.yml`'s `Test Container Image`
+  triggers (`main`, release tags, and manual runs), and no longer says to push a test commit to
+  `main`. `ci-cd.yml` no longer names the nonexistent `develop` branch. Five guardrails hold this:
+  workflow branch filters name only branches in the `AGENTS.md` branch policy; the validation
+  workflows run on pushes to every policy branch; `ci-cd.yml` and the collection workflow have no
+  path filter on push; `AGENTS.md` states the `main` rule and puts the fast-forward of `main` before
+  the tag; and operator documents contain no branch-ref download and no git command whose ref
+  operand names a policy branch. Refs
+  [#546](https://github.com/tomazb/rh-acm-switchover/issues/546).
+
 - The container image now ships the `stable-5.0` OpenShift client by default. To match an older hub,
   build the image with `--build-arg OC_VERSION=<X.Y>`. Refs
   [#423](https://github.com/tomazb/rh-acm-switchover/issues/423).
