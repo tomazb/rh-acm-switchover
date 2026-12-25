@@ -23,7 +23,7 @@ FROM registry.access.redhat.com/ubi9/ubi-minimal@sha256:ae09ecc3d754bc1726cbda3e
 LABEL name="acm-switchover" \
     vendor="tomazb" \
     url="https://github.com/tomazb/rh-acm-switchover" \
-    version="1.7.10" \
+    version="2.0.0" \
       release="1" \
       summary="ACM Hub Switchover Automation Tool" \
       description="Automated, idempotent tool for switching over Red Hat Advanced Cluster Management (ACM) from a primary hub to a secondary hub cluster." \

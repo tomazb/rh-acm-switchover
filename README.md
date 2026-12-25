@@ -1,6 +1,6 @@
 # ACM Hub Switchover Automation
 
-**Version 1.7.10** (2026-05-12)
+**Version 2.0.0** (2026-12-25)
 
 Automated, idempotent tool for switching over Red Hat Advanced Cluster Management (ACM) from a primary hub to a secondary hub cluster. Available in two form factors:
 

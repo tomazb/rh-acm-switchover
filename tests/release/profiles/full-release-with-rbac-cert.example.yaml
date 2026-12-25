@@ -1,7 +1,7 @@
 profile_version: 1
 name: lab-with-rbac-certification
 release:
-  expected_version: 1.7.10
+  expected_version: 2.0.0
   metadata_files:
     - README.md
     - CHANGELOG.md

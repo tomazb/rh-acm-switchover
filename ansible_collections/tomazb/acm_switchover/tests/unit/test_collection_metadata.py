@@ -58,6 +58,34 @@ def test_all_release_version_surfaces_match_repo_release_version():
         assert re.search(pattern, text, re.MULTILINE), f"{relative_path} should reference {expected_version}"
 
 
+def test_all_release_profile_examples_match_repo_release_version():
+    init_text = (REPO_ROOT / "lib" / "__init__.py").read_text()
+    match = re.search(r'__version__ = "([^"]+)"', init_text)
+    assert match, "Could not find lib.__version__"
+    expected_version = match.group(1)
+
+    profiles_dir = REPO_ROOT / "tests" / "release" / "profiles"
+    versioned_profiles = {}
+    for profile_path in sorted(profiles_dir.glob("*.example.yaml")):
+        data = yaml.safe_load(profile_path.read_text()) or {}
+        release = data.get("release")
+        if isinstance(release, dict) and "expected_version" in release:
+            versioned_profiles[profile_path.name] = release["expected_version"]
+
+    required_profiles = {
+        "full-release.example.yaml",
+        "argocd-release.example.yaml",
+        "full-release-with-rbac-cert.example.yaml",
+    }
+    missing = sorted(required_profiles - set(versioned_profiles))
+    assert not missing, f"Missing expected versioned release profiles: {missing}"
+
+    for profile_name, actual_version in versioned_profiles.items():
+        assert (
+            actual_version == expected_version
+        ), f"tests/release/profiles/{profile_name} expected_version={actual_version!r} != {expected_version!r}"
+
+
 def test_collection_license_metadata_matches_repo_license():
     galaxy_data = yaml.safe_load((COLLECTION_ROOT / "galaxy.yml").read_text())
     license_text = (REPO_ROOT / "LICENSE").read_text()
