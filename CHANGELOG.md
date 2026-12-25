@@ -45,12 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   supplied settings dictionaries ([#630](https://github.com/tomazb/rh-acm-switchover/issues/630)),
   `K8S_AUTH_*` environment variables (breaking for AAP jobs with an attached OpenShift/Kubernetes
   API Bearer Token credential; [#669](https://github.com/tomazb/rh-acm-switchover/issues/669)),
-  inherited `ignore_errors`/`ignore_unreachable`
-  ([#742](https://github.com/tomazb/rh-acm-switchover/issues/742)), reserved internal variable
-  names in `-e` / `extra_vars` ([#517](https://github.com/tomazb/rh-acm-switchover/issues/517)),
-  and templated hub settings or `checkpoint.enabled` in `-e` / `extra_vars`
+  inherited `ignore_errors: true` / `ignore_unreachable: true` (a resolved `false` value is
+  permitted; [#742](https://github.com/tomazb/rh-acm-switchover/issues/742)), and templated hub
+  settings or `checkpoint.enabled` in `-e` / `extra_vars`
   ([#515](https://github.com/tomazb/rh-acm-switchover/issues/515)) are refused before any
   Kubernetes API call.
+- **Ansible Collection protected-decision and action guards
+  ([#517](https://github.com/tomazb/rh-acm-switchover/issues/517)):** Reserved internal variable
+  names supplied via `-e` / `extra_vars` are refused at protected preflight verdict, primary
+  preparation, decommission, and Argo CD recovery decisions and in the three protected action
+  plugins (see `ansible_collections/tomazb/acm_switchover/docs/variable-reference.md`).
 - **Restore-only default ManagedCluster floor:** Omitted `--min-managed-clusters` (Python CLI) /
   `acm_switchover_operation.min_managed_clusters` (Collection) in restore-only now defaults to `1`
   non-local ManagedCluster instead of `0`; empty restore targets require explicit `0`.
@@ -68,8 +72,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Verification and Evidence Scope
 
 - Hosted CI matrices (Python 3.11–3.14 and `kubernetes-min-client-cli`; Collection `min`,
-  `current`, and `newest-python` lanes plus `ansible-engine-parity`), non-live release static gates
-  (including `ansible-test sanity` and collection archive verification), and multi-arch
+  `current`, and `newest-python` lanes in `ansible-collection-foundation` — including collection
+  archive verification via `check_collection_archive.py` and installed-archive playbook syntax
+  checks — plus `ansible-engine-parity`), non-live release static gates (including `ansible-test
+  sanity`, collection build, and source-tree playbook syntax checks), and multi-arch
   (`linux/amd64`, `linux/arm64`) container build/smoke checks validate the release commit.
 - Live end-to-end lab runs ([#424](https://github.com/tomazb/rh-acm-switchover/issues/424)) are
   reported strictly as **non-certification live evidence** (not formal certification).
@@ -90,15 +96,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Argo CD management on retry / resume
   ([#586](https://github.com/tomazb/rh-acm-switchover/issues/586)):** Once a migration journal
   exists — or when resuming past primary preparation (or preflight in restore-only) — turning Argo
-  CD management on (`--argocd-manage` / `acm_switchover_argocd.manage: true`) for a retry, or
-  manually resuming Applications before retrying, does not pause those Applications. Tracked in
+  CD management on (`--argocd-manage` / `acm_switchover_features.argocd.manage: true`) for a retry,
+  or manually resuming Applications before retrying, does not trigger the ordinary pause on retry
+  (a recorded rescue re-pause obligation is handled separately). Tracked in
   [#586](https://github.com/tomazb/rh-acm-switchover/issues/586) (milestone 2.1).
-- **Remaining templated collection inputs
+- **Remaining dynamic templated collection inputs
   ([#515](https://github.com/tomazb/rh-acm-switchover/issues/515),
   [#740](https://github.com/tomazb/rh-acm-switchover/issues/740)):** 2.0 enforces refusal of
-  templated hub settings and `checkpoint.enabled` in `-e` / `extra_vars`; templated
-  non-hub/non-`checkpoint.enabled` extra vars and templated inventory/host/group variables remain
-  unsupported in 2.0 and are tracked for enforcement in 2.1.
+  templated hub settings and `checkpoint.enabled` in `-e` / `extra_vars`. Stable inventory values
+  and stable templated fields (such as `acm_switchover_execution.mode` when `checkpoint.enabled` is
+  a literal boolean in a complete dictionary) are supported; templates whose values change during a
+  run (in other extra vars or in inventory/host/group variables) remain unsupported in 2.0 and are
+  tracked for enforcement in 2.1.
 - **No real-time E2E background resource monitor
   ([#610](https://github.com/tomazb/rh-acm-switchover/issues/610)):** The removed
   `phase_monitor.sh` background resource monitor has no replacement in 2.0.
