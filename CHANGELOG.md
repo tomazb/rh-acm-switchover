@@ -74,12 +74,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hosted CI matrices (Python 3.11–3.14 and `kubernetes-min-client-cli`; Collection `min`,
   `current`, and `newest-python` lanes in `ansible-collection-foundation` — including collection
   archive verification via `check_collection_archive.py` and installed-archive playbook syntax
-  checks — plus `ansible-engine-parity`), non-live release static gates (including `ansible-test
-  sanity`, collection build, and source-tree playbook syntax checks), and multi-arch
-  (`linux/amd64`, `linux/arm64`) container build/smoke checks validate the release commit.
-- Live end-to-end lab runs ([#424](https://github.com/tomazb/rh-acm-switchover/issues/424)) are
-  reported strictly as **non-certification live evidence** (not formal certification).
-  Controller-owned Phase 9 certification segments
+  checks — plus `ansible-engine-parity`) and non-live release static gates (including `ansible-test
+  sanity`, collection build, and source-tree playbook syntax checks) cover the release commit;
+  multi-arch (`linux/amd64`, `linux/arm64`) container image build and digest smoke checks run via
+  `container-build.yml` on `release-2.0` rehearsal and at release publication (`main` and the
+  `v2.0.0` tag).
+- Planned live end-to-end lab runs ([#424](https://github.com/tomazb/rh-acm-switchover/issues/424))
+  on the release commit will be reported strictly as **non-certification live evidence** (not formal
+  certification). Controller-owned Phase 9 certification segments
   ([#192](https://github.com/tomazb/rh-acm-switchover/issues/192)–[#195](https://github.com/tomazb/rh-acm-switchover/issues/195))
   and full [#121](https://github.com/tomazb/rh-acm-switchover/issues/121) certification continue
   after 2.0.
@@ -104,12 +106,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#586](https://github.com/tomazb/rh-acm-switchover/issues/586) (milestone 2.1).
 - **Remaining dynamic templated collection inputs
   ([#515](https://github.com/tomazb/rh-acm-switchover/issues/515),
-  [#740](https://github.com/tomazb/rh-acm-switchover/issues/740)):** 2.0 enforces refusal of
+  [#747](https://github.com/tomazb/rh-acm-switchover/issues/747)):** 2.0 enforces refusal of
   templated hub settings and `checkpoint.enabled` in `-e` / `extra_vars`. Stable inventory values
   and stable templated fields (such as `acm_switchover_execution.mode` when `checkpoint.enabled` is
   a literal boolean in a complete dictionary) are supported; templates whose values change during a
   run (in other extra vars or in inventory/host/group variables) remain unsupported in 2.0 and are
-  tracked for enforcement in 2.1.
+  tracked for enforcement in 2.1 ([#747](https://github.com/tomazb/rh-acm-switchover/issues/747)).
 - **No real-time E2E background resource monitor
   ([#610](https://github.com/tomazb/rh-acm-switchover/issues/610)):** The removed
   `phase_monitor.sh` background resource monitor has no replacement in 2.0.
