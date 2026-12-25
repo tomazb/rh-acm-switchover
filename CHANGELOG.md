@@ -95,10 +95,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#603](https://github.com/tomazb/rh-acm-switchover/issues/603) (milestone 2.1).
 - **Argo CD management on retry / resume
   ([#586](https://github.com/tomazb/rh-acm-switchover/issues/586)):** Once a migration journal
-  exists — or when resuming past primary preparation (or preflight in restore-only) — turning Argo
-  CD management on (`--argocd-manage` / `acm_switchover_features.argocd.manage: true`) for a retry,
-  or manually resuming Applications before retrying, does not trigger the ordinary pause on retry
-  (a recorded rescue re-pause obligation is handled separately). Tracked in
+  exists — or when resuming past primary preparation (or past preflight in Python CLI
+  restore-only) — turning Argo CD management on (`--argocd-manage` /
+  `acm_switchover_features.argocd.manage: true`) for a retry, or manually resuming Applications
+  before retrying, does not trigger the ordinary pause on retry (a recorded rescue re-pause
+  obligation is handled separately); in Collection restore-only, retrying after preflight can still
+  trigger the ordinary pause when no migration journal exists. Tracked in
   [#586](https://github.com/tomazb/rh-acm-switchover/issues/586) (milestone 2.1).
 - **Remaining dynamic templated collection inputs
   ([#515](https://github.com/tomazb/rh-acm-switchover/issues/515),
