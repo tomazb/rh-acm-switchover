@@ -320,7 +320,7 @@ def _pp_pass_args(path, attempt, entry, pause):
 
 
 def _pp_bound_pass(tmp_path):
-    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    path, _record = _write_checkpoint_with_lifecycle(tmp_path)
     attempt = _pp_attempt()
     pause = _pp_pause(attempt, _pp_discovery(attempt))
     entry = {"skipped_phase": False, "primary_prep_attempt": attempt["id"]}
@@ -383,7 +383,7 @@ def test_the_binding_arguments_belong_to_the_roles_own_enter_and_pass(tmp_path, 
 
 
 def test_a_primary_prep_checkpoint_task_outside_the_role_needs_no_attempt(tmp_path):
-    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    path, _record = _write_checkpoint_with_lifecycle(tmp_path)
     args = {"phase": "primary_prep", "status": "enter", "checkpoint": _pp_checkpoint(path)}
     result = _pp_action(args, role_name=None).run(task_vars=_task_vars_with_operation_identity())
     assert result.get("failed") is not True, result
@@ -391,7 +391,7 @@ def test_a_primary_prep_checkpoint_task_outside_the_role_needs_no_attempt(tmp_pa
 
 
 def test_the_role_enter_belongs_to_the_current_attempt_with_checkpointing_disabled_too(tmp_path):
-    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    path, _record = _write_checkpoint_with_lifecycle(tmp_path)
     before = path.read_bytes()
     enter = {"phase": "primary_prep", "status": "enter", "checkpoint": _pp_checkpoint(path, enabled=False)}
     _pp_refused(enter)

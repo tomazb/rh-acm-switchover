@@ -155,7 +155,7 @@ def test_ready_means_every_desired_replica_of_the_current_generation(
 
     ready = {"observatorium-api": api_ready, "thanos-compact": compact_ready}
     assert result["not_ready"] == [label for label, expected in ready.items() if not expected]
-    assert all(type(count) is int for count in result["ready_replicas"].values())
+    assert all(isinstance(count, int) and not isinstance(count, bool) for count in result["ready_replicas"].values())
 
 
 def test_a_reply_without_a_generation_is_not_ready(monkeypatch, module):

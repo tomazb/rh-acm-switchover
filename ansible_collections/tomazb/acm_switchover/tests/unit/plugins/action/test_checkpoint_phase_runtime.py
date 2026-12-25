@@ -5458,7 +5458,7 @@ def test_only_a_full_reset_at_the_barrier_rewrites_a_record_of_another_schema(tm
 
 
 def test_a_full_reset_at_a_later_phase_does_not_rewrite_a_legacy_record(tmp_path):
-    _, path = _bound_record_of_another_schema(tmp_path, "1.0")
+    _args, path = _bound_record_of_another_schema(tmp_path, "1.0")
     before = _dir_snapshot(tmp_path)
 
     result = _enter_action(path, reset=True).run(task_vars=_task_vars_for_mode("execute"))
@@ -5471,7 +5471,7 @@ def test_a_full_reset_at_a_later_phase_does_not_rewrite_a_legacy_record(tmp_path
 @pytest.mark.parametrize("mode, check_mode", [("dry_run", False), ("validate", False), ("execute", True)])
 def test_a_previewed_rewind_still_passes_over_another_schema(tmp_path, mode, check_mode):
     """In a playbook run the barrier refuses the record first (#646), in these modes too."""
-    _, path = _bound_record_of_another_schema(tmp_path, "3.0")
+    _args, path = _bound_record_of_another_schema(tmp_path, "3.0")
     before = _dir_snapshot(tmp_path)
     action = _enter_action(path, reset_from="primary_prep")
     action._play_context.check_mode = check_mode
@@ -5626,7 +5626,7 @@ def test_a_templated_mode_does_what_the_mode_it_renders_does(tmp_path, operation
     execution = {"mode": _templated(mode)} if shape == "mode" else trust_as_template("{{ execution_%s }}" % mode)
 
     assert _run_in_mode(tmp_path, operation, execution) == literal
-    result, _, wrote, _ = literal
+    result, _stored_record, wrote, _reads = literal
     assert result.get("failed") is not True, result
     assert wrote is (mode == "execute")
 
@@ -5800,7 +5800,7 @@ _ADMISSION_CALLS: dict[str, dict[str, Any]] = {
 @pytest.mark.parametrize("check_mode", [False, True])
 @pytest.mark.parametrize("call_name", sorted(_ADMISSION_CALLS))
 def test_every_checkpoint_call_refuses_reserved_extra_vars_first(tmp_path, reserved_extra_vars, call_name, check_mode):
-    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    path, _record = _write_checkpoint_with_lifecycle(tmp_path)
     before = _dir_snapshot(tmp_path)
     action = _make_checkpoint_action(
         {"checkpoint": {"enabled": True, "backend": "file", "path": str(path)}, **_ADMISSION_CALLS[call_name]}
@@ -5862,7 +5862,7 @@ def test_propagate_refusal_always_fails_whatever_it_is_given(args):
 def test_an_unconfirmed_standalone_transition_refuses_before_any_read_or_write(
     tmp_path, standalone_args, status, mode, check_mode, confirmed
 ):
-    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    path, _record = _write_checkpoint_with_lifecycle(tmp_path)
     before = path.read_bytes()
     args = standalone_args(status=status)
     args["checkpoint"]["path"] = str(path)
@@ -5917,7 +5917,7 @@ _MC_KEY = "cluster.open-cluster-management.io/v1/ManagedCluster//cluster-a"
 
 
 def _in_role_teardown_write(tmp_path, key, *, include, operation=None, confirmed=None, role="decommission"):
-    path, _ = _write_checkpoint_with_lifecycle(tmp_path)
+    path, _record = _write_checkpoint_with_lifecycle(tmp_path)
     before = path.read_bytes()
     action = _make_checkpoint_action(
         {
@@ -5977,7 +5977,7 @@ def test_an_authorized_in_role_teardown_write_is_recorded(tmp_path, key, include
         "finalization": _teardown_include("finalization"),
         "finalization-secondary-mco": _teardown_include("finalization", "delete_observability"),
     }[include]
-    path, _, action, task_vars = _in_role_teardown_write(
+    path, _before, action, task_vars = _in_role_teardown_write(
         tmp_path, key, include=chain, operation=operation, confirmed=confirmed
     )
     result = action.run(task_vars=task_vars)
@@ -5988,7 +5988,7 @@ def test_an_authorized_in_role_teardown_write_is_recorded(tmp_path, key, include
 
 
 def test_a_teardown_write_outside_the_decommission_role_keeps_its_behaviour(tmp_path):
-    path, _, action, task_vars = _in_role_teardown_write(tmp_path, _MC_KEY, include=None, role=None)
+    path, _before, action, task_vars = _in_role_teardown_write(tmp_path, _MC_KEY, include=None, role=None)
     result = action.run(task_vars=task_vars)
     assert result.get("failed") is not True, result.get("msg")
     assert json.loads(path.read_text())["operational_data"]["decommission_teardown_records"][_MC_KEY]
