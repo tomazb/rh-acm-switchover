@@ -4320,7 +4320,7 @@ def _assert_refused_without_mutation(result: dict, code: str, at: str) -> None:
     """The run stopped on ``code`` at ``at``: no DELETE, no checkpoint change, no success."""
     refusals = _policy_refusals(result)
     assert refusals and refusals[0] == (at, code), refusals or _failed_task_names(result)
-    assert {found for _, found in refusals} == {code}, "the refusal must keep its code to the end"
+    assert {found for _task_name, found in refusals} == {code}, "the refusal must keep its code to the end"
     assert result["returncode"] != 0
     assert result["delete_calls"] == []
     checkpoint = result["checkpoint"]
@@ -4578,7 +4578,7 @@ def test_the_integrated_path_refuses_a_forged_decommission_outcome(forged):
     result = run_decommission_role(integrated_finalization=True, extra_vars_overrides=forged)
 
     refusals = _policy_refusals(result)
-    assert {code for _, code in refusals} == {"ACM517_RESERVED_EXTRA_VARS"}, _failed_task_names(result)
+    assert {code for _task_name, code in refusals} == {"ACM517_RESERVED_EXTRA_VARS"}, _failed_task_names(result)
     assert result["returncode"] != 0
     assert result["requests"] == [] and result["delete_calls"] == []
     assert "acm_switchover_old_hub_disposition" not in result["facts"]
@@ -4989,7 +4989,7 @@ def _collection_with_policy_refusal(tmp_path: pathlib.Path, where: str) -> pathl
     The refusal is raised by the checkpoint action, as a real guard raises it, inside the
     block whose rescue must re-raise it. The shipped role is never modified.
     """
-    task_file, marker, indent, condition, _ = _REFUSAL_INJECTION_POINTS[where]
+    task_file, marker, indent, condition, _label = _REFUSAL_INJECTION_POINTS[where]
     collection = ROLES_DIR.parent
     root = tmp_path / "collection-root"
     collection_copy = root / "ansible_collections" / "tomazb" / "acm_switchover"
@@ -5043,7 +5043,7 @@ def test_a_policy_refusal_inside_a_substep_is_re_raised_and_reports_no_outcome(t
 
     refusals = _policy_refusals(result)
     assert refusals and refusals[0][0] == _INJECTED_REFUSAL, _failed_task_names(result)
-    assert {code for _, code in refusals} == {"ACM517_DECOMMISSION_CONFIRMATION"}
+    assert {code for _task_name, code in refusals} == {"ACM517_DECOMMISSION_CONFIRMATION"}
     assert refusals[-1][0] == f"Re-raise a policy refusal before {last}"
     assert result["returncode"] != 0
     ran = {task["name"] for task in result["tasks"] if not task["skipped"]}

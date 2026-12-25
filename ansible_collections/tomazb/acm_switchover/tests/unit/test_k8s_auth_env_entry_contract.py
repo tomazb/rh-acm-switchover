@@ -202,7 +202,7 @@ def _guard_occurrences():
 def test_every_k8s_auth_guard_is_untagged_unconditional_and_never_ignored():
     guards = list(_guard_occurrences())
     # 8 role entries, 2 adapters, 4 playbook pre_tasks and 4 report-writing rescue/always sections.
-    assert len(guards) == 18, [where for where, _ in guards]
+    assert len(guards) == 18, [where for where, _task in guards]
     for where, task in guards:
         _assert_unconditional(task, where)
 
@@ -240,7 +240,7 @@ def test_every_report_writing_rescue_or_always_section_starts_with_the_guard():
     earlier evidence after the refusal, so it refuses first.
     """
     sections = list(_report_writing_sections())
-    where = sorted(name for name, _ in sections)
+    where = sorted(name for name, _items in sections)
     assert where == [
         "playbooks/restore_only.yml: Run restore-only phases always",
         "playbooks/switchover.yml: Run switchover phases with reporting always",

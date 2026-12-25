@@ -97,7 +97,7 @@ def _barrier(args, *, mode="execute", check_mode=False):
 def test_a_rewind_does_not_carry_the_checkpoint_to_other_hubs(
     tmp_path, completed, reset_from, journal, uids, mode, check_mode
 ):
-    args, _ = _recorded(tmp_path, uids=uids, completed=completed, journal=journal)
+    args, _path = _recorded(tmp_path, uids=uids, completed=completed, journal=journal)
     args["checkpoint"]["reset_from"] = reset_from
     before = _dir_snapshot(tmp_path)
 
@@ -137,7 +137,7 @@ def test_the_full_reset_is_the_way_to_other_hubs(tmp_path, journal):
 )
 def test_a_rewind_of_preflight_does_not_bind_other_hubs(tmp_path, owed, uids, mode, check_mode):
     """It prunes every phase, but keeps operational_data, which is owed to the recorded hubs."""
-    args, _ = _recorded(tmp_path, uids=uids, completed=("preflight", "primary_prep"), operational_data=owed)
+    args, _path = _recorded(tmp_path, uids=uids, completed=("preflight", "primary_prep"), operational_data=owed)
     args["checkpoint"]["reset_from"] = "preflight"
     before = _dir_snapshot(tmp_path)
 
@@ -178,7 +178,7 @@ def test_a_rewind_on_the_recorded_hubs_stays_allowed(tmp_path, reset_from, journ
 @pytest.mark.parametrize("journal", [True, False], ids=["journal", "journal-free"])
 def test_a_rewind_that_prunes_nothing_does_not_excuse_another_operation(tmp_path, journal, mode, check_mode):
     """It passed the barrier, and the first journal write refused it without a way out."""
-    args, _ = _recorded(
+    args, _path = _recorded(
         tmp_path, completed=("preflight", "primary_prep", "activation", "post_activation"), journal=journal
     )
     args["checkpoint"]["reset_from"] = "finalization"
@@ -196,7 +196,7 @@ def test_a_rewind_that_prunes_nothing_does_not_excuse_another_operation(tmp_path
 @RUN_MODES
 @pytest.mark.parametrize("reset_from", ["preflight", "primary_prep", "activation"])
 def test_a_rewind_does_not_bind_completed_phases_that_name_no_hub(tmp_path, reset_from, mode, check_mode):
-    args, _ = _recorded(tmp_path, completed=("preflight", "primary_prep"), operation_identity=None)
+    args, _path = _recorded(tmp_path, completed=("preflight", "primary_prep"), operation_identity=None)
     args["checkpoint"]["reset_from"] = reset_from
     before = _dir_snapshot(tmp_path)
 
@@ -259,7 +259,7 @@ def test_the_full_reset_discards_another_schema(tmp_path, schema):
     ids=["preflight", "activation", "clear-repause", "read-facts", "teardown-record"],
 )
 def test_an_identity_barrier_that_is_not_a_boolean_is_refused(tmp_path, extra, value):
-    args, _ = _recorded(tmp_path, uids=OTHER_SECONDARY, completed=("preflight",))
+    args, _path = _recorded(tmp_path, uids=OTHER_SECONDARY, completed=("preflight",))
     before = _dir_snapshot(tmp_path)
     action = _make_checkpoint_action({**args, **extra, "identity_barrier": value})
 
@@ -301,7 +301,7 @@ def test_a_preview_refuses_the_full_reset(tmp_path, mode, check_mode, existing):
 @pytest.mark.parametrize("uids", [_BOUND_UIDS, OTHER_SECONDARY], ids=["recorded-hubs", "other-hub"])
 @pytest.mark.parametrize("schema", ["2.0", "3.0"])
 def test_validate_accepts_the_full_reset_and_reports_no_skipped_phase(tmp_path, schema, uids):
-    args, _ = _recorded(tmp_path, uids=uids, completed=("preflight", "primary_prep"), schema_version=schema)
+    args, _path = _recorded(tmp_path, uids=uids, completed=("preflight", "primary_prep"), schema_version=schema)
     args["checkpoint"]["reset"] = True
     before = _dir_snapshot(tmp_path)
 
@@ -504,7 +504,7 @@ def test_completing_the_identity_keeps_the_phase_the_run_is_in(tmp_path):
 def test_a_proof_applies_the_version_rule_and_writes_nothing(
     tmp_path, version, refused, phase, proof, mode, check_mode
 ):
-    args, _ = _versioned(tmp_path, version, completed=("activation",), journal=True)
+    args, _path = _versioned(tmp_path, version, completed=("activation",), journal=True)
     args["phase"] = phase
     if proof:
         args["proof_hubs"] = ["primary", "secondary"]
@@ -520,7 +520,7 @@ def test_a_proof_applies_the_version_rule_and_writes_nothing(
 @pytest.mark.parametrize("journal", [True, False], ids=["journal", "journal-free"])
 @pytest.mark.parametrize("reset_from", [None, "preflight", "activation"])
 def test_another_version_is_refused_with_both_ways_out(tmp_path, reset_from, journal, mode, check_mode):
-    args, _ = _versioned(tmp_path, "0.0.1", completed=("preflight", "primary_prep", "activation"), journal=journal)
+    args, _path = _versioned(tmp_path, "0.0.1", completed=("preflight", "primary_prep", "activation"), journal=journal)
     if reset_from:
         args["checkpoint"]["reset_from"] = reset_from
     before = _dir_snapshot(tmp_path)

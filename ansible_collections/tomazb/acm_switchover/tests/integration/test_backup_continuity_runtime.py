@@ -354,7 +354,7 @@ def test_a_completed_direct_entry_flow_without_a_preflight_marker_is_assessed(
     def direct_entry(state):
         state["completed_phases"] = ["activation", "post_activation", "finalization"]
 
-    result, p, s, path, before, _ = run_backup_entry(
+    result, p, s, path, before, _unused = run_backup_entry(
         route=route,
         restore=restore,
         good=True,

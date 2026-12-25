@@ -16,16 +16,19 @@ from pathlib import Path
 import pytest
 import yaml
 from test_checkpoint_rewind_fence_runtime import _transition
-from test_direct_entry_journal_runtime import (  # noqa: F401
+from test_direct_entry_journal_runtime import (
     BARRIER,
     BOUND,
     _enter_activation,
     _save_backup_schedule,
-    flow,
 )
+from test_direct_entry_journal_runtime import flow as _flow_fixture
 from test_journal_rescue_runtime import _checkpoint, _journal, _marker, _running, _variables, _writes
 
 from ansible_collections.tomazb.acm_switchover.tests.conftest import COLLECTION_VERSION, _ansible_env
+
+# Re-export pytest fixture from test_direct_entry_journal_runtime for tests in this module.
+flow = _flow_fixture
 
 COLLECTION = Path(__file__).resolve().parents[2]
 UNCOMPARED = 'The checkpoint schema_version is not "2.0"'

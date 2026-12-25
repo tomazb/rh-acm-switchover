@@ -514,7 +514,7 @@ def test_failed_apps_v1_discovery_ends_the_wait_at_once_and_is_not_reported_miss
 
 def _set(field: str, value: Any):
     def change(workload: dict) -> None:
-        section, _, key = field.rpartition(".")
+        section, _separator, key = field.rpartition(".")
         (workload[section] if section else workload)[key] = value
 
     return change
