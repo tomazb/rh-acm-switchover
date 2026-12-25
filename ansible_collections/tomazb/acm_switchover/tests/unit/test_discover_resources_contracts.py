@@ -313,8 +313,8 @@ def _secret_read(task):
 def _secret_read_rule(node):
     """(reads a Secret, the first reason its content could be published) over every mapping in node."""
     results = [_secret_read(mapping) for mapping in _mappings(node)]
-    reasons = [reason for _, reason in results if reason]
-    return any(reads for reads, _ in results), (reasons[0] if reasons else None)
+    reasons = [reason for _reads, reason in results if reason]
+    return any(reads for reads, _reason in results), (reasons[0] if reasons else None)
 
 
 def _secret_reads(roots=(ROLES_DIR, PLAYBOOKS_DIR)):
@@ -456,7 +456,7 @@ class TestPreflightObservabilitySecretRead:
         (tmp_path / "tasks.yaml").write_text(
             yaml.safe_dump([{"kubernetes.core.k8s_info": {"api_version": "v1", "kind": "Secret", "name": "s"}}])
         )
-        assert [reason for _, _, reason in _secret_reads((tmp_path,))] == ["k8s_info returns the whole Secret"]
+        assert [reason for _path, _name, reason in _secret_reads((tmp_path,))] == ["k8s_info returns the whole Secret"]
 
     def test_post_identity_includes_the_secret_check_after_namespaces(self):
         tasks = list(_walk(yaml.safe_load((PREFLIGHT_TASKS / "post_identity.yml").read_text())))

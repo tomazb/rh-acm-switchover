@@ -920,7 +920,7 @@ def test_the_adapter_refuses_reserved_teardown_evidence_supplied_as_extra_vars(r
 
     refusals = _policy_refusals(result)
     assert refusals, [task["name"] for task in result["tasks"] if task["failed"]]
-    assert {code for _, code in refusals} == {"ACM517_RESERVED_EXTRA_VARS"}
+    assert {code for _task_name, code in refusals} == {"ACM517_RESERVED_EXTRA_VARS"}
     assert result["returncode"] != 0
     assert result["requests"] == []
     assert _mco_deletes(result) == []

@@ -1,4 +1,5 @@
 plugins/lookup/admit_internal_inputs.py validate-modules:missing-gplv3-license  # galaxy.yml and the plugin declare MIT
+plugins/module_utils/k8s_read.py replace-urlopen  # wraps urllib3 pool_manager.urlopen on Kubernetes ApiClient to disable redirects (#608/#611)
 plugins/modules/acm_argocd_filter.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_backup_continuity.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_backup_schedule.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
@@ -18,10 +19,19 @@ plugins/modules/acm_managedcluster_status.py validate-modules:missing-gplv3-lice
 plugins/modules/acm_migration_evidence.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_observability_workloads.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_pod_owner_classify.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
+plugins/modules/acm_preflight_report.py validate-modules:doc-required-mismatch  # companion action plugin translates task-facing checkpoint to controller-resolved checkpoint_path (#683)
 plugins/modules/acm_preflight_report.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
+plugins/modules/acm_preflight_report.py validate-modules:nonexistent-parameter-documented  # companion action plugin accepts task-facing checkpoint and rejects caller-supplied checkpoint_path (#683)
+plugins/modules/acm_preflight_report.py validate-modules:parameter-type-not-in-doc  # companion action plugin translates task-facing checkpoint to controller-resolved checkpoint_path (#683)
+plugins/modules/acm_preflight_report.py validate-modules:undocumented-parameter  # companion action plugin translates task-facing checkpoint to controller-resolved checkpoint_path (#683)
 plugins/modules/acm_rbac_bootstrap.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_rbac_validate.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
+plugins/modules/acm_report_artifact.py validate-modules:doc-required-mismatch  # companion action plugin translates task-facing checkpoint to controller-resolved checkpoint_path (#683)
 plugins/modules/acm_report_artifact.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
+plugins/modules/acm_report_artifact.py validate-modules:nonexistent-parameter-documented  # companion action plugin accepts task-facing checkpoint and rejects caller-supplied checkpoint_path (#683)
+plugins/modules/acm_report_artifact.py validate-modules:parameter-type-not-in-doc  # companion action plugin translates task-facing checkpoint to controller-resolved checkpoint_path (#683)
+plugins/modules/acm_report_artifact.py validate-modules:undocumented-parameter  # companion action plugin translates task-facing checkpoint to controller-resolved checkpoint_path (#683)
+plugins/modules/acm_restore_guarded_mutation.py replace-urlopen  # wraps urllib3 pool_manager.urlopen on Kubernetes ApiClient for read-only transport retries (#608/#611)
 plugins/modules/acm_restore_guarded_mutation.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_restore_info.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT
 plugins/modules/acm_safe_path_validate.py validate-modules:missing-gplv3-license  # galaxy.yml and the module declare MIT

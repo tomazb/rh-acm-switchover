@@ -113,7 +113,7 @@ def _parent_marks(app: dict) -> dict[str, tuple[Optional[str], str]]:
     tracking_id = annotations.get(ARGOCD_TRACKING_ID_ANNOTATION) if isinstance(annotations, dict) else None
     marks = {key: labels.get(key) for key in _INSTANCE_LABELS} if isinstance(labels, dict) else {}
     if isinstance(tracking_id, str):
-        tracked_by, _, tracked_object = tracking_id.partition(":")
+        tracked_by, _separator, tracked_object = tracking_id.partition(":")
         if tracked_object == f"{ARGOCD_APP_GROUP}/Application:{namespace}/{name}":
             marks[ARGOCD_TRACKING_ID_ANNOTATION] = tracked_by
 

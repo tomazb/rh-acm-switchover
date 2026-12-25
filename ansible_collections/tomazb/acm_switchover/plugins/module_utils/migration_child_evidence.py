@@ -676,9 +676,9 @@ def _freeze_prediction(
     rule = prediction["decision"]
     source = names.get(prediction["source_category"])
     if prediction["selection"] == "latest":
-        _, raw = predict_latest_backup(inventory, resource_type)
+        _evidence, raw = predict_latest_backup(inventory, resource_type)
     else:
-        _, raw = predict_correlated_backup(inventory, source, resource_type)
+        _evidence, raw = predict_correlated_backup(inventory, source, resource_type)
     if rule == "none_required":
         if raw is not None:
             raise MigrationEvidenceError(

@@ -359,7 +359,7 @@ def test_a_journal_that_names_no_hub_gets_no_recovery_write(run_backup_entry, co
             argocd_discovery_namespaces={"primary": ["argocd"], "secondary": ["argocd"]},
         )
 
-    result, primary, secondary, path, before, _ = run_backup_entry(
+    result, primary, secondary, path, before, _unused = run_backup_entry(
         completed=False,
         state_edit=unbind,
         actual_argocd=True,
@@ -440,7 +440,7 @@ def test_another_schema_gets_no_recovery_write_on_a_changed_hub(run_backup_entry
             argocd_discovery_namespaces={"primary": ["argocd"], "secondary": ["argocd"]},
         )
 
-    result, primary, secondary, path, before, _ = run_backup_entry(
+    result, primary, secondary, path, before, _unused = run_backup_entry(
         entry_role=role,
         completed=False,
         wrong_identity=True,
@@ -463,7 +463,7 @@ def _other_schema_with_a_rewind(run_backup_entry, **mode):
             schema_version="3.0", completed_phases=["preflight", "primary_prep", "activation", "post_activation"]
         )
 
-    result, primary, secondary, path, before, _ = run_backup_entry(
+    result, primary, secondary, path, before, _unused = run_backup_entry(
         completed=False, state_edit=other_schema, reset={"reset_from": "post_activation"}, **mode
     )
     output = " ".join((result.stdout + result.stderr).replace('\\"', '"').split())
@@ -476,7 +476,7 @@ def _other_schema_with_a_rewind(run_backup_entry, **mode):
 def test_a_templated_preview_of_finalization_does_not_rewrite_another_schema(run_backup_entry, mode):
     """A previewed finalization runs no active proof, so its checkpoint enter is the one to leave the
     record alone (#718)."""
-    _, output = _other_schema_with_a_rewind(run_backup_entry, mode=TEMPLATED_MODE, extra={"run_mode": mode})
+    _result, output = _other_schema_with_a_rewind(run_backup_entry, mode=TEMPLATED_MODE, extra={"run_mode": mode})
     assert UNCOMPARED_SCHEMA not in output
 
 
@@ -500,7 +500,7 @@ def test_finalization_with_an_omitted_mode_does_not_rewrite_another_schema(run_b
 
 @pytest.mark.parametrize("wrong", [False, True], ids=["same-hubs", "changed-hub"])
 def test_finalization_with_an_omitted_mode_saves_nothing_without_a_proof(run_backup_entry, wrong):
-    result, primary, secondary, path, before, _ = run_backup_entry(
+    result, primary, secondary, path, before, _unused = run_backup_entry(
         completed=False, wrong_identity=wrong, mode=OMITTED_MODE
     )
     output = result.stdout + result.stderr
