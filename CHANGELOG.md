@@ -22,9 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Python 3.10 dropped (Python CLI):** Minimum Python is now 3.11 (supported range: 3.11–3.14;
   container image and collection execution environment remain on Python 3.12). Refs
   [#427](https://github.com/tomazb/rh-acm-switchover/issues/427).
-- **ACM 2.11–2.13 dropped; ACM 5.0 added:** Supported ACM minors are 2.14, 2.15, 2.16, 2.17, and
-  5.0. Preflight refuses unmapped minors (`unknown_acm_minor`) before any hub mutation. The
-  `acm_backup_schedule` delete-to-pause path (`action: delete` / `mode: delete`) is removed. Refs
+- **ACM 2.11–2.13 dropped; ACM 5.0 added:** Accepted ACM minors are 2.14 (2.14.2 or later), 2.15,
+  2.16, 2.17, and 5.0. ACM 2.14.0 and 2.14.1 are excluded because a full credentials restore can
+  omit credentials, and minor-version preflight does not enforce this z-stream minimum (upgrade
+  2.14 hubs to 2.14.2 or later first). Preflight refuses unmapped minors (`unknown_acm_minor`)
+  before any hub mutation. The `acm_backup_schedule` delete-to-pause path (`action: delete` /
+  `mode: delete`) is removed. Refs
   [#418](https://github.com/tomazb/rh-acm-switchover/issues/418),
   [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
 - **Managed-cluster RBAC upgrade ([#433](https://github.com/tomazb/rh-acm-switchover/issues/433)):**
@@ -61,13 +64,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Supported Versions
 
-- **ACM:** 2.14, 2.15, 2.16, 2.17, 5.0 (container image ships the `stable-5.0` `oc` client by
-  default).
+- **ACM (upstream-compatible, not yet lab-validated):** 2.14 (2.14.2 or later; 2.14.0 and 2.14.1
+  are excluded, and minor-version preflight does not enforce the z-stream floor), 2.15, 2.16, 2.17,
+  and 5.0; both hubs must run the identical ACM version including z-stream (container image ships
+  the `stable-5.0` `oc` client by default; see
+  `ansible_collections/tomazb/acm_switchover/docs/compatibility.md`).
 - **Python CLI:** Python 3.11–3.14 (container image and collection execution environment remain on
   Python 3.12).
-- **Ansible Collection (`tomazb.acm_switchover`):** `ansible-core >=2.16.0,<2.22`
-  (repository-tested lanes: `min` 2.16 on Python 3.11, `current` 2.21 on Python 3.12,
-  `newest-python` 2.21 on Python 3.14) and `kubernetes.core >=6.0.0,<7.0.0`.
+- **Ansible Collection (`tomazb.acm_switchover`):** Declared `requires_ansible: ">=2.16.0,<2.22"`
+  and `kubernetes.core >=6.0.0,<7.0.0`. Supported (repository-tested) `ansible-core` versions are
+  `2.16` (`min` lane on Python 3.11) and `2.21` (`current` lane on Python 3.12, `newest-python`
+  lane on Python 3.14); `ansible-core` 2.17–2.20 are upstream-compatible, not repository-tested
+  (see `ansible_collections/tomazb/acm_switchover/docs/compatibility.md`).
 
 ### Verification and Evidence Scope
 
