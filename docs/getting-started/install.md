@@ -39,13 +39,17 @@ python3.11 -m venv venv
 source venv/bin/activate
 ```
 
-**Ubuntu 22.04+:**
+**Ubuntu 22.04:**
+
+Ubuntu 22.04's stock repositories only ship `python3.11` as `3.11.0rc1`, which does not satisfy the `>=3.11` requirement. On stock Ubuntu 22.04, use `pyenv` below or the [container image](container.md). Only use `apt` if you have configured a repository that provides a final Python 3.11 release:
 
 ```bash
 sudo apt install python3.11 python3.11-venv
 python3.11 -m venv venv
 source venv/bin/activate
 ```
+
+**Ubuntu 24.04** ships Python 3.12 by default (its standard repositories do not carry `python3.11`) and already meets the Python 3.11 requirement.
 
 **Using pyenv:**
 

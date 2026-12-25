@@ -914,7 +914,8 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
      `--old-hub-action secondary` the old hub's observability teardown (step 2) has run where it
      applies. Finalization has not reached its BackupSchedule step or the old-hub disposition on
      this pass. That is not the schedule's live state, which an operator or a controller can
-     change: check it with `oc get backupschedule -n open-cluster-management-backup` before you
+     change: check it with
+     `oc get backupschedule -n open-cluster-management-backup --context <new-hub>` before you
      decide how to handle the unexpected Restore.
    - *Later passes.* A retry can find work an earlier pass already did. The Python CLI skips this
      cleanup once BackupSchedule enablement is recorded complete, and skips the old-hub disposition
@@ -953,6 +954,7 @@ oc get restore.cluster.open-cluster-management.io -n open-cluster-management-bac
      ```bash
      oc get restore.cluster.open-cluster-management.io restore-acm-passive-sync \
        -n open-cluster-management-backup \
+       --context <old-hub> \
        -o custom-columns=NAME:.metadata.name,SYNC:.spec.syncRestoreWithNewBackups,PHASE:.status.phase
      ```
    - *Resume.* The Python CLI skips this step on a resume once it is recorded complete. The
