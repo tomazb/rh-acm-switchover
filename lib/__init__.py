@@ -2,8 +2,8 @@
 Library package for ACM switchover automation.
 """
 
-__version__ = "1.7.10"
-__version_date__ = "2026-05-12"
+__version__ = "2.0.0"
+__version_date__ = "2026-12-25"
 
 from .exceptions import (
     ConfigurationError,

@@ -28,7 +28,7 @@ All scripts display their version number in the output header for troubleshootin
 ╔════════════════════════════════════════════════════════════╗
 ║   ACM Switchover Pre-flight Validation                    ║
 ╚════════════════════════════════════════════════════════════╝
-preflight-check.sh v1.7.10 (2026-05-12)
+preflight-check.sh v2.0.0 (2026-12-25)
 ```
 
 The version is defined in `constants.sh` and follows [Semantic Versioning](https://semver.org/):
@@ -121,7 +121,7 @@ This resolves ambiguity during the transition period when the old hub hasn't yet
 ╔════════════════════════════════════════════════════════════╗
 ║   ACM Hub Discovery                                        ║
 ╚════════════════════════════════════════════════════════════╝
-discover-hub.sh v1.7.10 (2026-05-12)
+discover-hub.sh v2.0.0 (2026-12-25)
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Analyzing Contexts
@@ -199,6 +199,7 @@ Automates all prerequisite checks before starting an ACM switchover to catch con
 - `--primary-context` - Kubernetes context for primary hub (required)
 - `--secondary-context` - Kubernetes context for secondary hub (required)
 - `--method` - Switchover method: `passive` or `full` (required)
+- `--skip-gitops-check` - Disable GitOps marker detection (ArgoCD, Flux)
 - `--help` - Show help message
 
 > **Note:** Argo CD detection runs automatically when the Applications CRD is found on either hub. Use `--skip-gitops-check` to disable.
@@ -255,7 +256,7 @@ Automates all prerequisite checks before starting an ACM switchover to catch con
 ╔════════════════════════════════════════════════════════════╗
 ║   ACM Switchover Pre-flight Validation                     ║
 ╚════════════════════════════════════════════════════════════╝
-preflight-check.sh v1.7.10 (2026-05-12)
+preflight-check.sh v2.0.0 (2026-12-25)
 
 Primary Hub:    primary-hub
 Secondary Hub:  secondary-hub
@@ -410,6 +411,7 @@ Verifies that the ACM switchover completed successfully by validating all critic
 **Options:**
 - `--new-hub-context` - Kubernetes context for new active hub (required)
 - `--old-hub-context` - Kubernetes context for old primary hub (optional, for comparison)
+- `--skip-gitops-check` - Disable GitOps marker detection (ArgoCD, Flux)
 - `--help` - Show help message
 
 ### What It Checks
@@ -1092,7 +1094,7 @@ Provides shared helper functions and utilities used by both `preflight-check.sh`
 | **Color Variables** | `RED`, `GREEN`, `YELLOW`, `BLUE`, `NC` for formatted output |
 | **Counter Variables** | `TOTAL_CHECKS`, `PASSED_CHECKS`, `FAILED_CHECKS`, `WARNING_CHECKS` |
 | **Message Arrays** | `FAILED_MESSAGES`, `WARNING_MESSAGES` for summary reporting |
-| **`print_script_version`** | Print version line (e.g., `preflight-check.sh v1.7.10 (2026-05-12)`) |
+| **`print_script_version`** | Print version line (e.g., `preflight-check.sh v2.0.0 (2026-12-25)`) |
 | **`check_pass`** | Record a passing check with green checkmark |
 | **`check_fail`** | Record a failing check with red X, adds to failed messages |
 | **`check_warn`** | Record a warning with yellow triangle, adds to warning messages |
@@ -1180,4 +1182,4 @@ For issues or questions:
 
 ---
 
-**Last Updated:** 2025-12-11
+**Last Updated:** 2026-12-25

@@ -9,6 +9,123 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2.0.0] - 2026-12-25
+
+### Breaking Changes and Upgrade Notes
+
+- **Python 3.10 dropped (Python CLI):** Minimum Python is now 3.11 (supported range: 3.11–3.14;
+  container image and collection execution environment remain on Python 3.12). Refs
+  [#427](https://github.com/tomazb/rh-acm-switchover/issues/427).
+- **ACM 2.11–2.13 dropped; ACM 5.0 added:** Accepted ACM minors are 2.14 (2.14.2 or later), 2.15,
+  2.16, 2.17, and 5.0. ACM 2.14.0 and 2.14.1 are excluded because a full credentials restore can
+  omit credentials, and minor-version preflight does not enforce this z-stream minimum (upgrade
+  2.14 hubs to 2.14.2 or later first). Preflight refuses unmapped minors (`unknown_acm_minor`)
+  before any hub mutation. The `acm_backup_schedule` delete-to-pause path (`action: delete` /
+  `mode: delete`) is removed. Refs
+  [#418](https://github.com/tomazb/rh-acm-switchover/issues/418),
+  [#422](https://github.com/tomazb/rh-acm-switchover/issues/422).
+- **Managed-cluster RBAC upgrade ([#433](https://github.com/tomazb/rh-acm-switchover/issues/433)):**
+  `acm-switchover-operator` and `acm-switchover-validator` Roles in `open-cluster-management-agent`
+  now require `get` on `namespaces` (no `resourceNames`). On managed clusters that already run the
+  shipped policy, check with
+  `kubectl --context <governing-hub> diff -f deploy/acm-policies/policy-managed-cluster-rbac.yaml`;
+  re-apply `deploy/acm-policies/policy-managed-cluster-rbac.yaml` only where the cluster uses the
+  shipped file unchanged, otherwise add `get` on `namespaces` (no `resourceNames`) to both Roles in
+  `open-cluster-management-agent` through your configuration management or manually (see
+  `docs/deployment/rbac-requirements.md`). Python preflight now checks managed-cluster RBAC as well:
+  missing permission fails closed with `agent_namespace_forbidden`, so a switchover that previously
+  passed preflight can now stop when managed-cluster permissions cannot be proven. The check probes
+  10 clusters concurrently under a single 180-second deadline (at ~1 s/request, hubs with more than
+  ~250 managed clusters with kubeconfig contexts report `worker_timeout`; at ~2 s/request, ~120);
+  `--skip-rbac-validation` bypasses both hub and managed-cluster RBAC checks.
+- **Ansible Collection safety entry guards (breaking for unsupported invocations):** Partially
+  supplied settings dictionaries ([#630](https://github.com/tomazb/rh-acm-switchover/issues/630)),
+  `K8S_AUTH_*` environment variables (breaking for AAP jobs with an attached OpenShift/Kubernetes
+  API Bearer Token credential; [#669](https://github.com/tomazb/rh-acm-switchover/issues/669)),
+  inherited `ignore_errors: true` / `ignore_unreachable: true` (a resolved `false` value is
+  permitted; [#742](https://github.com/tomazb/rh-acm-switchover/issues/742)), and templated hub
+  settings or `checkpoint.enabled` in `-e` / `extra_vars`
+  ([#515](https://github.com/tomazb/rh-acm-switchover/issues/515)) are refused before any
+  Kubernetes API call.
+- **Ansible Collection protected-decision and action guards
+  ([#517](https://github.com/tomazb/rh-acm-switchover/issues/517)):** Reserved internal variable
+  names supplied via `-e` / `extra_vars` are refused at protected preflight verdict, primary
+  preparation, decommission, and Argo CD recovery decisions and in the three protected action
+  plugins (see `ansible_collections/tomazb/acm_switchover/docs/variable-reference.md`).
+- **Restore-only default ManagedCluster floor:** Omitted `--min-managed-clusters` (Python CLI) /
+  `acm_switchover_operation.min_managed_clusters` (Collection) in restore-only now defaults to `1`
+  non-local ManagedCluster instead of `0`; empty restore targets require explicit `0`.
+
+### Supported Versions
+
+- **ACM (upstream-compatible, not yet lab-validated):** 2.14 (2.14.2 or later; 2.14.0 and 2.14.1
+  are excluded, and minor-version preflight does not enforce the z-stream floor), 2.15, 2.16, 2.17,
+  and 5.0; both hubs must run the identical ACM version including z-stream (container image ships
+  the `stable-5.0` `oc` client by default; see
+  `ansible_collections/tomazb/acm_switchover/docs/compatibility.md`).
+- **Python CLI:** Python 3.11–3.14 (container image and collection execution environment remain on
+  Python 3.12).
+- **Ansible Collection (`tomazb.acm_switchover`):** Declared `requires_ansible: ">=2.16.0,<2.22"`
+  and `kubernetes.core >=6.0.0,<7.0.0`. Supported (repository-tested) `ansible-core` versions are
+  `2.16` (`min` lane on Python 3.11) and `2.21` (`current` lane on Python 3.12, `newest-python`
+  lane on Python 3.14); `ansible-core` 2.17–2.20 are upstream-compatible, not repository-tested
+  (see `ansible_collections/tomazb/acm_switchover/docs/compatibility.md`).
+
+### Verification and Evidence Scope
+
+- Hosted CI matrices (Python 3.11–3.14 and `kubernetes-min-client-cli`; Collection `min`,
+  `current`, and `newest-python` lanes in `ansible-collection-foundation` — including collection
+  archive verification via `check_collection_archive.py` and installed-archive playbook syntax
+  checks — plus `ansible-engine-parity`) and non-live release static gates (including `ansible-test
+  sanity`, collection build, and source-tree playbook syntax checks) cover the release commit;
+  multi-arch (`linux/amd64`, `linux/arm64`) container image build and digest smoke checks run via
+  `container-build.yml` on `release-2.0` rehearsal and at release publication (`main` and the
+  `v2.0.0` tag).
+- Planned live end-to-end lab runs ([#424](https://github.com/tomazb/rh-acm-switchover/issues/424))
+  on the release commit will be reported strictly as **non-certification live evidence** (not formal
+  certification). Controller-owned Phase 9 certification segments
+  ([#192](https://github.com/tomazb/rh-acm-switchover/issues/192)–[#195](https://github.com/tomazb/rh-acm-switchover/issues/195))
+  and full [#121](https://github.com/tomazb/rh-acm-switchover/issues/121) certification continue
+  after 2.0.
+
+### Known Limitations
+
+- **Observability object-storage Secret name
+  ([#603](https://github.com/tomazb/rh-acm-switchover/issues/603)):** When the destination hub has
+  `open-cluster-management-observability`, both form factors require the Secret to be named
+  `thanos-object-storage` (`--skip-observability-checks` /
+  `acm_switchover_features.skip_observability_checks` does not bypass this check). Support for
+  custom names configured in `MultiClusterObservability` is tracked in
+  [#603](https://github.com/tomazb/rh-acm-switchover/issues/603) (milestone 2.1).
+- **Argo CD management on retry / resume
+  ([#586](https://github.com/tomazb/rh-acm-switchover/issues/586)):** Once a migration journal
+  exists — or when resuming past primary preparation (or past preflight in Python CLI
+  restore-only) — turning Argo CD management on (`--argocd-manage` /
+  `acm_switchover_features.argocd.manage: true`) for a retry, or manually resuming Applications
+  before retrying, does not trigger the ordinary pause on retry (a recorded rescue re-pause
+  obligation is handled separately); in Collection restore-only, retrying after preflight can still
+  trigger the ordinary pause when no migration journal exists. Tracked in
+  [#586](https://github.com/tomazb/rh-acm-switchover/issues/586) (milestone 2.1).
+- **Remaining dynamic templated collection inputs
+  ([#515](https://github.com/tomazb/rh-acm-switchover/issues/515),
+  [#747](https://github.com/tomazb/rh-acm-switchover/issues/747)):** 2.0 enforces refusal of
+  templated hub settings and `checkpoint.enabled` in `-e` / `extra_vars`. Stable inventory values
+  and stable templated fields (such as `acm_switchover_execution.mode` when `checkpoint.enabled` is
+  a literal boolean in a complete dictionary) are supported; templates whose values change during a
+  run (in other extra vars or in inventory/host/group variables) remain unsupported in 2.0 and are
+  tracked for enforcement in 2.1 ([#747](https://github.com/tomazb/rh-acm-switchover/issues/747)).
+- **No real-time E2E background resource monitor
+  ([#610](https://github.com/tomazb/rh-acm-switchover/issues/610)):** The removed
+  `phase_monitor.sh` background resource monitor has no replacement in 2.0.
+
+### Added
+
 - **Python 3.14 support for the Python CLI.** The root test matrix in `ci-cd.yml` now runs Python
   3.11, 3.12, 3.13 and 3.14; 3.13 is added so the declared range has no untested version. The
   container image and the collection execution environment stay on Python 3.12.
@@ -511,7 +628,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Collection preflight now refreshes MultiClusterHub discovery during execute-mode runs even when tests or callers pre-seed discovery variables, preventing stale cached MCH data from satisfying live mutation validation.
 - Live RBAC certification now derives its positive permission matrix from the Python RBAC validator, supports profile-driven hub scopes, treats explicitly selected live certification as blocking, and records collision-safe SAR request/evidence artifacts.
 - Local `run_tests.sh` now treats CI-equivalent `black`, `isort`, `mypy`, and `bandit` checks as hard failures by default, with `STRICT_QUALITY=0` available only for advisory local runs.
-- Restore-only now requires at least one restored non-local ManagedCluster by default when no explicit minimum is provided; operators must explicitly opt into an empty restore target. This supersedes the `[1.7.10]` description that "restore-only pins the expectation to `0`": as of `[Unreleased]`, omitted `--min-managed-clusters` in restore-only defaults to `1`, and an empty target requires explicit `--min-managed-clusters 0` (Python CLI) or explicit `acm_switchover_operation.min_managed_clusters: 0` with no expected names (collection), which permits it through both activation and post-activation. The collection's `acm_switchover_operation.allow_zero_managed_clusters: true` is not sufficient on its own: it lowers only the post-activation floor, and only when the minimum is omitted; activation still requires one restored non-local ManagedCluster.
+- Restore-only now requires at least one restored non-local ManagedCluster by default when no explicit minimum is provided; operators must explicitly opt into an empty restore target. This supersedes the `[1.7.10]` description that "restore-only pins the expectation to `0`": as of `[2.0.0]`, omitted `--min-managed-clusters` in restore-only defaults to `1`, and an empty target requires explicit `--min-managed-clusters 0` (Python CLI) or explicit `acm_switchover_operation.min_managed_clusters: 0` with no expected names (collection), which permits it through both activation and post-activation. The collection's `acm_switchover_operation.allow_zero_managed_clusters: true` is not sufficient on its own: it lowers only the post-activation floor, and only when the minimum is omitted; activation still requires one restored non-local ManagedCluster.
 - Python CLI ArgoCD resume-only now fails closed when the provided contexts do not match the state file's recorded contexts. Operators must use `--force` to override.
 - Collection checkpoint identity validation now requires `operation_identity` in schema 2.0 checkpoints that have completed phases. Clear the checkpoint file or re-run from scratch if upgrading from an older checkpoint format.
 - Collection standalone Argo CD resume now validates checkpoint operation identity against live hub `kube-system` namespace UIDs before resuming Applications, and accepts explicitly swapped two-hub contexts only when both context names and cluster UIDs match the checkpoint.
@@ -3175,7 +3292,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pod readiness: 5 seconds
 - Backup creation: 30 seconds
 
-[Unreleased]: https://github.com/tomazb/rh-acm-switchover/compare/v1.7.10...HEAD
+[Unreleased]: https://github.com/tomazb/rh-acm-switchover/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/tomazb/rh-acm-switchover/compare/v1.7.10...v2.0.0
 [1.7.10]: https://github.com/tomazb/rh-acm-switchover/compare/v1.7.9...v1.7.10
 [1.7.9]: https://github.com/tomazb/rh-acm-switchover/compare/v1.7.8...v1.7.9
 [1.7.8]: https://github.com/tomazb/rh-acm-switchover/compare/v1.7.7...v1.7.8
