@@ -6,9 +6,9 @@ This guide maps each old invocation to the Python-based E2E testing framework th
 **No real-time resource monitor in 2.0.** The pytest E2E workflow records cycle, phase and
 failure-injection metrics in `metrics/metrics.jsonl`, but it does not start `ResourceMonitor` or
 `MonitoringContext`: no background resource monitor runs and no alerts are raised while a
-switchover runs (the switchover itself still waits on activation Restores and the E2E orchestrator
-still waits for backup stability). The removed `phase_monitor.sh` poller has no replacement in 2.0.
-Wiring the monitor into the pytest workflow is tracked in
+switchover runs (the switchover itself still waits on activation Restores, and between full-method
+cycles the E2E orchestrator waits for backup stability). The removed `phase_monitor.sh` poller has
+no replacement in 2.0. Wiring the monitor into the pytest workflow is tracked in
 [#610](https://github.com/tomazb/rh-acm-switchover/issues/610).
 
 ## Why Migrate?
