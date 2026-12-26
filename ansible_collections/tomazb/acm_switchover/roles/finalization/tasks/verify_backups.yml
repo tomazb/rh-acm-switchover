@@ -52,6 +52,8 @@
       {{ [600, ((cron_expr | regex_replace('^\*/([0-9]+) \* \* \* \*$', '\1') | int) * 60 + 600)] | max }}
       {%- elif cron_expr is match('^[0-9]+ \\*/[0-9]+ \\* \\* \\*$') -%}
       {{ [600, ((cron_expr | regex_replace('^[0-9]+ \*/([0-9]+) \* \* \*$', '\1') | int) * 3600 + 600)] | max }}
+      {%- elif cron_expr is match('^[0-9]+ \\* \\* \\* \\*$') -%}
+      4200
       {%- elif cron_expr is match('^[0-9]+ [0-9]+ \\*/[0-9]+ \\* \\*$') -%}
       {{ [600, ((cron_expr | regex_replace('^[0-9]+ [0-9]+ \*/([0-9]+) \* \*$', '\1') | int) * 86400 + 600)] | max }}
       {%- elif cron_expr is match('^[0-9]+ [0-9]+ \\* \\* \\*$') -%}

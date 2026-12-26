@@ -626,6 +626,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Backup continuity no longer stalls on a healthy-but-stale post-enable Backup, and fixed-minute
+  hourly cron schedules (`<minute> * * * *`) are now parsed across all form factors (Python +
+  Collection + Bash).** In Python (`modules/backup_continuity.py`, `modules/finalization.py`),
+  delayed retries with no recorded Backup name now roll past a proven healthy-but-stale earliest
+  post-enable Backup instead of failing permanently with `backup_too_old` while a newer healthy
+  Backup exists; similarly, a still-existing recorded Backup whose sole failed criterion is the
+  cadence-derived age threshold (proven ACM-owned, `Completed` with zero errors, and valid
+  post-enable chronology) now rolls forward to the newest qualifying fresh post-enable `Completed`
+  Backup by effective timestamp after a fresh strict inventory and strict named re-read. Active
+  finalization persists the replacement Backup name in `RunRecord` only after full validation
+  succeeds, while historical entry and completed assessments stay strictly read-only. Unowned,
+  failed, errored, malformed-chronology, or missing/pruned recorded Backups still fail closed and
+  are never masked by newer objects. Fixed-minute hourly `veleroSchedule` expressions such as
+  `0 * * * *` and `30 * * * *` now resolve to a 3600 s cadence in Python
+  (`Finalization._parse_cron_interval_seconds`, yielding a 3600 s timeout and 4200 s age threshold)
+  and Bash (`_derive_backup_interval_seconds` in `scripts/lib-common.sh`), and to 4200 s
+  (`3600 + 600` completion grace) in the Collection
+  (`roles/finalization/tasks/verify_backups.yml`). Refs
+  [#238](https://github.com/tomazb/rh-acm-switchover/issues/238),
+  [#375](https://github.com/tomazb/rh-acm-switchover/issues/375),
+  [#419](https://github.com/tomazb/rh-acm-switchover/issues/419),
+  [#640](https://github.com/tomazb/rh-acm-switchover/issues/640),
+  [#758](https://github.com/tomazb/rh-acm-switchover/issues/758).
+
 - **Release runner preflight runtime-parity normalization now reads real Python and Collection preflight reports (#734).** `normalize_preflight` in `tests/release/scenarios/runtime_parity.py` previously read non-existent top-level keys (`critical_failure_count`, `warning_failure_count`, `check_ids`, `failed_check_ids`), raising `KeyError` after a mutating scenario completed and dropping closing evidence (`environment-fingerprint-final.json` and `final-baseline.json`) whenever `preflight` ran alongside a mutating scenario. It now validates the real report header and `results` entries (rejecting missing/malformed `results`, duplicate shared result IDs, and `"pass"` headers contradicted by raw critical failures or `summary.critical_failures > 0` with `ValueError`), derives shared check IDs, skipped IDs, per-severity failed IDs, and failure counts from `results` over the shared IDs in `tests/fixtures/preflight_result_ids.json`, preserves `preflight-managed-clusters-backup-completed` on ordinary passes while suppressing its passing counterpart only when `preflight-managed-clusters-after-latest-backup` fails, and normalizes the documented severity difference on `preflight-tooling-cluster-cli`. Refs [#734](https://github.com/tomazb/rh-acm-switchover/issues/734).
 
 - **Breaking (Collection): Refuse templated hub settings and `checkpoint.enabled` supplied via extra vars (`-e`) and document remaining #515 gaps as unsupported in 2.0 (#515).** Because Ansible re-evaluates extra vars on every task read, a template in `acm_switchover_hubs` or `acm_switchover_execution.checkpoint.enabled` whose result changes during a run could pass an entry or failure-rescue proof and redirect a later write or skip a rescue comparison. Strictly after the `K8S_AUTH_*` (#669) and inherited `ignore_errors`/`ignore_unreachable` (#742) checks, every Kubernetes-reaching playbook and role entry (all except local-only `discovery`), `admit_internal_inputs`, `checkpoint_phase`, `acm_decommission_confirm`, `acm_uid_guarded_delete`, and the report-writing `always`/`rescue` sections now refuse with `ACM515_TEMPLATED_EXTRA_VARS` when raw parsed `-e` / `extra_vars` (any `-e` form: `key=value`, JSON, `@file.yml`, `@file.json`) contain a Jinja template (`{{`, `{%`, `{#`, or a `#jinja2:` header) in `acm_switchover_hubs` (the whole value or any nested key/value) or in `acm_switchover_execution`, `acm_switchover_execution.checkpoint`, or `acm_switchover_execution.checkpoint.enabled`. The check runs in all modes (`execute`, `dry_run`, `validate`, and `--check`) before any Kubernetes request, checkpoint mutation, or report write, propagates cleanly as a policy refusal without writing failure checkpoints or reports, never evaluates Jinja, and never prints template bodies or supplied scalar values (reporting only bounded, printable offending key paths — plain key names matching `[A-Za-z0-9_-]{1,64}`, capped at 20 paths / 128 characters, with templated or non-printable keys masked/counted; keep sensitive material out of key names). Static literal `-e` values and unrelated templated fields inside a complete `acm_switchover_execution` dictionary (such as `acm_switchover_execution.mode` with a literal boolean `checkpoint.enabled`, #718; `#630`'s complete-dictionary rule still applies whenever `acm_switchover_execution` is supplied, and omitting the entire dictionary keeps role defaults) remain accepted. Remaining #515 gaps — `--start-at-task`, undocumented `tasks_from` entries, and inventory/play/vars templates whose value changes during a run (including task-dependent `environment` templates) — are documented as unsupported in 2.0 with enforcement deferred to 2.1. Also clarified `docs/operations/usage.md` under "No `K8S_AUTH_*` connection overrides" so it matches `variable-reference.md` (`checkpoint_phase` checks the module interpreter's environment before each live identity read, not on every call). The Python CLI is unaffected. Refs [#515](https://github.com/tomazb/rh-acm-switchover/issues/515).

@@ -1142,12 +1142,32 @@ class TestFinalization:
         ("cron_expr", "expected_seconds"),
         [
             ("*/15 * * * *", 15 * 60),
+            ("0 * * * *", 3600),
+            ("30 * * * *", 3600),
+            ("5 * * * *", 3600),
             ("0 */2 * * *", 2 * 3600),
             ("0 0 * * *", 24 * 3600),
+            ("0 0 * * 1", 7 * 86400),
+            ("0 0 1 * *", 30 * 86400),
+            ("* * * * *", None),
+            ("0,30 * * * *", None),
         ],
     )
     def test_parse_cron_interval_seconds(self, finalization, cron_expr, expected_seconds):
         assert finalization._parse_cron_interval_seconds(cron_expr) == expected_seconds
+
+    @pytest.mark.parametrize("cron_expr", ["0 * * * *", "30 * * * *"])
+    def test_hourly_cron_derives_timeout_and_max_age(self, finalization, cron_expr):
+        """#238: Fixed-minute hourly cron expressions derive 3600s timeout and 4200s max age."""
+        finalization._cached_schedules = [
+            {
+                "metadata": {"name": "schedule-rhacm"},
+                "spec": {"veleroSchedule": cron_expr},
+            }
+        ]
+
+        assert finalization._get_backup_verify_timeout() == 3600
+        assert finalization._get_backup_max_age_seconds(600) == 4200
 
     @pytest.mark.parametrize("cron_expr", ["@monthly", "not-a-cron"])
     def test_get_backup_schedule_interval_seconds_returns_none_for_invalid_cron(self, finalization, cron_expr):
