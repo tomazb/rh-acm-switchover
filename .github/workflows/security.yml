@@ -127,7 +127,7 @@ jobs:
       continue-on-error: true
         
     - name: Run TruffleHog
-      uses: trufflesecurity/trufflehog@main
+      uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47 # v3.101.0
       with:
         path: ./
         extra_args: --debug --only-verified
@@ -154,7 +154,7 @@ jobs:
         tags: acm-switchover:scan
 
     - name: Run Trivy vulnerability scanner
-      uses: aquasecurity/trivy-action@master
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
       with:
         image-ref: 'acm-switchover:scan'
         format: 'sarif'
@@ -170,7 +170,7 @@ jobs:
       continue-on-error: true
 
     - name: Run Trivy for detailed report
-      uses: aquasecurity/trivy-action@master
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
       with:
         image-ref: 'acm-switchover:scan'
         format: 'table'
