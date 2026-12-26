@@ -704,6 +704,7 @@ def test_phase_local_facts_are_not_direct_register_targets():
     phase_local_facts = [
         "acm_primary_prep_mch_info",
         "acm_primary_prep_backup_schedules_info",
+        "acm_primary_compactor_info",
         "acm_activation_mch_info",
         "acm_finalization_backup_schedules_info",
         "acm_finalization_mch_info",
@@ -889,7 +890,10 @@ def test_primary_prep_discovery_refreshes_mch_and_schedules_in_execute_mode():
     bs_read = next(
         task for task in discover_tasks if task.get("kubernetes.core.k8s_info", {}).get("kind") == "BackupSchedule"
     )
-    for task in (mch_read, bs_read):
+    compactor_read = next(
+        task for task in discover_tasks if task.get("kubernetes.core.k8s_info", {}).get("kind") == "StatefulSet"
+    )
+    for task in (mch_read, bs_read, compactor_read):
         when = _when_text(task)
         assert "acm_switchover_execution.mode | default('dry_run') == 'execute'" in when
 

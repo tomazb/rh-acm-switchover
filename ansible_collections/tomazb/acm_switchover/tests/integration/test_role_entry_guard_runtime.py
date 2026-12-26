@@ -444,11 +444,14 @@ def test_direct_post_activation_entry_honors_caller_override_and_skip_flag(tmp_p
 
 
 def test_direct_primary_prep_entry_restores_primary_observability_from_checkpoint(tmp_path):
-    """#456: direct primary_prep entry restores primary_has_observability and scales down."""
+    """#456 + #755: direct primary_prep entry restores primary_has_observability and reads compactor by named GET."""
     primary = FakeR302API(
         backup_schedules=[],
         multiclusterhub_version="2.14.3",
         serve_compactor_statefulset=False,
+        compactor_statefulset_name="observability-thanos-compact",
+        statefulset_list_status=403,
+        statefulset_verbs=("get", "patch"),
         cluster_uid="uid-primary",
     )
     secondary = FakeMigrationHub(cluster_uid="uid-secondary", version="2.14.3")
@@ -462,6 +465,7 @@ def test_direct_primary_prep_entry_restores_primary_observability_from_checkpoin
             primary_has_observability=True,
             secondary_has_observability=False,
         )
+        primary_requests = list(primary.requests)
     finally:
         primary.close()
         secondary.close()
@@ -469,6 +473,17 @@ def test_direct_primary_prep_entry_restores_primary_observability_from_checkpoin
     output = _output(completed)
     assert completed.returncode != 0
     assert "Thanos compactor StatefulSet was not found" in output
+    assert any(
+        req["method"] == "GET"
+        and req["path"]
+        == "/apis/apps/v1/namespaces/open-cluster-management-observability/statefulsets/observability-thanos-compact"
+        for req in primary_requests
+    ), primary_requests
+    assert not any(
+        req["method"] == "GET"
+        and req["path"] == "/apis/apps/v1/namespaces/open-cluster-management-observability/statefulsets"
+        for req in primary_requests
+    ), primary_requests
 
 
 @pytest.mark.parametrize(
@@ -480,11 +495,14 @@ def test_direct_primary_prep_entry_restores_primary_observability_from_checkpoin
     ids=["explicit-override-false", "skip-observability-checks"],
 )
 def test_direct_primary_prep_entry_honors_caller_override_and_skip_flag(tmp_path, skip_obs, extra_vars):
-    """#456: explicit caller override or skip_observability_checks suppresses scale_observability."""
+    """#456 + #755: explicit caller override or skip_observability_checks skips compactor discovery and scaling."""
     primary = FakeR302API(
         backup_schedules=[],
         multiclusterhub_version="2.14.3",
         serve_compactor_statefulset=False,
+        compactor_statefulset_name="observability-thanos-compact",
+        statefulset_list_status=403,
+        statefulset_verbs=("get", "patch"),
         cluster_uid="uid-primary",
     )
     secondary = FakeMigrationHub(cluster_uid="uid-secondary", version="2.14.3")
@@ -500,6 +518,7 @@ def test_direct_primary_prep_entry_honors_caller_override_and_skip_flag(tmp_path
             skip_observability_checks=skip_obs,
             extra_vars=extra_vars,
         )
+        primary_requests = list(primary.requests)
     finally:
         primary.close()
         secondary.close()
@@ -507,6 +526,7 @@ def test_direct_primary_prep_entry_honors_caller_override_and_skip_flag(tmp_path
     output = _output(completed)
     assert completed.returncode == 0, output
     assert "Thanos compactor StatefulSet was not found" not in output
+    assert not any("statefulsets" in req["path"] for req in primary_requests), primary_requests
 
 
 # --- #517 case 1: primary preparation proves its own discovery, pause and completion ----
@@ -747,6 +767,8 @@ def test_primary_prep_unsupported_acm_keeps_its_operational_failure(tmp_path):
     [
         {"_checkpoint_enter": {"skipped_phase": True, "facts": {}}},
         {"_acm_primary_prep_backup_schedules_live_info": {"resources": [], "R517": "sentinel"}},
+        {"_acm_primary_prep_compactor_live_info": {"resources": []}},
+        {"_acm_effective_compactor_info": {"resources": []}},
         {"acm_switchover_saved_backup_schedule": {"metadata": {"name": "forged-517"}}},
         {"_acm_primary_prep_inputs": {"backup_schedules": {"resources": []}}},
         {"_backup_patch_results": {"results": [], "changed": False}},
@@ -754,7 +776,18 @@ def test_primary_prep_unsupported_acm_keeps_its_operational_failure(tmp_path):
         {"_acm_effective_operation": {"restore_only": False}},
         {"_acm_observability_resume_rules_applied": True},
     ],
-    ids=["skip", "schedule-read", "saved-body", "inputs", "patches", "run-id", "operation", "observability-rules"],
+    ids=[
+        "skip",
+        "schedule-read",
+        "compactor-read",
+        "effective-compactor",
+        "saved-body",
+        "inputs",
+        "patches",
+        "run-id",
+        "operation",
+        "observability-rules",
+    ],
 )
 def test_primary_prep_refuses_reserved_extra_vars_before_any_read_or_write(tmp_path, checkpoint_enabled, injected):
     """Rows 2, 3, 9, 12, 13, 70: a substituted internal value is refused, never consumed."""

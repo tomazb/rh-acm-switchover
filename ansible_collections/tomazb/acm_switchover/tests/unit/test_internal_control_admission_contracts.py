@@ -44,6 +44,7 @@ PROTECTED_TASK_FILES = (
     "roles/primary_prep/tasks/discover_resources.yml",
     "roles/primary_prep/tasks/main.yml",
     "roles/primary_prep/tasks/pause_backups.yml",
+    "roles/primary_prep/tasks/scale_observability.yml",
 )
 
 #: Files #517 protects only in part, by task or block name. A listed block's own condition must
@@ -142,10 +143,6 @@ ADMITTING_ACTIONS = frozenset(
 #: Conditional tasks in a protected file that read no reserved name and need no admission.
 UNPROTECTED_CONDITIONS = {
     ("playbooks/decommission.yml", "Declare the standalone decommission entry point"),
-    (
-        "roles/primary_prep/tasks/discover_resources.yml",
-        "Read primary hub Thanos compactor StatefulSet when not pre-seeded by tests",
-    ),
 }
 _TASK_KEYS = frozenset(
     {"name", "when", "loop", "loop_control", "register", "vars", "tags", "check_mode", "changed_when", "failed_when"}

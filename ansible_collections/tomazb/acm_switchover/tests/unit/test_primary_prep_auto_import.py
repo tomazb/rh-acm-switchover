@@ -4,12 +4,24 @@ import pathlib
 
 import yaml
 
+from ansible_collections.tomazb.acm_switchover.plugins.module_utils.constants import (
+    OBSERVABILITY_NAMESPACE,
+    THANOS_COMPACTOR_STATEFULSET,
+)
+
 ROLES_DIR = pathlib.Path(__file__).resolve().parents[2] / "roles"
 PRIMARY_PREP_TASKS = ROLES_DIR / "primary_prep" / "tasks"
 
 
 def _load_yaml(name: str) -> list[dict]:
     return yaml.safe_load((PRIMARY_PREP_TASKS / name).read_text())
+
+
+def _when_list(task: dict) -> list[str]:
+    when = task.get("when")
+    if when is None:
+        return []
+    return list(when) if isinstance(when, list) else [when]
 
 
 def _walk_tasks(tasks: list[dict]):
@@ -36,11 +48,39 @@ def test_primary_prep_manage_auto_import_patches_managed_clusters():
     assert "local-cluster" in text, "manage_auto_import.yml must exclude local-cluster"
 
 
-def test_primary_prep_uses_python_thanos_compactor_selector():
-    text = (PRIMARY_PREP_TASKS / "discover_resources.yml").read_text()
+def test_primary_prep_discovers_thanos_compactor_with_named_get_and_execute_freshness():
+    """#755 + #506: compactor discovery uses named GET, gates on primary Observability, and refreshes in execute."""
+    tasks = _load_yaml("discover_resources.yml")
+    compactor_reads = [task for task in tasks if task.get("kubernetes.core.k8s_info", {}).get("kind") == "StatefulSet"]
+    assert len(compactor_reads) == 1
+    compactor_read = compactor_reads[0]
+    k8s_args = compactor_read["kubernetes.core.k8s_info"]
 
-    assert "app.kubernetes.io/name=thanos-compact" in text
-    assert "app.kubernetes.io/name=thanos-compactor" not in text
+    assert k8s_args["api_version"] == "apps/v1"
+    assert k8s_args["name"] == THANOS_COMPACTOR_STATEFULSET
+    assert k8s_args["namespace"] == OBSERVABILITY_NAMESPACE
+    assert "label_selectors" not in k8s_args, (
+        "Named GET must not pass label_selectors or omit name, which issues a StatefulSet LIST "
+        "forbidden by shipped operator RBAC (#755)"
+    )
+    assert compactor_read["register"] == "_acm_primary_prep_compactor_live_info"
+
+    when = _when_list(compactor_read)
+    assert when[0] == "lookup('tomazb.acm_switchover.admit_internal_inputs')"
+    when_joined = "\n".join(str(item) for item in when)
+    assert "acm_switchover_primary_has_observability | default(false) | bool" in when_joined
+    assert "not (acm_switchover_features.skip_observability_checks | default(false) | bool)" in when_joined
+    assert "acm_switchover_execution.mode | default('dry_run') == 'execute'" in when_joined
+    assert "acm_primary_compactor_info is not defined" in when_joined
+
+    publish_tasks = [
+        task for task in tasks if "acm_primary_compactor_info" in (task.get("ansible.builtin.set_fact") or {})
+    ]
+    assert len(publish_tasks) == 1
+    publish_when = _when_list(publish_tasks[0])
+    assert publish_when[0] == "lookup('tomazb.acm_switchover.admit_internal_inputs')"
+    assert "_acm_primary_prep_compactor_live_info is defined" in publish_when
+    assert "not (_acm_primary_prep_compactor_live_info.skipped | default(false))" in publish_when
 
 
 def test_primary_prep_scales_observability_only_when_primary_observability_was_detected():
@@ -51,8 +91,17 @@ def test_primary_prep_scales_observability_only_when_primary_observability_was_d
     assert "acm_switchover_primary_has_observability" in str(scale_tasks[0].get("when", ""))
 
 
-def test_scale_observability_fails_when_detected_but_compactor_is_missing():
+def test_scale_observability_prefers_live_discovery_and_fails_when_compactor_is_missing():
     tasks = _load_yaml("scale_observability.yml")
+    select_tasks = [
+        task for task in tasks if "_acm_effective_compactor_info" in (task.get("ansible.builtin.set_fact") or {})
+    ]
+    assert len(select_tasks) == 1
+    select_expr = select_tasks[0]["ansible.builtin.set_fact"]["_acm_effective_compactor_info"]
+    assert "_acm_primary_prep_compactor_live_info" in select_expr
+    assert "not (_acm_primary_prep_compactor_live_info.skipped | default(false))" in select_expr
+    assert "acm_primary_compactor_info | default({})" in select_expr
+
     fail_tasks = [
         task
         for task in tasks
@@ -61,7 +110,7 @@ def test_scale_observability_fails_when_detected_but_compactor_is_missing():
 
     assert fail_tasks, "detected Observability with no Thanos compactor must fail primary_prep"
     fail_when = str(fail_tasks[0].get("when", ""))
-    assert "(acm_primary_compactor_info.resources | default([]) | length) == 0" in fail_when
+    assert "(_acm_effective_compactor_info.resources | default([]) | length) == 0" in fail_when
     assert "acm_switchover_execution.mode" in fail_when
 
 

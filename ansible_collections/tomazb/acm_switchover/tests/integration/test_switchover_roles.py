@@ -13,7 +13,12 @@ import yaml
 from ansible_collections.tomazb.acm_switchover.tests.conftest import _ansible_env
 from ansible_collections.tomazb.acm_switchover.tests.integration.argocd_fake_api import write_kubeconfig
 from ansible_collections.tomazb.acm_switchover.tests.integration.migration_fake_api import FakeMigrationHub
+from ansible_collections.tomazb.acm_switchover.tests.integration.r3_02_fake_api import FakeR302API
 from ansible_collections.tomazb.acm_switchover.tests.settings_payloads import with_complete_settings
+
+COMPACTOR_LIST_PATH = "/apis/apps/v1/namespaces/open-cluster-management-observability/statefulsets"
+COMPACTOR_GET_PATH = f"{COMPACTOR_LIST_PATH}/observability-thanos-compact"
+COMPACTOR_SCALE_PATH = f"{COMPACTOR_GET_PATH}/scale"
 
 
 def _repo_root() -> Path:
@@ -157,6 +162,225 @@ def test_execute_mode_primary_prep_ignores_stale_preseeded_facts_and_patches_liv
     assert {req["method"] for req in bs_writes} == {"PATCH"}
     assert all(req["path"].endswith("/schedule-rhacm") for req in bs_writes)
     assert primary_schedule_paused is True
+
+
+def _run_primary_prep_compactor_case(
+    tmp_path: Path,
+    *,
+    mode: str = "execute",
+    primary_has_observability: bool = True,
+    skip_observability_checks: bool = False,
+    serve_compactor_statefulset: bool = True,
+    extra_vars: dict | None = None,
+) -> tuple[subprocess.CompletedProcess[str], list[dict[str, str]], list[dict[str, str]], int]:
+    primary = FakeR302API(
+        backup_schedules=[copy.deepcopy(LIVE_SCHEDULE)],
+        pods_follow_replicas=True,
+        multiclusterhub_version="2.14.3",
+        serve_compactor_statefulset=serve_compactor_statefulset,
+        compactor_statefulset_name="observability-thanos-compact",
+        statefulset_list_status=403,
+        statefulset_verbs=("get", "patch"),
+        cluster_uid="LIVE-PRIMARY",
+    )
+    secondary = FakeMigrationHub(cluster_uid="LIVE-SECONDARY", version="2.14.3")
+    try:
+        primary_kubeconfig = tmp_path / "primary.kubeconfig"
+        secondary_kubeconfig = tmp_path / "secondary.kubeconfig"
+        write_kubeconfig(primary_kubeconfig, context="primary-hub", server=primary.url, token="fixture-token")
+        write_kubeconfig(secondary_kubeconfig, context="secondary-hub", server=secondary.url, token="fixture-token")
+        variables = {
+            "acm_switchover_hubs": {
+                "primary": {"context": "primary-hub", "kubeconfig": str(primary_kubeconfig)},
+                "secondary": {"context": "secondary-hub", "kubeconfig": str(secondary_kubeconfig)},
+            },
+            "acm_switchover_operation": {
+                "method": "passive",
+                "activation_method": "patch",
+                "old_hub_action": "secondary",
+            },
+            "acm_switchover_execution": {
+                "mode": mode,
+                "report_dir": str(tmp_path / "artifacts"),
+                "checkpoint": {"enabled": False},
+            },
+            "acm_switchover_features": {
+                "manage_auto_import_strategy": False,
+                "skip_rbac_validation": True,
+                "skip_observability_checks": skip_observability_checks,
+                "argocd": {"manage": False},
+            },
+            "acm_switchover_primary_has_observability": primary_has_observability,
+            **(extra_vars or {}),
+        }
+        playbook = tmp_path / "primary_prep_755.yml"
+        playbook.write_text(
+            yaml.safe_dump(
+                [
+                    {
+                        "hosts": "localhost",
+                        "connection": "local",
+                        "gather_facts": False,
+                        "tasks": [
+                            {
+                                "name": "Run primary_prep role",
+                                "ansible.builtin.include_role": {"name": "tomazb.acm_switchover.primary_prep"},
+                            }
+                        ],
+                    }
+                ],
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        vars_file = tmp_path / "vars.yml"
+        vars_file.write_text(json.dumps(with_complete_settings(variables)), encoding="utf-8")
+        completed = subprocess.run(
+            ["ansible-playbook", str(playbook), "-i", "localhost,", "-e", f"@{vars_file}"],
+            cwd=_repo_root(),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_ansible_env(_repo_root(), tmp_path),
+            timeout=300,
+        )
+        return completed, primary.requests, primary.writes, primary.statefulset_replicas
+    finally:
+        primary.close()
+        secondary.close()
+
+
+def test_primary_prep_compactor_discovery_uses_named_get_under_operator_rbac(tmp_path):
+    """#755: compactor discovery uses named GET and works when operator RBAC denies LIST on statefulsets."""
+    completed, requests, writes, replicas = _run_primary_prep_compactor_case(tmp_path)
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert any(req["method"] == "GET" and req["path"] == COMPACTOR_GET_PATH for req in requests), requests
+    assert not any(req["method"] == "GET" and req["path"] == COMPACTOR_LIST_PATH for req in requests), requests
+    assert any(req["method"] == "PATCH" and req["path"] == COMPACTOR_SCALE_PATH for req in writes), writes
+    assert replicas == 0
+
+
+def test_primary_prep_skips_compactor_discovery_when_primary_has_no_observability(tmp_path):
+    """#755: hubs without Observability skip compactor StatefulSet discovery even when checks are enabled."""
+    completed, requests, writes, _replicas = _run_primary_prep_compactor_case(
+        tmp_path,
+        primary_has_observability=False,
+        skip_observability_checks=False,
+        serve_compactor_statefulset=False,
+    )
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert not any("open-cluster-management-observability" in req["path"] for req in requests), requests
+    assert not any("statefulsets" in req["path"] for req in requests), requests
+    assert not any("statefulsets" in req["path"] for req in writes), writes
+
+
+@pytest.mark.parametrize(
+    "stale_compactor",
+    [
+        {"resources": []},
+        {
+            "resources": [
+                {
+                    "apiVersion": "apps/v1",
+                    "kind": "StatefulSet",
+                    "metadata": {
+                        "name": "wrong-compactor",
+                        "namespace": "open-cluster-management-observability",
+                    },
+                }
+            ]
+        },
+    ],
+    ids=["stale-empty-compactor", "stale-wrong-compactor-name"],
+)
+def test_execute_mode_primary_prep_overrides_stale_compactor_extra_var_with_live_read(
+    tmp_path,
+    stale_compactor,
+):
+    """#506 + #755: execute mode ignores -e acm_primary_compactor_info and scales the live compactor."""
+    completed, requests, writes, replicas = _run_primary_prep_compactor_case(
+        tmp_path,
+        extra_vars={"acm_primary_compactor_info": stale_compactor},
+    )
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert any(req["method"] == "GET" and req["path"] == COMPACTOR_GET_PATH for req in requests), requests
+    assert not any(req["method"] == "GET" and req["path"] == COMPACTOR_LIST_PATH for req in requests), requests
+    scale_writes = [req for req in writes if "/statefulsets/" in req["path"]]
+    assert [req["path"] for req in scale_writes] == [COMPACTOR_SCALE_PATH]
+    assert replicas == 0
+
+
+def test_execute_mode_primary_prep_fails_when_live_compactor_absent_despite_preseeded_extra_var(tmp_path):
+    """#506 + #755: live 404 overrides a pre-seeded -e compactor fixture in execute mode and fails closed."""
+    completed, requests, writes, _replicas = _run_primary_prep_compactor_case(
+        tmp_path,
+        serve_compactor_statefulset=False,
+        extra_vars={
+            "acm_primary_compactor_info": {
+                "resources": [
+                    {
+                        "apiVersion": "apps/v1",
+                        "kind": "StatefulSet",
+                        "metadata": {
+                            "name": "forged-compactor",
+                            "namespace": "open-cluster-management-observability",
+                        },
+                    }
+                ]
+            }
+        },
+    )
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert "Thanos compactor StatefulSet was not found" in output
+    assert any(req["method"] == "GET" and req["path"] == COMPACTOR_GET_PATH for req in requests), requests
+    assert not any(req["method"] == "GET" and req["path"] == COMPACTOR_LIST_PATH for req in requests), requests
+    assert not any("/statefulsets/" in req["path"] for req in writes), writes
+
+
+def test_dry_run_primary_prep_uses_preseeded_compactor_fixture_without_live_read(tmp_path):
+    """#506: preview (dry_run) mode may still consume a pre-seeded acm_primary_compactor_info fixture."""
+    pinned_mch = {
+        "read_status": "ok",
+        "resources": [{"metadata": {"name": "multiclusterhub"}, "status": {"currentVersion": "2.14.3"}}],
+        "resource_version": "1",
+    }
+    completed, requests, writes, _replicas = _run_primary_prep_compactor_case(
+        tmp_path,
+        mode="dry_run",
+        serve_compactor_statefulset=False,
+        extra_vars={
+            "acm_primary_prep_mch_info": {"resources": [{"status": {"currentVersion": "2.14.3"}}]},
+            "acm_primary_prep_backup_schedules_info": {"resources": [copy.deepcopy(LIVE_SCHEDULE)]},
+            "acm_primary_compactor_info": {
+                "resources": [
+                    {
+                        "apiVersion": "apps/v1",
+                        "kind": "StatefulSet",
+                        "metadata": {
+                            "name": "observability-thanos-compact",
+                            "namespace": "open-cluster-management-observability",
+                        },
+                    }
+                ]
+            },
+            "acm_switchover_test_overrides": {
+                "migration_reads": {key: pinned_mch for key in ("primary_multiclusterhubs", "multiclusterhubs")}
+            },
+        },
+    )
+
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert not any("statefulsets" in req["path"] for req in requests), requests
+    assert writes == [], writes
 
 
 def test_primary_prep_and_activation_fixture_pass(run_switchover_fixture):

@@ -58,6 +58,9 @@ class FakeR302API:
         honor_dry_run: bool = False,
         multiclusterhub_version: str | None = None,
         serve_compactor_statefulset: bool = True,
+        compactor_statefulset_name: str = "thanos-compactor",
+        statefulset_list_status: int = 200,
+        statefulset_verbs: tuple[str, ...] = ("get", "list", "patch"),
         cluster_uid: str | None = None,
         compactor_terminating_reads: int = 0,
     ):
@@ -70,6 +73,9 @@ class FakeR302API:
         self.serve_compactor_statefulset = serve_compactor_statefulset
         # Reads of the scaled StatefulSet that still report its Pod, as while the Pod terminates.
         self.compactor_terminating_reads = compactor_terminating_reads
+        self.compactor_statefulset_name = compactor_statefulset_name
+        self.statefulset_list_status = statefulset_list_status
+        self.statefulset_verbs = tuple(statefulset_verbs)
         # Served BackupSchedules (cluster.open-cluster-management.io/v1beta1); None serves
         # no v1beta1 group at all, exactly as before.
         self.backup_schedules: list[dict[str, Any]] | None = copy.deepcopy(backup_schedules)
@@ -378,7 +384,7 @@ class FakeR302API:
                                     "singularName": "statefulset",
                                     "namespaced": True,
                                     "kind": "StatefulSet",
-                                    "verbs": ["get", "list", "patch"],
+                                    "verbs": list(api.statefulset_verbs),
                                 },
                                 {
                                     "name": "statefulsets/scale",
@@ -394,6 +400,15 @@ class FakeR302API:
                     )
                     return
                 if path == "/apis/apps/v1/namespaces/open-cluster-management-observability/statefulsets":
+                    if api.statefulset_list_status != 200:
+                        self._write_json(
+                            status_payload(
+                                api.statefulset_list_status,
+                                message='statefulsets.apps is forbidden: User cannot list resource "statefulsets"',
+                            ),
+                            status=api.statefulset_list_status,
+                        )
+                        return
                     self._write_json(
                         {
                             "apiVersion": "apps/v1",
@@ -404,7 +419,8 @@ class FakeR302API:
                     )
                     return
                 if path == (
-                    "/apis/apps/v1/namespaces/" "open-cluster-management-observability/statefulsets/thanos-compactor"
+                    "/apis/apps/v1/namespaces/"
+                    f"open-cluster-management-observability/statefulsets/{api.compactor_statefulset_name}"
                 ):
                     if not api.serve_compactor_statefulset:
                         self._write_json(status_payload(404), status=404)
@@ -555,7 +571,7 @@ class FakeR302API:
                 if path == (
                     "/apis/apps/v1/namespaces/"
                     "open-cluster-management-observability/statefulsets/"
-                    "thanos-compactor/scale"
+                    f"{api.compactor_statefulset_name}/scale"
                 ):
                     with api._lock:
                         api.statefulset_replicas = int((body.get("spec") or {}).get("replicas", 0))
@@ -564,7 +580,7 @@ class FakeR302API:
                             "apiVersion": "autoscaling/v1",
                             "kind": "Scale",
                             "metadata": {
-                                "name": "thanos-compactor",
+                                "name": api.compactor_statefulset_name,
                                 "namespace": "open-cluster-management-observability",
                             },
                             "spec": {"replicas": api.statefulset_replicas},
@@ -660,7 +676,7 @@ class FakeR302API:
                     "apiVersion": "apps/v1",
                     "kind": "StatefulSet",
                     "metadata": {
-                        "name": "thanos-compactor",
+                        "name": api.compactor_statefulset_name,
                         "namespace": "open-cluster-management-observability",
                         "resourceVersion": "1",
                         "generation": 1,
