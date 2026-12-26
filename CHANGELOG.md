@@ -633,6 +633,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scale-down now has the 300 seconds that the Python CLI allows. Refs
   [#651](https://github.com/tomazb/rh-acm-switchover/issues/651) (item 1).
 
+- **Backup continuity no longer stalls on a healthy-but-stale post-enable Backup, and fixed-minute
+  hourly cron schedules (`<minute> * * * *`) are now parsed across all form factors (Python +
+  Collection + Bash).** In Python (`modules/backup_continuity.py`, `modules/finalization.py`),
+  delayed retries with no recorded Backup name now roll past a proven healthy-but-stale earliest
+  post-enable Backup instead of failing permanently with `backup_too_old` while a newer healthy
+  Backup exists; similarly, a still-existing recorded Backup whose sole failed criterion is the
+  cadence-derived age threshold (proven ACM-owned, `Completed` with zero errors, and valid
+  post-enable chronology) now rolls forward to the newest qualifying fresh post-enable `Completed`
+  Backup by effective timestamp after a fresh strict inventory and strict named re-read. Active
+  finalization persists the replacement Backup name in `RunRecord` only after full validation
+  succeeds, while historical entry and completed assessments stay strictly read-only. Unowned,
+  failed, errored, malformed-chronology, or missing/pruned recorded Backups still fail closed and
+  are never masked by newer objects. Fixed-minute hourly `veleroSchedule` expressions such as
+  `0 * * * *` and `30 * * * *` now resolve to a 3600 s cadence in Python
+  (`Finalization._parse_cron_interval_seconds`, yielding a 3600 s timeout and 4200 s age threshold)
+  and Bash (`_derive_backup_interval_seconds` in `scripts/lib-common.sh`), and to 4200 s
+  (`3600 + 600` completion grace) in the Collection
+  (`roles/finalization/tasks/verify_backups.yml`). Refs
+  [#238](https://github.com/tomazb/rh-acm-switchover/issues/238),
+  [#375](https://github.com/tomazb/rh-acm-switchover/issues/375),
+  [#419](https://github.com/tomazb/rh-acm-switchover/issues/419),
+  [#640](https://github.com/tomazb/rh-acm-switchover/issues/640),
+  [#758](https://github.com/tomazb/rh-acm-switchover/issues/758).
+
 - **Pin floating `@master` and `@main` GitHub Actions references to verified 40-character commit SHAs (#510, CI).**
   Replaced `aquasecurity/trivy-action@master` across `.github/workflows/container-build.yml`,
   `.github/workflows/ci-cd.yml`, and `.github/workflows/security.yml` with commit

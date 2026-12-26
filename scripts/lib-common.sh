@@ -115,6 +115,11 @@ _derive_backup_interval_seconds() {
         return 0
     fi
 
+    if [[ "$hour" == "*" && "$dom" == "*" && "$month" == "*" && "$dow" == "*" ]] && _is_number_field "$minute"; then
+        echo 3600
+        return 0
+    fi
+
     every_day=$(_parse_every_field "$dom")
     if [[ -n "$every_day" && "$month" == "*" && "$dow" == "*" ]] && _is_number_field "$minute" && _is_number_field "$hour"; then
         echo $(( every_day * 86400 ))

@@ -412,3 +412,460 @@ def test_age_limit_applies_even_when_completion_precedes_the_enable(make_finaliz
     fin, _ = make_finalization([page([new])], [new])
     with pytest.raises(Exception, match="backup_too_old"):
         fin._prove_backup_continuity(timeout=2, max_age_seconds=600)
+
+
+# #238: Stale post-enable Backups (with or without recorded_name) and hourly cron cadence.
+
+
+def _make_backup(name, *, created, started=None, completed=None, phase="Completed", errors=0, labeled=True, uid=None):
+    started = created if started is None else started
+    status = {"phase": phase, "errors": errors, "warnings": 0}
+    if started is not None:
+        status["startTimestamp"] = started
+    if completed is not None:
+        status["completionTimestamp"] = completed
+    metadata = {
+        "name": name,
+        "namespace": "open-cluster-management-backup",
+        "uid": uid or f"{name}-uid",
+        "resourceVersion": "12",
+        "creationTimestamp": created,
+    }
+    if labeled:
+        metadata["labels"] = {"cluster.open-cluster-management.io/backup-schedule-type": "managedClusters"}
+    return {"apiVersion": "velero.io/v1", "kind": "Backup", "metadata": metadata, "status": status}
+
+
+def _serve_by_name_strict(transport, *backups):
+    from kubernetes.client.rest import ApiException
+
+    by_name = {b["metadata"]["name"]: b for b in backups}
+
+    def get(**kwargs):
+        transport.requests.append(("GET", kwargs["name"]))
+        if kwargs["name"] not in by_name:
+            raise ApiException(status=404, reason="Not Found")
+        return copy.deepcopy(by_name[kwargs["name"]])
+
+    transport.get_namespaced_custom_object = get
+
+
+@pytest.mark.parametrize(
+    ("schedule_expr", "first_age_minutes"),
+    [
+        ("*/15 * * * *", 30),
+        ("0 */2 * * *", 135),
+        ("0 * * * *", 75),
+        ("0 * * * *", 15),
+    ],
+)
+def test_unnamed_delayed_retry_rolls_past_healthy_stale_earliest_backup(
+    make_finalization, schedule_expr, first_age_minutes
+):
+    """#238: Delayed retry with no recorded_name succeeds when a fresh healthy Backup exists."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=first_age_minutes + 5)).isoformat()
+    first_ts = (now - timedelta(minutes=first_age_minutes)).isoformat()
+    fresh_ts = (now - timedelta(minutes=1)).isoformat()
+
+    earliest = _make_backup("acm-managed-clusters-earliest", created=first_ts, completed=first_ts)
+    fresh = _make_backup("acm-managed-clusters-fresh", created=fresh_ts, completed=fresh_ts)
+
+    fin, transport = make_finalization([page([earliest, fresh])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": schedule_expr}}]
+    _serve_by_name_strict(transport, earliest, fresh)
+
+    fin._verify_new_backups(timeout=5)
+
+    # For 0 * * * * at 15 min, 15m < 4200s (70m), so earliest is itself still fresh!
+    expected = (
+        earliest["metadata"]["name"]
+        if (schedule_expr == "0 * * * *" and first_age_minutes == 15)
+        else fresh["metadata"]["name"]
+    )
+    assert fin.run_record.new_backup() == expected
+
+
+def test_unnamed_delayed_retry_follows_in_flight_backup_after_stale_earliest(make_finalization):
+    """When earliest post-enable Backup is healthy-but-stale and a newer Backup is InProgress, track it."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=45)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    fresh_ts = (now - timedelta(seconds=30)).isoformat()
+
+    stale = _make_backup("acm-managed-clusters-stale", created=stale_ts, completed=stale_ts)
+    in_progress = _make_backup("acm-managed-clusters-running", created=fresh_ts, phase="InProgress")
+    completed = _make_backup("acm-managed-clusters-running", created=fresh_ts, completed=fresh_ts, phase="Completed")
+
+    fin, transport = make_finalization([page([stale, in_progress])], [in_progress, completed])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+
+    fin._verify_new_backups(timeout=10)
+
+    assert fin.run_record.new_backup() == "acm-managed-clusters-running"
+    assert [r[1] for r in transport.requests if r[0] == "GET"] == ["acm-managed-clusters-running"] * 2
+
+
+def test_unnamed_delayed_retry_lone_stale_backup_still_refuses_backup_too_old(make_finalization):
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=45)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    stale = _make_backup("acm-managed-clusters-stale", created=stale_ts, completed=stale_ts)
+
+    fin, transport = make_finalization([page([stale])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+    _serve_by_name_strict(transport, stale)
+
+    with pytest.raises(Exception, match="backup_too_old"):
+        fin._verify_new_backups(timeout=5)
+    assert fin.run_record.new_backup() is None
+
+
+@pytest.mark.parametrize("fault", ["errors", "malformed_completion"])
+def test_unnamed_unhealthy_or_malformed_stale_earliest_is_never_skipped_for_fresh_sibling(make_finalization, fault):
+    """Fail-closed: an unhealthy or chronology-malformed earliest Backup cannot be bypassed as stale."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=45)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    fresh_ts = (now - timedelta(minutes=1)).isoformat()
+
+    earliest = _make_backup(
+        "acm-managed-clusters-earliest",
+        created=stale_ts,
+        completed="not-a-timestamp" if fault == "malformed_completion" else stale_ts,
+        errors=1 if fault == "errors" else 0,
+    )
+    fresh = _make_backup("acm-managed-clusters-fresh", created=fresh_ts, completed=fresh_ts)
+
+    fin, transport = make_finalization([page([earliest, fresh])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+    _serve_by_name_strict(transport, earliest, fresh)
+
+    expected_reason = "backup_errors" if fault == "errors" else "invalid_backup_status"
+    with pytest.raises(Exception, match=expected_reason):
+        fin._verify_new_backups(timeout=5)
+    assert fin.run_record.new_backup() is None
+
+
+def test_recorded_stale_backup_rolls_forward_by_effective_timestamp_not_name_order(make_finalization):
+    """#238: Stale recorded Backup rolls forward to newest qualifying Backup by effective timestamp."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=90)).isoformat()
+    stale_ts = (now - timedelta(minutes=80)).isoformat()
+    # Alphabetically larger name completed earlier; alphabetically smaller name completed later.
+    mid_created = (now - timedelta(minutes=4)).isoformat()
+    mid_completed = (now - timedelta(minutes=3)).isoformat()
+    newest_created = (now - timedelta(minutes=5)).isoformat()
+    newest_completed = (now - timedelta(minutes=1)).isoformat()
+
+    recorded = _make_backup("acm-managed-clusters-recorded", created=stale_ts, completed=stale_ts)
+    older_replacement = _make_backup(
+        "acm-resources-z-older", created=mid_created, started=mid_created, completed=mid_completed
+    )
+    newest_replacement = _make_backup(
+        "acm-credentials-a-newest", created=newest_created, started=newest_created, completed=newest_completed
+    )
+
+    fin, transport = make_finalization([page([recorded, older_replacement, newest_replacement])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin.run_record.record_new_backup(recorded["metadata"]["name"])
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "0 * * * *"}}]
+    _serve_by_name_strict(transport, recorded, older_replacement, newest_replacement)
+
+    logged_backups = []
+    with patch.object(fin, "_check_velero_logs_for_backup", side_effect=logged_backups.append):
+        fin._verify_backup_integrity()
+
+    assert fin.run_record.new_backup() == "acm-credentials-a-newest"
+    assert logged_backups == ["acm-credentials-a-newest"]
+    assert [r[1] for r in transport.requests if r[0] == "GET"] == [
+        "acm-managed-clusters-recorded",
+        "acm-credentials-a-newest",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("recorded_fault", "expected_reason"),
+    [
+        ("failed", "backup_not_completed"),
+        ("partially_failed", "backup_not_completed"),
+        ("failed_validation", "backup_not_completed"),
+        ("errors", "backup_errors"),
+        ("unowned", "backup_not_acm_owned"),
+        ("malformed_completion", "invalid_backup_status"),
+        ("naive_completion", "invalid_backup_status"),
+        ("empty_completion", "invalid_backup_status"),
+        ("int_completion", "invalid_backup_status"),
+        ("completion_before_enable", "backup_too_old"),
+        ("completion_before_start", "backup_too_old"),
+        ("predates_enable", "backup_predates_enable"),
+        ("synced_predates_enable", "backup_predates_enable"),
+        ("pruned", "recorded_backup_unavailable"),
+    ],
+)
+def test_recorded_backup_non_freshness_failure_is_never_masked_by_newer_healthy_backup(
+    make_finalization, recorded_fault, expected_reason
+):
+    """#238 fail-closed: newer healthy Backup never masks unhealthy, unowned, malformed, or pruned recorded Backup."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=50)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    fresh_ts = (now - timedelta(minutes=1)).isoformat()
+
+    recorded = _make_backup("acm-managed-clusters-recorded", created=stale_ts, completed=stale_ts)
+    if recorded_fault == "failed":
+        recorded["status"]["phase"] = "Failed"
+    elif recorded_fault == "partially_failed":
+        recorded["status"]["phase"] = "PartiallyFailed"
+    elif recorded_fault == "failed_validation":
+        recorded["status"]["phase"] = "FailedValidation"
+    elif recorded_fault == "errors":
+        recorded["status"]["errors"] = 1
+    elif recorded_fault == "unowned":
+        recorded = _make_backup("manual-backup", created=stale_ts, completed=stale_ts, labeled=False)
+    elif recorded_fault == "malformed_completion":
+        recorded["status"]["completionTimestamp"] = "not-a-timestamp"
+    elif recorded_fault == "naive_completion":
+        recorded["status"]["completionTimestamp"] = "2026-10-17T10:02:00"
+    elif recorded_fault == "empty_completion":
+        recorded["status"]["completionTimestamp"] = ""
+    elif recorded_fault == "int_completion":
+        recorded["status"]["completionTimestamp"] = 12345
+    elif recorded_fault == "completion_before_enable":
+        recorded["status"]["completionTimestamp"] = (now - timedelta(minutes=60)).isoformat()
+    elif recorded_fault == "completion_before_start":
+        recorded["status"]["startTimestamp"] = (now - timedelta(minutes=35)).isoformat()
+        recorded["status"]["completionTimestamp"] = (now - timedelta(minutes=40)).isoformat()
+    elif recorded_fault == "predates_enable":
+        pre = (now - timedelta(minutes=60)).isoformat()
+        recorded["metadata"]["creationTimestamp"] = pre
+        recorded["status"]["startTimestamp"] = pre
+        recorded["status"]["completionTimestamp"] = pre
+    elif recorded_fault == "synced_predates_enable":
+        recorded["status"]["startTimestamp"] = (now - timedelta(minutes=60)).isoformat()
+
+    fresh = _make_backup("acm-managed-clusters-fresh", created=fresh_ts, completed=fresh_ts)
+    inventory = [fresh] if recorded_fault == "pruned" else [recorded, fresh]
+    served = (fresh,) if recorded_fault == "pruned" else (recorded, fresh)
+
+    fin, transport = make_finalization([page(inventory)])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin.run_record.record_new_backup(recorded["metadata"]["name"])
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+    _serve_by_name_strict(transport, *served)
+    before = fin.state.capture_state_snapshot()
+
+    with pytest.raises(Exception, match=expected_reason):
+        fin._verify_backup_integrity()
+
+    assert fin.state.capture_state_snapshot() == before
+    assert fin.run_record.new_backup() == recorded["metadata"]["name"]
+
+
+@pytest.mark.parametrize(
+    "bad_replacement_kind",
+    [
+        "unowned",
+        "pre_enable_creation",
+        "pre_enable_start",
+        "pre_enable_completion",
+        "completion_before_start",
+        "stale",
+        "equal_effective_timestamp",
+        "older_effective_timestamp",
+        "failed",
+        "partially_failed",
+        "in_progress",
+        "errors",
+        "malformed_completion",
+        "missing_uid",
+    ],
+)
+def test_invalid_replacement_candidates_cannot_satisfy_roll_forward(make_finalization, bad_replacement_kind):
+    """#238 fail-closed: invalid replacement candidates are rejected and original recorded name stays intact."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=50)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    fresh_ts = (now - timedelta(minutes=1)).isoformat()
+
+    recorded = _make_backup("acm-managed-clusters-recorded", created=stale_ts, completed=stale_ts)
+    candidate = _make_backup("acm-managed-clusters-candidate", created=fresh_ts, completed=fresh_ts)
+    if bad_replacement_kind == "unowned":
+        candidate = _make_backup("manual-backup", created=fresh_ts, completed=fresh_ts, labeled=False)
+    elif bad_replacement_kind == "pre_enable_creation":
+        candidate["metadata"]["creationTimestamp"] = (now - timedelta(minutes=60)).isoformat()
+    elif bad_replacement_kind == "pre_enable_start":
+        candidate["status"]["startTimestamp"] = (now - timedelta(minutes=60)).isoformat()
+    elif bad_replacement_kind == "pre_enable_completion":
+        candidate["status"]["completionTimestamp"] = (now - timedelta(minutes=60)).isoformat()
+    elif bad_replacement_kind == "completion_before_start":
+        candidate["status"]["startTimestamp"] = (now - timedelta(seconds=30)).isoformat()
+        candidate["status"]["completionTimestamp"] = (now - timedelta(minutes=1)).isoformat()
+    elif bad_replacement_kind == "stale":
+        also_stale = (now - timedelta(minutes=30)).isoformat()
+        candidate["metadata"]["creationTimestamp"] = also_stale
+        candidate["status"]["startTimestamp"] = also_stale
+        candidate["status"]["completionTimestamp"] = also_stale
+    elif bad_replacement_kind == "equal_effective_timestamp":
+        # Freshness limit is 1500s (25m) -> both stale anyway, so also test a boundary where
+        # candidate has identical effective timestamp to recorded (cannot be strictly newer).
+        candidate["status"]["completionTimestamp"] = stale_ts
+    elif bad_replacement_kind == "older_effective_timestamp":
+        candidate["status"]["completionTimestamp"] = (now - timedelta(minutes=45)).isoformat()
+    elif bad_replacement_kind == "failed":
+        candidate["status"]["phase"] = "Failed"
+    elif bad_replacement_kind == "partially_failed":
+        candidate["status"]["phase"] = "PartiallyFailed"
+    elif bad_replacement_kind == "in_progress":
+        candidate["status"]["phase"] = "InProgress"
+        candidate["status"].pop("completionTimestamp", None)
+    elif bad_replacement_kind == "errors":
+        candidate["status"]["errors"] = 1
+    elif bad_replacement_kind == "malformed_completion":
+        candidate["status"]["completionTimestamp"] = "bad-timestamp"
+    elif bad_replacement_kind == "missing_uid":
+        candidate["metadata"]["uid"] = ""
+
+    fin, transport = make_finalization([page([recorded, candidate])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin.run_record.record_new_backup(recorded["metadata"]["name"])
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+    _serve_by_name_strict(transport, recorded, candidate)
+    before = fin.state.capture_state_snapshot()
+
+    with pytest.raises(Exception, match="backup_too_old"):
+        fin._verify_backup_integrity()
+
+    assert fin.state.capture_state_snapshot() == before
+    assert fin.run_record.new_backup() == recorded["metadata"]["name"]
+
+
+@pytest.mark.parametrize(
+    ("live_mutation", "expected_reason"),
+    [
+        ("uid_changed", "backup_identity_changed"),
+        ("disappeared", "recorded_backup_unavailable"),
+        ("failed", "backup_not_completed"),
+        ("errors", "backup_errors"),
+        ("malformed_completion", "invalid_backup_status"),
+        ("completion_before_start", "invalid_backup_status"),
+        ("became_stale", "backup_too_old"),
+    ],
+)
+def test_replacement_live_get_revalidation_failure_does_not_persist_replacement_name(
+    make_finalization, live_mutation, expected_reason
+):
+    """#238: Replacement name is persisted only after full strict GET revalidation passes."""
+    from kubernetes.client.rest import ApiException
+
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=50)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    fresh_ts = (now - timedelta(minutes=1)).isoformat()
+
+    recorded = _make_backup("acm-managed-clusters-recorded", created=stale_ts, completed=stale_ts)
+    listed_replacement = _make_backup("acm-managed-clusters-replacement", created=fresh_ts, completed=fresh_ts)
+    live_replacement = copy.deepcopy(listed_replacement)
+    if live_mutation == "uid_changed":
+        live_replacement["metadata"]["uid"] = "mutated-uid"
+    elif live_mutation == "failed":
+        live_replacement["status"]["phase"] = "Failed"
+    elif live_mutation == "errors":
+        live_replacement["status"]["errors"] = 2
+    elif live_mutation == "malformed_completion":
+        live_replacement["status"]["completionTimestamp"] = "not-valid"
+    elif live_mutation == "completion_before_start":
+        live_replacement["status"]["completionTimestamp"] = (now - timedelta(minutes=30)).isoformat()
+    elif live_mutation == "became_stale":
+        stale_again = (now - timedelta(minutes=30)).isoformat()
+        live_replacement["metadata"]["creationTimestamp"] = stale_again
+        live_replacement["status"]["startTimestamp"] = stale_again
+        live_replacement["status"]["completionTimestamp"] = stale_again
+
+    fin, transport = make_finalization([page([recorded, listed_replacement])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin.run_record.record_new_backup(recorded["metadata"]["name"])
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+
+    def get(**kwargs):
+        transport.requests.append(("GET", kwargs["name"]))
+        if kwargs["name"] == recorded["metadata"]["name"]:
+            return copy.deepcopy(recorded)
+        if live_mutation == "disappeared":
+            raise ApiException(status=404, reason="Not Found")
+        return copy.deepcopy(live_replacement)
+
+    transport.get_namespaced_custom_object = get
+    before = fin.state.capture_state_snapshot()
+
+    with pytest.raises(Exception, match=expected_reason):
+        fin._verify_backup_integrity()
+
+    assert fin.state.capture_state_snapshot() == before
+    assert fin.run_record.new_backup() == recorded["metadata"]["name"]
+
+
+def test_recorded_stale_backup_during_verify_new_backups_persists_replacement_name(make_finalization):
+    """#238: Interrupted after record_new_backup before verify_new_backups marker rolls forward and persists."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=50)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    fresh_ts = (now - timedelta(minutes=1)).isoformat()
+
+    recorded = _make_backup("acm-managed-clusters-recorded", created=stale_ts, completed=stale_ts)
+    fresh = _make_backup("acm-managed-clusters-fresh", created=fresh_ts, completed=fresh_ts)
+
+    fin, transport = make_finalization([page([recorded, fresh])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin.run_record.record_new_backup(recorded["metadata"]["name"])
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+    _serve_by_name_strict(transport, recorded, fresh)
+
+    fin._verify_new_backups(timeout=5)
+
+    assert fin.run_record.new_backup() == fresh["metadata"]["name"]
+
+
+def test_select_replacement_requires_strictly_newer_effective_timestamp():
+    """#238: Even when fresh, a candidate with effective timestamp == recorded is rejected."""
+    owner = domain()
+    now = datetime(2026, 10, 17, 12, 0, 0, tzinfo=timezone.utc)
+    enabled_at = now - timedelta(minutes=10)
+    boundary_ts = now - timedelta(minutes=5)
+    newer_ts = boundary_ts + timedelta(seconds=1)
+
+    equal_candidate = _make_backup(
+        "acm-managed-clusters-equal",
+        created=boundary_ts.isoformat(),
+        completed=boundary_ts.isoformat(),
+    )
+    strictly_newer = _make_backup(
+        "acm-managed-clusters-newer",
+        created=boundary_ts.isoformat(),
+        completed=newer_ts.isoformat(),
+    )
+
+    assert (
+        owner._select_replacement(
+            [equal_candidate],
+            enabled_at=enabled_at,
+            observed_at=now,
+            after_timestamp=boundary_ts,
+            max_age_seconds=600,
+            exclude_name="acm-managed-clusters-recorded",
+        )
+        is None
+    )
+    chosen = owner._select_replacement(
+        [equal_candidate, strictly_newer],
+        enabled_at=enabled_at,
+        observed_at=now,
+        after_timestamp=boundary_ts,
+        max_age_seconds=600,
+        exclude_name="acm-managed-clusters-recorded",
+    )
+    assert chosen["metadata"]["name"] == "acm-managed-clusters-newer"

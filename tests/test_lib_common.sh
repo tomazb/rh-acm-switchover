@@ -343,6 +343,19 @@ test_get_auto_import_strategy_returns_zero_on_error() {
     fi
 }
 
+test_derive_backup_interval_seconds_hourly() {
+    local zero_min thirty_min star_min
+    zero_min=$(bash -c "source '$CONSTANTS' && source '$LIB_COMMON' && _derive_backup_interval_seconds '0 * * * *'" 2>/dev/null)
+    thirty_min=$(bash -c "source '$CONSTANTS' && source '$LIB_COMMON' && _derive_backup_interval_seconds '30 * * * *'" 2>/dev/null)
+    star_min=$(bash -c "source '$CONSTANTS' && source '$LIB_COMMON' && _derive_backup_interval_seconds '* * * * *'" 2>/dev/null)
+
+    if [[ "$zero_min" == "3600" ]] && [[ "$thirty_min" == "3600" ]] && [[ -z "$star_min" ]]; then
+        test_pass "_derive_backup_interval_seconds supports fixed-minute hourly cron expressions"
+    else
+        test_fail "_derive_backup_interval_seconds hourly cron mismatch" "0=$zero_min 30=$thirty_min *=$star_min"
+    fi
+}
+
 # =============================================================================
 # Main test runner
 # =============================================================================
@@ -386,6 +399,7 @@ run_test "print_summary failure return" test_print_summary_returns_failure_when_
 run_test "exit codes values" test_exit_codes_values
 run_test "multiple sourcing prevented" test_multiple_sourcing_prevented
 run_test "auto import strategy returns zero on oc error" test_get_auto_import_strategy_returns_zero_on_error
+run_test "derive backup interval supports hourly cron" test_derive_backup_interval_seconds_hourly
 
 # Summary
 echo ""

@@ -1104,6 +1104,22 @@ class Finalization:
         except BackupContinuityError as exc:
             raise SwitchoverError(str(exc)) from exc
 
+    def _persist_verified_backup_name(self, verified_name: str, *, allow_initial_record: bool) -> None:
+        """Persist a verified Backup name in RunRecord after full validation succeeds."""
+        inputs = self.run_record.backup_continuity_inputs()
+        recorded_present = bool(inputs.get("recorded_name_present"))
+        recorded_name = inputs.get("recorded_name")
+        if not recorded_present:
+            if allow_initial_record:
+                self.run_record.record_new_backup(verified_name)
+        elif verified_name != recorded_name:
+            logger.info(
+                "Recorded backup %s exceeded age threshold; persisting newer verified backup %s",
+                recorded_name,
+                verified_name,
+            )
+            self.run_record.record_new_backup(verified_name)
+
     @dry_run_skip(message="Skipping new backup verification", return_value=True)
     def _verify_new_backups(self, timeout: int = BACKUP_VERIFY_TIMEOUT) -> bool:
         if self._restore_only_missing_backup_schedule():
@@ -1112,9 +1128,7 @@ class Finalization:
             )
             return False
         proof = self._prove_backup_continuity(timeout)
-        inputs = self.run_record.backup_continuity_inputs()
-        if not inputs.get("recorded_name_present"):
-            self.run_record.record_new_backup(proof["name"])
+        self._persist_verified_backup_name(proof["name"], allow_initial_record=True)
         return True
 
     def _get_backup_verify_timeout(self) -> int:
@@ -1175,9 +1189,9 @@ class Finalization:
         """Estimate cron schedule interval in seconds for common Velero patterns.
 
         This is a simplified parser that supports typical Velero-style expressions
-        such as '*/15 * * * *', '0 */4 * * *', or '0 0 * * *'. It does not handle
-        all valid cron syntax (lists like '1,15,30', ranges like '1-5', or complex
-        day-of-week/month combinations) and may return None or an approximate
+        such as '*/15 * * * *', '0 * * * *', '0 */4 * * *', or '0 0 * * *'. It does
+        not handle all valid cron syntax (lists like '1,15,30', ranges like '1-5',
+        or complex day-of-week/month combinations) and may return None or an approximate
         interval for those cases.
         """
         fields = cron_expr.split()
@@ -1205,6 +1219,9 @@ class Finalization:
         every_hour = _parse_every(hour)
         if every_hour and dom == month == dow == "*" and _is_number(minute):
             return every_hour * 3600
+
+        if _is_number(minute) and hour == dom == month == dow == "*":
+            return 3600
 
         every_day = _parse_every(dom)
         if every_day and month == dow == "*" and _is_number(minute) and _is_number(hour):
@@ -1280,6 +1297,7 @@ class Finalization:
             )
             return False
         proof = self._prove_backup_continuity(self._get_backup_verify_timeout(), max_age_seconds)
+        self._persist_verified_backup_name(proof["name"], allow_initial_record=False)
         self._check_velero_logs_for_backup(proof["name"])
         return True
 
