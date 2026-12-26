@@ -132,6 +132,22 @@ def test_observability_workload_wait_matches_the_collection_retries():
     assert wait["until"].rstrip().endswith(f"> {wait['retries']}")
 
 
+def test_primary_prep_compactor_discovery_matches_python_constants():
+    """#755: primary_prep reads the Thanos compactor StatefulSet by the Python-shared name and namespace."""
+    path = Path(ans_constants.__file__).parents[2] / "roles" / "primary_prep" / "tasks" / "discover_resources.yml"
+    tasks = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+    compactor = next(
+        task["kubernetes.core.k8s_info"]
+        for task in tasks
+        if task.get("kubernetes.core.k8s_info", {}).get("kind") == "StatefulSet"
+    )
+
+    assert compactor["api_version"] == "apps/v1"
+    assert compactor["name"] == py_constants.THANOS_COMPACTOR_STATEFULSET
+    assert compactor["namespace"] == py_constants.OBSERVABILITY_NAMESPACE
+    assert "label_selectors" not in compactor
+
+
 # Closed vocabularies whose Python owner is lib/teardown_record.py, not lib/constants.py.
 TEARDOWN_VOCABULARY_NAMES = (
     "DRAIN_SCOPED_KINDS",

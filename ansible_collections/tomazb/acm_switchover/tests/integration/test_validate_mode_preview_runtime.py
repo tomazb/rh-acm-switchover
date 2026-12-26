@@ -225,7 +225,14 @@ def test_primary_prep_preview_writes_nothing_and_publishes_the_plan(tmp_path, mo
 
 
 def test_primary_prep_execute_writes_and_keeps_its_result_keys(tmp_path):
-    api = FakeR302API(backup_schedules=[SCHEDULE], pods_follow_replicas=True, multiclusterhub_version="2.14.3")
+    api = FakeR302API(
+        backup_schedules=[SCHEDULE],
+        pods_follow_replicas=True,
+        multiclusterhub_version="2.14.3",
+        compactor_statefulset_name="observability-thanos-compact",
+        statefulset_list_status=403,
+        statefulset_verbs=("get", "patch"),
+    )
     # #418: the entry gate reads the destination's MultiClusterHub too; it is never written.
     destination = FakeMigrationHub(cluster_uid="secondary-uid", version="2.14.3")
     try:
@@ -237,6 +244,7 @@ def test_primary_prep_execute_writes_and_keeps_its_result_keys(tmp_path):
             _primary_prep_variables(hubs, "execute", result_path),
             fast_sleep=True,
         )
+        requests = api.requests
         writes = api.writes
         destination_writes = destination.writes
         cluster = next(item for item in api.managed_clusters if item["metadata"]["name"] == "cluster-a")
@@ -246,12 +254,18 @@ def test_primary_prep_execute_writes_and_keeps_its_result_keys(tmp_path):
 
     assert completed.returncode == 0, _output(completed)
     assert destination_writes == []
+    assert not any(
+        req["method"] == "GET"
+        and req["path"] == "/apis/apps/v1/namespaces/open-cluster-management-observability/statefulsets"
+        for req in requests
+    ), requests
     assert sorted(request["path"] for request in writes) == sorted(
         [
             "/apis/cluster.open-cluster-management.io/v1beta1/namespaces/open-cluster-management-backup"
             "/backupschedules/schedule-acm",
             "/apis/cluster.open-cluster-management.io/v1/managedclusters/cluster-a",
-            "/apis/apps/v1/namespaces/open-cluster-management-observability/statefulsets/thanos-compactor/scale",
+            "/apis/apps/v1/namespaces/open-cluster-management-observability/statefulsets/"
+            "observability-thanos-compact/scale",
         ]
     )
     assert "import.open-cluster-management.io/disable-auto-import" in cluster["metadata"]["annotations"]

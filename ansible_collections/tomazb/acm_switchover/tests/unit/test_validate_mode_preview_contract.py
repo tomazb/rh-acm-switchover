@@ -536,7 +536,8 @@ def _mutated_roles(tmp_path, relative: str, old: str, new: str) -> Path:
             "Scale thanos-compactor",
             "  register: acm_primary_compactor_scale\n"
             "  when:\n"
-            "    - (acm_primary_compactor_info.resources | default([]) | length) > 0\n"
+            "    - lookup('tomazb.acm_switchover.admit_internal_inputs')\n"
+            "    - (_acm_effective_compactor_info.resources | default([]) | length) > 0\n"
             "    - acm_switchover_execution.mode | default('dry_run') == 'execute'\n",
         ),
         (
