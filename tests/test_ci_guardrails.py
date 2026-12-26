@@ -2208,3 +2208,115 @@ def test_python_cli_range_agrees_across_metadata_ci_and_documents():
                 problems.append(f"{path} does not state {statement.format(**values)!r}")
 
     assert not problems, "; ".join(problems)
+
+
+_FLOATING_BRANCH_REFS = frozenset({"master", "main", "refs/heads/master", "refs/heads/main"})
+_SHA_PINNED_ACTIONS = frozenset({"aquasecurity/trivy-action", "trufflesecurity/trufflehog"})
+_COMMIT_SHA_40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _workflow_action_uses(paths) -> list:
+    """Return `(workflow_name, job_id, step_label, uses)` for every `uses:` in `paths`."""
+    entries = []
+    for path in paths:
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        jobs = workflow.get("jobs") or {}
+        for job_id, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            if isinstance(job.get("uses"), str):
+                entries.append((path.name, job_id, "<job>", job["uses"].strip()))
+            for index, step in enumerate(job.get("steps") or []):
+                if isinstance(step, dict) and isinstance(step.get("uses"), str):
+                    label = step.get("name") or f"step[{index}]"
+                    entries.append((path.name, job_id, label, step["uses"].strip()))
+    return entries
+
+
+def _action_pinning_problems(paths) -> tuple:
+    """Check workflows for floating `@master`/`@main` refs and unpinned security actions.
+
+    Returns `(problems, seen_pinned_actions)`.
+    """
+    problems = []
+    seen = set()
+    for workflow_name, job_id, label, uses in _workflow_action_uses(paths):
+        action, sep, ref = uses.partition("@")
+        location = f"{workflow_name}:{job_id}:{label}"
+
+        if sep and ref.lower() in _FLOATING_BRANCH_REFS:
+            problems.append(f"{location} uses floating branch ref {uses!r}")
+
+        repo = "/".join(action.lower().split("/")[:2])
+        if repo in _SHA_PINNED_ACTIONS:
+            seen.add(repo)
+            if not sep or not _COMMIT_SHA_40.match(ref):
+                problems.append(f"{location} must pin {repo} to a 40-char lowercase hex SHA, got {uses!r}")
+
+    return problems, seen
+
+
+@pytest.mark.parametrize(
+    ("uses_value", "expected_problem_fragment"),
+    [
+        ("aquasecurity/trivy-action@master", "floating branch ref"),
+        ("aquasecurity/trivy-action@v0.36.0", "40-char lowercase hex SHA"),
+        ("aquasecurity/trivy-action/subpath@v0.36.0", "40-char lowercase hex SHA"),
+        ("aquasecurity/trivy-action@ED142FD0673E97E23EAC54620CFB913E5CE36C25", "40-char lowercase hex SHA"),
+        ("aquasecurity/trivy-action@ed142fd", "40-char lowercase hex SHA"),
+        ("trufflesecurity/trufflehog@main", "floating branch ref"),
+        ("trufflesecurity/trufflehog@v3.101.0", "40-char lowercase hex SHA"),
+        ("some-org/some-action@refs/heads/main", "floating branch ref"),
+        ("some-org/some-action@MASTER", "floating branch ref"),
+    ],
+)
+def test_action_pinning_guard_rejects_floating_and_unpinned_refs(tmp_path, uses_value, expected_problem_fragment):
+    workflow = tmp_path / "sample.yml"
+    workflow.write_text(
+        f"name: sample\non: push\njobs:\n  scan:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: {uses_value}\n",
+        encoding="utf-8",
+    )
+
+    problems, _ = _action_pinning_problems([workflow])
+    assert any(expected_problem_fragment in problem for problem in problems), problems
+
+
+def test_action_pinning_guard_rejects_floating_reusable_workflow_ref(tmp_path):
+    workflow = tmp_path / "caller.yml"
+    workflow.write_text(
+        "name: caller\non: push\njobs:\n  call:\n    uses: some-org/some-repo/.github/workflows/ci.yml@main\n",
+        encoding="utf-8",
+    )
+
+    problems, _ = _action_pinning_problems([workflow])
+    assert any("floating branch ref" in problem for problem in problems), problems
+
+
+def test_action_pinning_guard_accepts_full_lowercase_sha_with_tag_comment(tmp_path):
+    workflow = tmp_path / "sample.yml"
+    workflow.write_text(
+        "name: sample\n"
+        "on: push\n"
+        "jobs:\n"
+        "  scan:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v6\n"
+        "      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0\n"
+        "      - uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47 # v3.101.0\n",
+        encoding="utf-8",
+    )
+
+    problems, seen = _action_pinning_problems([workflow])
+    assert problems == []
+    assert seen == _SHA_PINNED_ACTIONS
+
+
+def test_workflows_pin_security_actions_and_ban_floating_branch_refs():
+    """No workflow may use `@master`/`@main`; Trivy and TruffleHog must be pinned to 40-char SHAs (#510)."""
+    workflows = sorted((REPO_ROOT / ".github" / "workflows").glob("*.y*ml"))
+    assert workflows, "no GitHub Actions workflows were found"
+
+    problems, seen = _action_pinning_problems(workflows)
+    assert not problems, "; ".join(problems)
+    assert seen == _SHA_PINNED_ACTIONS, f"expected to verify {_SHA_PINNED_ACTIONS}, only saw {seen}"
