@@ -570,3 +570,37 @@ def test_constants_exit_codes_defined():
     code, out = run_bash_command(f"source '{constants}' && echo $EXIT_SUCCESS,$EXIT_FAILURE,$EXIT_INVALID_ARGS")
     assert code == 0
     assert out.strip() == "0,1,2", f"Exit codes should be 0,1,2. Got: {out.strip()}"
+
+
+@pytest.mark.parametrize(
+    ("cron_expr", "expected_seconds"),
+    [
+        ("*/15 * * * *", 900),
+        ("0 * * * *", 3600),
+        ("30 * * * *", 3600),
+        ("5 * * * *", 3600),
+        ("0 */2 * * *", 7200),
+        ("0 0 */3 * *", 259200),
+        ("0 0 * * *", 86400),
+        ("0 0 * * 1", 604800),
+        ("0 0 1 * *", 2592000),
+        ("* * * * *", None),
+        ("0,30 * * * *", None),
+        ("0 * * * * extra", None),
+        ("not-a-cron", None),
+    ],
+)
+def test_lib_common_derive_backup_interval_seconds_parity(cron_expr, expected_seconds):
+    """#238: Bash _derive_backup_interval_seconds handles hourly cron and matches Python."""
+    from modules.finalization import Finalization
+
+    constants = SCRIPTS_DIR / "constants.sh"
+    lib_common = SCRIPTS_DIR / "lib-common.sh"
+    code, out = run_bash_command(
+        f"source '{constants}' && source '{lib_common}' && _derive_backup_interval_seconds '{cron_expr}'"
+    )
+    assert code == 0, out
+    bash_value = out.strip()
+    expected_str = "" if expected_seconds is None else str(expected_seconds)
+    assert bash_value == expected_str, f"cron={cron_expr!r}: got {bash_value!r}, expected {expected_str!r}"
+    assert Finalization._parse_cron_interval_seconds(cron_expr) == expected_seconds

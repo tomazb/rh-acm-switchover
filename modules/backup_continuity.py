@@ -145,46 +145,224 @@ def validate_backup(backup, *, enabled_at, observed_at, expected_name=None, expe
     return {**proof, "phase": phase}
 
 
+def _effective_timestamp(backup) -> datetime:
+    """Resolve a Completed Backup's effective finish timestamp for age and ordering.
+
+    Uses status.completionTimestamp when present (non-None), falling back to
+    status.startTimestamp and then metadata.creationTimestamp. A present but
+    unparseable or naive completionTimestamp fails closed with invalid_backup_status.
+    """
+    status = backup.get("status")
+    metadata = backup.get("metadata")
+    if not isinstance(status, dict) or not isinstance(metadata, dict):
+        raise BackupContinuityError("invalid_backup_status")
+    raw_completion = status.get("completionTimestamp")
+    if raw_completion is not None:
+        return _timestamp(raw_completion, "invalid_backup_status")
+    raw_start = status.get("startTimestamp")
+    if raw_start is not None:
+        return _timestamp(raw_start, "invalid_backup_start")
+    return _timestamp(metadata.get("creationTimestamp"), "invalid_backup_creation")
+
+
+def _is_stale(finished: datetime, *, observed_at: datetime, max_age_seconds) -> bool:
+    return max_age_seconds is not None and (observed_at - finished).total_seconds() > max_age_seconds
+
+
+def _has_valid_completion_chronology(backup, *, enabled_at, finished) -> bool:
+    """True when finished is at or after both enabled_at and startTimestamp."""
+    started = _timestamp(backup["status"]["startTimestamp"], "invalid_backup_start")
+    return finished >= enabled_at and finished >= started
+
+
+def _list_backups(client):
+    """Fetch complete Backup inventory via strict LIST or fail closed."""
+    outcome = client.list_custom_resources_strict(
+        group="velero.io", version="v1", plural="backups", namespace=BACKUP_NAMESPACE
+    )
+    if outcome.status is not StrictReadStatus.ITEMS:
+        raise BackupContinuityError("backup_inventory_unavailable")
+    return outcome.items
+
+
+def _get_backup(client, name):
+    """Fetch a single Backup by strict named GET or fail closed."""
+    outcome = client.get_custom_resource_strict(
+        group="velero.io", version="v1", plural="backups", name=name, namespace=BACKUP_NAMESPACE
+    )
+    if outcome.status is not StrictReadStatus.ITEMS or not isinstance(outcome.resource, dict):
+        raise BackupContinuityError("recorded_backup_unavailable")
+    return outcome.resource
+
+
+def _validate_completed_chronology(backup, *, enabled_at, observed_at, expected_name=None, expected_uid=None):
+    """Validate a Completed Backup and its effective finish chronology."""
+    proof = validate_backup(
+        backup,
+        enabled_at=enabled_at,
+        observed_at=observed_at,
+        expected_name=expected_name,
+        expected_uid=expected_uid,
+    )
+    if proof["phase"] != "Completed":
+        raise BackupContinuityError("backup_not_completed")
+    finished = _effective_timestamp(backup)
+    if not _has_valid_completion_chronology(backup, enabled_at=enabled_at, finished=finished):
+        raise BackupContinuityError("backup_predates_enable" if finished < enabled_at else "invalid_backup_status")
+    return proof, finished
+
+
+def _healthy_stale_timestamp(backup, *, enabled_at, observed_at, max_age_seconds):
+    """Return effective timestamp if backup is proven healthy and fails solely freshness."""
+    if max_age_seconds is None:
+        return None
+    status = backup.get("status")
+    if not isinstance(status, dict) or status.get("phase") != "Completed":
+        return None
+    try:
+        _, finished = _validate_completed_chronology(backup, enabled_at=enabled_at, observed_at=observed_at)
+    except BackupContinuityError:
+        return None
+    return finished if _is_stale(finished, observed_at=observed_at, max_age_seconds=max_age_seconds) else None
+
+
+def _select_replacement(items, *, enabled_at, observed_at, after_timestamp, max_age_seconds, exclude_name=None):
+    """Select the newest qualifying Completed post-enable ACM-owned replacement Backup.
+
+    A replacement must be ACM-owned, Completed with zero errors, have valid chronology
+    at or after enabled_at, be strictly newer than after_timestamp by effective timestamp,
+    and be within max_age_seconds. Selection is deterministic by effective timestamp.
+    """
+    replacements = []
+    for backup in items:
+        if not is_acm_owned(backup):
+            continue
+        metadata = backup.get("metadata")
+        if exclude_name is not None and isinstance(metadata, dict) and metadata.get("name") == exclude_name:
+            continue
+        try:
+            proof, finished = _validate_completed_chronology(backup, enabled_at=enabled_at, observed_at=observed_at)
+        except BackupContinuityError:
+            continue
+        if finished <= after_timestamp or _is_stale(finished, observed_at=observed_at, max_age_seconds=max_age_seconds):
+            continue
+        created = datetime.fromisoformat(proof["created_at"])
+        replacements.append(((finished, created, proof["name"]), backup))
+    return max(replacements, key=lambda item: item[0])[1] if replacements else None
+
+
+def _select_candidate(items, *, enabled_at, max_age_seconds):
+    """Select the earliest post-enable candidate, rolling past a healthy-but-stale earliest Backup."""
+    observed_at = datetime.now(timezone.utc)
+    candidates = []
+    for backup in items:
+        if not is_acm_owned(backup):
+            continue
+        status = backup.get("status")
+        if not isinstance(status, dict):
+            raise BackupContinuityError("invalid_backup_status")
+        # Keep Python's earliest detectable candidate rule. Unselected siblings
+        # do not own the chosen object's terminal health decision.
+        if status.get("phase") not in _ACCEPTED_PHASES:
+            continue
+        try:
+            proof = _candidate_identity_creation(backup, enabled_at=enabled_at, observed_at=observed_at)
+        except BackupContinuityError as exc:
+            if exc.reason == "backup_predates_enable":
+                continue
+            raise
+        candidates.append((datetime.fromisoformat(proof["created_at"]), backup))
+    if not candidates:
+        return None
+    earliest = min(candidates, key=lambda item: item[0])[1]
+    stale_finished = _healthy_stale_timestamp(
+        earliest, enabled_at=enabled_at, observed_at=observed_at, max_age_seconds=max_age_seconds
+    )
+    if stale_finished is None:
+        return earliest
+    earliest_name = earliest["metadata"]["name"]
+    replacement = _select_replacement(
+        [candidate for _, candidate in candidates],
+        enabled_at=enabled_at,
+        observed_at=observed_at,
+        after_timestamp=stale_finished,
+        max_age_seconds=max_age_seconds,
+        exclude_name=earliest_name,
+    )
+    if replacement is not None:
+        return replacement
+    remaining = [
+        (created, candidate)
+        for created, candidate in candidates
+        if candidate["metadata"]["name"] != earliest_name
+        and _healthy_stale_timestamp(
+            candidate, enabled_at=enabled_at, observed_at=observed_at, max_age_seconds=max_age_seconds
+        )
+        is None
+    ]
+    if remaining:
+        return min(remaining, key=lambda item: item[0])[1]
+    return earliest
+
+
+def _prove_replacement(client, *, enabled_at, stale_name, stale_finished, max_age_seconds):
+    """Roll forward from a proven healthy-but-stale Backup to a strictly newer fresh Completed Backup."""
+    current = _list_backups(client)
+    observed_at = datetime.now(timezone.utc)
+    replacement = _select_replacement(
+        current,
+        enabled_at=enabled_at,
+        observed_at=observed_at,
+        after_timestamp=stale_finished,
+        max_age_seconds=max_age_seconds,
+        exclude_name=stale_name,
+    )
+    if replacement is None:
+        raise BackupContinuityError("backup_too_old")
+
+    replacement_name = replacement["metadata"]["name"]
+    replacement_uid = replacement["metadata"]["uid"]
+    live_replacement = _get_backup(client, replacement_name)
+    recheck_at = datetime.now(timezone.utc)
+    proof, finished = _validate_completed_chronology(
+        live_replacement,
+        enabled_at=enabled_at,
+        observed_at=recheck_at,
+        expected_name=replacement_name,
+        expected_uid=replacement_uid,
+    )
+    if finished <= stale_finished or _is_stale(finished, observed_at=recheck_at, max_age_seconds=max_age_seconds):
+        raise BackupContinuityError("backup_too_old")
+    return proof
+
+
+def _complete_proof(client, backup, proof, *, enabled_at, recorded_name, observed_at, max_age_seconds):
+    """Verify freshness of a Completed Backup, rolling forward only when freshness is the sole failure."""
+    finished = _effective_timestamp(backup)
+    if not _is_stale(finished, observed_at=observed_at, max_age_seconds=max_age_seconds):
+        return proof
+    # The limit applies however the finish relates to the enable boundary;
+    # only a valid post-enable healthy Backup may roll forward to a newer one.
+    if not _has_valid_completion_chronology(backup, enabled_at=enabled_at, finished=finished):
+        raise BackupContinuityError("backup_too_old")
+    return _prove_replacement(
+        client,
+        enabled_at=enabled_at,
+        stale_name=recorded_name,
+        stale_finished=finished,
+        max_age_seconds=max_age_seconds,
+    )
+
+
 def verify_backup_continuity(client, *, enabled_at, recorded_name, timeout, poll_interval, max_age_seconds=None):
     """Fresh complete inventory and stable named observations; never persist proof."""
     deadline = time.time() + timeout
     if recorded_name is not None and (not isinstance(recorded_name, str) or not recorded_name):
         raise BackupContinuityError("invalid_backup_identity")
 
-    def inventory():
-        outcome = client.list_custom_resources_strict(
-            group="velero.io", version="v1", plural="backups", namespace=BACKUP_NAMESPACE
-        )
-        if outcome.status is not StrictReadStatus.ITEMS:
-            raise BackupContinuityError("backup_inventory_unavailable")
-        return outcome.items
-
-    def select(items):
-        candidates = []
-        for backup in items:
-            if not is_acm_owned(backup):
-                continue
-            status = backup.get("status")
-            if not isinstance(status, dict):
-                raise BackupContinuityError("invalid_backup_status")
-            # Keep Python's earliest detectable candidate rule. Unselected siblings
-            # do not own the chosen object's terminal health decision.
-            if status.get("phase") not in _ACCEPTED_PHASES:
-                continue
-            try:
-                proof = _candidate_identity_creation(
-                    backup, enabled_at=enabled_at, observed_at=datetime.now(timezone.utc)
-                )
-            except BackupContinuityError as exc:
-                if exc.reason == "backup_predates_enable":
-                    continue
-                raise
-            candidates.append((datetime.fromisoformat(proof["created_at"]), backup))
-        return min(candidates, key=lambda item: item[0])[1] if candidates else None
-
-    baseline = inventory()  # A failed initial read never becomes an empty baseline.
+    baseline = _list_backups(client)  # A failed initial read never becomes an empty baseline.
     if recorded_name is None:
-        selected = select(baseline)
+        selected = _select_candidate(baseline, enabled_at=enabled_at, max_age_seconds=max_age_seconds)
         if selected is not None:
             recorded_name = selected["metadata"]["name"]
     else:
@@ -194,24 +372,20 @@ def verify_backup_continuity(client, *, enabled_at, recorded_name, timeout, poll
     while time.time() < deadline:
         if recorded_name is None:
             try:
-                current = inventory()
+                current = _list_backups(client)
             except BackupContinuityError:
                 current = None  # No prefix or empty substitute, and baseline remains intact.
             if current is not None:
-                selected = select(current)
+                selected = _select_candidate(current, enabled_at=enabled_at, max_age_seconds=max_age_seconds)
                 if selected is not None:
                     recorded_name = selected["metadata"]["name"]
         if recorded_name is not None:
-            outcome = client.get_custom_resource_strict(
-                group="velero.io", version="v1", plural="backups", name=recorded_name, namespace=BACKUP_NAMESPACE
-            )
-            if outcome.status is not StrictReadStatus.ITEMS or not isinstance(outcome.resource, dict):
-                raise BackupContinuityError("recorded_backup_unavailable")
-            backup = outcome.resource
+            backup = _get_backup(client, recorded_name)
+            observed_at = datetime.now(timezone.utc)
             proof = validate_backup(
                 backup,
                 enabled_at=enabled_at,
-                observed_at=datetime.now(timezone.utc),
+                observed_at=observed_at,
                 expected_name=recorded_name,
                 expected_uid=selected["metadata"]["uid"] if selected is not None else None,
             )
@@ -220,24 +394,15 @@ def verify_backup_continuity(client, *, enabled_at, recorded_name, timeout, poll
                 # Establish UID from this first current observation, then read it again.
                 continue
             if proof["phase"] == "Completed":
-                if max_age_seconds is not None:
-                    status = backup["status"]
-                    age_value = (
-                        status.get("completionTimestamp")
-                        or status.get("startTimestamp")
-                        or backup["metadata"].get("creationTimestamp")
-                    )
-                    try:
-                        finished = _timestamp(age_value, "invalid_backup_status")
-                    except BackupContinuityError:
-                        finished = None  # Preserve existing warning-only malformed age policy.
-                    # The limit applies however the finish relates to the enable boundary.
-                    if (
-                        finished is not None
-                        and (datetime.now(timezone.utc) - finished).total_seconds() > max_age_seconds
-                    ):
-                        raise BackupContinuityError("backup_too_old")
-                return proof
+                return _complete_proof(
+                    client,
+                    backup,
+                    proof,
+                    enabled_at=enabled_at,
+                    recorded_name=recorded_name,
+                    observed_at=observed_at,
+                    max_age_seconds=max_age_seconds,
+                )
         remaining = deadline - time.time()
         if remaining <= 0:
             break

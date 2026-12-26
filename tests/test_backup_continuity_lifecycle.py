@@ -1067,3 +1067,236 @@ def test_enable_step_reentry_keeps_saved_boundary_and_creates_only_a_missing_one
     assert after["config"]["migration_backups"] == before["config"]["migration_backups"]
     assert after["hub_identities"] == before["hub_identities"]
     assert all(marker in after["completed_steps"] for marker in before["completed_steps"])
+
+
+def _serve_lifecycle_backups_by_name(transport, *backups):
+    from kubernetes.client.rest import ApiException
+
+    original_get = transport.get_namespaced_custom_object
+    by_name = {b["metadata"]["name"]: b for b in backups}
+
+    def get(**kwargs):
+        if kwargs["plural"] != "backups":
+            return original_get(**kwargs)
+        transport.requests.append(("GET", kwargs["name"]))
+        if kwargs["name"] not in by_name:
+            raise ApiException(status=404, reason="Not Found")
+        return copy.deepcopy(by_name[kwargs["name"]])
+
+    transport.get_namespaced_custom_object = get
+
+
+@pytest.mark.parametrize("restore", [False, True])
+@pytest.mark.parametrize(
+    ("schedule_expr", "delay_minutes"),
+    [("*/15 * * * *", 30), ("0 * * * *", 75)],
+)
+def test_delayed_finalization_resume_with_stale_recorded_backup_rolls_forward_and_persists_after_validation(
+    attempt, restore, schedule_expr, delay_minutes, monkeypatch
+):
+    """#238 durable lifecycle: entry guard stays read-only; integrity rolls forward and persists replacement."""
+    args, path, raw, primary, secondary, pt, st, logger = attempt(restore=restore, label="continuity", good=True)
+    observed = proof_module.datetime.now(timezone.utc)
+    enabled_ts = (observed - timedelta(minutes=delay_minutes + 5)).isoformat()
+    stale_ts = (observed - timedelta(minutes=delay_minutes)).isoformat()
+    fresh_ts = (observed - timedelta(minutes=1)).isoformat()
+
+    stale_recorded = velero_backup("acm-managed-clusters-stale-recorded", stale_ts)
+    fresh_replacement = velero_backup("acm-managed-clusters-fresh-replacement", fresh_ts)
+    saved = json.loads(raw)
+    saved["current_phase"] = Phase.FINALIZATION.value
+    saved["config"]["backup_schedule_enabled_at"] = enabled_ts
+    saved["config"]["post_switchover_backup_name"] = stale_recorded["metadata"]["name"]
+    saved["completed_steps"] = [step for step in saved["completed_steps"] if step["name"] != "verify_backup_integrity"]
+    path.write_text(json.dumps(saved))
+
+    st.schedules = [
+        {
+            "metadata": {"name": "fixture-schedule", "namespace": "open-cluster-management-backup"},
+            "spec": {"paused": False, "veleroSchedule": schedule_expr},
+        }
+    ]
+    st.effects = [page([stale_recorded, fresh_replacement])]
+    _serve_lifecycle_backups_by_name(st, stale_recorded, fresh_replacement)
+
+    entry_events = []
+    original_entry = cli._verify_backup_continuity_entry
+
+    def check_entry_read_only(*a, **k):
+        before_entry = path.read_bytes()
+        result = original_entry(*a, **k)
+        # Entry proof must stay strictly read-only even when it rolls forward.
+        assert path.read_bytes() == before_entry
+        assert json.loads(before_entry)["config"]["post_switchover_backup_name"] == stale_recorded["metadata"]["name"]
+        entry_events.append(result)
+        return result
+
+    monkeypatch.setattr(cli, "_verify_backup_continuity_entry", check_entry_read_only)
+    monkeypatch.setattr(cli, "parse_args", lambda: args)
+
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+
+    assert stopped.value.code == 0
+    assert entry_events == [True]
+    after = json.loads(path.read_bytes())
+    assert after["current_phase"] == Phase.COMPLETED.value
+    assert after["config"]["post_switchover_backup_name"] == fresh_replacement["metadata"]["name"]
+    assert after["config"]["backup_schedule_enabled_at"] == enabled_ts
+    assert "verify_backup_integrity" in {step["name"] for step in after["completed_steps"]}
+    reloaded = StateManager(str(path))
+    assert RunRecord(reloaded).new_backup() == fresh_replacement["metadata"]["name"]
+
+
+@pytest.mark.parametrize("restore", [False, True])
+@pytest.mark.parametrize(
+    ("schedule_expr", "delay_minutes"),
+    [("*/15 * * * *", 30), ("0 */2 * * *", 135), ("0 * * * *", 75)],
+)
+def test_delayed_finalization_retry_without_recorded_name_recovers_with_newer_healthy_backup(
+    attempt, restore, schedule_expr, delay_minutes, monkeypatch
+):
+    """#238 durable lifecycle: retry with no recorded_name passes entry guard and records fresh Backup."""
+    args, path, raw, primary, secondary, pt, st, logger = attempt(restore=restore, label="none", good=True)
+    observed = proof_module.datetime.now(timezone.utc)
+    enabled_ts = (observed - timedelta(minutes=delay_minutes + 5)).isoformat()
+    stale_ts = (observed - timedelta(minutes=delay_minutes)).isoformat()
+    fresh_ts = (observed - timedelta(minutes=1)).isoformat()
+
+    stale_earliest = velero_backup("acm-managed-clusters-earliest-stale", stale_ts)
+    fresh_latest = velero_backup("acm-managed-clusters-latest-fresh", fresh_ts)
+    saved = json.loads(raw)
+    saved["current_phase"] = Phase.FAILED.value
+    saved["errors"] = [{"phase": "finalization", "error": "transient interruption after enable"}]
+    saved["config"]["backup_schedule_enabled_at"] = enabled_ts
+    saved["config"].pop("post_switchover_backup_name", None)
+    path.write_text(json.dumps(saved))
+
+    st.schedules = [
+        {
+            "metadata": {"name": "fixture-schedule", "namespace": "open-cluster-management-backup"},
+            "spec": {"paused": False, "veleroSchedule": schedule_expr},
+        }
+    ]
+    st.effects = [page([stale_earliest, fresh_latest])]
+    _serve_lifecycle_backups_by_name(st, stale_earliest, fresh_latest)
+    monkeypatch.setattr(cli, "parse_args", lambda: args)
+
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+
+    assert stopped.value.code == 0
+    after = json.loads(path.read_bytes())
+    assert after["current_phase"] == Phase.COMPLETED.value
+    assert after["config"]["post_switchover_backup_name"] == fresh_latest["metadata"]["name"]
+    assert after["config"]["backup_schedule_enabled_at"] == enabled_ts
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_completed_checkpoint_with_stale_recorded_backup_and_newer_healthy_backup_stays_read_only(
+    attempt, restore, monkeypatch, caplog
+):
+    """#238: Completed assessment rolls forward in memory without mutating the completed state file."""
+    args, path, raw, primary, secondary, pt, st, logger = attempt(restore=restore, label="completed", good=True)
+    observed = proof_module.datetime.now(timezone.utc)
+    enabled_ts = (observed - timedelta(minutes=45)).isoformat()
+    stale_ts = (observed - timedelta(minutes=40)).isoformat()
+    fresh_ts = (observed - timedelta(minutes=1)).isoformat()
+
+    stale_recorded = velero_backup("acm-managed-clusters-completed-stale", stale_ts)
+    fresh_latest = velero_backup("acm-managed-clusters-completed-fresh", fresh_ts)
+    saved = json.loads(raw)
+    saved["config"]["backup_schedule_enabled_at"] = enabled_ts
+    saved["config"]["post_switchover_backup_name"] = stale_recorded["metadata"]["name"]
+    path.write_text(json.dumps(saved))
+    before = path.read_bytes()
+    mtime = path.stat().st_mtime_ns
+
+    st.schedules = [
+        {
+            "metadata": {"name": "fixture-schedule", "namespace": "open-cluster-management-backup"},
+            "spec": {"paused": False, "veleroSchedule": "*/15 * * * *"},
+        }
+    ]
+    st.effects = [page([stale_recorded, fresh_latest])]
+    _serve_lifecycle_backups_by_name(st, stale_recorded, fresh_latest)
+
+    def forbid(*a, **k):
+        raise AssertionError("Completed checkpoint write attempted")
+
+    for method in (
+        "save_state",
+        "flush_state",
+        "_write_state",
+        "_set_config",
+        "mark_step_completed",
+        "add_error",
+        "set_phase",
+        "reset",
+        "restore_state_snapshot",
+    ):
+        monkeypatch.setattr(StateManager, method, forbid)
+    monkeypatch.setattr(cli, "parse_args", lambda: args)
+
+    with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as stopped:
+        cli.main()
+
+    assert stopped.value.code == 0
+    assert path.read_bytes() == before and path.stat().st_mtime_ns == mtime
+    assert "No phases were executed on this run" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "fault", ["recorded_failed", "recorded_errors", "recorded_malformed", "recorded_pruned", "only_stale_replacement"]
+)
+def test_delayed_finalization_resume_fails_closed_on_durable_state_when_roll_forward_ineligible(
+    attempt, fault, monkeypatch
+):
+    """#238 durable lifecycle fail-closed: invalid recorded or replacement backup leaves state uncompleted."""
+    args, path, raw, primary, secondary, pt, st, logger = attempt(restore=False, label="continuity", good=True)
+    observed = proof_module.datetime.now(timezone.utc)
+    enabled_ts = (observed - timedelta(minutes=50)).isoformat()
+    stale_ts = (observed - timedelta(minutes=40)).isoformat()
+    fresh_ts = (observed - timedelta(minutes=1)).isoformat()
+
+    recorded = velero_backup("acm-managed-clusters-recorded", stale_ts)
+    replacement = velero_backup("acm-managed-clusters-replacement", fresh_ts)
+    if fault == "recorded_failed":
+        recorded["status"]["phase"] = "Failed"
+    elif fault == "recorded_errors":
+        recorded["status"]["errors"] = 1
+    elif fault == "recorded_malformed":
+        recorded["status"]["completionTimestamp"] = "broken-timestamp"
+    elif fault == "only_stale_replacement":
+        also_stale = (observed - timedelta(minutes=30)).isoformat()
+        replacement = velero_backup("acm-managed-clusters-replacement", also_stale)
+
+    saved = json.loads(raw)
+    saved["current_phase"] = Phase.FINALIZATION.value
+    saved["config"]["backup_schedule_enabled_at"] = enabled_ts
+    saved["config"]["post_switchover_backup_name"] = recorded["metadata"]["name"]
+    saved["completed_steps"] = [step for step in saved["completed_steps"] if step["name"] != "verify_backup_integrity"]
+    path.write_text(json.dumps(saved))
+
+    st.schedules = [
+        {
+            "metadata": {"name": "fixture-schedule", "namespace": "open-cluster-management-backup"},
+            "spec": {"paused": False, "veleroSchedule": "*/15 * * * *"},
+        }
+    ]
+    if fault == "recorded_pruned":
+        st.effects = [page([replacement])]
+        _serve_lifecycle_backups_by_name(st, replacement)
+    else:
+        st.effects = [page([recorded, replacement])]
+        _serve_lifecycle_backups_by_name(st, recorded, replacement)
+    monkeypatch.setattr(cli, "parse_args", lambda: args)
+
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+
+    assert stopped.value.code == 1
+    after = json.loads(path.read_bytes())
+    assert after["current_phase"] != Phase.COMPLETED.value
+    assert after["config"]["post_switchover_backup_name"] == recorded["metadata"]["name"]
+    assert "verify_backup_integrity" not in {step["name"] for step in after["completed_steps"]}

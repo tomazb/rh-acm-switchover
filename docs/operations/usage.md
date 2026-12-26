@@ -1101,7 +1101,19 @@ by the new hub starts after it is created, so the start check refuses nothing th
 accepted unless the Velero node's clock is behind the API server's (see #640 for clock skew).
 The producing hub's `cluster.open-cluster-management.io/backup-cluster` label is not checked.
 Python also refuses a `Completed` Backup that finished longer ago than its cadence-derived age
-limit allows (`backup_too_old`); the Collection has no age limit (#375). Each attempt binds
+limit allows (`backup_too_old`); the Collection has no age limit (#375). When the earliest
+post-enable Backup (with no recorded name) or a still-existing recorded Backup is proven
+ACM-owned, `Completed` with zero errors, and valid in chronology (`creationTimestamp`,
+`status.startTimestamp`, and effective completion time all at or after
+`backup_schedule_enabled_at`, with completion at or after start) and fails solely that age
+threshold, Python rolls forward to the newest qualifying fresh post-enable `Completed` Backup
+by effective timestamp and re-verifies it with a strict named read (#238); active finalization
+persists the replacement name only after validation succeeds, while entry and completed
+assessments stay strictly read-only. A recorded Backup that is missing, unowned, failed,
+errored, or carries unparseable or inconsistent chronology still refuses without roll-forward.
+Fixed-minute hourly `veleroSchedule` expressions (`<minute> * * * *`, such as `0 * * * *`)
+derive a 3600 s interval across Python, the Collection (`4200 s` timeout with completion
+grace), and Bash. Each attempt binds
 the selected name and UID and rechecks the terminal object for clean `Completed`
 status. Pending objects may complete within the existing wait; failure, errors,
 disappearance, replacement or unprovable creation refuses. Pending means one of the Velero
@@ -1126,7 +1138,8 @@ the script still evaluates the Backup's age. None of these phase checks establis
 Python reads `config.backup_schedule_enabled_at` without converting falsey values to
 absence. Only an absent key may use exactly one valid historical
 `enable_backup_schedule` step timestamp. That fallback never backfills the key.
-`post_switchover_backup_name` and old verification markers remain unchanged; the markers
+`post_switchover_backup_name` (unless active finalization rolls forward from a healthy-but-stale
+recorded Backup as above) and old verification markers remain unchanged; the markers
 cannot suppress entry proof. A missing recorded object is held rather than replaced
 with another Backup. The Collection reads its own
 `operational_data.backup_schedule_enabled_at` and has no legacy-step fallback. It
