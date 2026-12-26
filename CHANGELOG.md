@@ -626,6 +626,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The collection waits up to 300 seconds for the Thanos compactor to stop.** The scale-down in
+  `primary_prep` used the 20-second default of `kubernetes.core.k8s_scale`. A compactor that needed
+  longer failed the run with "Resource scaling timed out", after the BackupSchedule was paused and
+  the auto-import annotations were set; the role's own wait for the Pod was never reached. The
+  scale-down now has the 300 seconds that the Python CLI allows. Refs
+  [#651](https://github.com/tomazb/rh-acm-switchover/issues/651) (item 1).
+
 - **Pin floating `@master` and `@main` GitHub Actions references to verified 40-character commit SHAs (#510, CI).**
   Replaced `aquasecurity/trivy-action@master` across `.github/workflows/container-build.yml`,
   `.github/workflows/ci-cd.yml`, and `.github/workflows/security.yml` with commit

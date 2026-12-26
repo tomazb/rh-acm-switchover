@@ -656,6 +656,10 @@ verification, and old-hub Observability termination in `finalization` must
 succeed. Set `skip_observability_checks: true` only as an explicit bypass when
 Observability will be handled separately.
 
+In `execute` mode, `primary_prep` waits up to 300 seconds for the scaled-down Thanos compactor
+StatefulSet to report no replicas. It then checks that no compactor Pod is left, for up to 30
+retries, 10 seconds apart. Neither limit is configurable. Check mode does not wait.
+
 In `execute` mode, `post_activation` first waits until the `observability-observatorium-api`
 Deployment and the `observability-thanos-compact` StatefulSet both exist. Each pass reads
 both, for up to 60 retries, 10 seconds apart; the limit is not configurable. Check mode reads
