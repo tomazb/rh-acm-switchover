@@ -114,20 +114,25 @@ class BackupScheduleManager:
         self.dry_run = dry_run
         self.run_record = RunRecord(self.state)
 
-    def ensure_enabled(self, acm_version: str) -> None:
-        """Ensure a BackupSchedule exists and is not paused."""
+    def ensure_enabled(self, acm_version: str) -> bool:
+        """Ensure a BackupSchedule exists and is not paused.
+
+        Returns:
+            True if a BackupSchedule exists (or was restored) and is enabled,
+            False if no BackupSchedule exists and none was saved in state.
+        """
         require_backup_schedule_pause_support(acm_version)
         schedules = self._list_schedules()
         fail_on_multiple_backup_schedules(schedules, self.hub_label)
         if not schedules:
-            self._restore_saved_schedule()
-            return
+            return self._restore_saved_schedule()
 
         schedule = schedules[0]
         schedule_name = schedule.get("metadata", {}).get("name")
         if not schedule_name:
-            logger.error("BackupSchedule found but has no name in metadata")
-            return
+            raise SwitchoverError(
+                f"BackupSchedule found on {self.hub_label} but has no name in metadata; cannot verify or enable it."
+            )
 
         paused = schedule.get("spec", {}).get("paused")
 
@@ -137,7 +142,7 @@ class BackupScheduleManager:
                 schedule_name,
                 self.hub_label,
             )
-            return
+            return True
 
         if self.dry_run:
             logger.info(
@@ -161,6 +166,7 @@ class BackupScheduleManager:
         )
         if not self.dry_run:
             logger.info("BackupSchedule %s enabled", schedule_name)
+        return True
 
     def _list_schedules(self) -> List[Dict[str, Any]]:
         """The strictly complete BackupSchedule inventory; an unproven read is never "none"."""
@@ -177,14 +183,14 @@ class BackupScheduleManager:
             )
         return outcome.items
 
-    def _restore_saved_schedule(self) -> None:
+    def _restore_saved_schedule(self) -> bool:
         saved_bs = self.run_record.saved_backup_schedule()
         if not saved_bs:
             logger.warning(
                 "No BackupSchedule found on %s and none saved in state",
                 self.hub_label,
             )
-            return
+            return False
 
         if self.dry_run:
             logger.info("[DRY-RUN] Would restore saved BackupSchedule on %s", self.hub_label)
@@ -206,6 +212,7 @@ class BackupScheduleManager:
         )
         if not self.dry_run:
             logger.info("BackupSchedule restored on %s", self.hub_label)
+        return True
 
     @staticmethod
     def _clean_metadata(schedule: Dict[str, Any]) -> None:
