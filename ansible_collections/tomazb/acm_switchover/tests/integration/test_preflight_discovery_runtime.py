@@ -439,7 +439,7 @@ def test_restore_only_secret_absent_fails(run_preflight_fixture, preflight_hubs,
 
 def test_native_check_reads_the_secret(run_preflight_fixture, preflight_hubs):
     preflight_hubs["secondary"].preflight_inventory["object_storage_secret"] = []
-    completed, _ = run_preflight_fixture(
+    completed, _report = run_preflight_fixture(
         "passive_success.yml", overrides=_overrides(preflight_hubs, "execute"), native_check=True
     )
     assert completed.returncode != 0, completed.stdout + completed.stderr

@@ -120,7 +120,7 @@ def _run_playbook_cli(
     env["ANSIBLE_COLLECTIONS_PATH"] = f"{_repo_root()}:{env.get('ANSIBLE_COLLECTIONS_PATH', '')}".rstrip(":")
     env["KUBECONFIG"] = "/dev/null"
     env.pop("ANSIBLE_STDOUT_CALLBACK", None)
-    return subprocess.run(command, cwd=_repo_root(), capture_output=True, text=True, env=env, timeout=180)
+    return subprocess.run(command, cwd=_repo_root(), capture_output=True, text=True, check=False, env=env, timeout=180)
 
 
 # --- Finding 1: post_identity.yml rescue must propagate ACM517_* policy refusals ----------------
@@ -228,7 +228,7 @@ def test_repause_recovery_preserves_boolean_like_string_and_omitted_run_id(tmp_p
             paused_by = servers[hub].patches[0]["body"]["metadata"]["annotations"][
                 "acm-switchover.argoproj.io/paused-by"
             ]
-            assert type(paused_by) is str and len(paused_by) > 0, (hub, paused_by, type(paused_by))
+            assert isinstance(paused_by, str) and len(paused_by) > 0, (hub, paused_by, type(paused_by))
             observed_ids.add(paused_by)
         assert len(observed_ids) == 1, observed_ids
         if run_id:
@@ -279,7 +279,7 @@ def test_direct_argocd_pause_and_standalone_resume_preserve_boolean_like_string_
         assert pause_run.returncode == 0, pause_out
         assert len(primary_pause.patches) == 1
         paused_by = primary_pause.patches[0]["body"]["metadata"]["annotations"]["acm-switchover.argoproj.io/paused-by"]
-        assert paused_by == run_id and type(paused_by) is str
+        assert paused_by == run_id and isinstance(paused_by, str)
 
         # 2. Standalone argocd_resume.yml reading recorded boolean-like string run_id from checkpoint.
         resume_dir = tmp_path / "resume"
@@ -583,7 +583,7 @@ def test_start_at_task_inside_argocd_manage_subtasks_cannot_bypass_discovery(
             ),
             encoding="utf-8",
         )
-        _, public_vars = split_reserved_vars(
+        _internal_vars, public_vars = split_reserved_vars(
             {
                 "acm_switchover_hubs": hubs,
                 "acm_switchover_argocd": {"mode": mode, "run_id": "run-123"},

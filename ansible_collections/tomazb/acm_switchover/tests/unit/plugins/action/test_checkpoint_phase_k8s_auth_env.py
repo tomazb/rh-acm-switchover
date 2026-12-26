@@ -208,7 +208,7 @@ def test_a_module_environment_refusal_stops_the_live_read(tmp_path, clean_env, c
 
 @pytest.mark.parametrize("case", ["barrier", "standalone"])
 def test_the_check_runs_with_exactly_the_task_vars_of_the_read(tmp_path, clean_env, case):
-    action, task_vars, _ = _barrier_or_standalone(tmp_path, case)
+    action, task_vars, _path = _barrier_or_standalone(tmp_path, case)
     action._execute_module = _module_fake(CLEAN)
 
     action.run(task_vars=task_vars)

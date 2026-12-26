@@ -45,7 +45,7 @@ def _cluster_calls():
 def test_every_kubernetes_call_passes_the_checked_kubeconfig_and_context():
     calls = list(_cluster_calls())
     # The Observability read, the manifest apply and the SubjectAccessReviews.
-    assert {(file_name, name) for file_name, name, _ in calls} >= {
+    assert {(file_name, name) for file_name, name, _args in calls} >= {
         ("deploy_manifests.yml", "Read the Observability namespace"),
         ("apply_manifest_file.yml", "Apply filtered RBAC resources from manifest file"),
         ("validate_permission_target.yml", "Run SubjectAccessReview checks for bootstrap service account"),
@@ -56,7 +56,7 @@ def test_every_kubernetes_call_passes_the_checked_kubeconfig_and_context():
 
 
 def test_kubeconfig_generation_passes_the_checked_kubeconfig_and_context_to_the_script():
-    tasks = dict((task["name"], task) for _, task in _role_tasks())
+    tasks = dict((task["name"], task) for _file_name, task in _role_tasks())
     argv = tasks["Generate kubeconfig from service account"]["ansible.builtin.command"]["argv"]
     assert argv[argv.index("--context") + 1] == CONTEXT
     assert argv[argv.index("--kubeconfig") + 1] == KUBECONFIG

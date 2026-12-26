@@ -117,7 +117,13 @@ WORKLOADS = (
 
 
 def _at_least(value: Any, minimum: Any) -> bool:
-    return type(value) is int and type(minimum) is int and value >= minimum
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and isinstance(minimum, int)
+        and not isinstance(minimum, bool)
+        and value >= minimum
+    )
 
 
 def _is_requested(workload: Any, kind: str, name: str) -> bool:
@@ -205,7 +211,7 @@ def run_module(module: AnsibleModule) -> None:
         refuse_redirects(api_client)
         result = read_workloads(api_client)
     except Exception:  # noqa: BLE001 -- client construction failures echo kubeconfig content
-        labels = [label for label, *_ in WORKLOADS]
+        labels = [label for label, *_rest in WORKLOADS]
         result = {"read_status": "error", "missing": [], "unreadable": labels, "replicas": {}}
         result.update(not_ready=[], ready_replicas={})
     module.exit_json(changed=False, **result)
