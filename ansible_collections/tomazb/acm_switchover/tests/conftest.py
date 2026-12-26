@@ -446,12 +446,14 @@ def _fail_ansible_playbook_timeout(exc: subprocess.TimeoutExpired, timeout_secon
 
 @pytest.fixture
 def run_switchover_fixture(tmp_path):
-    def _run(fixture_name: str) -> tuple[subprocess.CompletedProcess[str], dict]:
+    def _run(fixture_name: str, vars_overrides: dict | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
         repo_root = _REPO_ROOT
         fixture_path = (
             repo_root / "ansible_collections/tomazb/acm_switchover/tests/integration/fixtures/switchover" / fixture_name
         )
         vars_payload = yaml.safe_load(fixture_path.read_text()) or {}
+        # Before the seeding, which copies the preflight facts to their phase-local names.
+        _merge_test_vars(vars_payload, vars_overrides or {})
         _seed_fixture_defaults(vars_payload)
         with _fixture_connectivity_api() as server_url:
             _ensure_fixture_connectivity_server(vars_payload, server_url)
