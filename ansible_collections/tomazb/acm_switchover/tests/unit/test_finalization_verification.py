@@ -5,6 +5,8 @@ import pathlib
 import yaml
 from yaml_contract_helpers import _flatten_tasks
 
+from ansible_collections.tomazb.acm_switchover.plugins.plugin_utils.protected_inputs import RESERVED_PREFIXES
+
 ROLES_DIR = pathlib.Path(__file__).resolve().parents[2] / "roles"
 FINALIZATION_TASKS = ROLES_DIR / "finalization" / "tasks"
 
@@ -142,6 +144,25 @@ def test_repair_backup_schedule_collision_validates_cardinality_in_dry_run():
 
     assert "dry_run" not in str(missing_task.get("when", ""))
     assert "dry_run" not in str(multiple_task.get("when", ""))
+
+
+def test_the_preview_decision_that_lifts_the_missing_schedule_refusal_is_reserved():
+    """#636: the refusal also protects an executing run, so extra vars must not decide it."""
+    tasks = _load_yaml("repair_backup_schedule_collision.yml")
+    decision = next(
+        task["ansible.builtin.set_fact"]
+        for task in tasks
+        if task.get("name") == "Decide whether this preview plans to create the missing BackupSchedule"
+    )
+    (name,) = decision
+    missing = next(
+        task
+        for task in tasks
+        if task.get("name") == "Fail fast when normal finalization has no BackupSchedule to repair"
+    )
+
+    assert name.startswith(RESERVED_PREFIXES)
+    assert f"not ({name} | bool)" in missing["when"]
 
 
 def test_main_resets_auto_import_after_backup_and_mch_verification():

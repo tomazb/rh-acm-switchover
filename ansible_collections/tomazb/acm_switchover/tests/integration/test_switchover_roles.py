@@ -226,6 +226,29 @@ def test_finalization_plans_no_collision_repair_for_a_healthy_enabled_schedule(
     assert "does not report BackupCollision" in repair["message"]
 
 
+def test_dry_run_completes_when_the_new_hub_has_no_backup_schedule(run_switchover_fixture):
+    """#636: before a first switchover the new hub may have no BackupSchedule. The dry run plans to
+    create it from the primary's saved copy, so there is nothing to check for a collision yet."""
+    completed, report = run_switchover_fixture(
+        "passive_activation_success.yml",
+        vars_overrides={"acm_secondary_backup_schedules_info": {"resources": []}},
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    finalization = report["phases"]["finalization"]
+    assert finalization["status"] == "pass"
+    planned = finalization["enable_backups"]["operation"]
+    assert planned["action"] == "create"
+    assert planned["body"]["metadata"]["name"] == "acm-hub-backup"
+    assert planned["body"]["spec"]["paused"] is False
+    repair = finalization["backup_schedule_collision_repair"]
+    assert repair["changed"] is False
+    assert repair["status"] == "skipped"
+    assert repair["reason"] == "dry_run"
+    assert repair["planned_action"] == "none"
+    assert "No BackupSchedule to check for BackupCollision" in repair["message"]
+
+
 def test_switchover_invalid_report_dir_fails_without_writing_report(
     run_switchover_fixture,
 ):
