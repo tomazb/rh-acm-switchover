@@ -911,11 +911,11 @@ class TestFinalization:
         )
         mock_secondary_client.get_custom_resource.assert_not_called()
 
-    def test_finalize_restore_only_without_schedule_skips_continuity_markers_and_boundary(
+    def test_finalize_restore_only_without_schedule_skips_continuity_markers_and_keeps_boundary(
         self, terminal_cleanup, mock_secondary_client, tmp_path
     ):
-        """#756: fresh restore-only finalization without a BackupSchedule must not record
-        backup_schedule_enabled_at or mark backup continuity steps completed."""
+        """#756: fresh restore-only finalization without a BackupSchedule records the watch
+        boundary (matching Collection parity) without marking any backup continuity steps completed."""
         from lib.utils import StateManager
 
         state = StateManager(str(tmp_path / "state.json"))
@@ -936,8 +936,8 @@ class TestFinalization:
 
         assert fin.finalize() is True
         snapshot = state.capture_state_snapshot()
-        assert "backup_schedule_enabled_at" not in snapshot["config"]
-        assert "new_backup_detected" not in snapshot["config"]
+        assert snapshot["config"].get("backup_schedule_enabled_at")
+        assert snapshot["config"]["new_backup_detected"] is False
         assert "post_switchover_backup_name" not in snapshot["config"]
         completed_names = {s["name"] for s in snapshot["completed_steps"]}
         assert not (
@@ -996,7 +996,7 @@ class TestFinalization:
         self, terminal_cleanup, mock_secondary_client, tmp_path
     ):
         """#756: if no BackupSchedule existed at enablement, a schedule appearing later in the
-        same pass must not write follow-up markers without an enable boundary."""
+        same pass must not write follow-up continuity step markers."""
         from lib.utils import StateManager
 
         state = StateManager(str(tmp_path / "state.json"))
@@ -1023,8 +1023,8 @@ class TestFinalization:
 
         assert fin.finalize() is True
         snapshot = state.capture_state_snapshot()
-        assert "backup_schedule_enabled_at" not in snapshot["config"]
-        assert "new_backup_detected" not in snapshot["config"]
+        assert snapshot["config"].get("backup_schedule_enabled_at")
+        assert snapshot["config"]["new_backup_detected"] is False
         assert "post_switchover_backup_name" not in snapshot["config"]
         completed_names = {s["name"] for s in snapshot["completed_steps"]}
         assert not (
@@ -1068,6 +1068,79 @@ class TestFinalization:
         assert "new_backup_detected" not in snapshot["config"]
         assert not {s["name"] for s in snapshot["completed_steps"]}
         assert any("No BackupSchedule found while verifying finalization" in e["error"] for e in state.get_errors())
+
+    @pytest.mark.parametrize(
+        "restore_only,require_backup_continuity",
+        [(False, False), (True, True)],
+        ids=["switchover", "restore-only-retry"],
+    )
+    def test_finalize_continuity_required_schedule_appearing_after_enable_fails_closed_then_recovers(
+        self, terminal_cleanup, mock_secondary_client, tmp_path, restore_only, require_backup_continuity
+    ):
+        """#756 W2: when continuity is required and ensure_enabled sees no schedule, a
+        BackupSchedule appearing before _verify_backup_schedule_enabled must still fail closed
+        without writing follow-up markers so the next retry cleanly establishes the boundary."""
+        from lib.utils import StateManager
+
+        state = StateManager(str(tmp_path / "state.json"))
+        late_schedule = {
+            "metadata": {"name": "late-schedule"},
+            "spec": {"paused": False},
+            "status": {"phase": "Enabled"},
+        }
+        _serve_schedules(mock_secondary_client, reads=[[], [late_schedule]])
+
+        fin1 = Finalization(
+            secondary_client=mock_secondary_client,
+            state_manager=state,
+            acm_version="2.12.0",
+            old_hub_action="none",
+            restore_only=restore_only,
+            require_backup_continuity=require_backup_continuity,
+        )
+
+        assert fin1.finalize() is False
+        snapshot1 = state.capture_state_snapshot()
+        assert "backup_schedule_enabled_at" not in snapshot1["config"]
+        assert "new_backup_detected" not in snapshot1["config"]
+        assert not {s["name"] for s in snapshot1["completed_steps"]}
+        assert any("No BackupSchedule found while verifying finalization" in e["error"] for e in state.get_errors())
+
+        # Retry now sees the schedule at enablement, records the boundary, proves continuity, and completes.
+        backup_ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        backup_obj = {
+            "metadata": {"name": "backup-after-race", "creationTimestamp": backup_ts, "labels": ACM_BACKUP_LABEL},
+            "status": {"phase": "Completed", "startTimestamp": backup_ts, "completionTimestamp": backup_ts},
+        }
+        _serve_schedules(mock_secondary_client, reads=[[late_schedule]])
+        _serve_backups(mock_secondary_client, [[backup_obj]])
+        mock_secondary_client.get_custom_resource.side_effect = [
+            backup_obj,
+            backup_obj,
+            {"metadata": {"name": "multiclusterhub"}, "status": {"phase": "Running"}},
+        ]
+        mock_secondary_client.get_pods.side_effect = _healthy_mch_pod_reader
+
+        fin2 = Finalization(
+            secondary_client=mock_secondary_client,
+            state_manager=state,
+            acm_version="2.12.0",
+            old_hub_action="none",
+            restore_only=restore_only,
+            require_backup_continuity=True,
+        )
+
+        assert fin2.finalize() is True
+        snapshot2 = state.capture_state_snapshot()
+        assert snapshot2["config"].get("backup_schedule_enabled_at")
+        assert snapshot2["config"]["post_switchover_backup_name"] == "backup-after-race"
+        assert {
+            "enable_backup_schedule",
+            "verify_backup_schedule_enabled",
+            "fix_backup_collision",
+            "verify_new_backups",
+            "verify_backup_integrity",
+        } <= {s["name"] for s in snapshot2["completed_steps"]}
 
     def test_verify_multiclusterhub_health_raises_switchover_error_when_missing(
         self, finalization, mock_secondary_client

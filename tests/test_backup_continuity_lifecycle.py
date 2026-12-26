@@ -907,18 +907,17 @@ def test_fresh_predecessor_without_backup_history_runs_actual_cli(attempt, resto
         assert after == saved
     else:
         assert after["current_phase"] == "completed"
+        assert after["config"]["backup_schedule_enabled_at"] == current
         assert after["config"]["migration_backups"] == saved["config"]["migration_backups"]
         assert after["hub_identities"] == saved["hub_identities"]
         assert any(r[0] == "GET" for r in st.requests) == (not no_schedule)
         completed_names = {step["name"] for step in after["completed_steps"]}
         if no_schedule:
-            assert "backup_schedule_enabled_at" not in after["config"]
-            assert "new_backup_detected" not in after["config"]
+            assert after["config"]["new_backup_detected"] is False
             assert "post_switchover_backup_name" not in after["config"]
             assert not (_BACKUP_CONTINUITY_STEPS & completed_names)
             assert {"verify_mch_health", "handle_old_hub"} <= completed_names
         else:
-            assert after["config"]["backup_schedule_enabled_at"] == current
             assert after["config"]["post_switchover_backup_name"] == st.objects[0]["metadata"]["name"]
             assert _BACKUP_CONTINUITY_STEPS <= completed_names
 
@@ -1133,8 +1132,9 @@ def _seed_fresh_restore_only_post_activation(path, raw, monkeypatch):
 def test_restore_only_no_schedule_failure_then_schedule_creation_and_retry_completes(
     attempt, failure_mode, schedule_paused, monkeypatch, caplog
 ):
-    """#756: a fresh restore-only run without a BackupSchedule leaves no corrupt markers,
-    so a later retry after creating a BackupSchedule cleanly proves backup continuity."""
+    """#756: a fresh restore-only run without a BackupSchedule records the watch boundary
+    without marking continuity steps completed, so a later retry after creating a
+    BackupSchedule (enabled or paused) + Backup proves continuity and completes."""
     import lib.operation_runners as runners
 
     args, path, raw, _primary, _secondary, _pt, st, _logger = attempt(restore=True, label="none", good=True)
@@ -1142,6 +1142,7 @@ def test_restore_only_no_schedule_failure_then_schedule_creation_and_retry_compl
     assert not st.schedules
 
     clock = _install_clock(monkeypatch, proof_module.datetime.now(timezone.utc))
+    run1_time = clock[0].isoformat()
     monkeypatch.setattr(cli, "parse_args", lambda: copy.copy(args))
 
     # Run 1: restore-only with no BackupSchedule fails late in finalization (before COMPLETED).
@@ -1170,23 +1171,21 @@ def test_restore_only_no_schedule_failure_then_schedule_creation_and_retry_compl
 
     after_run1 = json.loads(path.read_bytes())
     assert after_run1["current_phase"] == ("failed" if failure_mode == "mch_failure" else "finalization")
-    assert "backup_schedule_enabled_at" not in after_run1["config"]
-    assert "new_backup_detected" not in after_run1["config"]
+    assert after_run1["config"]["backup_schedule_enabled_at"] == run1_time
+    assert after_run1["config"]["new_backup_detected"] is False
     assert "post_switchover_backup_name" not in after_run1["config"]
     assert not (_BACKUP_CONTINUITY_STEPS & {s["name"] for s in after_run1["completed_steps"]})
-    if failure_mode == "interrupt_before_complete":
-        assert pre_enable_cleanup_retry(StateManager(str(path))) is True
 
-    # Operator creates a BackupSchedule and a qualifying Backup completes at/after Run 2's watch boundary.
+    # Operator creates a BackupSchedule and a qualifying Backup completes after Run 1's watch boundary.
     clock[0] += timedelta(seconds=5)
-    run2_time = clock[0].isoformat()
+    backup_time = clock[0].isoformat()
     st.schedules = [
         {
             "metadata": {"name": "operator-schedule", "namespace": "open-cluster-management-backup"},
             "spec": {"paused": schedule_paused, "veleroSchedule": "*/5 * * * *"},
         }
     ]
-    new = velero_backup("acm-managed-clusters-after-schedule-created", run2_time)
+    new = velero_backup("acm-managed-clusters-after-schedule-created", backup_time)
     st.effects, st.objects = [page([new])], [new]
 
     caplog.clear()
@@ -1198,7 +1197,7 @@ def test_restore_only_no_schedule_failure_then_schedule_creation_and_retry_compl
     assert "missing_enable_boundary" not in caplog.text
     after_run2 = json.loads(path.read_bytes())
     assert after_run2["current_phase"] == "completed"
-    assert after_run2["config"]["backup_schedule_enabled_at"] == run2_time
+    assert after_run2["config"]["backup_schedule_enabled_at"] == run1_time
     assert after_run2["config"]["post_switchover_backup_name"] == new["metadata"]["name"]
     assert _BACKUP_CONTINUITY_STEPS <= {s["name"] for s in after_run2["completed_steps"]}
     assert after_run2["config"]["migration_backups"] == saved["config"]["migration_backups"]
@@ -1220,12 +1219,13 @@ def test_restore_only_no_schedule_failure_retry_without_schedule_refuses_cleanly
     attempt, monkeypatch, caplog
 ):
     """#756: retrying a failed restore-only finalization without a BackupSchedule fails closed
-    without leaving corrupt continuity markers, so a third run after creating one succeeds."""
+    without marking continuity steps, so a third run after creating one succeeds."""
     args, path, raw, _primary, _secondary, _pt, st, _logger = attempt(restore=True, label="none", good=True)
     _seed_fresh_restore_only_post_activation(path, raw, monkeypatch)
     assert not st.schedules
 
     clock = _install_clock(monkeypatch, proof_module.datetime.now(timezone.utc))
+    run1_time = clock[0].isoformat()
     monkeypatch.setattr(cli, "parse_args", lambda: copy.copy(args))
 
     # Run 1: fails at MCH health with no BackupSchedule.
@@ -1240,9 +1240,10 @@ def test_restore_only_no_schedule_failure_retry_without_schedule_refuses_cleanly
     assert run1.value.code == 1
     monkeypatch.setattr(finalization_module.Finalization, "_verify_multiclusterhub_health", original_mch)
 
-    # Run 2: retry still without a BackupSchedule must refuse (require_backup_continuity=True)
-    # and must NOT write backup_schedule_enabled_at or backup step markers.
+    # Run 2: retry still without a BackupSchedule must refuse immediately (even with no qualifying backup)
+    # and must keep the original watch boundary without marking any backup step completed.
     clock[0] += timedelta(seconds=5)
+    st.effects, st.objects = [page([])], []
     caplog.clear()
     with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as run2:
         cli.main()
@@ -1252,21 +1253,21 @@ def test_restore_only_no_schedule_failure_retry_without_schedule_refuses_cleanly
     assert "missing_recorded_backup" not in caplog.text
     after_run2 = json.loads(path.read_bytes())
     assert after_run2["current_phase"] == "failed"
-    assert "backup_schedule_enabled_at" not in after_run2["config"]
-    assert "new_backup_detected" not in after_run2["config"]
+    assert after_run2["config"]["backup_schedule_enabled_at"] == run1_time
+    assert after_run2["config"]["new_backup_detected"] is False
     assert "post_switchover_backup_name" not in after_run2["config"]
     assert not (_BACKUP_CONTINUITY_STEPS & {s["name"] for s in after_run2["completed_steps"]})
 
-    # Run 3: operator creates BackupSchedule + Backup; retry establishes boundary and completes.
+    # Run 3: operator creates BackupSchedule + post-boundary Backup; retry proves continuity and completes.
     clock[0] += timedelta(seconds=5)
-    run3_time = clock[0].isoformat()
+    backup_time = clock[0].isoformat()
     st.schedules = [
         {
             "metadata": {"name": "operator-schedule", "namespace": "open-cluster-management-backup"},
             "spec": {"paused": False, "veleroSchedule": "*/5 * * * *"},
         }
     ]
-    new = velero_backup("acm-managed-clusters-run3", run3_time)
+    new = velero_backup("acm-managed-clusters-run3", backup_time)
     st.effects, st.objects = [page([new])], [new]
 
     caplog.clear()
@@ -1277,21 +1278,34 @@ def test_restore_only_no_schedule_failure_retry_without_schedule_refuses_cleanly
     assert "missing_recorded_backup" not in caplog.text
     after_run3 = json.loads(path.read_bytes())
     assert after_run3["current_phase"] == "completed"
-    assert after_run3["config"]["backup_schedule_enabled_at"] == run3_time
+    assert after_run3["config"]["backup_schedule_enabled_at"] == run1_time
     assert after_run3["config"]["post_switchover_backup_name"] == new["metadata"]["name"]
     assert _BACKUP_CONTINUITY_STEPS <= {s["name"] for s in after_run3["completed_steps"]}
 
 
-@pytest.mark.parametrize("schedule_created_later", [False, True])
-def test_restore_only_completed_without_schedule_rerun_refuses_missing_boundary_read_only(
-    attempt, schedule_created_later, monkeypatch, caplog
+@pytest.mark.parametrize(
+    "rerun_state,expected_code,expected_log",
+    [
+        ("no_schedule_no_backup", 1, "No BackupSchedule found while verifying finalization"),
+        ("no_schedule_foreign_backup", 1, "No BackupSchedule found while verifying finalization"),
+        ("paused_schedule_with_backup", 1, "BackupSchedule operator-schedule is still paused"),
+        ("enabled_schedule_no_backup", 1, "No qualifying new backup completed within the verification timeout"),
+        ("enabled_schedule_with_backup", 0, "RESTORE ALREADY COMPLETED"),
+    ],
+)
+def test_restore_only_completed_without_schedule_rerun_read_only_assessment(
+    attempt, rerun_state, expected_code, expected_log, monkeypatch, caplog
 ):
-    """#756: a completed restore-only run without a BackupSchedule leaves no bogus step markers,
-    so any rerun refuses read-only with missing_enable_boundary (never missing_recorded_backup)."""
+    """#756: a completed no-schedule restore-only run preserves backup_schedule_enabled_at
+    without bogus step markers. Reruns stay strictly read-only, refuse until a live enabled
+    BackupSchedule and qualifying post-boundary Backup exist, and return a read-only no-op
+    once both exist (parity with the Ansible Collection)."""
     args, path, raw, _primary, _secondary, _pt, st, _logger = attempt(restore=True, label="none", good=True)
     _seed_fresh_restore_only_post_activation(path, raw, monkeypatch)
     assert not st.schedules
 
+    clock = _install_clock(monkeypatch, proof_module.datetime.now(timezone.utc))
+    run1_time = clock[0].isoformat()
     monkeypatch.setattr(cli, "parse_args", lambda: copy.copy(args))
     with pytest.raises(SystemExit) as run1:
         cli.main()
@@ -1301,21 +1315,43 @@ def test_restore_only_completed_without_schedule_rerun_refuses_missing_boundary_
     completed_mtime = path.stat().st_mtime_ns
     after_run1 = json.loads(completed_bytes)
     assert after_run1["current_phase"] == "completed"
-    assert "backup_schedule_enabled_at" not in after_run1["config"]
-    assert "new_backup_detected" not in after_run1["config"]
+    assert after_run1["config"]["backup_schedule_enabled_at"] == run1_time
+    assert after_run1["config"]["new_backup_detected"] is False
     assert "post_switchover_backup_name" not in after_run1["config"]
     assert not (_BACKUP_CONTINUITY_STEPS & {s["name"] for s in after_run1["completed_steps"]})
 
-    if schedule_created_later:
-        now_iso = proof_module.datetime.now(timezone.utc).isoformat()
+    clock[0] += timedelta(seconds=5)
+    post_boundary = velero_backup("acm-managed-clusters-post-complete", clock[0].isoformat())
+    if rerun_state == "no_schedule_no_backup":
+        st.schedules = []
+        st.effects, st.objects = [page([])], []
+    elif rerun_state == "no_schedule_foreign_backup":
+        st.schedules = []
+        st.effects, st.objects = [page([post_boundary])], [post_boundary]
+    elif rerun_state == "paused_schedule_with_backup":
+        st.schedules = [
+            {
+                "metadata": {"name": "operator-schedule", "namespace": "open-cluster-management-backup"},
+                "spec": {"paused": True, "veleroSchedule": "*/5 * * * *"},
+            }
+        ]
+        st.effects, st.objects = [page([post_boundary])], [post_boundary]
+    elif rerun_state == "enabled_schedule_no_backup":
         st.schedules = [
             {
                 "metadata": {"name": "operator-schedule", "namespace": "open-cluster-management-backup"},
                 "spec": {"paused": False, "veleroSchedule": "*/5 * * * *"},
             }
         ]
-        new = velero_backup("acm-managed-clusters-post-complete", now_iso)
-        st.effects, st.objects = [page([new])], [new]
+        st.effects, st.objects = [page([])], []
+    else:
+        st.schedules = [
+            {
+                "metadata": {"name": "operator-schedule", "namespace": "open-cluster-management-backup"},
+                "spec": {"paused": False, "veleroSchedule": "*/5 * * * *"},
+            }
+        ]
+        st.effects, st.objects = [page([post_boundary])], [post_boundary]
 
     def forbid(*_a, **_k):
         raise AssertionError("Completed state write or cluster mutation attempted")
@@ -1345,8 +1381,11 @@ def test_restore_only_completed_without_schedule_rerun_refuses_missing_boundary_
     with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as run2:
         cli.main()
 
-    assert run2.value.code == 1
-    assert "missing_enable_boundary" in caplog.text
+    assert run2.value.code == expected_code, caplog.text
+    assert expected_log in caplog.text
     assert "missing_recorded_backup" not in caplog.text
-    assert "Operation completed successfully" not in caplog.text
+    if expected_code == 0:
+        assert "No phases were executed on this run" in caplog.text
+    else:
+        assert "Operation completed successfully" not in caplog.text
     assert path.read_bytes() == completed_bytes and path.stat().st_mtime_ns == completed_mtime

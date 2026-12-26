@@ -508,21 +508,18 @@ class Finalization:
         if not self.dry_run:
             self._require_journaled_locator_absent(journal)
 
-        # Now create/enable the BackupSchedule
+        # Now create/enable the BackupSchedule. A retry interrupted after the boundary save
+        # re-enters before the step marker; the workflow entry guard already proved that
+        # saved boundary, so keep it and start a new watch only when none is saved.
         enabled = self.backup_manager.ensure_enabled(self.acm_version)
-        self._cached_schedules = None
-        if enabled is False:
-            if not self.dry_run and self.restore_only and not self.require_backup_continuity:
-                self._backup_schedule_present_at_enable = False
-            return False
-        # A retry interrupted after the boundary save re-enters before the step marker. The
-        # workflow's historical entry guard has already proved that saved boundary, so keep
-        # it and its proof facts; only an absent boundary starts a new watch.
+        schedule_present = enabled is not False
         if not self.dry_run:
-            if not self.run_record.backup_continuity_inputs().get("enabled_at_present"):
+            self._backup_schedule_present_at_enable = schedule_present
+            if (
+                schedule_present or (self.restore_only and not self.require_backup_continuity)
+            ) and not self.run_record.backup_continuity_inputs().get("enabled_at_present"):
                 self.run_record.record_backup_watch_started(datetime.now(timezone.utc).isoformat())
-            self._backup_schedule_present_at_enable = True
-        return True
+        return schedule_present
 
     # -- R4-04 durable Restore-cleanup transaction (July design section 4a) --
 
@@ -1077,7 +1074,14 @@ class Finalization:
             "velero_resources_restore_name": status.get("veleroResourcesRestoreName"),
         }
 
-    def _prove_backup_continuity(self, timeout, max_age_seconds=BACKUP_INTEGRITY_MAX_AGE_SECONDS):
+    def _prove_backup_continuity(
+        self,
+        timeout,
+        max_age_seconds=BACKUP_INTEGRITY_MAX_AGE_SECONDS,
+        *,
+        require_live_schedule: bool = False,
+        allow_paused_schedule: bool = False,
+    ):
         """Read current proof without changing historical names or step markers."""
         try:
             inputs = self.run_record.backup_continuity_inputs()
@@ -1087,6 +1091,8 @@ class Finalization:
             name = inputs.get("recorded_name") if inputs.get("recorded_name_present") else None
             if inputs.get("recorded_name_present") and (not isinstance(name, str) or not name):
                 raise BackupContinuityError("invalid_backup_identity")
+            if require_live_schedule:
+                self._require_live_backup_schedule(allow_paused=allow_paused_schedule)
             return verify_backup_continuity(
                 self.secondary,
                 enabled_at=boundary,
@@ -1312,6 +1318,17 @@ class Finalization:
             schedules = self._get_backup_schedules()
         return not schedules
 
+    def _require_live_backup_schedule(self, *, allow_paused: bool = False) -> str:
+        """Require a live BackupSchedule on the secondary hub and return its name."""
+        schedules = self._get_backup_schedules()
+        if not schedules:
+            raise SwitchoverError("No BackupSchedule found while verifying finalization")
+        schedule = schedules[0]
+        schedule_name = schedule.get("metadata", {}).get("name", BACKUP_SCHEDULE_DEFAULT_NAME)
+        if not allow_paused and schedule.get("spec", {}).get("paused", False):
+            raise SwitchoverError(f"BackupSchedule {schedule_name} is still paused")
+        return schedule_name
+
     @dry_run_skip(message="Skipping BackupSchedule verification", return_value=True)
     def _verify_backup_schedule_enabled(self) -> bool:
         """Ensure BackupSchedule is present and not paused."""
@@ -1325,13 +1342,7 @@ class Finalization:
                 return False
             raise SwitchoverError("No BackupSchedule found while verifying finalization")
 
-        schedule = schedules[0]
-        schedule_name = schedule.get("metadata", {}).get("name", BACKUP_SCHEDULE_DEFAULT_NAME)
-        paused = schedule.get("spec", {}).get("paused", False)
-
-        if paused:
-            raise SwitchoverError(f"BackupSchedule {schedule_name} is still paused")
-
+        schedule_name = self._require_live_backup_schedule(allow_paused=False)
         logger.info("BackupSchedule %s is enabled", schedule_name)
         return True
 
