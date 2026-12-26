@@ -869,3 +869,189 @@ def test_select_replacement_requires_strictly_newer_effective_timestamp():
         exclude_name="acm-managed-clusters-recorded",
     )
     assert chosen["metadata"]["name"] == "acm-managed-clusters-newer"
+
+
+@pytest.mark.parametrize(
+    "bad_completed_kind",
+    ["completion_before_start", "completion_before_enable", "errors", "malformed_completion"],
+)
+def test_unnamed_roll_forward_rejects_invalid_completed_candidate_at_list(make_finalization, bad_completed_kind):
+    """#238 fail-closed: unnamed roll-forward never selects a Completed candidate rejected by _select_replacement."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=50)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    fresh_ts = (now - timedelta(minutes=1)).isoformat()
+
+    stale = _make_backup("acm-managed-clusters-stale", created=stale_ts, completed=stale_ts)
+    bad = _make_backup("acm-managed-clusters-bad", created=fresh_ts, started=fresh_ts, completed=fresh_ts)
+    if bad_completed_kind == "completion_before_start":
+        bad["status"]["completionTimestamp"] = (now - timedelta(minutes=2)).isoformat()
+    elif bad_completed_kind == "completion_before_enable":
+        bad["status"]["completionTimestamp"] = (now - timedelta(minutes=60)).isoformat()
+    elif bad_completed_kind == "errors":
+        bad["status"]["errors"] = 1
+    elif bad_completed_kind == "malformed_completion":
+        bad["status"]["completionTimestamp"] = "not-a-timestamp"
+
+    fin, transport = make_finalization([page([stale, bad])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+    _serve_by_name_strict(transport, stale, bad)
+
+    with pytest.raises(Exception, match="backup_too_old"):
+        fin._verify_new_backups(timeout=5)
+    assert fin.run_record.new_backup() is None
+    assert [r[1] for r in transport.requests if r[0] == "GET"] == ["acm-managed-clusters-stale"]
+
+
+@pytest.mark.parametrize(
+    ("live_mutation", "expected_reason"),
+    [
+        ("completion_before_start", "invalid_backup_status"),
+        ("completion_before_enable", "backup_predates_enable"),
+        ("not_strictly_newer", "backup_too_old"),
+        ("became_stale", "backup_too_old"),
+    ],
+)
+def test_unnamed_roll_forward_rejects_replacement_mutated_between_list_and_get(
+    make_finalization, live_mutation, expected_reason
+):
+    """#238 fail-closed: unnamed roll-forward validates completion chronology and recency on live GET."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=50)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    fresh_ts = (now - timedelta(minutes=1)).isoformat()
+
+    stale = _make_backup("acm-managed-clusters-stale", created=stale_ts, completed=stale_ts)
+    listed_fresh = _make_backup("acm-managed-clusters-fresh", created=fresh_ts, started=fresh_ts, completed=fresh_ts)
+    live_fresh = copy.deepcopy(listed_fresh)
+    if live_mutation == "completion_before_start":
+        live_fresh["status"]["completionTimestamp"] = (now - timedelta(minutes=2)).isoformat()
+    elif live_mutation == "completion_before_enable":
+        live_fresh["status"]["completionTimestamp"] = (now - timedelta(minutes=60)).isoformat()
+    elif live_mutation == "not_strictly_newer":
+        live_fresh["metadata"]["creationTimestamp"] = (now - timedelta(minutes=41)).isoformat()
+        live_fresh["status"]["startTimestamp"] = (now - timedelta(minutes=41)).isoformat()
+        live_fresh["status"]["completionTimestamp"] = stale_ts
+    elif live_mutation == "became_stale":
+        stale_again = (now - timedelta(minutes=30)).isoformat()
+        live_fresh["metadata"]["creationTimestamp"] = stale_again
+        live_fresh["status"]["startTimestamp"] = stale_again
+        live_fresh["status"]["completionTimestamp"] = stale_again
+
+    fin, transport = make_finalization([page([stale, listed_fresh])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+    _serve_by_name_strict(transport, stale, live_fresh)
+
+    with pytest.raises(Exception, match=expected_reason):
+        fin._verify_new_backups(timeout=5)
+    assert fin.run_record.new_backup() is None
+
+
+def test_unnamed_roll_forward_skips_invalid_completed_sibling_to_track_in_flight_backup(make_finalization):
+    """#238: Invalid Completed sibling does not block tracking a genuinely in-flight newer Backup."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=50)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    bad_ts = (now - timedelta(minutes=2)).isoformat()
+    running_ts = (now - timedelta(seconds=30)).isoformat()
+
+    stale = _make_backup("acm-managed-clusters-stale", created=stale_ts, completed=stale_ts)
+    bad_completed = _make_backup(
+        "acm-managed-clusters-bad-completed",
+        created=bad_ts,
+        started=bad_ts,
+        completed=(now - timedelta(minutes=3)).isoformat(),
+    )
+    in_progress = _make_backup("acm-managed-clusters-running", created=running_ts, phase="InProgress")
+    completed = _make_backup(
+        "acm-managed-clusters-running", created=running_ts, started=running_ts, completed=running_ts, phase="Completed"
+    )
+
+    fin, transport = make_finalization([page([stale, bad_completed, in_progress])], [in_progress, completed])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+
+    fin._verify_new_backups(timeout=10)
+
+    assert fin.run_record.new_backup() == "acm-managed-clusters-running"
+    assert [r[1] for r in transport.requests if r[0] == "GET"] == ["acm-managed-clusters-running"] * 2
+
+
+def test_unnamed_roll_forward_in_flight_completing_with_invalid_chronology_refuses(make_finalization):
+    """#238 fail-closed: an in-flight Backup tracked after a stale earliest refuses if completion precedes start."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=50)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    running_ts = (now - timedelta(minutes=1)).isoformat()
+
+    stale = _make_backup("acm-managed-clusters-stale", created=stale_ts, completed=stale_ts)
+    in_progress = _make_backup("acm-managed-clusters-running", created=running_ts, phase="InProgress")
+    bad_completed = _make_backup(
+        "acm-managed-clusters-running",
+        created=running_ts,
+        started=running_ts,
+        completed=(now - timedelta(minutes=2)).isoformat(),
+        phase="Completed",
+    )
+
+    fin, _ = make_finalization([page([stale, in_progress])], [in_progress, bad_completed])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+
+    with pytest.raises(Exception, match="invalid_backup_status"):
+        fin._verify_new_backups(timeout=10)
+    assert fin.run_record.new_backup() is None
+
+
+def test_unnamed_roll_forward_skips_invalid_completed_sibling_for_valid_fresh_completed_backup(make_finalization):
+    """#238: Invalid Completed sibling does not prevent selecting a valid fresh Completed replacement."""
+    now = datetime.now(timezone.utc)
+    enabled = (now - timedelta(minutes=50)).isoformat()
+    stale_ts = (now - timedelta(minutes=40)).isoformat()
+    bad_ts = (now - timedelta(minutes=2)).isoformat()
+    fresh_ts = (now - timedelta(minutes=1)).isoformat()
+
+    stale = _make_backup("acm-managed-clusters-stale", created=stale_ts, completed=stale_ts)
+    bad_completed = _make_backup(
+        "acm-managed-clusters-bad-completed",
+        created=bad_ts,
+        started=bad_ts,
+        completed=(now - timedelta(minutes=3)).isoformat(),
+    )
+    valid_fresh = _make_backup(
+        "acm-managed-clusters-valid-fresh", created=fresh_ts, started=fresh_ts, completed=fresh_ts
+    )
+
+    fin, transport = make_finalization([page([stale, bad_completed, valid_fresh])])
+    fin.run_record.record_backup_watch_started(enabled)
+    fin._cached_schedules = [{"metadata": {"name": "schedule-rhacm"}, "spec": {"veleroSchedule": "*/15 * * * *"}}]
+    _serve_by_name_strict(transport, stale, bad_completed, valid_fresh)
+
+    fin._verify_new_backups(timeout=5)
+
+    assert fin.run_record.new_backup() == "acm-managed-clusters-valid-fresh"
+    assert [r[1] for r in transport.requests if r[0] == "GET"] == ["acm-managed-clusters-valid-fresh"]
+
+
+def test_complete_proof_rejects_non_strictly_newer_rolled_forward_replacement_even_when_fresh():
+    """#238 fail-closed: _complete_proof rejects rolled-forward replacement with finished <= rolled_forward_after."""
+    owner = domain()
+    now = datetime(2026, 10, 17, 12, 0, 0, tzinfo=timezone.utc)
+    enabled_at = now - timedelta(minutes=10)
+    finish_ts = now - timedelta(minutes=5)
+    backup = _make_backup("acm-managed-clusters-equal", created=finish_ts.isoformat(), completed=finish_ts.isoformat())
+    proof = {"name": backup["metadata"]["name"], "uid": backup["metadata"]["uid"], "phase": "Completed"}
+
+    with pytest.raises(owner.BackupContinuityError, match="backup_too_old"):
+        owner._complete_proof(
+            None,
+            backup,
+            proof,
+            enabled_at=enabled_at,
+            recorded_name=backup["metadata"]["name"],
+            observed_at=now,
+            max_age_seconds=600,
+            rolled_forward_after=finish_ts,
+        )

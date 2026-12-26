@@ -252,7 +252,12 @@ def _select_replacement(items, *, enabled_at, observed_at, after_timestamp, max_
 
 
 def _select_candidate(items, *, enabled_at, max_age_seconds):
-    """Select the earliest post-enable candidate, rolling past a healthy-but-stale earliest Backup."""
+    """Select the earliest post-enable candidate, rolling past a healthy-but-stale earliest Backup.
+
+    Returns ``(selected_backup, rolled_forward_after)`` where ``rolled_forward_after`` is
+    the stale earliest Backup's effective timestamp when selection rolled past it, or ``None``
+    for ordinary non-roll-forward selection.
+    """
     observed_at = datetime.now(timezone.utc)
     candidates = []
     for backup in items:
@@ -273,13 +278,13 @@ def _select_candidate(items, *, enabled_at, max_age_seconds):
             raise
         candidates.append((datetime.fromisoformat(proof["created_at"]), backup))
     if not candidates:
-        return None
+        return None, None
     earliest = min(candidates, key=lambda item: item[0])[1]
     stale_finished = _healthy_stale_timestamp(
         earliest, enabled_at=enabled_at, observed_at=observed_at, max_age_seconds=max_age_seconds
     )
     if stale_finished is None:
-        return earliest
+        return earliest, None
     earliest_name = earliest["metadata"]["name"]
     replacement = _select_replacement(
         [candidate for _, candidate in candidates],
@@ -290,19 +295,15 @@ def _select_candidate(items, *, enabled_at, max_age_seconds):
         exclude_name=earliest_name,
     )
     if replacement is not None:
-        return replacement
-    remaining = [
+        return replacement, stale_finished
+    in_flight = [
         (created, candidate)
         for created, candidate in candidates
-        if candidate["metadata"]["name"] != earliest_name
-        and _healthy_stale_timestamp(
-            candidate, enabled_at=enabled_at, observed_at=observed_at, max_age_seconds=max_age_seconds
-        )
-        is None
+        if candidate["metadata"]["name"] != earliest_name and candidate["status"].get("phase") != "Completed"
     ]
-    if remaining:
-        return min(remaining, key=lambda item: item[0])[1]
-    return earliest
+    if in_flight:
+        return min(in_flight, key=lambda item: item[0])[1], stale_finished
+    return earliest, None
 
 
 def _prove_replacement(client, *, enabled_at, stale_name, stale_finished, max_age_seconds):
@@ -336,9 +337,19 @@ def _prove_replacement(client, *, enabled_at, stale_name, stale_finished, max_ag
     return proof
 
 
-def _complete_proof(client, backup, proof, *, enabled_at, recorded_name, observed_at, max_age_seconds):
+def _complete_proof(
+    client, backup, proof, *, enabled_at, recorded_name, observed_at, max_age_seconds, rolled_forward_after=None
+):
     """Verify freshness of a Completed Backup, rolling forward only when freshness is the sole failure."""
     finished = _effective_timestamp(backup)
+    if rolled_forward_after is not None:
+        if not _has_valid_completion_chronology(backup, enabled_at=enabled_at, finished=finished):
+            raise BackupContinuityError("backup_predates_enable" if finished < enabled_at else "invalid_backup_status")
+        if finished <= rolled_forward_after or _is_stale(
+            finished, observed_at=observed_at, max_age_seconds=max_age_seconds
+        ):
+            raise BackupContinuityError("backup_too_old")
+        return proof
     if not _is_stale(finished, observed_at=observed_at, max_age_seconds=max_age_seconds):
         return proof
     # The limit applies however the finish relates to the enable boundary;
@@ -360,9 +371,12 @@ def verify_backup_continuity(client, *, enabled_at, recorded_name, timeout, poll
     if recorded_name is not None and (not isinstance(recorded_name, str) or not recorded_name):
         raise BackupContinuityError("invalid_backup_identity")
 
+    rolled_forward_after = None
     baseline = _list_backups(client)  # A failed initial read never becomes an empty baseline.
     if recorded_name is None:
-        selected = _select_candidate(baseline, enabled_at=enabled_at, max_age_seconds=max_age_seconds)
+        selected, rolled_forward_after = _select_candidate(
+            baseline, enabled_at=enabled_at, max_age_seconds=max_age_seconds
+        )
         if selected is not None:
             recorded_name = selected["metadata"]["name"]
     else:
@@ -376,7 +390,9 @@ def verify_backup_continuity(client, *, enabled_at, recorded_name, timeout, poll
             except BackupContinuityError:
                 current = None  # No prefix or empty substitute, and baseline remains intact.
             if current is not None:
-                selected = _select_candidate(current, enabled_at=enabled_at, max_age_seconds=max_age_seconds)
+                selected, rolled_forward_after = _select_candidate(
+                    current, enabled_at=enabled_at, max_age_seconds=max_age_seconds
+                )
                 if selected is not None:
                     recorded_name = selected["metadata"]["name"]
         if recorded_name is not None:
@@ -402,6 +418,7 @@ def verify_backup_continuity(client, *, enabled_at, recorded_name, timeout, poll
                     recorded_name=recorded_name,
                     observed_at=observed_at,
                     max_age_seconds=max_age_seconds,
+                    rolled_forward_after=rolled_forward_after,
                 )
         remaining = deadline - time.time()
         if remaining <= 0:
