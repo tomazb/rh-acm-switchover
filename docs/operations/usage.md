@@ -1145,7 +1145,13 @@ unproved history before cleanup, schedule changes or old-hub action. Its existin
 failure audit may record the failure, but cannot overwrite the historical boundary or
 its absence. A genuinely fresh entry may establish a new boundary after enablement.
 Fresh restore-only execution with no BackupSchedule retains its existing exception;
-current flags cannot turn ambiguous historical state into that exception.
+current flags cannot turn ambiguous historical state into that exception. In Python,
+that fresh no-schedule run records `config.backup_schedule_enabled_at` as the watch
+boundary without marking backup enablement or verification steps completed: a rerun of
+the resulting completed state is refused read-only until an enabled `BackupSchedule` and
+a qualifying post-boundary Backup exist on the secondary hub, after which it returns a
+read-only no-op; if finalization failed before completion, a retry after creating the
+`BackupSchedule` and Backup proves continuity and records `post_switchover_backup_name`.
 
 A canonical journal with unfinished cleanup (`not_started`, `intent_persisted`,
 `delete_accepted` or `recovery_required`) can establish that a retry stopped before

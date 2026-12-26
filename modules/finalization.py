@@ -364,6 +364,9 @@ class Finalization:
             dry_run=dry_run,
         )
         self._cached_schedules: Optional[List[Dict]] = None  # Cache for backup schedules
+        # Tri-state outcome of this pass's enable step (#756): None = not run yet,
+        # True = a BackupSchedule existed/was enabled, False = skipped in fresh restore-only.
+        self._backup_schedule_present_at_enable: Optional[bool] = None
         # The migration journal this pass reconciled; every enabled-BackupSchedule write is gated on it.
         self._cleanup_journal: Optional[Dict] = None
         self.run_record = RunRecord(self.state)
@@ -377,6 +380,28 @@ class Finalization:
         if self.dry_run:
             return nullcontext(not self.state.is_step_completed(step_name))
         return self.state.step(step_name, logger)
+
+    def _run_skippable_step(
+        self,
+        step_name: str,
+        action: Callable[[], Any],
+        *,
+        force_run: bool = False,
+    ) -> None:
+        """Run a step and mark it completed only when it actually executed.
+
+        A step that skips itself (returns ``False``) leaves no completion marker so
+        a later retry can run it once prerequisites exist. Dry-runs consult markers
+        but never record them.
+        """
+        already_completed = self.state.is_step_completed(step_name)
+        if already_completed:
+            logger.info("Step already completed: %s", step_name)
+            if not force_run:
+                return
+        result = action()
+        if not already_completed and result is not False and not self.dry_run:
+            self.state.mark_step_completed(step_name)
 
     def finalize(self) -> bool:  # noqa: C901
         """
@@ -400,27 +425,39 @@ class Finalization:
                         self._disable_observability_on_old_hub()
 
             # Step 11: Enable BackupSchedule on new hub
-            with self._step("enable_backup_schedule") as should_run:
-                if should_run:
-                    self._enable_backup_schedule(journal)
+            self._run_skippable_step(
+                "enable_backup_schedule",
+                lambda: self._enable_backup_schedule(journal),
+            )
 
-            with self._step("verify_backup_schedule_enabled") as should_run:
-                if should_run or (self.restore_only and self.require_backup_continuity):
-                    self._verify_backup_schedule_enabled()
+            self._run_skippable_step(
+                "verify_backup_schedule_enabled",
+                self._verify_backup_schedule_enabled,
+                force_run=self.restore_only and self.require_backup_continuity,
+            )
 
             # Fix BackupSchedule collision if detected
-            with self._step("fix_backup_collision") as should_run:
-                if should_run:
-                    self._fix_backup_schedule_collision()
+            self._run_skippable_step(
+                "fix_backup_collision",
+                self._fix_backup_schedule_collision,
+            )
 
             # Verify new backups are being created
-            with self._step("verify_new_backups") as should_run:
-                if should_run:
-                    self._verify_new_backups(timeout=self._get_backup_verify_timeout())
+            self._run_skippable_step(
+                "verify_new_backups",
+                lambda: self._verify_new_backups(
+                    timeout=(
+                        BACKUP_VERIFY_TIMEOUT
+                        if self._backup_schedule_present_at_enable is False
+                        else self._get_backup_verify_timeout()
+                    )
+                ),
+            )
 
-            with self._step("verify_backup_integrity") as should_run:
-                if should_run:
-                    self._verify_backup_integrity()
+            self._run_skippable_step(
+                "verify_backup_integrity",
+                self._verify_backup_integrity,
+            )
 
             with self._step("verify_mch_health") as should_run:
                 if should_run:
@@ -451,7 +488,7 @@ class Finalization:
             self.state.add_error(f"Unexpected: {str(e)}", Phase.FINALIZATION.value)
             return False
 
-    def _enable_backup_schedule(self, journal: Optional[Dict] = None):
+    def _enable_backup_schedule(self, journal: Optional[Dict] = None) -> bool:
         """Enable BackupSchedule on new hub (version-aware).
 
         Important: Before creating the BackupSchedule, we must delete any active
@@ -459,6 +496,10 @@ class Finalization:
         restore is active (to prevent data corruption). The journaled Restore is
         already gone through its own transaction; a fresh strict read must still
         prove its locator empty immediately before enablement.
+
+        Returns:
+            True when a BackupSchedule exists/was enabled, False when no
+            BackupSchedule exists and none was saved in state.
         """
         logger.info("Enabling BackupSchedule on new hub...")
 
@@ -467,13 +508,18 @@ class Finalization:
         if not self.dry_run:
             self._require_journaled_locator_absent(journal)
 
-        # Now create/enable the BackupSchedule
-        self.backup_manager.ensure_enabled(self.acm_version)
-        # A retry interrupted after the boundary save re-enters before the step marker. The
-        # workflow's historical entry guard has already proved that saved boundary, so keep
-        # it and its proof facts; only an absent boundary starts a new watch.
-        if not self.run_record.backup_continuity_inputs().get("enabled_at_present"):
-            self.run_record.record_backup_watch_started(datetime.now(timezone.utc).isoformat())
+        # Now create/enable the BackupSchedule. A retry interrupted after the boundary save
+        # re-enters before the step marker; the workflow entry guard already proved that
+        # saved boundary, so keep it and start a new watch only when none is saved.
+        enabled = self.backup_manager.ensure_enabled(self.acm_version)
+        schedule_present = enabled is not False
+        if not self.dry_run:
+            self._backup_schedule_present_at_enable = schedule_present
+            if (
+                schedule_present or (self.restore_only and not self.require_backup_continuity)
+            ) and not self.run_record.backup_continuity_inputs().get("enabled_at_present"):
+                self.run_record.record_backup_watch_started(datetime.now(timezone.utc).isoformat())
+        return schedule_present
 
     # -- R4-04 durable Restore-cleanup transaction (July design section 4a) --
 
@@ -1028,7 +1074,14 @@ class Finalization:
             "velero_resources_restore_name": status.get("veleroResourcesRestoreName"),
         }
 
-    def _prove_backup_continuity(self, timeout, max_age_seconds=BACKUP_INTEGRITY_MAX_AGE_SECONDS):
+    def _prove_backup_continuity(
+        self,
+        timeout,
+        max_age_seconds=BACKUP_INTEGRITY_MAX_AGE_SECONDS,
+        *,
+        require_live_schedule: bool = False,
+        allow_paused_schedule: bool = False,
+    ):
         """Read current proof without changing historical names or step markers."""
         try:
             inputs = self.run_record.backup_continuity_inputs()
@@ -1038,6 +1091,8 @@ class Finalization:
             name = inputs.get("recorded_name") if inputs.get("recorded_name_present") else None
             if inputs.get("recorded_name_present") and (not isinstance(name, str) or not name):
                 raise BackupContinuityError("invalid_backup_identity")
+            if require_live_schedule:
+                self._require_live_backup_schedule(allow_paused=allow_paused_schedule)
             return verify_backup_continuity(
                 self.secondary,
                 enabled_at=boundary,
@@ -1049,17 +1104,18 @@ class Finalization:
         except BackupContinuityError as exc:
             raise SwitchoverError(str(exc)) from exc
 
-    @dry_run_skip(message="Skipping new backup verification")
-    def _verify_new_backups(self, timeout: int = BACKUP_VERIFY_TIMEOUT):
+    @dry_run_skip(message="Skipping new backup verification", return_value=True)
+    def _verify_new_backups(self, timeout: int = BACKUP_VERIFY_TIMEOUT) -> bool:
         if self._restore_only_missing_backup_schedule():
             logger.warning(
                 "Skipping backup continuity verification in restore-only mode because no BackupSchedule exists yet"
             )
-            return
+            return False
         proof = self._prove_backup_continuity(timeout)
         inputs = self.run_record.backup_continuity_inputs()
         if not inputs.get("recorded_name_present"):
             self.run_record.record_new_backup(proof["name"])
+        return True
 
     def _get_backup_verify_timeout(self) -> int:
         """Derive backup verification timeout from BackupSchedule cadence."""
@@ -1216,15 +1272,16 @@ class Finalization:
                 backup_name,
             )
 
-    @dry_run_skip(message="Skipping backup integrity verification")
-    def _verify_backup_integrity(self, max_age_seconds: int = BACKUP_INTEGRITY_MAX_AGE_SECONDS) -> None:
+    @dry_run_skip(message="Skipping backup integrity verification", return_value=True)
+    def _verify_backup_integrity(self, max_age_seconds: int = BACKUP_INTEGRITY_MAX_AGE_SECONDS) -> bool:
         if self._restore_only_missing_backup_schedule():
             logger.warning(
                 "Skipping backup integrity verification in restore-only mode because no BackupSchedule exists yet"
             )
-            return
+            return False
         proof = self._prove_backup_continuity(self._get_backup_verify_timeout(), max_age_seconds)
         self._check_velero_logs_for_backup(proof["name"])
+        return True
 
     def _get_backup_schedules(self, force_refresh: bool = False) -> List[Dict]:
         """Get backup schedules with caching.
@@ -1253,34 +1310,41 @@ class Finalization:
 
     def _restore_only_missing_backup_schedule(self, schedules: Optional[List[Dict]] = None) -> bool:
         """Return True when restore-only finalization should tolerate no BackupSchedule."""
-        if not self.restore_only or self.require_backup_continuity:
+        if not self.restore_only or self.require_backup_continuity or self._backup_schedule_present_at_enable is True:
             return False
+        if self._backup_schedule_present_at_enable is False:
+            return True
         if schedules is None:
             schedules = self._get_backup_schedules()
         return not schedules
 
-    @dry_run_skip(message="Skipping BackupSchedule verification")
-    def _verify_backup_schedule_enabled(self):
-        """Ensure BackupSchedule is present and not paused."""
-
+    def _require_live_backup_schedule(self, *, allow_paused: bool = False) -> str:
+        """Require a live BackupSchedule on the secondary hub and return its name."""
         schedules = self._get_backup_schedules()
+        if not schedules:
+            raise SwitchoverError("No BackupSchedule found while verifying finalization")
+        schedule = schedules[0]
+        schedule_name = schedule.get("metadata", {}).get("name", BACKUP_SCHEDULE_DEFAULT_NAME)
+        if not allow_paused and schedule.get("spec", {}).get("paused", False):
+            raise SwitchoverError(f"BackupSchedule {schedule_name} is still paused")
+        return schedule_name
+
+    @dry_run_skip(message="Skipping BackupSchedule verification", return_value=True)
+    def _verify_backup_schedule_enabled(self) -> bool:
+        """Ensure BackupSchedule is present and not paused."""
+        schedules = [] if self._backup_schedule_present_at_enable is False else self._get_backup_schedules()
 
         if not schedules:
             if self._restore_only_missing_backup_schedule(schedules):
                 logger.warning(
                     "No BackupSchedule found during restore-only finalization; manual backup setup is required"
                 )
-                return
+                return False
             raise SwitchoverError("No BackupSchedule found while verifying finalization")
 
-        schedule = schedules[0]
-        schedule_name = schedule.get("metadata", {}).get("name", BACKUP_SCHEDULE_DEFAULT_NAME)
-        paused = schedule.get("spec", {}).get("paused", False)
-
-        if paused:
-            raise SwitchoverError(f"BackupSchedule {schedule_name} is still paused")
-
+        schedule_name = self._require_live_backup_schedule(allow_paused=False)
         logger.info("BackupSchedule %s is enabled", schedule_name)
+        return True
 
     @dry_run_skip(message="Skipping MultiClusterHub health verification")
     def _verify_multiclusterhub_health(self, timeout: int = MCH_VERIFY_TIMEOUT, interval: int = MCH_VERIFY_INTERVAL):
@@ -1586,7 +1650,7 @@ class Finalization:
         if not completed:
             raise FatalError(f"Timeout waiting for restore {restore_name} to be deleted on primary after {timeout}s")
 
-    def _fix_backup_schedule_collision(self):
+    def _fix_backup_schedule_collision(self) -> bool:
         """Repair an observed BackupSchedule collision by deleting and re-creating the schedule (#341).
 
         Upstream keeps a schedule in ``BackupCollision`` until it is deleted and re-created, and in
@@ -1596,10 +1660,12 @@ class Finalization:
         read (``classify_backup_schedule_collision``); an unreadable or paused schedule fails closed.
         The DELETE is preconditioned on the classified UID, so a replacement is never deleted.
         """
-        schedules = self._get_backup_schedules(force_refresh=True)
         if self.dry_run:
-            self._preview_backup_schedule_collision_repair(schedules)
-            return
+            self._preview_backup_schedule_collision_repair(self._get_backup_schedules(force_refresh=True))
+            return True
+        schedules = (
+            [] if self._backup_schedule_present_at_enable is False else self._get_backup_schedules(force_refresh=True)
+        )
         action = classify_backup_schedule_collision(schedules)
 
         if action == "missing":
@@ -1607,7 +1673,7 @@ class Finalization:
                 logger.warning(
                     "Skipping BackupSchedule collision repair in restore-only mode because no BackupSchedule exists yet"
                 )
-                return
+                return False
             raise SwitchoverError("No BackupSchedule found on new primary while repairing collision state")
 
         schedule = schedules[0]
@@ -1618,7 +1684,7 @@ class Finalization:
                 schedule_name,
                 schedule.get("status", {}).get("phase") or "not reported",
             )
-            return
+            return True
 
         logger.warning("BackupSchedule %s reports BackupCollision; deleting and re-creating it", schedule_name)
         schedule_uid = schedule.get("metadata", {}).get("uid")
@@ -1671,6 +1737,7 @@ class Finalization:
         except Exception as e:
             self._restore_after_failed_repair(body, schedule_uid, e)
         logger.info("Recreated BackupSchedule %s after BackupCollision (uid %s)", schedule_name, new_uid)
+        return True
 
     def _preview_backup_schedule_collision_repair(self, schedules: List[Dict[str, Any]]) -> None:
         """Dry-run: report the planned repair from the fresh read, as the collection's preview does."""

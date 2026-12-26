@@ -59,7 +59,7 @@ class TestBackupScheduleManager:
             [{"metadata": {"name": "schedule-rhacm"}, "spec": {"paused": False}}]
         )
 
-        schedule_manager.ensure_enabled("2.12.0")
+        assert schedule_manager.ensure_enabled("2.12.0") is True
 
         # Should not try to patch if already enabled
         mock_kube_client.patch_custom_resource.assert_not_called()
@@ -91,7 +91,7 @@ class TestBackupScheduleManager:
             [{"metadata": {"name": "schedule-rhacm"}, "spec": {"paused": True}}]
         )
 
-        schedule_manager.ensure_enabled("2.12.0")
+        assert schedule_manager.ensure_enabled("2.12.0") is True
 
         # Should patch with paused: false for ACM 2.12+
         mock_kube_client.patch_custom_resource.assert_called_once_with(
@@ -149,19 +149,29 @@ class TestBackupScheduleManager:
         }
         mock_state_manager._get_config.return_value = saved_schedule
 
-        schedule_manager.ensure_enabled("2.12.0")
+        assert schedule_manager.ensure_enabled("2.12.0") is True
 
         # Should create the saved schedule
         mock_kube_client.create_custom_resource.assert_called_once()
 
     def test_no_schedule_and_none_saved(self, schedule_manager, mock_kube_client, mock_state_manager):
-        """Test warning when no schedule exists and none saved."""
+        """Test warning and False return when no schedule exists and none saved."""
         mock_kube_client.list_custom_resources_strict.return_value = _strict([])
         mock_state_manager._get_config.return_value = None
 
-        # Should handle gracefully (log warning)
-        schedule_manager.ensure_enabled("2.12.0")
+        # Should handle gracefully (log warning) and report that no schedule was enabled
+        assert schedule_manager.ensure_enabled("2.12.0") is False
 
+        mock_kube_client.create_custom_resource.assert_not_called()
+
+    def test_unnamed_schedule_raises_switchover_error(self, schedule_manager, mock_kube_client):
+        """A malformed BackupSchedule missing metadata.name must fail closed, not report absent."""
+        mock_kube_client.list_custom_resources_strict.return_value = _strict([{"metadata": {}, "spec": {}}])
+
+        with pytest.raises(SwitchoverError, match="no name in metadata"):
+            schedule_manager.ensure_enabled("2.12.0")
+
+        mock_kube_client.patch_custom_resource.assert_not_called()
         mock_kube_client.create_custom_resource.assert_not_called()
 
     @pytest.mark.parametrize("acm_version", ["2.12.0", "2.12.5", "2.13.0", "2.14.3-rc1", "2.14.3+build", "5.0.1"])
