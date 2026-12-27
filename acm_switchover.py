@@ -1098,14 +1098,25 @@ def _verify_backup_continuity_entry(args, state, primary, secondary, logger, *, 
     if not completed and not historical:
         return True
     try:
+        record = RunRecord(state)
         finalization = Finalization(
             secondary,
             state,
-            RunRecord(state).hub_facts().secondary_version,
+            record.hub_facts().secondary_version,
             primary_client=primary,
             old_hub_action="none",
         )
-        finalization._prove_backup_continuity(finalization._get_backup_verify_timeout())
+        require_live_schedule = (
+            not inputs.get("recorded_name_present")
+            and not inputs.get("verification_steps")
+            and (completed or (getattr(args, "restore_only", False) and not record.saved_backup_schedule()))
+        )
+        allow_paused_schedule = not completed and not inputs.get("legacy_enable_steps")
+        finalization._prove_backup_continuity(
+            finalization._get_backup_verify_timeout(),
+            require_live_schedule=require_live_schedule,
+            allow_paused_schedule=allow_paused_schedule,
+        )
         return True
     except SwitchoverError as exc:
         logger.error("%s", exc)
