@@ -59,6 +59,7 @@ class FakeR302API:
         multiclusterhub_version: str | None = None,
         serve_compactor_statefulset: bool = True,
         cluster_uid: str | None = None,
+        compactor_terminating_reads: int = 0,
     ):
         # #681: served as the kube-system Namespace UID when set, so a direct phase role entry
         # can prove the hub identity its checkpoint is bound to; None serves no Namespace.
@@ -67,6 +68,8 @@ class FakeR302API:
         # controller contract from a strict LIST at its entry); None serves no such group.
         self.multiclusterhub_version = multiclusterhub_version
         self.serve_compactor_statefulset = serve_compactor_statefulset
+        # Reads of the scaled StatefulSet that still report its Pod, as while the Pod terminates.
+        self.compactor_terminating_reads = compactor_terminating_reads
         # Served BackupSchedules (cluster.open-cluster-management.io/v1beta1); None serves
         # no v1beta1 group at all, exactly as before.
         self.backup_schedules: list[dict[str, Any]] | None = copy.deepcopy(backup_schedules)
@@ -647,8 +650,10 @@ class FakeR302API:
             def _statefulset(self) -> dict:
                 with api._lock:
                     replicas = api.statefulset_replicas
+                    running = replicas
                     if replicas == 0:
                         api._scaled_statefulset_reads += 1
+                        running = int(api._scaled_statefulset_reads <= api.compactor_terminating_reads)
                     if api.close_after_scale and api._scaled_statefulset_reads >= 2:
                         api._shutdown_scheduled = True
                 return {
@@ -667,10 +672,10 @@ class FakeR302API:
                         "updateStrategy": {"type": "RollingUpdate"},
                     },
                     "status": {
-                        "replicas": replicas,
-                        "readyReplicas": replicas,
-                        "currentReplicas": replicas,
-                        "updatedReplicas": replicas,
+                        "replicas": running,
+                        "readyReplicas": running,
+                        "currentReplicas": running,
+                        "updatedReplicas": running,
                         "observedGeneration": 1,
                         "currentRevision": "fixture-revision",
                         "updateRevision": "fixture-revision",
