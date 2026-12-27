@@ -976,6 +976,110 @@ def test_native_check_mode_plans_the_collision_repair_and_writes_nothing(run_act
     assert hub.schedules["schedule-rhacm"]["metadata"]["uid"] == "uid-bs"
 
 
+_SAVED_SCHEDULE = {
+    "apiVersion": "cluster.open-cluster-management.io/v1beta1",
+    "kind": "BackupSchedule",
+    "metadata": {"name": "schedule-rhacm", "namespace": "open-cluster-management-backup"},
+    "spec": {"veleroSchedule": "0 */1 * * *", "paused": False},
+}
+
+
+@pytest.mark.parametrize("saved", [_SAVED_SCHEDULE, {}], ids=["create-planned", "nothing-to-create"])
+@pytest.mark.parametrize("preview", ["dry_run", "validate", "check_mode"])
+def test_a_preview_accepts_a_missing_schedule_only_when_a_create_is_planned(run_finalization, hub, preview, saved):
+    """#636: a preview creates nothing, so the BackupSchedule it plans to create is still missing
+    here. With no saved copy to create from, an executing run would fail, and so does the preview."""
+    run = run_finalization(
+        "full_restore",
+        hub,
+        None,
+        mode="execute" if preview == "check_mode" else preview,
+        check=preview == "check_mode",
+        tasks=("enable_backups", "repair_backup_schedule_collision"),
+        extra={"acm_switchover_saved_backup_schedule": saved, "_acm_report_collision": True},
+        published=_NO_SCHEDULES,
+    )
+
+    assert hub.schedules == {}
+    if not saved:
+        assert run.completed.returncode != 0
+        assert "No BackupSchedule found on the new hub during finalization" in run.output
+        return
+    assert run.completed.returncode == 0, run.output
+    line = next(line for line in run.output.splitlines() if "COLLISION_RESULT=" in line)
+    result = json.loads(line.split("COLLISION_RESULT=", 1)[1].strip().strip('"').replace('\\"', '"'))
+    assert result["changed"] is False
+    assert result["status"] == "skipped"
+    assert result["reason"] == preview
+    assert result["planned_action"] == "none"
+    assert "No BackupSchedule to check for BackupCollision" in result["message"]
+
+
+def test_a_preview_refuses_a_hub_that_does_not_serve_the_backup_schedule_api(run_finalization, hub):
+    """#636: k8s_info reports an unserved kind as an empty list. That is no proof of "none yet": the
+    strict read of an executing run refuses it, and so does Python's dry-run."""
+    run = run_finalization(
+        "full_restore",
+        hub,
+        None,
+        mode="dry_run",
+        tasks=("enable_backups", "repair_backup_schedule_collision"),
+        extra={"acm_switchover_saved_backup_schedule": _SAVED_SCHEDULE},
+        published={"acm_finalization_backup_schedules_info": {"resources": [], "api_found": False}},
+    )
+
+    assert run.completed.returncode != 0
+    assert "No BackupSchedule found on the new hub during finalization" in run.output
+
+
+def test_a_result_an_earlier_preview_left_behind_does_not_skip_the_repair(run_activation, run_finalization, hub):
+    """Facts outlive a play: an executing run after a preview in one invocation decides afresh."""
+    journal = completed_journal(run_activation, "full_restore", hub)
+    assert run_finalization("full_restore", hub, journal).journal["cleanup"]["state"] == "completed"
+    _collision_schedule(hub)
+
+    run = run_finalization(
+        "full_restore",
+        hub,
+        None,
+        tasks=("cleanup_journaled_restore", "repair_backup_schedule_collision"),
+        published={"acm_switchover_repair_backup_schedule_collision_result": {"changed": False, "status": "skipped"}},
+    )
+
+    assert run.completed.returncode == 0, run.output
+    assert _schedule_writes(hub) == ["DELETE", "POST"]
+
+
+def test_a_delete_refusal_an_earlier_entry_left_behind_does_not_skip_the_restoration(
+    run_activation, run_finalization, hub
+):
+    """Facts outlive a play: once this entry deleted the schedule, a failed re-create restores it."""
+    journal = completed_journal(run_activation, "full_restore", hub)
+    assert run_finalization("full_restore", hub, journal).journal["cleanup"]["state"] == "completed"
+    _collision_schedule(hub)
+    plain_failure = hub._failure
+
+    def fail_the_first_create(method, path):
+        if method == "POST" and path == _SCHEDULES_PATH and _schedule_writes(hub).count("POST") == 1:
+            return 403
+        return plain_failure(method, path)
+
+    hub._failure = fail_the_first_create
+
+    run = run_finalization(
+        "full_restore",
+        hub,
+        None,
+        tasks=("cleanup_journaled_restore", "repair_backup_schedule_collision"),
+        published={"_backup_schedule_delete_refused": True},
+    )
+
+    assert run.completed.returncode != 0
+    assert _schedule_writes(hub) == ["DELETE", "POST", "POST"], run.output
+    assert "The saved BackupSchedule body was restored" in run.output
+    assert "schedule-rhacm" in hub.schedules
+
+
 def test_the_poll_deadline_writes_no_completion(run_activation, run_finalization, hub):
     """Finding 4: the shared poll timeout is elapsed time; once spent, nothing completes."""
     journal = completed_journal(run_activation, "full_restore", hub)

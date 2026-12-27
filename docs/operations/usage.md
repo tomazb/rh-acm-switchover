@@ -1015,6 +1015,11 @@ Collection decide identically from the same declared vectors
   re-create BackupSchedule … (it reports BackupCollision)" or "No BackupSchedule collision
   repair planned: … does not report BackupCollision" (Collection result `planned_action`
   `recreate` or `none`). No delete, wait, write or restoration runs.
+  The new hub may have no BackupSchedule before a first switchover. The preview then plans to
+  create it from the saved copy of the primary hub's schedule and reports "No BackupSchedule to
+  check for BackupCollision" (`planned_action` `none`). Without a saved copy the Collection preview
+  of a normal switchover fails. Do not create a schedule on the new hub for the preview: schedules
+  enabled on both hubs collide.
 - **Any other phase is left alone.** That includes `Enabled`, `New`, `Paused` with
   `spec.paused: false`, `FailedValidation` and a schedule with no status yet: no delete, no
   re-create, no pause/unpause toggle.

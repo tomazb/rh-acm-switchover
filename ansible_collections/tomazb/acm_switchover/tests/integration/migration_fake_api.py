@@ -16,7 +16,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from typing import Any, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 NS = "open-cluster-management-backup"
 ACM_GV = "cluster.open-cluster-management.io/v1beta1"
@@ -660,7 +660,9 @@ class FakeMigrationHub:
                             return
                         created = copy.deepcopy(body)
                         created["metadata"].update(uid=f"uid-{name}-recreated", resourceVersion=hub.next_rv())
-                        hub.schedules[name] = created
+                        # Native check mode sends a server-side dry run, which stores nothing.
+                        if "All" not in parse_qs(urlsplit(self.path).query).get("dryRun", []):
+                            hub.schedules[name] = created
                         self._json(copy.deepcopy(created), status=201)
                         return
                     if target is None or target[0] is not hub.acm or target[3] is not None:
